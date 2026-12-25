@@ -5,6 +5,7 @@
 //!   follow them, when they have an environment or a name that says so. One whose
 //!   last runs on the branch were all skipped is left out: a copy of somebody's
 //!   project brings their workflows along.
+//! - Those that start with what the merge does to pull requests: see [`events`].
 //! - Environments that were deployed with the last commits of the branch by
 //!   somebody else than a workflow, as Vercel does.
 
@@ -17,6 +18,7 @@ use super::super::super::line::Deploys;
 use super::super::branches::{takes, touches};
 use super::super::workflows::{self, on};
 use super::around::Around;
+use super::events;
 use crate::config::Config;
 use crate::reads::gh::rest;
 use crate::repo::Repo;
@@ -61,7 +63,10 @@ pub(super) async fn look(
     };
     let (found, is_all) = found(around, base);
     all.is_unknown |= !is_all;
-    for (one, ran) in ran(cfg, to, base, found, within.min(WITHIN)).await {
+    let within = within.min(WITHIN);
+    let events = events::look(cfg, to, around, base, within);
+    let (ran, (named, are_all)) = tokio::join!(ran(cfg, to, base, found, within), events);
+    for (one, ran) in ran {
         match ran {
             Some(true) if one.is_sure => all.sure.push(one.name),
             Some(false) => {}
@@ -72,12 +77,18 @@ pub(super) async fn look(
         Some(deployed) => all.sure.extend(deployed),
         None => all.is_unknown = true,
     }
+    all.is_unknown |= !are_all;
+    for name in named {
+        if !all.sure.contains(&name) && !all.maybe.contains(&name) {
+            all.maybe.push(name);
+        }
+    }
     all
 }
 
 /// The workflows as they are after the merge, by the names of their files, and
 /// whether each could be read: a file that it changes counts as it brings it.
-fn after(around: &Around) -> (Vec<(&str, Yaml)>, bool) {
+pub(super) fn after(around: &Around) -> (Vec<(&str, Yaml)>, bool) {
     let mut is_all = !around.is_cut;
     let mut flows = Vec::new();
     let is_changed = |file: &str| {
@@ -102,7 +113,7 @@ fn after(around: &Around) -> (Vec<(&str, Yaml)>, bool) {
     (flows, is_all)
 }
 
-fn name_of<'a>(file: &'a str, flow: &'a Yaml) -> &'a str {
+pub(super) fn name_of<'a>(file: &'a str, flow: &'a Yaml) -> &'a str {
     flow.get("name").and_then(Yaml::as_str).unwrap_or(file)
 }
 
@@ -145,7 +156,7 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
     }
     let mut all: Vec<Found> = started
         .into_iter()
-        .filter(|(n, _)| deploys(&flows, *n))
+        .filter(|(n, _)| deploys(&flows, *n, Looks::Real))
         .map(|(n, is_sure)| Found {
             file: flows[n].0.to_string(),
             name: name_of(flows[n].0, &flows[n].1).to_string(),
@@ -157,7 +168,7 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
 }
 
 /// Whether `workflow_run` is about a workflow of that name.
-fn names(event: &Yaml, name: &str) -> bool {
+pub(super) fn names(event: &Yaml, name: &str) -> bool {
     match event.get("workflows") {
         Some(Yaml::String(one)) => one == name,
         Some(Yaml::Sequence(all)) => all.iter().any(|one| one.as_str() == Some(name)),
@@ -165,22 +176,38 @@ fn names(event: &Yaml, name: &str) -> bool {
     }
 }
 
-fn deploys(flows: &[(&str, Yaml)], n: usize) -> bool {
+/// What counts as a deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Looks {
+    Real,
+    /// Also one that is there for a look.
+    Previews,
+}
+
+impl Looks {
+    fn counts(self, environment: &str) -> bool {
+        self == Self::Previews || !is_preview(environment)
+    }
+}
+
+pub(super) fn deploys(flows: &[(&str, Yaml)], n: usize, looks: Looks) -> bool {
     let (file, flow) = &flows[n];
     let says = format!("{} {file}", name_of(file, flow)).to_lowercase();
-    SAYS_SO.iter().any(|word| says.contains(word)) || has_environment(flows, n, &mut Vec::new())
+    SAYS_SO.iter().any(|word| says.contains(word))
+        || (looks == Looks::Previews && is_preview(&says))
+        || has_environment(flows, n, looks, &mut Vec::new())
 }
 
 /// Whether one of its jobs has an environment, also one in a file of the same folder
-/// that it calls, but none that is there for a look. `seen`: each counts once, so
+/// that it calls. `seen`: each counts once, so
 /// that those which call each other come to an end.
-fn has_environment(flows: &[(&str, Yaml)], n: usize, seen: &mut Vec<usize>) -> bool {
+fn has_environment(flows: &[(&str, Yaml)], n: usize, looks: Looks, seen: &mut Vec<usize>) -> bool {
     if seen.contains(&n) {
         return false;
     }
     seen.push(n);
     let jobs = flows[n].1.get("jobs").unwrap_or(&Yaml::Null);
-    if texts(jobs).iter().any(|name| !is_preview(name)) {
+    if texts(jobs).iter().any(|name| looks.counts(name)) {
         return true;
     }
     let mut jobs = jobs.as_mapping().into_iter().flatten();
@@ -188,7 +215,7 @@ fn has_environment(flows: &[(&str, Yaml)], n: usize, seen: &mut Vec<usize>) -> b
         let called = job.get("uses").and_then(Yaml::as_str);
         let called = called.and_then(|uses| uses.strip_prefix("./.github/workflows/"));
         let at = flows.iter().position(|(file, _)| Some(*file) == called);
-        at.is_some_and(|at| has_environment(flows, at, seen))
+        at.is_some_and(|at| has_environment(flows, at, looks, seen))
     })
 }
 

@@ -665,7 +665,7 @@ class Graph:
 
     def upstream(self):
         """Pull requests of the original, when acme's repositories are forks."""
-        return [{'__typename': 'PullRequest', 'state': 'OPEN', 'baseRefName': 'main', 'repository': {'id': 'R_upstream'}, 'autoMergeRequest': auto} for auto in self.s.get('upstream', [])]
+        return [{'__typename': 'PullRequest', 'state': 'OPEN', 'baseRefName': 'main', 'repository': {'id': 'R_upstream', 'nameWithOwner': 'mira/shop'}, 'autoMergeRequest': auto} for auto in self.s.get('upstream', [])]
 
     def pulls(self, repo, wanted):
         return [self.item(i) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and wanted(i)] + self.upstream()

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use super::super::super::pr::MergeRequest;
 use super::super::super::writes::whole_commit;
 use super::github::{Github, of_github};
-use super::{along, around, checks, landing, owner};
+use super::{along, around, checks, events, landing, owner};
 use crate::config::Config;
 use crate::reads::gh::{args, graphql, graphql_at, push_host, rest, run};
 use crate::repo::Repo;
@@ -119,6 +119,7 @@ pub(in super::super) fn documents() -> Vec<(&'static str, String)> {
     all.extend(around::documents());
     all.extend(checks::documents());
     all.extend(along::documents());
+    all.extend(events::documents());
     all
 }
 

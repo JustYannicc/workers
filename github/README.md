@@ -449,6 +449,13 @@ back. The names come from here:
   name or the file's name. "May deploy" is one that follows such a workflow
   (`workflow_run`), or of which GitHub did not say enough. One that is switched off
   is left out, and one whose last five runs by itself on that branch were skipped.
+- Workflows that start as the merge closes its pull request (`pull_request` with the
+  type `closed`), by the same signs. "May deploy" is all that is said of one, since
+  an `if:` in it mostly decides. One with a word like `clean`, `teardown` or `delete`
+  in its name is left out.
+- Workflows of other pull requests: when the branch it goes into is itself what an
+  open one comes from, that one gets a new commit (`synchronize`), also in the
+  original of a fork. Again it is "may deploy", and here a preview counts.
 - Environments that were deployed with the last ten commits of the branch, as
   Vercel does it. One that a workflow names is up to that workflow, and one with
   `preview` in its name is none.
@@ -663,11 +670,6 @@ approval gate is in between.
   base moves in that moment. When the branch takes back a change of `.github` just
   then, the merge can bring it in again. Right after a push GitHub may not have
   the workflows yet that are about to start.
-- What a merge deploys is looked for behind its push alone. Two more things start
-  workflows and are not seen, so nothing is said of them: the merge closes its pull
-  request (`pull_request` with the type `closed`), and when the branch it goes into
-  is itself what another open pull request comes from, that one gets a new commit
-  (`synchronize`), with every check and preview that it has.
 - When the repository deletes branches by itself after a merge, GitHub sends the
   pull requests that go into such a branch to another one.
 - Everything else that can change where a pull request goes waits for no merge:

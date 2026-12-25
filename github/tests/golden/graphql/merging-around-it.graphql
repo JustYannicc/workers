@@ -1,5 +1,6 @@
 query($owner: String!, $name: String!, $number: Int!) {
   r0: repository(owner: $owner, name: $name) {
+    id
     default: object(expression: "HEAD") { ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
@@ -23,7 +24,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       workflows: file(path: ".github/workflows") {
         object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
       }
-    } } past: target { ... on Commit { history(first: 10) { nodes { deployments(first: 10) { nodes { environment } } } } } } }
+    } } past: target { ... on Commit { history(first: 10) { nodes { deployments(first: 10) { nodes { environment } } } } } } from: associatedPullRequests(states: OPEN, first: 10) { totalCount nodes { baseRefName repository { id nameWithOwner } } } }
     }
   }
 }

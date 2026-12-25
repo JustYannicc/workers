@@ -541,6 +541,65 @@ async fn what_is_special_about_a_merge_is_said_and_not_asked() {
     );
 }
 
+/// The merge closes #482, and gives #477 a new commit when that one comes from the
+/// branch it goes into.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_merge_does_to_pull_requests_may_deploy() {
+    let (day, start) = a_day(listed()).await;
+    let onto = |s: &mut Value| {
+        the(s, 482)["base"] = json!("production");
+        the(s, 477)["head"] = json!("production");
+        s["branches"] = json!({ "shop": { "main": "1".repeat(40), "production": "2".repeat(40), "warehouse-backoff": HEAD } });
+        s["workflows"]["look.yml"] = json!("name: Web preview\non: pull_request");
+    };
+    let closes = |s: &mut Value| {
+        s["workflows"]["out.yml"] =
+            json!("name: Release\non: { pull_request: { types: [closed] } }");
+        s["workflows"]["tidy.yml"] =
+            json!("name: Clean up the release\non: { pull_request: { types: [closed] } }");
+    };
+    let both = |s: &mut Value| {
+        onto(s);
+        closes(s);
+    };
+    let silent = |s: &mut Value| {
+        onto(s);
+        s["withheld_parts"] = json!(["r0.item.baseRef.from"]);
+    };
+    // Its branch feeds one of the original too, which GitHub does not show here. The
+    // stand-in has that one come from every branch, so the open one asks.
+    let above = |s: &mut Value| s["upstream"] = json!([null]);
+    for (change, wants) in [
+        (&onto as &dyn Fn(&mut Value), "may deploy \"Web preview\""),
+        (&closes, "may deploy \"Release\""),
+        (&both, "may deploy \"Release\", \"Web preview\""),
+        (&silent, "may deploy"),
+        (&above, "may deploy"),
+    ] {
+        for (id, describer, call) in [
+            (OPEN, "github::pr::merge::describe", call(json!({}))),
+            (ANY, "github::pr::merge-any::describe", call(json!({}))),
+        ] {
+            day.change(|s| {
+                *s = start.clone();
+                change(s);
+            });
+            if id == OPEN && read(&day.state())["upstream"].is_array() {
+                continue;
+            }
+            let base = the(&mut read(&day.state()), 482)["base"].clone();
+            let base = json!({ "base": base.as_str().unwrap_or("main") });
+            let call = also(&call, base);
+            let held = json!({ "arguments": call, "within_ms": 4_000 });
+            let said = day.call(describer, held).await;
+            let words = said["summary"].as_str().unwrap();
+            assert!(words.ends_with(&format!(", {wants}")), "{wants}: {words}");
+            let done = day.call(id, call).await;
+            assert_eq!(done["sets_off"], wants, "{done}");
+        }
+    }
+}
+
 /// The newest commit of #481 is one of those that #482 brings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_is_merged_along_is_said_or_asked_about() {

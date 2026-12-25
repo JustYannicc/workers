@@ -15,6 +15,7 @@ mod checks;
 pub(super) mod closing;
 mod decision;
 mod deploys;
+mod events;
 mod github;
 mod landing;
 mod look;

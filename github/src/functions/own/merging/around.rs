@@ -10,6 +10,7 @@ use serde_yaml_ng::Value as Yaml;
 use super::super::branches::{takes, touches};
 use super::super::workflows::{self, OF_COMMIT, on};
 use super::deploys::OF_PAST;
+use super::events::OF_FROM;
 use super::look::Ends;
 use crate::config::Config;
 use crate::reads::gh::{graphql, rest};
@@ -25,12 +26,13 @@ fn question() -> String {
     format!(
         "query($owner: String!, $name: String!, $number: Int!) {{
   r0: repository(owner: $owner, name: $name) {{
+    id
     default: object(expression: \"HEAD\") {OF_COMMIT}
     item: pullRequest(number: $number) {{
       headRefOid headRefName
       files(first: 100) {OF_FILES}
       commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }}
-      baseRef {{ name target {OF_COMMIT} past: target {OF_PAST} }}
+      baseRef {{ name target {OF_COMMIT} past: target {OF_PAST} from: associatedPullRequests(states: OPEN, first: 10) {OF_FROM} }}
     }}
   }}
 }}"
@@ -154,6 +156,15 @@ impl Around {
         self.item()["baseRef"]["past"].get("history")
     }
 
+    /// The branch it comes from.
+    pub(super) fn head(&self) -> Option<&str> {
+        self.item()["headRefName"].as_str()
+    }
+    /// The open pull requests that come from the branch it goes into.
+    pub(super) fn fed(&self) -> &Value {
+        &self.item()["baseRef"]["from"]
+    }
+
     /// Whether one of its files is what GitHub runs by itself.
     pub(super) fn changes_github(&self) -> Option<bool> {
         let is_one = |path: &String| {
@@ -183,7 +194,7 @@ impl Around {
     /// so that a check of it has to be there. None when nobody can tell.
     pub(super) fn is_checked(&self) -> Option<bool> {
         let base = self.base()?;
-        let head = self.item()["headRefName"].as_str()?;
+        let head = self.head()?;
         let mut is_sure = true;
         // Where GitHub reads the workflows for each event: from the merge of the
         // two for the first, from the default branch for the second, which was the
@@ -236,9 +247,14 @@ impl Around {
 
 /// Whether one of the types of an event comes by itself with a push.
 fn is_by_push(event: &Yaml) -> Option<bool> {
-    let is_one = |one: &str| BY_PUSH.iter().any(|by| by.eq_ignore_ascii_case(one));
+    has_type(event, &BY_PUSH)
+}
+
+/// Whether a workflow takes one of these types of a pull request's event.
+pub(super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
+    let is_one = |one: &str| types.iter().any(|by| by.eq_ignore_ascii_case(one));
     match event.get("types") {
-        None | Some(Yaml::Null) => Some(true),
+        None | Some(Yaml::Null) => Some(BY_PUSH.into_iter().any(is_one)),
         Some(Yaml::String(one)) => Some(is_one(one)),
         Some(Yaml::Sequence(all)) => {
             let all: Option<Vec<&str>> = all.iter().map(Yaml::as_str).collect();
@@ -254,7 +270,7 @@ pub(super) mod tests {
 
     const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
 
-    fn commit(oid: &str, flows: &[(&str, &str)]) -> Value {
+    pub(crate) fn commit(oid: &str, flows: &[(&str, &str)]) -> Value {
         let files: Vec<Value> = flows
             .iter()
             .map(|(name, text)| json!({ "name": name, "object": { "text": text, "isTruncated": false } }))
@@ -275,7 +291,7 @@ pub(super) mod tests {
                 "item": {
                     "headRefOid": HEAD, "headRefName": "backoff",
                     "commits": { "nodes": [{ "commit": commit(HEAD, newest) }] },
-                    "baseRef": { "name": "main", "target": commit("b", into), "past": { "history": { "nodes": [] } } }
+                    "baseRef": { "name": "main", "target": commit("b", into), "past": { "history": { "nodes": [] } }, "from": { "totalCount": 0, "nodes": [] } }
                 }
             } }),
             files: files.iter().map(|file| file.to_string()).collect(),
