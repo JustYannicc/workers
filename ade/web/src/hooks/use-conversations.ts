@@ -89,6 +89,7 @@ import {
   sessionHarnessId,
 } from '@/lib/harnesses'
 import {
+  forgetOldFiles,
   heldFiles,
   heldMessages,
   holdOn,
@@ -2584,7 +2585,8 @@ export function useConversations(
   /** The local draft the saved new-chat text belongs to (on boot, the one
       it was restored into): only that one's removal or send clears it. */
   const newChatDraftOwnerRef = useRef<string | null>(
-    conversations[0]?.draftText ? conversations[0].id : null,
+    conversations.find((c) => c.id === loadNewChatDraftOwner())?.id ??
+      (conversations[0]?.draftText ? conversations[0].id : null),
   )
   const forgetNewChatDraft = useCallback((id: string) => {
     if (newChatDraftOwnerRef.current !== id) return
@@ -3439,6 +3441,8 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
+          releaseMessage(event.session_id)
+          dismissBackgroundNotice(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
@@ -4009,6 +4013,7 @@ export function useConversations(
   const restoreDraft = useCallback(
     (id: string, draft: { text: string; title?: string }) => {
       if (conversationsRef.current.some((c) => c.id === id)) return
+      deletedRef.current.delete(id)
       const offered = offeredNow(catalogSig)
       const restored: Conversation = {
         ...emptyConversation(
@@ -4354,7 +4359,11 @@ export function useConversations(
     async (id: string, options?: DeleteSessionTreeOptions): Promise<void> => {
       const conv = conversationsRef.current.find((c) => c.id === id)
       // A removed new chat takes its saved text with it, never another's.
-      if (conv?.draft) forgetNewChatDraft(id)
+      if (conv?.draft) {
+        forgetNewChatDraft(id)
+        retireChatDraftSeed(id)
+        saveDraftText(id, '')
+      }
       // Unknown ids must still reach the idempotent backend: session::on-deleted
       // can arrive while the dialog is open or before a failed wait is retried.
       const deletedIds = new Set(
@@ -5191,10 +5200,14 @@ export function useConversations(
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
     const shown = loadActiveId() ?? conversationsRef.current[0]?.id
+    void forgetOldFiles().catch(() => undefined)
     for (const { chatId, text, returned } of heldMessages()) {
       const now =
         conversationsRef.current.find((c) => c.id === chatId)?.draftText ?? text
-      if (!loadNewChatDraft()) saveNewChatDraft(now, chatId)
+      if (!loadNewChatDraft()) {
+        saveNewChatDraft(now, chatId)
+        newChatDraftOwnerRef.current = chatId
+      }
       // Also when its session turns out to exist, with an empty draft.
       draftTextsRef.current.set(chatId, now)
       returnMessage(chatId, { text: now })

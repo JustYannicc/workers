@@ -7,7 +7,12 @@ import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ChatStart } from '@/lib/chat-start'
 import type { CreatedWorktree } from '@/lib/chat-worktree'
-import { forgetPageForTests, holdMessage, holdOn } from '@/lib/held-message'
+import {
+  forgetPageForTests,
+  heldMessages,
+  holdMessage,
+  holdOn,
+} from '@/lib/held-message'
 import { seedScriptRunsForTests } from '@/lib/script-runs'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload } from './composer/host'
@@ -306,7 +311,8 @@ it('gives the message back when it is stopped during the script, which goes on',
   await act(async () => sent)
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
   expect(mocks.stream).not.toHaveBeenCalled()
-  expect(sessionStorage).toHaveLength(0)
+  // Until the session has it as its draft.
+  expect(heldMessages(true)).toMatchObject([{ text: 'Go', returned: true }])
   expect(tray()).toContain('Setup is running')
   // Nothing goes out before the worktree is ready.
   expect(mocks.composer?.submitBlocked).toBe(true)

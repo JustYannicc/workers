@@ -65,7 +65,7 @@ import {
   holdOn,
   holdSent,
   isMessageHeld,
-  isReturned,
+  isOurs,
   releaseMessage,
   returnMessage,
 } from '@/lib/held-message'
@@ -324,11 +324,11 @@ export async function noticeInterruptedSends(
   hasMessage?: HasMessage,
 ): Promise<void> {
   for (const held of heldMessages(true)) {
-    if (held.chatId === shownId) continue
+    // One that this page sends, or knows of, needs no such word.
+    if (held.chatId === shownId || isOurs(held.chatId)) continue
     const arrived = await heldArrived(held, hasMessage)
     // Opened meanwhile, it says so itself.
-    if (arrived || !isMessageHeld(held.chatId) || isReturned(held.chatId))
-      continue
+    if (arrived || !isMessageHeld(held.chatId) || isOurs(held.chatId)) continue
     noticeInterrupted(held.chatId, held.text, arrived === undefined)
   }
 }
@@ -498,7 +498,6 @@ function giveBack(
   const back = [{ id: 'not-sent', ...message }]
   const files = filesWithPulledBack(chats.getDraftAttachments(id), back)
   const text = draftWithPulledBack(chats.getDraftText(id), back)
-  // The files first: a held message without words or files is let go.
   if (files.length > 0) chats.setDraftAttachments(id, files)
   chats.setDraftText(id, text)
   refillComposers(id)

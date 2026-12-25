@@ -329,6 +329,33 @@ describe('the new chat across a browser restart', () => {
     ])
   })
 
+  it('forgets the words of a held message with the message', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    localStorage.setItem('iii-chat-new-draft', 'Second')
+    localStorage.setItem('iii-chat-new-draft-owner', 'c-two')
+    await boot()
+    await act(async () => api.remove('c-two'))
+    await boot()
+    expect(api.conversations.map((c) => api.getDraftText(c.id))).toEqual([
+      'First',
+    ])
+  })
+
+  it('takes a draft again that a column brings back', async () => {
+    await boot()
+    engineKeeps()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'old words'))
+    await act(async () => api.remove(id))
+    await act(async () => api.restoreDraft(id, { text: 'the seed' }))
+    expect(api.conversations.find((c) => c.id === id)?.draftText).toBe(
+      'the seed',
+    )
+    await act(async () => api.ensureSession(id, 'Go'))
+    expect(vi.mocked(ensureSession)).toHaveBeenCalledOnce()
+  })
+
   it('keeps what was picked for a held message since', async () => {
     hold('c-held', 'Go', { model: 'a::gone', workingDir: '/w/acme' })
     await boot()

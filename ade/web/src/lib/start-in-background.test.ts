@@ -68,6 +68,7 @@ import {
   heldMessages,
   holdMessage,
   holdSent,
+  keepReturned,
   releaseMessage,
   takeHeldMessage,
 } from './held-message'
@@ -635,6 +636,27 @@ describe('a message that a reload left on its way', () => {
     await noticeInterruptedSends(null, async () => true)
     expect(backgroundNotices()).toEqual([])
     expect(heldMessages(true)).toEqual([])
+  })
+
+  it('is nothing to speak of while this page sends it', async () => {
+    holdMessage(chat({ id: 'a' }), 'fix the build', [])
+    holdSent('a', 'e_1')
+    await noticeInterruptedSends(null, async () => false)
+    expect(backgroundNotices()).toEqual([])
+    releaseMessage('a')
+  })
+
+  it('is another one once the person has written on', async () => {
+    left('a')
+    await takeHeldMessage('a', async () => undefined)
+    keepReturned('a', { text: 'fix the build, and the docs' })
+    forgetPageForTests()
+    // The first one did arrive; these words did not.
+    expect(await takeHeldMessage('a', async () => true)).toMatchObject({
+      text: 'fix the build, and the docs',
+      unsure: false,
+    })
+    releaseMessage('a')
   })
 
   it('says so when it has not, and when nobody knows', async () => {

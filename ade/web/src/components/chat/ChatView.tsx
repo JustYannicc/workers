@@ -3036,7 +3036,7 @@ export function ChatView({
       // Before the session exists: a failure keeps the draft, and nothing
       // runs in the person's own checkout instead.
       let start: ChatStart | null = null
-      let hasSession = false
+      let goesOn = false
       const begun =
         !readOnly && backend.id === 'real' && conversation.draft
           ? beginChatStart(conversationId)
@@ -3107,7 +3107,6 @@ export function ChatView({
             return
           }
         }
-        hasSession = true
         if (begun) {
           chatStarted(conversationId)
           if (start?.folder) workingDirRef.current = start.folder
@@ -3124,9 +3123,10 @@ export function ChatView({
           // script goes on: it has its own Stop.
           if (stopped() || movedOn() || ended === 'stopped') return
         }
+        goesOn = true
       } finally {
         if (begun) {
-          if (hasSession) releaseMessage(conversationId)
+          if (goesOn) releaseMessage(conversationId)
           else
             returnMessage(conversationId, {
               text: conversationsCtx?.getDraftText(conversationId),

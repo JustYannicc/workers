@@ -104,7 +104,8 @@ export function holdMessage(
 }
 
 function holdFiles(chatId: string, attachments: readonly Attachment[]): void {
-  void files('readwrite', (store) => store.put([...attachments], chatId)).catch(
+  const kept: KeptFiles = { at: Date.now(), files: [...attachments] }
+  void files('readwrite', (store) => store.put(kept, chatId)).catch(
     () => undefined,
   )
 }
@@ -137,6 +138,8 @@ export function keepReturned(
   if (!returned.has(chatId)) return
   const { text, attachments, chat } = change
   if (attachments) holdFiles(chatId, attachments)
+  // Written on, it is not the message that may have arrived any more.
+  const another = text !== undefined && text !== heldText(chatId)
   if (text !== undefined) {
     heldChats().set(chatId, text)
     changed()
@@ -144,12 +147,18 @@ export function keepReturned(
   if (text === undefined && !chat) return
   mark(chatId, {
     ...(text === undefined ? {} : { text }),
+    ...(another ? { sent: undefined } : {}),
     ...(chat ? { choices: choicesOf(chat) } : {}),
   })
 }
 
 export function isReturned(chatId: string): boolean {
   return returned.has(chatId)
+}
+
+/** Held by this page, not left behind by one before it. */
+export function isOurs(chatId: string): boolean {
+  return ours.has(chatId)
 }
 
 /** As after a reload, which leaves only what the browser stored. */
@@ -274,13 +283,33 @@ export function heldMessages(started = false): HeldMessage[] {
 /** The files held with `chatId`'s message. */
 export async function heldFiles(chatId: string): Promise<Attachment[]> {
   try {
-    const found = await files<Attachment[] | undefined>('readonly', (store) =>
+    const found = await files<KeptFiles | undefined>('readonly', (store) =>
       store.get(chatId),
     )
-    return found ?? []
+    return found?.files ?? []
   } catch {
     return []
   }
+}
+
+interface KeptFiles {
+  at: number
+  files: Attachment[]
+}
+
+const FORGET_AFTER_MS = 7 * 24 * 60 * 60 * 1000
+
+/** On boot: a tab that was closed takes its messages along, but not their
+    files. */
+export async function forgetOldFiles(): Promise<void> {
+  const [ids, kept] = await Promise.all([
+    files<IDBValidKey[]>('readonly', (store) => store.getAllKeys()),
+    files<Partial<KeptFiles>[]>('readonly', (store) => store.getAll()),
+  ])
+  const old = Date.now() - FORGET_AFTER_MS
+  for (const [n, id] of ids.entries())
+    if ((kept[n]?.at ?? 0) < old)
+      await files('readwrite', (store) => store.delete(id))
 }
 
 async function files<T>(
