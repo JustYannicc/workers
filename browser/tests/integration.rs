@@ -3941,11 +3941,16 @@ async fn an_untrusted_certificate_opens_no_page() {
 
 /// A worker the engine names `harness`, as an agent's calls arrive.
 fn an_agent(h: &Harness) -> IIIClient {
+    called(h, "harness")
+}
+
+/// A worker the engine knows by `name`.
+fn called(h: &Harness, name: &str) -> IIIClient {
     register_worker(
         &h.engine_ws,
         InitOptions {
             metadata: Some(iii_sdk::runtime::WorkerMetadata {
-                name: "harness".into(),
+                name: name.into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -4119,6 +4124,83 @@ async fn an_approved_click_does_what_the_person_was_told() {
     assert_eq!(script("document.title").await, "tAA");
     agent.shutdown_async().await;
     person.shutdown_async().await;
+}
+
+/// A question counts for the call it was asked about: the same call of another
+/// caller makes the worker ask the gate, and the harness's still goes through.
+#[tokio::test]
+async fn a_question_counts_for_the_call_it_was_asked_about() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html(
+        "<!doctype html><title>t</title>\
+         <button onclick=\"document.title += 'A'\">Send</button>",
+    );
+    let person = register_worker(&h.engine_ws, InitOptions::default());
+    let agent = an_agent(&h);
+    let other = called(&h, "mcp-server");
+    let evaluated = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counts = evaluated.clone();
+    person.register_function(
+        "approval::evaluate",
+        RegisterFunction::new_async(move |_: serde_json::Value| {
+            counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Ok::<_, iii_sdk::errors::Error>(json!({ "verdict": "needs_approval" })) }
+        }),
+    );
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |client: &IIIClient, function_id: &'static str, payload: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let tab = try_call(&person, "browser::sessions::start", json!({ "url": url }))
+        .await
+        .expect("start");
+    let id = tab["session_id"].as_str().expect("id").to_string();
+    let title = || {
+        let payload = json!({ "session_id": id, "expression": "document.title" });
+        let answer = try_call(&person, "browser::evaluate", payload);
+        async move { answer.await.expect("evaluate")["value"].clone() }
+    };
+    let read = try_call(&person, "browser::elements", json!({ "session_id": id }))
+        .await
+        .expect("elements");
+    let click = json!({ "session_id": id, "action": "click", "ref": read["elements"][0]["ref"] });
+    try_call(
+        &person,
+        "browser::approval::act",
+        json!({ "arguments": click }),
+    )
+    .await
+    .expect("describe");
+
+    try_call(&other, "browser::act", click.clone())
+        .await
+        .expect_err("nobody has said yes to this one");
+    assert_eq!(evaluated.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(title().await, "t");
+    try_call(&agent, "browser::act", click)
+        .await
+        .expect("the call that was asked about");
+    assert_eq!(evaluated.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(title().await, "tA");
+    for client in [agent, other, person] {
+        client.shutdown_async().await;
+    }
 }
 
 /// A control the page marks with `data-agent-confirm` brings its sentence to

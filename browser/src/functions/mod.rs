@@ -624,9 +624,18 @@ const AGENT_CALLERS: &[&str] = &["harness", "mcp-server", "mcp-apps", "fp"];
 
 /// Whether the current call is an agent's.
 fn from_an_agent() -> bool {
-    iii_sdk::current_invocation()
-        .and_then(|call| call.caller?.worker_name)
-        .is_some_and(|name| carries_agents(&name))
+    caller().is_some_and(|name| carries_agents(&name))
+}
+
+/// Whether the harness makes the current call. It holds a call while a person
+/// is asked, and makes it only once they said yes.
+fn from_the_harness() -> bool {
+    caller().is_some_and(|name| name == "harness")
+}
+
+/// The worker that makes the current call, as the engine names it.
+fn caller() -> Option<String> {
+    iii_sdk::current_invocation()?.caller?.worker_name
 }
 
 /// A video view goes on by itself once it is open, and its input reaches the

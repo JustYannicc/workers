@@ -543,11 +543,17 @@ async fn as_asked(
     current: Option<&Asked>,
     needs_human: Option<String>,
 ) -> Result<(), String> {
-    let settled = sessions
-        .asked
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .settle(&key(function_id, req), current);
+    // A question counts for the call it was asked about, which the harness
+    // makes once it is answered.
+    let settled = super::from_the_harness()
+        .then(|| {
+            sessions
+                .asked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .settle(&key(function_id, req), current)
+        })
+        .flatten();
     match settled {
         Some(true) => Ok(()),
         Some(false) => Err(
