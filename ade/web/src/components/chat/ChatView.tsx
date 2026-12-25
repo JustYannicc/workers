@@ -55,8 +55,10 @@ import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
+import { useUsageLimits } from '@/hooks/use-usage-limits'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
+import { chatAccountOf } from '@/lib/account-limits'
 import { expandAttachments } from '@/lib/attachments'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import {
@@ -341,6 +343,7 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
+import { UsageLimitsPanel } from './UsageLimitsPanel'
 import {
   type AwaitingQuestion,
   useAwaitingQuestions,
@@ -2772,6 +2775,12 @@ export function ChatView({
       onScreenRef.current = false
     }
   }, [])
+  // A side chat runs on its conversation's harness, whose controls it hides.
+  const runsOn = side ? (conversation.harness ?? DEFAULT_HARNESS_ID) : harnessId
+  const usageLimits = useUsageLimits(
+    runsOn === DEFAULT_HARNESS_ID ? chatProvider : runsOn,
+    backend.id === 'real' && !readOnly,
+  )
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
     harness: harnessUi ? harnessId : undefined,
@@ -2812,6 +2821,8 @@ export function ChatView({
               : 'Needs a newer harness worker.',
     describeGoal: () => describeGoal(goal, streamingIndicator, Date.now()),
     changeGoal: changeThisGoal,
+    openUsageLimits: usageLimits.open,
+    usageLimitsPending: usageLimits.pending,
     showSideChat: (id) => {
       if (onScreenRef.current) openSideChat(id)
       return onScreenRef.current
@@ -5497,6 +5508,26 @@ export function ChatView({
                 >
                   {side.metaLine}
                 </p>
+              ) : null}
+              {usageLimits.shown ? (
+                <UsageLimitsPanel
+                  limits={usageLimits.shown}
+                  current={
+                    accountResolution
+                      ? accountResolution.account
+                      : chatAccountOf(
+                          usageLimits.shown.family,
+                          conversation.sessionMetadata,
+                          chatProjects.projects.find(
+                            ({ id }) => id === conversation.projectId,
+                          ),
+                        )
+                  }
+                  onClose={() => {
+                    usageLimits.close()
+                    requestComposerFocus(composerId)
+                  }}
+                />
               ) : null}
               {limitCard ? (
                 <LimitCard
