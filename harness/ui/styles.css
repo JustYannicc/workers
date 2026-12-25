@@ -1036,6 +1036,45 @@
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
+/* A folder trust question: its warnings, then what the folder brings. */
+[data-iii-ui="harness"] .harness-ui-ask-trust {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="harness"] :is(.harness-ui-ask-trust-marks, .harness-ui-ask-trust-found) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.55;
+}
+[data-iii-ui="harness"] .harness-ui-ask-trust-marks > li {
+  display: flex;
+  gap: 8px;
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="harness"] .harness-ui-ask-trust-marks > li[data-danger] {
+  color: var(--color-alert-strong);
+}
+[data-iii-ui="harness"] .harness-ui-ask-trust-marks svg {
+  flex: none;
+  margin-top: 2px;
+}
+[data-iii-ui="harness"] .harness-ui-ask-trust-found {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-ask-trust-file {
+  margin-right: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-ink);
+}
 [data-iii-ui="harness"] .harness-ui-ask-note {
   margin: 0;
   font-size: 12px;

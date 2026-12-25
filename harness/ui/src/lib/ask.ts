@@ -310,6 +310,8 @@ export interface AskEntry {
   answers?: AskAnswer[]
   answer_text?: string
   about?: AskView['about']
+  /** A folder trust question's facts, as its worker sent them (`trust.ts`). */
+  trust?: unknown
   by?: { channel: string; user?: string }
   outcome?: string
 }

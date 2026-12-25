@@ -36,6 +36,7 @@ import {
   turnPositionOf,
   watchAskSession,
 } from '../lib/ask'
+import { TrustDetails } from './TrustDetails'
 
 const ASK_ID = 'harness::ask'
 const STATUS_ID = 'harness::status'
@@ -674,6 +675,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           )}
         </Fragment>
       ))}
+      <TrustDetails trust={entry?.trust} />
       <div className="harness-ui-ask-foot">
         <span id={hintId} className="harness-ui-ask-note" role="status">
           {note}

@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A folder trust question shows what it is about.** The card
+  now lists the worker's warnings (a project cloned within the hour, for
+  example), what the answer counts for, and the folder's own files that change
+  what the agent does, with their hooks and MCP servers. Claude Code's worker
+  sent most of this already; nothing showed it.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
