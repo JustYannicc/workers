@@ -125,14 +125,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('R52: is not there for fewer than two messages', () => {
+it('is not there for fewer than two messages', () => {
   draw(turns(0, 1))
   expect(host.querySelector('button')).toBeNull()
   draw(turns(0, 2))
   expect(strips()).toBe(2)
 })
 
-it('R54: previews the message pointed at and its reply, following the pointer', () => {
+it('previews the message pointed at and its reply, following the pointer', () => {
   draw(turns(0, 11))
   expect(preview()).toBeUndefined()
   enter(rail())
@@ -144,7 +144,7 @@ it('R54: previews the message pointed at and its reply, following the pointer', 
   expect(preview()).toBeUndefined()
 })
 
-it('R54: an open preview follows the reply being written', () => {
+it('an open preview follows the reply being written', () => {
   const rows = turns(0, 3)
   draw(rows)
   mouse('mousemove', rail(), { clientY: 200 })
@@ -157,13 +157,13 @@ it('R54: an open preview follows the reply being written', () => {
   expect(preview()).toBe('Ask 2Reply 2 goes on')
 })
 
-it('R55: a click jumps to the message under the pointer', () => {
+it('a click jumps to the message under the pointer', () => {
   draw(turns(0, 11))
   mouse('click', rail(), { clientY: 130, detail: 1 })
   expect(jumps).toEqual(['u3'])
 })
 
-it('R56: the arrows go to the turn before and after, and stop at the ends', () => {
+it('the arrows go to the turn before and after, and stop at the ends', () => {
   draw(turns(0, 3))
   act(() => map.current?.setCurrentIndex(1))
   mouse('click', arrow('Previous turn'), { detail: 1 })
@@ -176,7 +176,7 @@ it('R56: the arrows go to the turn before and after, and stop at the ends', () =
   expect(arrow('Next turn').disabled).toBe(true)
 })
 
-it('R57, R65: the keys walk the messages from the one being read, and say which', () => {
+it('the keys walk the messages from the one being read, and say which', () => {
   draw(turns(0, 5))
   act(() => map.current?.setCurrentIndex(2))
   act(() => rail().focus())
@@ -195,7 +195,7 @@ it('R57, R65: the keys walk the messages from the one being read, and say which'
   expect(jumps).toEqual(['u0'])
 })
 
-it('R57: Escape closes the preview and keeps the focus; a second one goes on', () => {
+it('Escape closes the preview and keeps the focus; a second one goes on', () => {
   draw(turns(0, 3))
   act(() => rail().focus())
   expect(preview()).toBe('Ask 0Reply 0')
@@ -210,7 +210,7 @@ it('R57: Escape closes the preview and keeps the focus; a second one goes on', (
   expect(preview()).toBeUndefined()
 })
 
-it('R58: many messages share strips, and each can still be jumped to', () => {
+it('many messages share strips, and each can still be jumped to', () => {
   draw(turns(0, 220))
   expect(strips()).toBe(133)
   expect(stripMap.size).toBe(220)
@@ -221,7 +221,7 @@ it('R58: many messages share strips, and each can still be jumped to', () => {
   expect(jumps).toEqual(['u7'])
 })
 
-it('R59, R60: with little room it is there for a mouse only, and hidden until used', () => {
+it('with little room it is there for a mouse only, and hidden until used', () => {
   const narrow = { ...wide, hitStripLeft: 0, hitStripWidth: 8 }
   draw(turns(0, 3), { ...narrow, hasPersistentGutter: false })
   const hit = get('[data-testid="timeline-minimap"]')
@@ -240,7 +240,7 @@ it('R59, R60: with little room it is there for a mouse only, and hidden until us
   expect(painted.classList).not.toContain('hidden')
 })
 
-it('R59: a selection dragged across it goes through, until the button is up', () => {
+it('a selection dragged across it goes through, until the button is up', () => {
   draw(turns(0, 3))
   const strip = rail().parentElement as HTMLElement
   mouse('mousemove', rail(), { buttons: 1 })
@@ -250,7 +250,7 @@ it('R59: a selection dragged across it goes through, until the button is up', ()
   expect(strip.classList).toContain('pointer-events-auto')
 })
 
-it('R60: a tap jumps and leaves no preview behind; a mouse gets it again', () => {
+it('a tap jumps and leaves no preview behind; a mouse gets it again', () => {
   draw(turns(0, 11))
   // What a browser sends for a tap, down to the move some repeat after it.
   mouse('touchstart', rail())
@@ -270,7 +270,7 @@ it('R60: a tap jumps and leaves no preview behind; a mouse gets it again', () =>
   expect(preview()).toBe('Ask 0Reply 0')
 })
 
-it('R63: an older page waits while the pointer is on the map', () => {
+it('an older page waits while the pointer is on the map', () => {
   draw(turns(10, 21))
   enter(rail())
   mouse('mousemove', rail(), { clientY: 150 })
@@ -283,7 +283,7 @@ it('R63: an older page waits while the pointer is on the map', () => {
   expect(strips()).toBe(21)
 })
 
-it('R63: the arrows reach the older page at once', () => {
+it('the arrows reach the older page at once', () => {
   draw(turns(10, 21))
   enter(arrow('Previous turn'))
   draw(turns(0, 21))

@@ -59,12 +59,42 @@ describe('the room of a picture in a reply', () => {
   it('stays as it is for somebody reading the text below', async () => {
     list.dataset.tailScroll = 'paused'
     await draw('/shots/read.png')
+    let seen: (entries: { isIntersecting: boolean }[]) => void = () => {}
+    const disconnect = vi.fn()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: typeof seen) {
+          seen = callback
+        }
+        observe() {}
+        disconnect = disconnect
+      },
+    )
     await load(400, 1200)
     expect(picture()?.dataset.room).toBe('kept')
-    // Out of view it can change: next time it has its own.
-    await draw('/shots/read.png', 'drawn again')
+    // No grey field around one that is smaller than its room.
+    expect(picture()?.dataset.arrived).toBe('')
+    await act(() => seen([{ isIntersecting: true }]))
+    expect(picture()?.dataset.room).toBe('kept')
+    // Out of view it can change, also in a row that stays drawn.
+    await act(() => seen([{ isIntersecting: false }]))
+    expect(picture()?.dataset.room).toBeUndefined()
     expect(picture()?.getAttribute('height')).toBe('1200')
+    expect(disconnect).toHaveBeenCalled()
   })
+
+  it.each(['transcriptOpening', 'transcriptArriving'])(
+    'changes at once while nobody reads yet (%s)',
+    async (mark) => {
+      list.dataset.tailScroll = 'paused'
+      list.dataset[mark] = ''
+      await draw(`/shots/${mark}.png`)
+      await load(400, 1200)
+      expect(picture()?.dataset.room).toBeUndefined()
+      delete list.dataset[mark]
+    },
+  )
 
   it('changes at once above or below the part in view', async () => {
     list.dataset.tailScroll = 'paused'

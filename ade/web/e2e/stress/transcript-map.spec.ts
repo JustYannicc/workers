@@ -99,6 +99,53 @@ test('a click on the map lands near and far while a line is being read', async (
   expect((await metrics(page)).rows).toBeLessThan(MAX_MOUNTED_ROWS)
 })
 
+test('a click on the last message stops following, the wheel goes on', async ({
+  page,
+}) => {
+  await open(page, 'turns=20&words=6')
+  await page.evaluate(() => window.__transcript?.append(1))
+  await atRest(page)
+  expect((await metrics(page)).tail).toBe('following')
+  await page.evaluate(() => window.__transcript?.focus('row-20'))
+  await atRest(page)
+  expect((await metrics(page)).tail).toBe('paused')
+  const { scrollTop } = await metrics(page)
+  for (let i = 0; i < 20; i++) {
+    await page.evaluate(() =>
+      window.__transcript?.stream('More of the answer comes. '.repeat(8)),
+    )
+  }
+  await atRest(page)
+  expect(Math.abs((await metrics(page)).scrollTop - scrollTop)).toBeLessThan(2)
+  // Down to the end, and once more there: from here on it follows.
+  await page.locator(LIST).hover()
+  await page.mouse.wheel(0, 20_000)
+  await atRest(page)
+  expect((await metrics(page)).tail).toBe('following')
+})
+
+test('the last line of the map stops following at the very end', async ({
+  page,
+}) => {
+  await open(page, 'turns=20')
+  await page.evaluate(() => window.__transcript?.append(1))
+  await atRest(page)
+  const rail = page.locator(RAIL)
+  const box = await rail.boundingBox()
+  if (!box) throw new Error('no map')
+  await rail.click({ position: { x: 8, y: box.height - 1 } })
+  await atRest(page)
+  expect((await metrics(page)).tail).toBe('paused')
+  // At the end nothing scrolls any more: the wheel down still says it.
+  const left = await metrics(page)
+  await page.locator(LIST).hover({ position: { x: 700, y: 300 } })
+  await page.mouse.wheel(0, left.fromTail + 200)
+  await atRest(page)
+  await page.mouse.wheel(0, 50)
+  await atRest(page)
+  expect((await metrics(page)).tail).toBe('following')
+})
+
 test('a jump from outside lands while a line is being read', async ({
   page,
 }) => {

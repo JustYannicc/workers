@@ -34,12 +34,28 @@ const HELD_FROM_PX = 24
  * Whether taking its real size now would move text somebody reads: the list
  * stands still (nobody follows its end), and what comes after the picture is
  * on screen. A picture above or below the view may change; the list keeps
- * the reader's place then.
+ * the reader's place then. A chat that is still opening, or on its way to the
+ * place it was left at, has nobody reading yet: it needs the real sizes.
  */
 export function wouldMoveText(picture: HTMLElement): boolean {
   const list = picture.closest<HTMLElement>('[data-message-list]')
   if (list?.dataset.tailScroll !== 'paused') return false
+  const { transcriptOpening, transcriptArriving } = list.dataset
+  if ((transcriptOpening ?? transcriptArriving) !== undefined) return false
   const view = list.getBoundingClientRect()
   const { bottom } = picture.getBoundingClientRect()
   return bottom > view.top + HELD_FROM_PX && bottom < view.bottom
+}
+
+/** Calls back when the picture has left the view, where its size may change. */
+export function onceOutOfView(
+  picture: HTMLElement,
+  callback: () => void,
+): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {}
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry && !entry.isIntersecting) callback()
+  })
+  observer.observe(picture)
+  return () => observer.disconnect()
 }

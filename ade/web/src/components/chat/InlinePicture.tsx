@@ -1,7 +1,9 @@
-import { type Ref, useState } from 'react'
+import { type Ref, useEffect, useState } from 'react'
 import {
   knownPictureSize,
   learnPictureSize,
+  onceOutOfView,
+  type PictureSize,
   wouldMoveText,
 } from '@/lib/picture-size'
 
@@ -9,7 +11,7 @@ import {
  * A Markdown picture that has its room before it is there. Seen before, it
  * takes exactly the room it took then; else 16:9, up to 480px wide (T3 Code's
  * numbers), until it is loaded. One that arrives in front of a reader stays
- * inside that room, or the text below would jump; drawn again it has its own.
+ * inside that room, or the text below would jump, until it is out of view.
  * Key it by `src`: a new address is a new picture.
  */
 export function InlinePicture({
@@ -27,6 +29,17 @@ export function InlinePicture({
   onBroken: () => void
 }) {
   const [size, setSize] = useState(() => knownPictureSize(src))
+  const [arrived, setArrived] = useState<{
+    picture: HTMLImageElement
+    size: PictureSize
+  } | null>(null)
+  useEffect(() => {
+    if (!arrived) return
+    return onceOutOfView(arrived.picture, () => {
+      setSize(arrived.size)
+      setArrived(null)
+    })
+  }, [arrived])
   return (
     // biome-ignore lint/a11y/useAltText: `alt` is required, in `img`.
     <img
@@ -37,10 +50,13 @@ export function InlinePicture({
       width={size?.width}
       height={size?.height}
       data-room={size ? undefined : 'kept'}
+      data-arrived={arrived ? '' : undefined}
       onLoad={(event) => {
         const picture = event.currentTarget
         const real = learnPictureSize(src, picture)
-        if (real && !wouldMoveText(picture)) setSize(real)
+        if (!real) return
+        if (wouldMoveText(picture)) setArrived({ picture, size: real })
+        else setSize(real)
       }}
       onError={onBroken}
     />

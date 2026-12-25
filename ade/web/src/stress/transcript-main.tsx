@@ -16,12 +16,17 @@
  *   ?giant=200000  the reply in the middle has this many characters
  *   ?pictures=1  a picture in every third reply, under `/stress-picture/`:
  *  the test that drives the page answers for them, as late as it likes
+ *   ?page=20  only the newest 20 turns are loaded, as a chat opens; the older
+ *  ones come when they are asked for
+ *   ?deaf=1  older turns never come
  *   ?sidebar=300  the real `ConversationSidebar` over this many chats instead
  */
 
 import {
+  type ComponentProps,
   type CSSProperties,
   StrictMode,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -31,6 +36,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from '../components/chat/MessageList'
+import { useLoadReadingPlace } from '../components/chat/use-load-reading-place'
 import type { StepToMessage } from '../components/chat/use-message-steps'
 import '../index.css'
 
@@ -83,6 +89,8 @@ declare global {
 const params = new URLSearchParams(window.location.search)
 const initialTurns = Number(params.get('turns')) || 100
 const hasMore = params.get('more') === '1'
+const pageTurns = Number(params.get('page')) || 0
+const deaf = params.get('deaf') === '1'
 const headBatch = params.get('headbatch') === '1'
 const uniform = Number(params.get('uniform')) || 0
 const words = Number(params.get('words')) || 0
@@ -234,11 +242,38 @@ const range = (from: number, count: number) =>
 
 const initialMessages = (): Message[] => [
   ...(headBatch ? [call('head-0'), call('head-1')] : []),
-  ...range(0, initialTurns),
+  ...(pageTurns
+    ? range(initialTurns - pageTurns, pageTurns)
+    : range(0, initialTurns)),
 ]
 
 /** One for all draws, as the chat's own is: a new one would redraw every row. */
 const resolveApproval = async () => undefined
+
+/** A chat as `ChatView` shows it: it loads the pages back to its place. */
+function Chat({
+  loadOlder,
+  ...props
+}: ComponentProps<typeof MessageList> & {
+  sessionId: string
+  loadOlder: () => Promise<void>
+}) {
+  const loadingPlace = useLoadReadingPlace({
+    chat: props.sessionId,
+    messages: props.messages,
+    hydrated: true,
+    hasMore: props.history?.hasMore === true && pageTurns > 0,
+    outranked: Boolean(props.focusMessageId),
+    loadBackTo: loadOlder,
+  })
+  return (
+    <MessageList
+      {...props}
+      transcriptHydrated={!loadingPlace}
+      onLoadOlder={() => void loadOlder().catch(() => {})}
+    />
+  )
+}
 
 function App() {
   const [messages, setMessages] = useState<Message[]>(initialMessages)
@@ -246,6 +281,17 @@ function App() {
   const [working, setWorking] = useState(false)
   const [width, setWidth] = useState<number | null>(null)
   const [chat, setChat] = useState<string | null>('stress-session')
+  const [older, setOlder] = useState(pageTurns > 0)
+  const loadOlder = useCallback(async () => {
+    if (deaf) throw new Error('no answer')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    setMessages((current) =>
+      current[0]?.id === `user-${initialTurns - pageTurns}`
+        ? [...range(0, initialTurns - pageTurns), ...current]
+        : current,
+    )
+    setOlder(false)
+  }, [])
 
   const stepRef = useRef<StepToMessage>(null)
   const shown = useRef(messages)
@@ -375,8 +421,9 @@ function App() {
         }
       >
         {chat === null ? null : (
-          <MessageList
+          <Chat
             key={chat}
+            loadOlder={loadOlder}
             stepRef={stepRef}
             sessionId={chat}
             messages={messages}
@@ -384,7 +431,7 @@ function App() {
             focusMessageId={focusMessageId}
             onFocusMessageHandled={() => setFocusMessageId(null)}
             history={
-              hasMore
+              hasMore || older
                 ? { hasMore: true, loadingOlder: false, error: undefined }
                 : undefined
             }

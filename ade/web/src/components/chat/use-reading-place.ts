@@ -6,6 +6,7 @@ import {
   useState,
 } from 'react'
 import { keepReadingLine, type ReadingLineKeeper } from './keep-reading-line'
+import { onReaderScroll } from './reader-scroll'
 import {
   currentReadingPlace,
   findReadingPlace,
@@ -19,7 +20,7 @@ export interface RememberedRow {
   chat: string | undefined
   flatRows: readonly FlatTimelineRow[]
   /** Where this chat opens; null once it did, or if that is its end. */
-  target: { index: number; offset: number } | null
+  target: ReturnType<typeof findReadingPlace>
   forget: () => void
 }
 
@@ -60,12 +61,15 @@ export interface ReadingPlaceRestore {
   /** Open at the remembered place. False: there is none, open at the end. */
   start: () => boolean
   /** Open somewhere else: `land` is asked again until the chat shows. */
-  startAt: (land: () => void) => void
+  startAt: (land: () => unknown) => void
   /** Whether this makes a correction the list is about to make, so that only
    *  one does. An iPad holds the virtualizer's back and adds them afterwards. */
   takes: (delta: number) => boolean
-  /** The chat shows, or something else lands: this moves nothing any more. */
+  /** The chat shows. A place not reached yet, because a picture above it has
+   *  no size, is still gone to until the person moves. */
   release: () => void
+  /** The person, or a jump of theirs, went somewhere else. */
+  moved: () => void
 }
 
 /**
@@ -93,8 +97,8 @@ export function useReadingPlace({
   })
 
   /** Puts the row where it was, by where it really is: the rows around it are
-   *  only now being drawn and measured. */
-  const land = useCallback(() => {
+   *  only now being drawn and measured. False: the chat ends before that. */
+  const land = useCallback((): boolean => {
     const container = containerRef.current
     const { target, flatRows } = latest.current
     const key = target ? flatRows[target.index]?.key : undefined
@@ -102,7 +106,7 @@ export function useReadingPlace({
       (child) =>
         key !== undefined && (child as HTMLElement).dataset.messageRow === key,
     )
-    if (!container || !target || !row) return
+    if (!container || !target || !row) return false
     const box = row.getBoundingClientRect()
     const top =
       container.scrollTop +
@@ -115,11 +119,12 @@ export function useReadingPlace({
       // Safari cuts a fraction off: a pixel lost with each visit.
       moveTo(container, Math.round(reachable))
     }
+    return top - reachable < 1
   }, [containerRef, contentRef, moveTo])
 
   // What lands the list while the chat opens. Kept apart from its frame, which
   // StrictMode's second run of the effect below stops and starts again.
-  const landingRef = useRef<(() => void) | null>(null)
+  const landingRef = useRef<(() => unknown) | null>(null)
   const frameRef = useRef(0)
   const settle = useCallback(() => {
     cancelAnimationFrame(frameRef.current)
@@ -137,7 +142,7 @@ export function useReadingPlace({
     [],
   )
   const startAt = useCallback(
-    (landing: () => void) => {
+    (landing: () => unknown) => {
       landingRef.current = landing
       settle()
     },
@@ -151,12 +156,37 @@ export function useReadingPlace({
     forget()
     return false
   }, [forget, land, startAt])
+  // The chat shows, but its place is still below the end of what is drawn. The
+  // mark lets pictures take their size, which is what is missing.
+  const lateRef = useRef(false)
+  const setLate = useCallback(
+    (late: boolean) => {
+      lateRef.current = late
+      containerRef.current?.toggleAttribute('data-transcript-arriving', late)
+    },
+    [containerRef],
+  )
+  // Opened next to the place, which is not loaded: the saved one still holds.
+  const besideRef = useRef(false)
   const release = useCallback(() => {
+    cancelAnimationFrame(frameRef.current)
+    const landing = landingRef.current
     // Once more: a hidden tab runs no frames.
-    landingRef.current?.()
+    const there = landing?.()
+    besideRef.current =
+      landing === land && latest.current.target?.exact === false
+    setLate(landing === land && there === false)
+    if (lateRef.current) return
     landingRef.current = null
     forget()
-  }, [forget])
+  }, [forget, land, setLate])
+  const moved = useCallback(() => {
+    besideRef.current = false
+    if (!lateRef.current) return
+    setLate(false)
+    landingRef.current = null
+    forget()
+  }, [forget, setLate])
 
   // A layout effect: its cleanup still finds the rows where they were.
   const mounted = remembered.flatRows.length > 0
@@ -169,6 +199,7 @@ export function useReadingPlace({
       const { chat, flatRows } = latest.current
       // Left before it showed, or in a hidden pane: what was remembered holds.
       if (!chat || openingRef.current || container.clientHeight === 0) return
+      if (besideRef.current || lateRef.current) return
       saveReadingPlace(
         chat,
         isReading() ? currentReadingPlace(container, content, flatRows) : null,
@@ -180,19 +211,34 @@ export function useReadingPlace({
     }
     document.addEventListener('visibilitychange', saveIfHidden)
     window.addEventListener('pagehide', save)
-    if (landingRef.current) settle()
+    if (landingRef.current && !lateRef.current) settle()
+    const stopListening = onReaderScroll(container, moved)
+    const arrive =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => {
+            if (lateRef.current && landingRef.current?.() === true) {
+              setLate(false)
+              landingRef.current = null
+              forget()
+            }
+          })
+    arrive?.observe(content)
     keeperRef.current =
       typeof ResizeObserver === 'undefined'
         ? null
         : keepReadingLine({
             scroller: container,
             content,
-            enabled: () => isReading() && !openingRef.current,
+            enabled: () =>
+              isReading() && !openingRef.current && !lateRef.current,
             move: (delta) =>
               moveTo(container, Math.round(container.scrollTop + delta)),
           })
     return () => {
       save()
+      stopListening()
+      arrive?.disconnect()
       keeperRef.current?.stop()
       keeperRef.current = null
       document.removeEventListener('visibilitychange', saveIfHidden)
@@ -207,7 +253,10 @@ export function useReadingPlace({
     openingRef,
     moveTo,
     settle,
+    forget,
+    moved,
+    setLate,
   ])
 
-  return { start, startAt, takes, release }
+  return { start, startAt, takes, release, moved }
 }

@@ -65,15 +65,23 @@ describe('finding it again', () => {
     findReadingPlace(place(entry, at), rows, rowIndexByEntryId(rows))
 
   it('is the same row and the same offset in it', () => {
-    expect(find('m2', 20)).toEqual({ index: 1, offset: 40 })
+    expect(find('m2', 20)).toEqual({ index: 1, offset: 40, exact: true })
   })
 
   it('is the next later row when that one is gone', () => {
-    expect(find('m3', 30)).toEqual({ index: 2, offset: 0 })
+    expect(find('m3', 30)).toEqual({
+      index: 2,
+      offset: 0,
+      exact: false,
+    })
   })
 
   it('is the first row there is when its page is not loaded', () => {
-    expect(find('m0', 5)).toEqual({ index: 0, offset: 0 })
+    expect(find('m0', 5)).toEqual({
+      index: 0,
+      offset: 0,
+      exact: false,
+    })
   })
 
   it('is the end when nothing later is left', () => {

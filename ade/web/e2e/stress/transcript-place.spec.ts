@@ -168,6 +168,87 @@ test.describe('the reading place', () => {
     expect(Math.abs(again.offset - left.offset)).toBeLessThan(2)
   })
 
+  test('left in older history, it opens there after a reload', async ({
+    page,
+  }) => {
+    await open(page, 'turns=100&mixed=1&page=15')
+    // Near the top the older turns come by themselves.
+    await scrollTo(page, 1)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as Driven).__transcript.messages()[0]?.id ?? '',
+        ),
+      )
+      .toBe('user-0')
+    await scrollTo(page, 0.3)
+    const left = await place(page)
+    expect(Number(left.row?.match(/\d+/)?.[0])).toBeLessThan(80)
+    for (let visit = 0; visit < 2; visit++) {
+      await page.reload()
+      await shown(page)
+      const back = await place(page)
+      expect(back.row).toBe(left.row)
+      expect(Math.abs(back.offset - left.offset)).toBeLessThan(2)
+    }
+  })
+
+  test('its pages do not come: the place is not lost', async ({ page }) => {
+    const entry = 'user-20'
+    await page.addInitScript((id) => {
+      if (sessionStorage.getItem('seeded')) return
+      sessionStorage.setItem('seeded', '1')
+      sessionStorage.setItem(
+        'console:chat:reading-places',
+        JSON.stringify([['stress-session', id, 1_700_000_000_000, 40]]),
+      )
+    }, entry)
+    // Opens at the oldest there is, and nobody scrolls.
+    await open(page, 'turns=100&mixed=1&page=15&deaf=1')
+    expect((await place(page)).row).toBe('user-85')
+    await page.reload()
+    await shown(page)
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem('console:chat:reading-places'),
+      ),
+    ).toContain(entry)
+  })
+
+  test('left near its end, below a tall picture, it stays there', async ({
+    page,
+  }) => {
+    let slow = 0
+    await page.route('**/stress-picture/**', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, slow))
+      await route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${PICTURE.width}" height="${PICTURE.height}"/>`,
+      })
+    })
+    await open(page, 'turns=11&mixed=1&pictures=1')
+    const { end } = await place(page)
+    expect(end).toBeLessThan(2)
+    await scrollTo(page, (await scrollTop(page)) - 60)
+    const left = await place(page)
+    slow = 1500
+    await page.reload()
+    await shown(page)
+    await expect
+      .poll(() =>
+        page
+          .locator('img[alt="picture 10"]')
+          .evaluate((img: HTMLImageElement) => img.complete),
+      )
+      .toBe(true)
+    await settle(page)
+    const back = await place(page)
+    expect(back.tail).toBe('paused')
+    expect(back.row).toBe(left.row)
+    expect(Math.abs(back.offset - left.offset)).toBeLessThan(2)
+  })
+
   test('left at its end, it opens at its end', async ({ page }) => {
     await open(page, 'turns=100&mixed=1')
     await leaveAndReturn(page, 't.append(3)')

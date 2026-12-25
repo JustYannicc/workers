@@ -331,6 +331,7 @@ import {
 } from './use-awaiting-questions'
 import { useDropJump } from './use-drop-jump'
 import { useHarnessSwitch } from './use-harness-switch'
+import { useLoadReadingPlace } from './use-load-reading-place'
 import type { StepToMessage } from './use-message-steps'
 import { useModelSwitch } from './use-model-switch'
 import {
@@ -4047,7 +4048,11 @@ export function ChatView({
     const load = conversationsCtx?.loadOlderMessages
     return load ? () => load(conversation.id) : undefined
   }, [conversationsCtx?.loadOlderMessages, conversation.id])
-  const showBackgroundCall = useShowBackgroundCall({
+  const {
+    show: showBackgroundCall,
+    searching: searchingBackgroundCall,
+    drop: dropBackgroundCall,
+  } = useShowBackgroundCall({
     sessionId: conversation.id,
     messages: conversation.messages,
     hasMore: conversation.history?.hasMore === true,
@@ -4116,12 +4121,32 @@ export function ChatView({
   }, [])
   useDropJump(
     viewRef,
-    entryFocus !== null || (Boolean(chatFocus) && focusMessageId === null),
+    entryFocus !== null ||
+      searchingBackgroundCall ||
+      (Boolean(chatFocus) && focusMessageId === null),
     useCallback(() => {
       setEntryFocus(null)
+      dropBackgroundCall()
       handleFocusMessageHandled()
-    }, [handleFocusMessageHandled]),
+    }, [dropBackgroundCall, handleFocusMessageHandled]),
   )
+
+  const loadingPlace = useLoadReadingPlace({
+    chat: conversation.id,
+    messages: conversation.messages,
+    hydrated: conversation.hydrated !== false,
+    hasMore: conversation.history?.hasMore === true,
+    outranked:
+      Boolean(quoteFocusId ?? chatFocus) ||
+      entryFocus !== null ||
+      awaitingQuestionIds.length > 0,
+    loadBackTo: useMemo(() => {
+      const load = conversationsCtx?.loadOlderMessages
+      return load
+        ? (untilEntryId: string) => load(conversation.id, { untilEntryId })
+        : undefined
+    }, [conversationsCtx?.loadOlderMessages, conversation.id]),
+  })
 
   /* Paged history: the list asks for the page above when the reader nears
  the top, and for placeholder calls when a group expands. Both are
@@ -5066,7 +5091,9 @@ export function ChatView({
                                 conversation.subagentAppearance.name,
                             },
                           }}
-                          transcriptHydrated={conversation.hydrated !== false}
+                          transcriptHydrated={
+                            conversation.hydrated !== false && !loadingPlace
+                          }
                           isThinking={isThinking || showWaitingOnAnswer}
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}

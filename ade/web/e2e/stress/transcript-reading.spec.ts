@@ -5,6 +5,7 @@ import {
   expectAtTail,
   expectMoved,
   frames,
+  LIST,
   MAX_MOUNTED_ROWS,
   metrics,
   open,
@@ -31,7 +32,6 @@ const token = async (page: Page) => {
 const latest = (page: Page) =>
   page.getByRole('button', { name: 'jump to latest message' })
 
-// R39
 test('a chat of 3,000 messages opens at its end', async ({ page }) => {
   await open(page, 'turns=400')
   const m = await metrics(page)
@@ -42,7 +42,6 @@ test('a chat of 3,000 messages opens at its end', async ({ page }) => {
   await expect(page.locator(rowSelector('reply-399'))).toBeInViewport()
 })
 
-// R27
 test('a growing answer is followed to its end', async ({ page }) => {
   await open(page, 'turns=100')
   const { scrollHeight } = await metrics(page)
@@ -65,7 +64,6 @@ test('a follow that stops under a pixel still lands', async ({ page }) => {
   await expectAtTail(page)
 })
 
-// R28
 test('an answer growing below does not move a reader who scrolled up', async ({
   page,
 }) => {
@@ -79,7 +77,6 @@ test('an answer growing below does not move a reader who scrolled up', async ({
   expect((await metrics(page)).tail).toBe('paused')
 })
 
-// R31
 test('"latest" during an answer lands on its end and follows on', async ({
   page,
 }) => {
@@ -115,7 +112,6 @@ test('"latest" after an answer lands on the last row from far away', async ({
   await expect(page.locator(rowSelector('reply-203'))).toBeInViewport()
 })
 
-// R37
 test('older messages landing on top keep the same rows in view', async ({
   page,
 }) => {
@@ -143,10 +139,28 @@ test('older messages landing near the top move nothing either', async ({
       .locator(`${rowSelector('intro-0')} p`)
       .first()
       .evaluate((el) => el.getBoundingClientRect().top)
-  const before = await text()
+  // Right after a scroll: the page is asked for on the way up, and the list
+  // holds no line yet.
+  const [before, after] = await page.evaluate(
+    async ([list, row]) => {
+      const top = () =>
+        document.querySelector(row)?.getBoundingClientRect().top ?? 0
+      const frame = () => new Promise(requestAnimationFrame)
+      document.querySelector(list)?.scrollBy(0, -20)
+      await frame()
+      await frame()
+      const was = top()
+      window.__transcript?.prepend(20)
+      for (let i = 0; i < 6; i++) await frame()
+      return [was, top()]
+    },
+    [LIST, `${rowSelector('intro-0')} p`] as const,
+  )
+  expect(Math.abs(after - before)).toBeLessThan(2)
+  const rested = await text()
   await page.evaluate(() => window.__transcript?.prepend(20))
   await atRest(page)
-  expect(Math.abs((await text()) - before)).toBeLessThan(2)
+  expect(Math.abs((await text()) - rested)).toBeLessThan(2)
 })
 
 test('older messages landing on a short chat are corrected once', async ({
@@ -161,7 +175,6 @@ test('older messages landing on a short chat are corrected once', async ({
   await expectMoved(page, before, 0, 2)
 })
 
-// R42
 test('a jump to a short row between tall ones lands in the middle', async ({
   page,
 }) => {

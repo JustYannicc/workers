@@ -56,9 +56,10 @@ export function didScrollUp(
  * anything. So a decrease pauses only while `gesture` says an input the
  * caller saw start is driving the scroll (a held mouse button: scrollbar
  * drag, selection auto-scroll); wheel, touch and keyboard pause straight
- * from their own events. Re-arming needs no gesture: reaching the tail by
- * any route resumes following. `returning` says that a person who had left the
- * tail is scrolling: on their way down, near it is enough.
+ * from their own events. Re-arming needs no gesture, but a move down that ends
+ * at the tail: a jump that has nowhere further to go, a restored place and a
+ * layout that shrinks onto the tail bring nobody back to it. `returning` says
+ * that a person who had left the tail is scrolling: near it is enough then.
  */
 export function tailStateAfterScroll(
   state: TailScrollState,
@@ -77,11 +78,9 @@ export function tailStateAfterScroll(
     }
     return 'paused'
   }
-  const near =
-    returning && didScrollUp(metrics.scrollTop, previousScrollTop)
-      ? TAIL_RETURN_DISTANCE_PX
-      : TAIL_REARM_DISTANCE_PX
-  if (state === 'paused' && isAtTail(metrics, near)) return 'following'
+  const near = returning ? TAIL_RETURN_DISTANCE_PX : TAIL_REARM_DISTANCE_PX
+  const down = didScrollUp(metrics.scrollTop, previousScrollTop)
+  if (state === 'paused' && down && isAtTail(metrics, near)) return 'following'
   return state
 }
 

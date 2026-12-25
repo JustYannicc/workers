@@ -417,6 +417,10 @@
   width: 480px;
   aspect-ratio: 16 / 9;
   object-fit: scale-down;
+  object-position: left top;
+}
+
+.chat-prose .chat-prose-image[data-room="kept"]:not([data-arrived]) {
   background: var(--color-surface);
 }
 

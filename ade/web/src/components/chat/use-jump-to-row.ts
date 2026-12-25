@@ -66,6 +66,7 @@ export function useJumpToRow({
   virtualizer,
   reducedMotionRef,
   writeScrollTop,
+  glideTo,
   pauseTailFollow,
 }: {
   /**
@@ -79,6 +80,7 @@ export function useJumpToRow({
   reducedMotionRef: RefObject<boolean>
   /** Says whether it moved the window, so that a commit follows. */
   writeScrollTop: (container: HTMLElement, scrollTop: number) => boolean
+  glideTo: (container: HTMLElement, scrollTop: number) => void
   pauseTailFollow: () => void
 }): (rowIndex: number) => void {
   const targetOf = useCallback(
@@ -128,9 +130,8 @@ export function useJumpToRow({
       landingRef.current = null
       const target = targetOf(container, rowIndex)
       const distance = target - container.scrollTop
-      // Already there: nothing would scroll, so nothing would end the pause.
-      if (Math.abs(distance) < 1) return
       pauseTailFollow()
+      if (Math.abs(distance) < 1) return
       const { range, itemSizeCache, options } = virtualizer
       let known = range !== null
       for (
@@ -146,13 +147,14 @@ export function useJumpToRow({
         distance > 0 &&
         distance <= container.clientHeight * 2
       ) {
-        container.scrollTo({ top: target, behavior: 'smooth' })
+        glideTo(container, target)
       } else if (writeScrollTop(container, target)) {
         landingRef.current = { key: row.key, commits: 0 }
       }
     },
     [
       containerRef,
+      glideTo,
       landingRef,
       pauseTailFollow,
       reducedMotionRef,

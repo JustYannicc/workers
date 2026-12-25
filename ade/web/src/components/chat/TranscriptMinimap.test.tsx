@@ -214,7 +214,7 @@ const press = (label: string) => {
   settle()
 }
 
-it('R52, R64: has a line per message, and none in a side chat', () => {
+it('has a line per message, and none in a side chat', () => {
   open(turns(0, 40))
   expect(strips()).toHaveLength(40)
   act(() => root.unmount())
@@ -223,7 +223,7 @@ it('R52, R64: has a line per message, and none in a side chat', () => {
   expect(map()).toBeNull()
 })
 
-it('R53: lights the turns in view, also inside a long reply and for rows never mounted', () => {
+it('lights the turns in view, also inside a long reply and for rows never mounted', () => {
   open(turns(0, 60))
   // The stack floats at its end: the last reply and its question.
   expect(lit()).toEqual([59])
@@ -235,7 +235,7 @@ it('R53: lights the turns in view, also inside a long reply and for rows never m
   expect(lit()).toEqual([1])
 })
 
-it('R55, R56: jumps land the message 24px under the top and stop following', () => {
+it('jumps land the message 24px under the top and stop following', () => {
   open(turns(0, 60))
   expect(list().dataset.tailScroll).toBe('following')
   press('Previous turn')
@@ -247,7 +247,7 @@ it('R55, R56: jumps land the message 24px under the top and stop following', () 
   expect(topOf('u58')).toBe(24)
 })
 
-it('R57: from the keyboard to a message that is not mounted', () => {
+it('from the keyboard to a message that is not mounted', () => {
   open(turns(0, 60))
   expect(topOf('u0')).toBeUndefined()
   const rail = host.querySelector('[aria-label^="Jump to message"]')
@@ -263,7 +263,7 @@ it('R57: from the keyboard to a message that is not mounted', () => {
   expect(topOf('u0')).toBeCloseTo(0)
 })
 
-it('R61: scrolling draws the map, and no row that was there', () => {
+it('scrolling draws the map, and no row that was there', () => {
   open(turns(0, 60))
   scrollTo(9_000)
   const mounted = new Set(

@@ -101,6 +101,7 @@ import { isReturning, isSidewaysWheel, useTailReturn } from './reader-scroll'
 import { createRowHeights } from './row-heights'
 import { TranscriptMinimap } from './TranscriptMinimap'
 import {
+  isAtTail,
   nextTailScrollTop,
   type PrependScrollMetrics,
   scrollTopAfterPrepend,
@@ -1049,9 +1050,18 @@ export function MessageList({
    * the glide.
    */
   const landingRowRef = useRef<HTMLElement | null>(null)
-  const scrollRowToCenter = useCallback(
-    (container: HTMLElement, node: HTMLElement, settling = false) => {
+  /** Where a smooth jump of ours is going, until it is there. */
+  const glideTargetRef = useRef<number | null>(null)
+  const glideTo = useCallback(
+    (container: HTMLElement, top: number) => {
       tailReturn.current.person = false
+      glideTargetRef.current = top
+      container.scrollTo({ top, behavior: 'smooth' })
+    },
+    [tailReturn],
+  )
+  const scrollRowToCenter = useCallback(
+    (container: HTMLElement, node: HTMLElement, settling = false): boolean => {
       const containerRect = container.getBoundingClientRect()
       const nodeRect = node.getBoundingClientRect()
       const centeredTop =
@@ -1069,12 +1079,13 @@ export function MessageList({
         target < container.scrollTop ||
         target - container.scrollTop > container.clientHeight * 2
       if (!jump) {
-        container.scrollTo({ top: target, behavior: 'smooth' })
+        glideTo(container, target)
       } else if (writeScrollTop(container, target) && !settling) {
         landingRowRef.current = node
       }
+      return target >= tailScrollTarget(container) - TAIL_REARM_DISTANCE_PX
     },
-    [tailReturn, writeScrollTop],
+    [glideTo, writeScrollTop],
   )
   // The rows around a jump mount in the next commit, and a tall one above the
   // target pushes it down without counting as above the viewport.
@@ -1189,6 +1200,7 @@ export function MessageList({
     start: openAtPlace,
     startAt: openAt,
     release: releasePlace,
+    moved: leavePlace,
   } = readingPlace
   const openQuietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcriptHydratedRef = useRef(transcriptHydrated)
@@ -1488,26 +1500,47 @@ export function MessageList({
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
+  const jumpAway = useCallback(() => {
+    leavePlace()
+    pauseTailFollow()
+  }, [leavePlace, pauseTailFollow])
   const jumpToRow = useJumpToRow({
     landingRef,
     containerRef,
     virtualizer,
     reducedMotionRef,
     writeScrollTop,
-    pauseTailFollow,
+    glideTo,
+    pauseTailFollow: jumpAway,
   })
+
+  /** Down, at the end already: nothing scrolls, so no scroll event says it. */
+  const resumeAtTail = useCallback(() => {
+    const container = containerRef.current
+    if (tailStateRef.current !== 'paused' || !container) return
+    if (!isAtTail(container)) return
+    transitionTailState('following')
+    scheduleTailFollow()
+  }, [scheduleTailFollow, transitionTailState])
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
+      const returning = isReturning(tailReturn.current, container)
+      // A smooth jump is on its way down as well, and may end at the tail.
+      const gliding = glideTargetRef.current
+      const ours = gliding !== null && !tailReturn.current.person
       const nextState = tailStateAfterScroll(
         tailStateRef.current,
-        lastScrollTopRef.current,
+        ours ? currentScrollTop : lastScrollTopRef.current,
         container,
         mouseHeldRef.current,
-        isReturning(tailReturn.current, container),
+        returning,
       )
+      if (!ours || Math.abs(currentScrollTop - (gliding ?? 0)) <= 1) {
+        glideTargetRef.current = null
+      }
       if (nextState === 'paused') cancelTailAnimation()
       const returned =
         tailStateRef.current === 'paused' && nextState === 'following'
@@ -1549,9 +1582,11 @@ export function MessageList({
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0 && !isSidewaysWheel(event)) pauseTailFollow()
+      if (isSidewaysWheel(event)) return
+      if (event.deltaY < 0) pauseTailFollow()
+      else if (event.deltaY > 0) resumeAtTail()
     },
-    [pauseTailFollow],
+    [pauseTailFollow, resumeAtTail],
   )
 
   const handleMouseDown = useCallback(() => {
@@ -1599,6 +1634,7 @@ export function MessageList({
  landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
     didInitialScrollRef.current = true
+    leavePlace()
     cancelTailAnimation()
     transitionTailState('following')
     const container = containerRef.current
@@ -1612,7 +1648,7 @@ export function MessageList({
       if (tailStateRef.current !== 'following') return
       writeScrollTop(container, tailScrollTarget(container))
     })
-  }, [cancelTailAnimation, transitionTailState, writeScrollTop])
+  }, [cancelTailAnimation, leavePlace, transitionTailState, writeScrollTop])
 
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current
@@ -1632,10 +1668,11 @@ export function MessageList({
 
     cancelTailAnimation()
     // The scroll up to the card is this button's doing; the scroll handler
-    // no longer reads direction, so pause here. Landing on the tail (a card
-    // at the very end) re-arms following from the scroll event itself.
+    // no longer reads direction, so pause here. A card at the very end is
+    // the tail: what comes once it is answered is followed.
     transitionTailState('paused')
-    scrollRowToCenter(container, approval)
+    leavePlace()
+    if (scrollRowToCenter(container, approval)) transitionTailState('following')
 
     const action = approval.querySelector<HTMLElement>(
       '[data-approval-actions] button:not([disabled])',
@@ -1645,6 +1682,7 @@ export function MessageList({
   }, [
     cancelTailAnimation,
     handleJumpToLatest,
+    leavePlace,
     newestPendingApprovalId,
     scrollRowToCenter,
     transitionTailState,
@@ -1682,7 +1720,8 @@ export function MessageList({
       }
       cancelTailAnimation()
       transitionTailState('paused')
-      scrollRowToCenter(container, card)
+      leavePlace()
+      if (scrollRowToCenter(container, card)) transitionTailState('following')
       // The answer controls first: the card's own header toggle comes before
       // them in the DOM, and landing there would not let the keyboard answer.
       const control =
@@ -1707,6 +1746,7 @@ export function MessageList({
       cancelTailAnimation,
       flatRows,
       rowIndexById,
+      leavePlace,
       scrollRowToCenter,
       transitionTailState,
       virtualizer,
@@ -1780,6 +1820,7 @@ export function MessageList({
     if (openingRef.current) {
       openAt(() => scrollRowToCenter(container, node, true))
     } else {
+      leavePlace()
       scrollRowToCenter(container, node)
     }
     endFlash()
@@ -1809,6 +1850,7 @@ export function MessageList({
     onFocusMessageHandled,
     cancelTailAnimation,
     endFlash,
+    leavePlace,
     openAt,
     pinRow,
     scrollRowToCenter,
@@ -2043,6 +2085,14 @@ export function MessageList({
             (event.key === ' ' && event.shiftKey)
           ) {
             pauseTailFollow()
+            return
+          }
+          if (
+            event.key === 'ArrowDown' ||
+            event.key === 'PageDown' ||
+            event.key === 'End'
+          ) {
+            resumeAtTail()
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return

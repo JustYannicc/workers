@@ -69,6 +69,16 @@ describe('tail scroll state', () => {
     expect(tailStateAfterScroll('paused', 397, atTail, false)).toBe('following')
   })
 
+  it('does not resume when nothing moved down to the tail', () => {
+    // A jump the list wrote itself is known already; a shrinking chat clamps.
+    const atTail = { scrollTop: 400, scrollHeight: 500, clientHeight: 100 }
+    for (const before of [400, 460]) {
+      expect(tailStateAfterScroll('paused', before, atTail, false, true)).toBe(
+        'paused',
+      )
+    }
+  })
+
   describe('near the tail', () => {
     // 30px short of the end, on the way down.
     const near = { scrollTop: 370, scrollHeight: 500, clientHeight: 100 }

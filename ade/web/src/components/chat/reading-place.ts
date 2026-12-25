@@ -92,17 +92,18 @@ export function currentReadingPlace(
 
 /**
  * Where that is in the rows now. A row that is gone, or above the pages that
- * are loaded, gives way to the nearest later one; `null` is the end.
+ * are loaded, gives way to the nearest later one (not `exact`); `null` is the
+ * end.
  */
 export function findReadingPlace(
   place: ReadingPlace,
   flatRows: readonly FlatTimelineRow[],
   rowIndexById: ReadonlyMap<string, number>,
-): { index: number; offset: number } | null {
+): { index: number; offset: number; exact: boolean } | null {
   const index = rowIndexById.get(place.entry)
-  if (index !== undefined) return { index, offset: place.offset }
+  if (index !== undefined) return { index, offset: place.offset, exact: true }
   const later = flatRows.findIndex(
     (flat) => (firstMessage(flat)?.createdAt ?? 0) >= place.at,
   )
-  return later === -1 ? null : { index: later, offset: 0 }
+  return later === -1 ? null : { index: later, offset: 0, exact: false }
 }
