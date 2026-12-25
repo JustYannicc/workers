@@ -135,6 +135,12 @@ fn nearest(want: &str, has: impl Fn(&'static str) -> bool) -> Option<&'static st
     near.find(|effort| has(effort))
 }
 
+/// Whether the exact effort of `options` says off.
+pub fn asks_off(options: Option<&Value>) -> bool {
+    let named = options.and_then(|options| options.get("reasoning_effort")?.as_str());
+    named.is_some_and(|named| ["none", "off"].contains(&named.trim()))
+}
+
 /// Read and validate an exact provider-native effort from this provider's
 /// `provider_options` slice. When catalog metadata is available it is the
 /// authority; an absent catalog keeps the option permissive for cold starts. One
@@ -147,6 +153,9 @@ pub fn native_reasoning_effort(
     model_meta: Option<&Model>,
     model: &str,
 ) -> Result<Option<String>, String> {
+    if asks_off(provider_options) {
+        return Ok(shared_effort(ThinkingLevel::Off, model_meta, model));
+    }
     let Some(value) = provider_options.and_then(|options| options.get("reasoning_effort")) else {
         return Ok(None);
     };
@@ -157,9 +166,6 @@ pub fn native_reasoning_effort(
     else {
         return Err("reasoning_effort must be a non-empty string".into());
     };
-    if ["none", "off"].contains(&effort) {
-        return Ok(shared_effort(ThinkingLevel::Off, model_meta, model));
-    }
     if let Some(supported) = model_meta.and_then(|row| row.reasoning_efforts.as_ref())
         && !supported.iter().any(|option| option.effort == effort)
     {
@@ -399,6 +405,10 @@ mod tests {
         assert_eq!(ask(None, "off", &sol).as_deref(), Some("none"));
         let silent = of(&["low", "high"]);
         assert_eq!(ask(None, "none", &silent).as_deref(), Some("none"));
+        for (options, off) in [("none", true), (" off ", true), ("low", false)] {
+            let options = serde_json::json!({ "reasoning_effort": options });
+            assert_eq!(asks_off(Some(&options)), off);
+        }
         // Prevents: a cold start that sends a word the model refuses.
         for row in [None, Some(&silent)] {
             assert_eq!(named(None, "none", row, "gpt-6.3-astra"), None);
