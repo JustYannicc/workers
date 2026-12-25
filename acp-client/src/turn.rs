@@ -201,8 +201,8 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
-    /// The person refused or dismissed a card, and since then neither
-    /// answered another one nor wrote to the agent, and none failed to open.
+    /// The person refused or dismissed a card, and nothing has shown since
+    /// that the turn went on: another answer, a message, a new question.
     said_no: bool,
     /// The "new agent session" notice, written once the turn knows whether
     /// the agent gets the earlier messages.
@@ -2096,7 +2096,8 @@ impl Turn {
                 Err(back) => id = back,
             }
         }
-        self.said_no = false;
+        // A no from before still counts: this request can have waited behind
+        // the card that got it.
         let answer = match &reject {
             Some(reject) => permission::selected(reject),
             None => permission::cancelled(),
