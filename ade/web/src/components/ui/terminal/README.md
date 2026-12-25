@@ -9,11 +9,21 @@ shared component through `ade/web/src/lib/console-api.ts`, registered by name in
 `packages/console-ui` (`component-names.mjs`, `index.d.ts`). So the engine and its
 WASM are loaded once, by the console, never bundled into each worker page.
 
-**Status:** foundation only. This commit vendors the pinned engine, font and
-licences ([PROVENANCE.md](PROVENANCE.md), [NOTICE](NOTICE)). The adapter port,
-the `SharedTerminal` interface, the xterm fallback and the IDE adoption follow
-as the next commits of this change. The `packages/console-ui` name and type ride
-the next shared console-ui push.
+**Status:** the engine, T3's adapter (`src/`, kept diffable) and the
+`SharedTerminal` component are here ([PROVENANCE.md](PROVENANCE.md),
+[NOTICE](NOTICE)). No page uses it yet. The xterm fallback and the IDE adoption
+follow. The `packages/console-ui` name and type ride the next shared console-ui
+push.
+
+## What a program in the terminal cannot do
+
+Stricter than T3, and to be kept when `src/` is synced again:
+
+- **Links** open only on the user's click and only as http or https
+  (`openableLink` in `SharedTerminal.tsx`). T3 also opens files.
+- **The clipboard** is never read. T3's `surface.ts` calls
+  `navigator.clipboard.readText` on the paste shortcut; that block is taken out.
+  Paste is the browser's own paste event. OSC 52 neither reads nor writes.
 
 ## How the WASM loads
 

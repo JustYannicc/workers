@@ -25,7 +25,9 @@ Ported from T3's `@t3tools/terminal-ghostty` (`packages/terminal-ghostty/src`):
 `host.ts`. iii adaptations: the `?url` WASM imports become iii module assets
 (loaded by `host.importModule` only when a terminal is first shown, never in
 `page.js`), and T3's `@t3tools/shared` helpers (keybindings, keyboard layout,
-link detection) are vendored or mapped to iii's own.
+link detection) are vendored or mapped to iii's own. `surface.ts` takes the asset
+loader as an option and no longer reads the clipboard on the paste shortcut;
+`links.ts` uses `.sort` for ES2023's `.toSorted`.
 
 ## The font
 
