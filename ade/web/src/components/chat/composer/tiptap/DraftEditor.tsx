@@ -18,6 +18,7 @@ import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
+import type { EditorPlace, SavedRange } from '@/lib/composer-place'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   attachmentIds,
@@ -35,6 +36,7 @@ import {
   sentDraft,
 } from './draft'
 import { COMPOSER_EXTENSIONS, COMPOSER_SCHEMA } from './extensions'
+import { holdEditorPlace } from './hold-place'
 import { type ComposerKeyHandlers, handleComposerKey } from './keys'
 import { type ComposerChips, ComposerChipsContext } from './nodes'
 import {
@@ -69,6 +71,8 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  /** Mark the caret or selection, or a stretch of the saved text, for later. */
+  holdPlace: (at?: SavedRange) => EditorPlace | null
   editor: () => Editor | null
 }
 
@@ -343,6 +347,10 @@ export function DraftEditor(props: DraftEditorProps) {
       removeChips: (ids) => {
         if (editor) removeChips(editor, ids)
       },
+      holdPlace: (at) =>
+        editor && !editor.isDestroyed
+          ? holdEditorPlace(editor, () => opened.current, at)
+          : null,
       editor: () => editor,
     }),
     [editor],

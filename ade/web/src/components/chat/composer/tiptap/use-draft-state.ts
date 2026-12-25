@@ -30,6 +30,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { flushPlaces, registerPlaceKeeper } from '@/lib/composer-place'
 import type { Attachment } from '@/types/chat'
 import {
   type HistoryNavResult,
@@ -170,6 +171,7 @@ export function useDraftState(
       hostRef.current.draft.onTextChange('')
       // `remove` would delete the files the message now carries.
       reportFiles([], { reason: browsed === null ? 'submit' : 'edit' })
+      flushPlaces(hostRef.current.chat.composerId)
     },
     [browse, clear, read, reportFiles],
   )
@@ -372,6 +374,7 @@ export function useDraftState(
     browse(null)
     show([])
     clear()
+    flushPlaces(hostRef.current.chat.composerId)
   }, [browse, clear, show])
 
   const load = useCallback(
@@ -389,6 +392,7 @@ export function useDraftState(
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
       editorRef.current?.load(target.text, target.attachments)
+      if (target.id === null) flushPlaces(hostRef.current.chat.composerId)
       if (target.id !== null) {
         void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
           if (reserved || browseCount.current !== count) return
@@ -474,6 +478,13 @@ export function useDraftState(
     }
     const off = [
       registerComposer(composerId, sessionId),
+      registerPlaceKeeper(composerId, {
+        chatId: sessionId,
+        element: () => editorRef.current?.editor()?.view.dom ?? null,
+        hold: () => editorRef.current?.holdPlace() ?? null,
+        holdAt: (range) => editorRef.current?.holdPlace(range) ?? null,
+        subject: () => browsedRef.current,
+      }),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
       onComposerFocusRequest(() => editorRef.current?.focus(), composerId),
       onComposerInsert(({ text, inline, submit: sends, focus }) => {

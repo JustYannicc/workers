@@ -65,6 +65,11 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import {
+  flushPlaces,
+  registerPlaceKeeper,
+  type SavedRange,
+} from '@/lib/composer-place'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -124,6 +129,7 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { holdLexicalPlace } from './lexical/place'
 import {
   type HistoryTarget,
   nextHistoryTarget,
@@ -1198,6 +1204,28 @@ export function Composer({
     () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
     [composerId, externalInput, sessionId],
   )
+  // Text that comes later (dictation) goes where the caret was, see
+  // `lib/composer-place`.
+  useEffect(() => {
+    if (!externalInput) return
+    const hold = (saved?: SavedRange) =>
+      lexicalEditorRef.current
+        ? holdLexicalPlace(lexicalEditorRef.current, saved)
+        : null
+    return registerPlaceKeeper(composerId, {
+      chatId: sessionId,
+      element: () => lexicalEditorRef.current?.getRootElement() ?? null,
+      hold: () => hold(),
+      holdAt: hold,
+      subject: () => browseIdRef.current,
+    })
+  }, [composerId, externalInput, sessionId])
+  // Once a queued message left the editor, the draft takes what waited for it.
+  useEffect(() => {
+    if (browseId !== null) return
+    const later = setTimeout(() => flushPlaces(composerId))
+    return () => clearTimeout(later)
+  }, [browseId, composerId])
   useEffect(
     () =>
       externalInput
