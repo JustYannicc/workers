@@ -16,8 +16,20 @@ export interface OpenWrite {
   /** The entry of the conversation it was about. */
   about?: string
   before: Before
+  /** What of it came from the drafts: what a dialog began with, and the
+   * comments on lines. */
+  from: From
+  /** Only a reading after this one can show what became of it. */
+  since: string
   /** Missing while it is on its way. */
   failure?: { code: string | null; message: string }
+  /** What is said about it until then. */
+  text?: string
+}
+
+export interface From {
+  filled?: Record<string, unknown>
+  comments?: string[]
 }
 
 /** After that nobody waits for it any more. */
@@ -33,7 +45,9 @@ const isWrite = (value: unknown): value is OpenWrite => {
     typeof one.action?.action === 'string' &&
     typeof one.extra === 'object' &&
     one.extra !== null &&
-    Array.isArray(one.before?.said)
+    Array.isArray(one.before?.said) &&
+    typeof one.from === 'object' &&
+    typeof one.since === 'string'
   )
 }
 
@@ -71,11 +85,11 @@ export const dropOpen = (key: string, id: string) =>
 
 export const failOpen = (
   key: string,
-  ids: readonly string[],
-  failure: OpenWrite['failure'],
+  id: string,
+  what: Required<Pick<OpenWrite, 'since' | 'failure' | 'text'>>,
 ) =>
   changeOpen(key, (writes) =>
-    writes.map((one) => (ids.includes(one.id) ? { ...one, failure } : one)),
+    writes.map((one) => (one.id === id ? { ...one, ...what } : one)),
   )
 
 const lockName = (key: string) => `iii::items ${key}`
@@ -98,16 +112,14 @@ export async function withLock<Result>(
  * Finds writes that no window waits for any longer: the page was reloaded or
  * closed before the answer. Only looks at the lock, so it is in nobody's way.
  */
-export async function findLeft(key: string): Promise<void> {
+export async function findLeft(key: string): Promise<OpenWrite[]> {
   // First, so that none is meant that begins while the lock is looked up.
-  const ids = readOpen(key)
-    .filter(({ failure }) => !failure)
-    .map(({ id }) => id)
-  if (ids.length === 0) return
+  const before = readOpen(key).filter(({ failure }) => !failure)
+  if (before.length === 0) return []
   const locks = await navigator.locks?.query()
-  if (locks?.held?.some(({ name }) => name === lockName(key))) return
-  failOpen(key, ids, {
-    code: 'timeout',
-    message: 'The page was closed before an answer came.',
-  })
+  if (locks?.held?.some(({ name }) => name === lockName(key))) return []
+  // Another window may have found them meanwhile.
+  return readOpen(key).filter(
+    ({ id, failure }) => !failure && before.some((one) => one.id === id),
+  )
 }

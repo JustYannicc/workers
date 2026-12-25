@@ -68,10 +68,18 @@ export function useSendReview() {
           const now = still()
           return now && (field ? { [field]: now[field] } : {})
         }
-        ask({ action, filled: extra, still: lines, onDone: done })
+        ask({
+          action,
+          filled: extra,
+          still: lines,
+          onDone: done,
+          comments: () => went,
+        })
         return true
       }
-      const { became } = await run(action, still, undefined, done)
+      const { became } = await run(action, still, undefined, done, {
+        comments: () => went,
+      })
       if (became !== 'done') return false
     }
     return true

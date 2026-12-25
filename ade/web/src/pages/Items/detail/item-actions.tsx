@@ -9,8 +9,8 @@ import {
 import { problemOf, runAction } from '../api/calls'
 import type { ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
-import { opensDialog } from './allowed-actions'
-import { dropSent } from './drafts'
+import { opensDialog, wordsOf } from './allowed-actions'
+import { dropSent, keepWords } from './drafts'
 import { draftsKey } from './files/review-drafts'
 import {
   addOpen,
@@ -36,6 +36,8 @@ export interface Question {
   still?: () => Extra | null
   about?: string
   onDone?: () => void
+  /** The ids of the comments on lines that go along, once it is sent. */
+  comments?: () => string[]
   /** An earlier one that nobody knew about has turned out to be done. */
   settled?: Outcome
 }
@@ -61,8 +63,10 @@ export interface ItemActions {
      * them by the time this one may write. `null`: nothing is left to send. */
     extra?: Extra | (() => Extra | null),
     about?: string,
-    /** Once it is there, however late that is known. */
+    /** Once it is there. When that is known late, the drafts are cleared. */
     onDone?: () => void,
+    /** What of it comes from the drafts. */
+    from?: Pick<Question, 'comments'> & Partial<Pick<Question, 'filled'>>,
   ) => Promise<Outcome>
   /** Opens the dialog. */
   ask: (question: Question) => void
@@ -106,7 +110,13 @@ export function ItemActionsProvider({
   }, [latest])
   const [question, setQuestion] = useState<Question | null>(null)
 
-  const run: ItemActions['run'] = async (action, what = {}, about, onDone) => {
+  const run: ItemActions['run'] = async (
+    action,
+    what = {},
+    about,
+    onDone,
+    from,
+  ) => {
     let outcome: Outcome = {
       became: 'refused',
       text: 'Something else is still on its way, here or in another window. Nothing was sent.',
@@ -126,7 +136,13 @@ export function ItemActionsProvider({
       const id = crypto.randomUUID()
       const before = beforeOf(newest.current)
       const facts = { action, extra, about, before }
-      addOpen(key, { id, at: Date.now(), ...facts })
+      addOpen(key, {
+        ...facts,
+        id,
+        at: Date.now(),
+        since: before.read_at,
+        from: { filled: from?.filled, comments: from?.comments?.() },
+      })
       let failure: unknown = null
       let said: unknown = null
       try {
@@ -139,7 +155,11 @@ export function ItemActionsProvider({
       outcome = outcomeOf({ ...facts, failure, said, after, me })
       if (outcome.became === 'unsure') {
         const { code, message } = problemOf(failure)
-        failOpen(key, [id], { code, message })
+        failOpen(key, id, {
+          failure: { code, message },
+          since: after?.read_at ?? before.read_at,
+          text: outcome.text,
+        })
         return
       }
       setLast(key, outcome)
@@ -154,21 +174,43 @@ export function ItemActionsProvider({
   // One without an answer that this window doesn't wait for: another window
   // does, or nobody any more.
   const isElsewhere = !busy && open.some(({ failure }) => !failure)
+  const reread = useRef(readAgain)
+  useEffect(() => {
+    reread.current = readAgain
+  }, [readAgain])
   useEffect(() => {
     if (!isElsewhere) return
-    void findLeft(key)
-    const timer = setInterval(() => void findLeft(key), 5_000)
+    const look = async () => {
+      const left = await findLeft(key)
+      if (left.length === 0) return
+      for (const one of left) {
+        keepWords(key, one)
+        // What is on the screen may have been read before it was sent.
+        const { read_at } = newest.current
+        failOpen(key, one.id, {
+          failure: { code: 'timeout', message: 'The page was closed.' },
+          since: read_at > one.since ? read_at : one.since,
+          text: `“${wordsOf(one.action).label}” may have been done: the page was closed before an answer came. Look before you repeat it.`,
+        })
+      }
+      await reread.current()
+    }
+    void look()
+    const timer = setInterval(() => void look(), 5_000)
     return () => clearInterval(timer)
   }, [isElsewhere, key])
 
   const unknown = open.filter(({ failure }) => failure)
-  const becameOf = (one: OpenWrite) =>
-    outcomeOf({ ...one, failure: one.failure, after: latest, me })
+  const textOf = (one: OpenWrite) =>
+    latest.read_at > one.since
+      ? outcomeOf({ ...one, failure: one.failure, after: latest, me }).text
+      : (one.text ?? '')
   // A later reading can still show what no answer came for.
   useEffect(() => {
     for (const one of open) {
-      if (!one.failure) continue
       const { failure } = one
+      // An older reading, such as another window has, says nothing about it.
+      if (!failure || latest.read_at <= one.since) continue
       const outcome = outcomeOf({ ...one, failure, after: latest, me })
       if (outcome.became === 'unsure') continue
       if (isThere(outcome)) dropSent(key, one)
@@ -197,7 +239,8 @@ export function ItemActionsProvider({
     outcomes: [
       ...(last ? [{ ...last, dismiss: () => setLast(key, null) }] : []),
       ...unknown.map((one) => ({
-        ...becameOf(one),
+        became: 'unsure' as const,
+        text: textOf(one),
         id: one.id,
         dismiss: () => dropOpen(key, one.id),
       })),

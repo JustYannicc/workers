@@ -10,6 +10,7 @@ import { reviewSteps, verdictsOf } from './review-steps'
 import { keepSeen, movedTo } from './seen-commit'
 import { newestFirst, timelineRows } from './talk-order'
 
+const LINE = { path: 'a.ts', new_line: 3, head_sha: HEAD }
 const merge = act('merge', {
   asks: true,
   blocked: { why: 'A review is missing.' },
@@ -182,14 +183,21 @@ describe('what became of a write', () => {
         failure,
         me,
       }).became
-    expect(sent(later([at('mine')]))).toBe('done')
-    const other = at('other', { who: { id: 'bo', name: 'Bo' } })
+    expect(sent(later([at('mine', { on: null })]))).toBe('done')
+    const other = at('other', {
+      on: null,
+      who: { id: 'bo', name: 'Bo' },
+    })
     expect(sent(later([other]))).toBe('unsure')
     // Who is signed in isn't known: then neither is whose words these are.
-    expect(sent(later([at('mine')]), undefined, lost, null)).toBe('unsure')
+    expect(sent(later([at('mine', { on: null })]), undefined, lost, null)).toBe(
+      'unsure',
+    )
     // Refused, though the same words were said a moment ago.
     const refused = { code: 'forbidden', message: 'No.' }
-    expect(sent(later([at('mine')]), undefined, refused)).toBe('refused')
+    expect(sent(later([at('mine', { on: null })]), undefined, refused)).toBe(
+      'refused',
+    )
     // Two alike on one line, and only one of them arrived.
     const twice = { comments: [1, 2].map(() => ({ on, body: 'Good' })) }
     expect(sent(later([at('one')]), twice)).toBe('unsure')
@@ -204,6 +212,53 @@ describe('what became of a write', () => {
       became: 'refused',
       text: 'Only a part of it was done: It is a draft now, the label is not set.',
     })
+  })
+
+  it('looks for words only where they were said', () => {
+    const at = (id: string, more = {}) =>
+      said(id, { body: { markup: 'markdown', value: 'Done' }, ...more })
+    const thread = (id: string, replies: ReturnType<typeof said>[] = []) =>
+      said(id, { kind: 'thread', on: LINE, replies })
+    const was = answerWith({ talk: [thread('a'), thread('b')] })
+    const sent = (
+      talk: ReturnType<typeof said>[],
+      about?: string,
+      from = was,
+    ) =>
+      outcomeOf({
+        action: act('comment'),
+        extra: { body: 'Done' },
+        before: beforeOf(from),
+        after: answerWith({ talk }),
+        failure: lost,
+        about,
+        me: 'mira',
+      }).became
+    const inB = [thread('a'), thread('b', [at('new')])]
+    expect(sent(inB, 'a')).toBe('unsure')
+    expect(sent(inB, 'b')).toBe('done')
+    // Neither an answer nor a comment on a line is a plain comment.
+    expect(sent(inB)).toBe('unsure')
+    expect(sent([at('new', { on: LINE })])).toBe('unsure')
+    expect(sent([at('new')])).toBe('done')
+    // One from before that wasn't there to be compared with.
+    const older = at('old', { at: '2026-11-01T10:00:00Z' })
+    expect(sent([older])).toBe('unsure')
+    const partly = answerWith({ unread: ['comments'] })
+    expect(sent([at('new')], undefined, partly)).toBe('unsure')
+  })
+
+  it('doesn’t take a merge for having left the queue', () => {
+    const merged = answerWith({}, { state: { category: 'merged' } })
+    const leave = outcomeOf({
+      action: act('leave_queue'),
+      extra: {},
+      before: beforeOf(before),
+      after: merged,
+      failure: lost,
+    })
+    expect(leave).toMatchObject({ became: 'refused' })
+    expect(leave.text).toContain('it is merged')
   })
 
   it('says which of a comment and the closing happened', () => {

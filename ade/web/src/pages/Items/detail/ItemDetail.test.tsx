@@ -140,7 +140,10 @@ it('says that it may have been done, looks, and never repeats it', async () => {
   expect(text()).toContain('may have been done')
 
   // A later look shows it after all.
-  answer = answerWith({ can: [] }, { state: { category: 'draft' } })
+  answer = answerWith(
+    { can: [], read_at: '2026-12-02T09:01:00Z' },
+    { state: { category: 'draft' } },
+  )
   await readAgain()
   expect(text()).toContain('It is a draft now.')
   expect(text()).not.toContain('may have been done')
