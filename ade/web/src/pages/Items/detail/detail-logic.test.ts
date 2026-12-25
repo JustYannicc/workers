@@ -53,8 +53,18 @@ describe('the main button', () => {
     expect(primary({})).toMatchObject({ kind: 'waits' })
     expect(primary({}, [act('leave_queue')])).toEqual({
       kind: 'waits',
-      inQueue: true,
+      label: 'In the merge queue',
     })
+    // Also for somebody who can't turn it off.
+    const auto = { state: 'blocked' as const, auto: { method: 'squash' } }
+    expect(primary({ merge: auto }, [merge])).toEqual({
+      kind: 'waits',
+      label: 'Auto-merge (squash and merge) is on',
+    })
+    const queue = { position: 2, state: 'queued' }
+    expect(
+      primary({ merge: { state: 'waiting', queue } }, [merge]),
+    ).toMatchObject({ label: 'Queued (#2, waiting)' })
     // Grey with the reason where nothing else can be done about it.
     expect(primary({}, [merge])).toMatchObject({ kind: 'merge', does: 'merge' })
     expect(primary({}, [])).toBeNull()

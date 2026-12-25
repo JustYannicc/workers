@@ -22,6 +22,7 @@ import {
 } from '@/components/shadcn/dropdown-menu'
 import { IconButton } from '@/components/ui/IconButton'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { autoMergeWaits } from '@/lib/merge-button'
 import { cn } from '@/lib/utils'
 import { Hint } from '../list/hint'
 import { stateLook } from '../list/presentation'
@@ -56,12 +57,10 @@ function PrimaryAction({ method }: { method: Method }) {
   }
   if (primary.kind === 'waits')
     return (
-      <Hint
-        label={`${service} merges it by itself once nothing is missing. What is pushed until then goes in too.`}
-      >
+      <Hint label={autoMergeWaits(answer.item.provider)}>
         <Badge variant="secondary">
           <GitMerge aria-hidden />
-          {primary.inQueue ? 'In the merge queue' : 'Auto-merge is on'}
+          {primary.label}
         </Badge>
       </Hint>
     )
