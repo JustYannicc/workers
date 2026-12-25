@@ -2069,15 +2069,23 @@ impl Worker {
                 }
             }
             let save = !changes.is_empty();
-            (notices_for(&mut s.background, root, changes, now), save)
+            let items = &s.background.items;
+            let now_lost =
+                |i: &&Item| i.state == State::Lost && changes.iter().any(|(id, _)| id == &i.id);
+            let lost = lost_line(items.iter().filter(now_lost));
+            let notices = notices_for(&mut s.background, root, changes, now);
+            (notices, save, lost)
         });
-        let Some((notices, save)) = result else {
+        let Some((notices, save, lost)) = result else {
             return;
         };
         if save {
             self.save_state();
         }
         self.bg_emit(notices);
+        if let Some(line) = lost {
+            self.notice(root, &line).await;
+        }
     }
 
     /// The conversations whose items want a tick.
@@ -2380,6 +2388,30 @@ impl Worker {
         }
         self.bg_emit(notices);
     }
+}
+
+/// What the Chat says of tasks that were lost: nobody else tells the person. By the
+/// agent's description, never by the command, which can hold a password.
+fn lost_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let names: Vec<String> = items
+        .map(|item| match &item.description {
+            Some(name) => format!("“{}”", single_line(name, LABEL_CHARS)),
+            None => match item.kind {
+                Kind::Shell => "a command".to_string(),
+                Kind::Monitor => "a monitor".to_string(),
+            },
+        })
+        .collect();
+    let (last, before) = names.split_last()?;
+    Some(match before {
+        [] => format!(
+            "Claude Code lost track of {last} in the background. How it ended is not known."
+        ),
+        _ => format!(
+            "Claude Code lost track of {} and {last} in the background. How they ended is not known.",
+            before.join(", ")
+        ),
+    })
 }
 
 /// The notices of `changes` (an item once, its first change; then an output
