@@ -122,7 +122,8 @@ const OTHER = ['task', 'tasks'] as const
 
 export const kindWord = (kind: string): string => (KINDS[kind] ?? OTHER)[0]
 
-function counted(entries: readonly WaitingEntry[]): string {
+/** "2 sub-agents and 1 command". */
+export function counted(entries: readonly WaitingEntry[]): string {
   const counts = new Map<string, number>()
   for (const { kind } of entries) {
     const known = kind in KINDS ? kind : ''

@@ -12,6 +12,7 @@ import {
 } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { Pressable } from '@/components/ui/Pressable'
 import type { LimitWaitEntry } from '@/hooks/use-limit-wait-entry'
 import { cn } from '@/lib/utils'
 import { formatClock } from '../background/background-items'
@@ -30,6 +31,7 @@ import type { Waiting } from './use-waiting'
 import {
   beforeTurn,
   clockTime,
+  counted,
   kindWord,
   needingYou,
   uncheckedWords,
@@ -143,13 +145,12 @@ function Details({
               <span className="absolute start-0 top-0 h-[calc(50%+1px)] w-full rounded-es-md border-current border-s border-b" />
             </span>
             {open ? (
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-xs text-start outline-none hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50"
+              <Pressable
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-xs text-start hover:text-ink"
                 onClick={open}
               >
                 {words}
-              </button>
+              </Pressable>
             ) : (
               <span className="flex min-w-0 flex-1 items-center gap-1.5">
                 {words}
@@ -165,7 +166,7 @@ function Details({
             ) : null}
             {canStop && entry.canStop ? (
               <InlineButton
-                aria-label={`Stop ${name}`}
+                aria-label={`${stopping.has(entry.id) ? 'Stopping' : 'Stop'} ${name}`}
                 disabled={stopping.has(entry.id)}
                 onClick={() => onStop(entry)}
               >
@@ -338,6 +339,13 @@ export function WaitingRow({
           <DetailsTrigger hidden={repeats(work)} />
           {readOnly || stoppable.length === 0 ? null : (
             <InlineButton
+              // It can end several things, and more buttons called Stop stand
+              // in Details: its name says what ends.
+              aria-label={`${isStopping ? 'Stopping' : 'Stop'} ${
+                stoppable.length === 1
+                  ? (stoppable[0].title ?? kindWord(stoppable[0].kind))
+                  : counted(stoppable)
+              }`}
               disabled={running || isStopping}
               onClick={() => void stop(stoppable)}
             >

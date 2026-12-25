@@ -156,7 +156,7 @@ it('Stop ends what it promises: no server, and nothing that wants a question', a
     entry({ id: 'command:o', askFirst: true, title: 'theirs' }),
   )
   await show()
-  await click('Stop')
+  await click('Stop Run the tests')
   expect(stopWaiting.mock.calls).toEqual([['s1', 'command:b1', false]])
 })
 
@@ -181,18 +181,18 @@ it('says why a Stop did nothing, and can be pressed again', async () => {
   has(entry())
   stopWaiting.mockRejectedValue(new Error('no such job'))
   await show()
-  await click('Stop')
+  await click('Stop Run the tests')
   expect(lines()[0]).toContain("Couldn't stop: no such job")
-  expect(isOff('Stop')).toBe(false)
+  expect(isOff('Stop Run the tests')).toBe(false)
 })
 
 it('a Stop that takes its time can be pressed again after ten seconds', async () => {
   has(entry())
   await show()
-  await click('Stop')
-  expect(isOff('Stopping…')).toBe(true)
+  await click('Stop Run the tests')
+  expect(isOff('Stopping Run the tests')).toBe(true)
   await pass(10_000)
-  expect(isOff('Stop')).toBe(false)
+  expect(isOff('Stop Run the tests')).toBe(false)
 })
 
 it("while a turn runs only older work shows, and its Stop is the turn's", async () => {
@@ -205,7 +205,7 @@ it("while a turn runs only older work shows, and its Stop is the turn's", async 
   await show({ running: true })
   expect(lines()).toHaveLength(1)
   expect(lines()[0]).toContain('Waiting · Run the tests')
-  expect(isOff('Stop')).toBe(true)
+  expect(isOff('Stop Run the tests')).toBe(true)
 })
 
 it('a sub-agent that asks comes first, and opens in one click', async () => {
@@ -229,7 +229,7 @@ it('a sub-agent that asks comes first, and opens in one click', async () => {
 it('a server alone can be opened up and stopped', async () => {
   has(entry({ kind: 'server', state: 'running', title: 'vite' }))
   await show()
-  expect(button('Stop')).toBeUndefined()
+  expect(lines()[0]).not.toContain('Stop')
   // jsdom knows no styles: the class is what would hide it.
   expect(button('Details')?.className).not.toContain('hidden')
   await click('Details')
@@ -244,7 +244,7 @@ it('a Stop that failed is forgotten with what it was for', async () => {
     return true
   })
   await show()
-  await click('Stop')
+  await click('Stop 2 commands')
   expect(lines()[0]).toContain("Couldn't stop: no such job")
   has(entry({ id: 'command:b2', title: 'Build' }))
   await pass(5_000)
@@ -284,10 +284,29 @@ it('names each sub-agent that asks once, and each opens', async () => {
   expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('c2')
 })
 
+it('Stop names what it ends, and so does each in Details', async () => {
+  const child = { kind: 'subagent', sessionId: 'c1' }
+  has(
+    entry({ ...child, id: 'agent:c1', title: 'Read the docs' }),
+    entry(),
+    entry({ id: 'command:v', kind: 'server', state: 'running', title: 'vite' }),
+  )
+  await show()
+  await click('Details')
+  // The server runs on, so the name leaves it out.
+  expect(button('Stop 1 sub-agent and 1 command')).toBeDefined()
+  await click('Stop Read the docs')
+  expect(isOff('Stopping Read the docs')).toBe(true)
+  has(entry({ title: undefined }))
+  await act(async () => ring())
+  await pass()
+  expect(button('Stop command')).toBeDefined()
+})
+
 it('who may only read sees it without Stop', async () => {
   has(entry())
   await show({ readOnly: true })
-  expect(button('Stop')).toBeUndefined()
+  expect(lines()[0]).not.toContain('Stop')
   await click('Details')
   expect(button('Stop Run the tests')).toBeUndefined()
 })
