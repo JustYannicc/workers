@@ -102,6 +102,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { settleStashedIn } from '@/lib/prompt-stash'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -4969,11 +4970,9 @@ export function useConversations(
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
-  /** The session has a message that did not go out: words and files. */
+  /** The session has this draft, words and files: whoever kept a copy until
+      now, the stash or a message that did not go out, lets go of it. */
   const letGoSaved = useCallback((id: string) => {
-    if (!isReturned(id) || isChatStarting(id)) return
-    if (conversationsRef.current.find((c) => c.id === id)?.draft !== false)
-      return
     const saved = lastSavedDraftRef.current.get(id)
     const files = draftAttachmentsRef.current.get(id) ?? []
     const whole =
@@ -4982,7 +4981,11 @@ export function useConversations(
         ({ attachmentId }) =>
           attachmentId && saved.attachmentIds?.includes(attachmentId),
       )
-    if (whole) releaseMessage(id)
+    if (!whole) return
+    settleStashedIn(id)
+    if (!isReturned(id) || isChatStarting(id)) return
+    if (conversationsRef.current.find((c) => c.id === id)?.draft === false)
+      releaseMessage(id)
   }, [])
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
@@ -5075,6 +5078,8 @@ export function useConversations(
           newChatDraftOwnerRef.current = id
         }
         saveDraftText(id, text)
+        // The files of a new chat are kept nowhere until it is sent.
+        if (!draftAttachmentsRef.current.get(id)?.length) settleStashedIn(id)
       }
       if (!isChatStarting(id)) keepReturned(id, { text })
       if (!serverEnabled) return

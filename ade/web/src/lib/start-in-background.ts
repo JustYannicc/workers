@@ -43,7 +43,10 @@ import {
   type PermissionMode,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
-import { predictedUserEntryId } from '@/lib/backend/harness-send'
+import {
+  ATTACHMENTS_ONLY,
+  predictedUserEntryId,
+} from '@/lib/backend/harness-send'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend/types'
 import { noticeInterrupted } from '@/lib/background-notices'
 import {
@@ -462,7 +465,7 @@ async function sendOnce(
   options: ChatStreamOptions,
   send: BackgroundDeps['send'],
 ): Promise<void> {
-  const words = message.text || '(attachments only)'
+  const words = message.text || ATTACHMENTS_ONLY
   try {
     await send(words, model, options)
   } catch {
