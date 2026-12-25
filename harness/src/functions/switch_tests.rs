@@ -34,7 +34,7 @@ fn not_switchable(why: &str, message: &str) -> Value {
     with(refused("not_switchable", message), "why", why)
 }
 /// The chat's lines about a move, of one type.
-fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
+pub(crate) fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
     let entries = stack.appended("s1").into_iter();
     entries
         .filter(|e| e["message"]["custom_type"] == custom_type)
@@ -46,7 +46,7 @@ fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
         .collect()
 }
 /// The one line of the chat's move.
-fn moved_line(stack: &Stack) -> Value {
+pub(crate) fn moved_line(stack: &Stack) -> Value {
     let mut lines = lines(stack, "harness_switch");
     assert_eq!(lines.len(), 1, "{lines:?}");
     lines.remove(0)
@@ -87,7 +87,8 @@ async fn render_as(
     stack: &Stack,
     caller: &crate::ask_store::RelayCaller,
 ) -> crate::handoff::Handoff {
-    let before_entry_id = stack.record("s1").await.user_entry_id.unwrap();
+    let before_entry_id = stack.record("s1").await.user_entry_id;
+    assert!(before_entry_id.is_some());
     let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
         before_entry_id,
@@ -133,13 +134,13 @@ fn untouched(stack: &Stack) {
     );
     not_moved(stack);
 }
-async fn switch_stack() -> Stack {
+pub(crate) async fn switch_stack() -> Stack {
     let stack = Stack::new().await.with_switch_workers().await;
     stack.data.lock().unwrap().patch_meta = true;
     foreign_session(&stack);
     stack
 }
-async fn finished_turn(stack: &Stack) -> String {
+pub(crate) async fn finished_turn(stack: &Stack) -> String {
     let turn = start(stack, "hello").await;
     ext_turn::report(
         &stack.deps,
@@ -606,7 +607,9 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
         SwitchResponse {
             session_id: "s1".into(),
             from: "acp-fake".into(),
-            to: "acp-two".into()
+            to: "acp-two".into(),
+            pending: None,
+            earlier: None,
         }
     );
     assert_eq!(
@@ -622,7 +625,7 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(
         stack.calls("session::set-harness"),
         vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed","account_in_use"]})]
+        "unset":["model","thinking_level","speed","model_options","account_in_use","pending_handover"]})]
     );
     let said = "Handing over from Fake to Two.";
     assert_eq!(
@@ -1304,7 +1307,7 @@ async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
     finished_turn(&stack).await;
     let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
-        before_entry_id: "e_elsewhere".into(),
+        before_entry_id: Some("e_elsewhere".into()),
     };
     let error = crate::handoff::render(&stack.deps, req, &two())
         .await
@@ -1314,11 +1317,11 @@ async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
 }
 
 /// The gate's settings of a chat in which the person approved one function.
-fn approved_always() -> Value {
+pub(crate) fn approved_always() -> Value {
     json!({"mode": "manual", "always_allow": [], "mode_set_at": 1, "approved_always":
         [{"function_id": "shell::run", "granted_at": 1, "granted_by": "user_click"}]})
 }
-async fn switch_stack_with_gate(clears: bool) -> Stack {
+pub(crate) async fn switch_stack_with_gate(clears: bool) -> Stack {
     let mut ids = SWITCH_REGISTRY.to_vec();
     ids.push("approval::get-settings");
     if clears {
@@ -1540,7 +1543,7 @@ fn options_with(more: Value) -> Value {
 /// A chat of iii's own loop whose last turn is `turn` over a finished one, as
 /// the console's plain chat has it: iii's prompt, the list of skills, and what
 /// the console denies every chat.
-async fn iii_stack(turn: Value) -> Stack {
+pub(crate) async fn iii_stack(turn: Value) -> Stack {
     let stack = switch_stack().await;
     {
         let mut row = json!({"turn_id": "t_iii", "session_id": "s1", "status": "completed",
@@ -1884,7 +1887,7 @@ async fn no_compaction_starts_while_a_chat_moves() {
     let (tell, seen) = std::sync::mpsc::channel();
     let compactions = stack.deps.compactions.clone();
     let look = move || tell.send(compactions.begin("s1", "c1").is_none()).unwrap();
-    stack.data.lock().unwrap().during_set_harness = Some(Box::new(look));
+    stack.data.lock().unwrap().during = Some(("session::set-harness", Box::new(look)));
     handle(&stack.deps, req("acp-two")).await.unwrap();
     assert!(seen.try_recv().unwrap(), "claimed until the chat has moved");
     assert!(!stack.deps.compactions.is_running("s1"), "and not after");

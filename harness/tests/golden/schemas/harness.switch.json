@@ -2,6 +2,15 @@
   "function_id": "harness::switch",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SwitchWhen": {
+        "description": "When a switch happens.",
+        "enum": [
+          "next_message"
+        ],
+        "type": "string"
+      }
+    },
     "properties": {
       "anyway": {
         "default": false,
@@ -12,9 +21,44 @@
         "description": "The harness to move it to: an id from harness::harnesses::list.",
         "type": "string"
       },
+      "model": {
+        "description": "With `when`: the model picked for the new harness, as the session's `metadata.model` holds it (`<provider>::<id>`). Omit for its default.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model_options": {
+        "description": "With `when`: the model's other options, as `metadata.model_options` holds them."
+      },
       "session_id": {
         "description": "The chat to move.",
         "type": "string"
+      },
+      "speed": {
+        "description": "With `when`: the speed picked with it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thinking_level": {
+        "description": "With `when`: the effort picked with it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "when": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SwitchWhen"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`next_message`: only pick the harness. Everything is checked as for a switch, but nothing moves until the person's next message, which goes to the picked harness. The last pick counts, and picking the harness the chat runs in takes it back. Omit to move the chat now."
       }
     },
     "required": [
@@ -26,17 +70,110 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "EarlierCount": {
+        "description": "How much of a chat goes along to its next agent, counted as `harness::handoff::render` does it.",
+        "properties": {
+          "calls": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "left_out": {
+            "description": "Items left out for size.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "messages": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "left_out",
+          "messages"
+        ],
+        "type": "object"
+      },
+      "PendingHandover": {
+        "description": "The harness a person picked for a chat's next message.",
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_options": true,
+          "name": {
+            "description": "The harness's name, for a person.",
+            "type": "string"
+          },
+          "picked_at": {
+            "description": "Epoch milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "speed": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thinking_level": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "harness",
+          "name",
+          "picked_at"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
+      "earlier": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/EarlierCount"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "With `pending`: how much of the chat the new agent would get now. Absent when the chat could not be read."
+      },
       "from": {
         "description": "The harness the chat ran in.",
         "type": "string"
+      },
+      "pending": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PendingHandover"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The pick that waits for the next message, as `metadata.pending_handover` holds it: the chat still runs in `from`."
       },
       "session_id": {
         "description": "The chat that moved.",
         "type": "string"
       },
       "to": {
-        "description": "The harness it runs in now.",
+        "description": "The harness it runs in now; with `pending`, the one its next message takes it to.",
         "type": "string"
       }
     },

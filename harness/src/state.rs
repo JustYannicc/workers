@@ -127,7 +127,10 @@ pub(crate) async fn state_set(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::functions::pending_handover::SCOPE
         )
     {
         for _ in 0..8 {
@@ -173,7 +176,10 @@ pub(crate) async fn state_delete(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::functions::pending_handover::SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -1010,7 +1016,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 12] = [
+const PRIVATE_SCOPES: [&str; 13] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1027,6 +1033,8 @@ const PRIVATE_SCOPES: [&str; 12] = [
     crate::functions::ext_turn::SCOPE,
     // What a chat says of its move to another harness.
     crate::handover::SCOPE,
+    // The harness a person picked for a chat's next message.
+    crate::functions::pending_handover::SCOPE,
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
@@ -1910,6 +1918,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::handover::SCOPE,
+            crate::functions::pending_handover::SCOPE,
             crate::todo::SCOPE,
         ] {
             assert!(

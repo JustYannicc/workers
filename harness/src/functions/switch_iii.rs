@@ -124,12 +124,21 @@ pub(super) async fn last_turn(
     };
     // Their first message takes the model, the prompt and the functions from
     // this chat's last turn, whose record goes with the move.
-    if turn.is_some() && !crate::side_chat::lock_side_chats(deps, id).await? {
-        return Err(busy(
-            "A side chat of this chat is busy. Try again in a moment.",
-        ));
-    }
     Ok((turn, claim))
+}
+
+/// Give the side chats of a chat that is about to move the options of its last
+/// turn, which goes with the move.
+pub(super) async fn settle_side_chats(
+    deps: &Deps,
+    turn: Option<&TurnRecord>,
+    ids: Ids<'_>,
+) -> Result<(), HarnessError> {
+    if turn.is_some() && !crate::side_chat::lock_side_chats(deps, ids.0).await? {
+        let message = "A side chat of this chat is busy. Try again in a moment.";
+        return Err(refused("agent_busy", message.into(), None, ids));
+    }
+    Ok(())
 }
 
 /// What a chat with no turn of its own was copied with.

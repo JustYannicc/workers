@@ -27,6 +27,9 @@ pub struct Deps {
     pub events: TurnEvents,
     pub hooks: HookRegistry,
     pub locks: SessionLocks,
+    /// Held by what may pick a chat's next harness or move the chat; taken
+    /// before [`Self::locks`]. See [`crate::functions::pending_handover`].
+    pub picks: SessionLocks,
     pub cancels: TurnCancels,
     pub topology: Arc<tokio::sync::Mutex<()>>,
     pub deletion_commands: SessionLocks,
@@ -105,6 +108,7 @@ impl Deps {
             events,
             hooks,
             locks: SessionLocks::new(),
+            picks: SessionLocks::new(),
             cancels: TurnCancels::new(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),

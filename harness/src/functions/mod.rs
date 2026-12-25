@@ -22,6 +22,7 @@ pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod pending_handover;
 pub mod projects;
 pub mod send;
 pub mod session_tree;

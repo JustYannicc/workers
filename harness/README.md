@@ -2322,7 +2322,8 @@ answers the harnesses a conversation can run in:
                         "accounts": true, "retry": true, "steer": true,
                         "background": false }
     }
-  ]
+  ],
+  "switch_when": ["next_message"]
 }
 ```
 
@@ -2449,7 +2450,9 @@ A send is refused before anything is written, `harness/rejected` with a
 - `harness_mismatch` `{ session_id, harness, requested }`: the request names
   another harness than the session's (its `harness`, else its
   `metadata.agent`). Its message says the chat's harness can be switched
-  from the harness selector (`harness::switch`).
+  from the harness selector (`harness::switch`). With `pending` as well: that
+  harness is [picked for the next message](#a-switch-with-the-next-message), and
+  the request names another one.
 - `unsupported_by_harness` `{ harness, what }`: `harness::compact` on a
   session another harness runs, `harness::retry` on one whose harness does
   not declare `retry`, or `/compact` sent to a harness whose capabilities do
@@ -2540,8 +2543,8 @@ These internal functions serve the owning worker:
   (1 s doubling to 60 s) until the state answers. Boot recovery reads each
   card with a relay again before it watches it; when that read fails, it
   goes on and watches the card later (same waits), from its state then.
-- `harness::handoff::render { session_id, before_entry_id }`: the
-  conversation before `before_entry_id` as text, for an agent session that
+- `harness::handoff::render { session_id, before_entry_id? }`: the
+  conversation before `before_entry_id`, or all of it without one, as text, for an agent session that
   starts on a chat with history. Answers `{ text, messages, calls, omitted: {
   count, from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
   before it, and an error when the chat has no such entry; `messages` and
@@ -2666,7 +2669,7 @@ stays the one it started in. A spawn of this kind is refused,
 
 ### Switching a chat's harness
 
-`harness::switch { session_id, harness, anyway? }` (internal) answers
+`harness::switch { session_id, harness, anyway?, when? }` (internal) answers
 `{ session_id, from, to }`. It moves a chat from a harness that advertises
 `switch_from` (or one no longer listed), iii's own loop among them, to one that
 advertises `switch_to`; iii does not. Legacy, read-only, archived and sub-agent
@@ -2704,6 +2707,9 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `observing`: an observer (one that notifies the chat, or one that calls a
   function) can still fire; the first three are named.
   Harness versions before the rename sent `armed_wake`; consumers accept both.
+- `folder_gone` `{ folder }`: `shell::fs::stat` does not find the chat's folder,
+  and neither does the harness, for a folder the worker protects reads the same.
+  Without an answer the chat may move.
 - `agent_busy`: the old agent's worker answered busy, or iii is still finishing
   the chat's last turn or compacting the chat, or a side chat of it is busy.
 - `release_failed`: the release call failed or timed out. The old agent
@@ -2737,12 +2743,84 @@ Then, in order: `<namespace>::harness::release` (15 s; skipped for a worker
 that runs but registers none for the harness, as for an agent removed from its
 settings), forget the turn record, store the move, end the standing approvals,
 `session::set-harness` with
-`unset: ["model","thinking_level","speed","account_in_use"]` (the old
-harness's agent ran on that account), the session's
+`unset: ["model","thinking_level","speed","model_options","account_in_use","pending_handover"]`
+(the old harness's agent ran on that account), the session's
 `metadata.earlier_harnesses`, the chat's line. A crash between steps leaves a
 chat that still sends. Callers give the call a timeout above the 15 s release
 (the ADE uses 60 s). A chat of iii's own needs no release; its turn record goes
 once it has moved.
+
+#### A switch with the next message
+
+`harness::switch { session_id, harness, when: "next_message", model?,
+thinking_level?, speed?, model_options?, anyway? }` only picks the harness. It is
+refused as a switch is, with the same codes, but lets nobody go, moves nothing
+and writes no entry. Every refusal above can come with the pick, `release_failed`
+with `worker_gone: true` too, but for what only the old agent's worker, or a side
+chat, says when the chat is let go: its `agent_busy`, and a `release_failed`
+without `worker_gone`. Those come with the message, and so does any other that
+has become true since. The answer is `{ session_id, from, to, pending, earlier?
+}`. What the person picked is kept in the harness's own state, `anyway` with it;
+the session's `metadata.pending_handover` shows it, the same as `pending`, and
+`session::on-meta-updated` tells every client. It counts while both say the same:
+the metadata alone hands nothing over.
+
+```json
+{
+  "harness": "acp-opencode",
+  "name": "OpenCode",
+  "model": "opencode::big-pickle",
+  "thinking_level": "high",
+  "picked_at": 1766590000000
+}
+```
+
+`model`, `thinking_level`, `speed` and `model_options` are what the session's
+metadata has under these names; the chat gets them with the move. `earlier {
+messages, calls, left_out }` is how much would go along now;
+`harness::handoff::render` without a `before_entry_id` answers it again later.
+`harness::harnesses::list` answers `switch_when: ["next_message"]`: a harness that
+does not is older, ignores `when` and moves the chat at once.
+
+- The last pick counts, whole: it replaces what an earlier one named. Picking
+  the harness the chat runs in takes the pick back, and answers without
+  `pending`.
+- The person's next `harness::send` hands the chat over and goes to the picked
+  harness, under one hold of the session lock, with the picked model and effort.
+  One sent while a pick is being checked waits for it. What the pick leaves open
+  comes from a send that names the harness, and is the harness's default for one
+  that names none. `speed` and `model_options` are stored with the chat; a turn of
+  another harness does not take them.
+- Once the chat has moved, its model and effort are in its metadata. They count
+  for a person's send that can't know them: one that was on its way during the
+  move, and any until the new agent's first turn. What such a send says itself
+  counts only when it names the new harness.
+- A person's send has an `idempotency_key` and is no agent's, automated
+  worker's or observer's; `/compact` and a prompt typed in the old agent's own
+  terminal are none either. Everything else goes to the agent that has the chat,
+  and the pick stays. So does the answer to an open question of iii's that takes
+  the next message for its answer, whichever harness the send names.
+- A send that names another harness than the picked one is refused with
+  `harness_mismatch` and `pending`. One that names none hands the chat over.
+- A refused handover refuses the send with the switch's own refusal: no message
+  is written, no turn starts, the pick stays. The same message can be sent again.
+- A `harness::stop` during the handover counts: the send is refused with
+  `send_stopped` `{ session_id, harness }`, and the message is not written.
+  `harness` is who has the chat: the old one, with the pick, when the stop came
+  before the move, else the new one. One that comes with the new agent's turn
+  stops that turn.
+- `unknown_model` `{ session_id, to }`: the harness lists models, and the picked
+  one is not among them (any more).
+- A switch without `when`, `session::archive` and a deleted chat end the pick,
+  and a copy of the chat does not get it.
+
+If the harness stops in between, what is stored decides. Until
+`session::set-harness` the chat is with its old agent, with the pick and without
+the message; after it, with the new one. The same send again (same key) goes on
+from there with the picked model, and the message is in the chat once.
+session-manager must take `set` on `session::set-harness`: an older one moves the
+chat and leaves out the picked model in its metadata; the message that hands the
+chat over still runs on it.
 
 #### The line of a switch
 

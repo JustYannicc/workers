@@ -4,6 +4,24 @@
 
 ### Added
 
+- **A handover can wait for the next message.** `harness::switch` takes `when:
+  "next_message"` with the model, effort, speed and options picked for the new
+  agent. It checks everything a switch does and moves nothing: every client sees
+  the pick as `metadata.pending_handover`, and picking the chat's own harness
+  takes it back. The harness keeps the pick in its own state; the metadata alone
+  hands nothing over. The person's next message then hands the chat over and goes
+  to that agent. If the handover is refused, no message is written and the pick
+  stays; a Stop on the way refuses the message with `send_stopped`.
+  Notifications, other agents' messages and schedules still go to the agent that
+  has the chat, and so does the answer to a question of iii's. The answer to a
+  pick says how much of the chat would go along, and so does
+  `harness::handoff::render` without a `before_entry_id`. Needs a session-manager
+  whose `session::set-harness` takes `set`.
+- **A client can tell whether a handover can wait.** `harness::harnesses::list`
+  answers `switch_when: ["next_message"]`. An older harness ignores `when` and
+  moves the chat at once.
+- **A chat whose folder is gone stays with its agent.** `harness::switch` is
+  refused with `folder_gone` and names the folder, before anything is let go.
 - **A chat of iii's own agent can go on with another agent.** `harness::switch`
   moves it to a harness that takes chats over, under the same conditions as
   between two other agents. Its messages, calls with their results and answered
