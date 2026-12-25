@@ -194,6 +194,8 @@ it('Escape closes the list; a deleted one can come back', async () => {
   expect(rows()).toEqual(['one'])
   await press('Backspace', { ctrlKey: true })
   expect(rows()).toEqual([])
+  // Nothing of them is left in the browser, whatever becomes of the page.
+  expect(await storedCount()).toBe(0)
   await undo()
   await undo()
   expect(rows()).toEqual(['two', 'one'])
