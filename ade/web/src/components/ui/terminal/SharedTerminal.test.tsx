@@ -63,6 +63,8 @@ interface FakeSurface {
   setSharedGrid: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
+  setTheme: ReturnType<typeof vi.fn>
+  setFont: ReturnType<typeof vi.fn>
   resetAndWrite: ReturnType<typeof vi.fn>
   scrollToBottom: ReturnType<typeof vi.fn>
   isAtBottom: ReturnType<typeof vi.fn>
@@ -251,6 +253,18 @@ describe('SharedTerminal', () => {
     expect(surfaces[0].scrollToBottom).toHaveBeenCalledOnce()
     surfaces[0].isAtBottom.mockReturnValue(false)
     expect(terminal.isAtBottom()).toBe(false)
+  })
+
+  it('repaints on a theme change, even between two dark themes', async () => {
+    mount()
+    await surfaces[0].ready()
+    surfaces[0].setTheme.mockClear()
+    // `use-theme` re-stamps data-theme even when light/dark does not change.
+    await act(async () => {
+      document.documentElement.setAttribute('data-theme', 'ocean')
+    })
+    expect(surfaces[0].setTheme).toHaveBeenCalled()
+    document.documentElement.removeAttribute('data-theme')
   })
 
   it('tells listeners when the surface scrolls', async () => {

@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useTheme } from '@/hooks/use-theme'
 import { cn } from '@/lib/utils'
 import type { TerminalBackend } from './backend'
 import { isTerminalUrl } from './src/links'
@@ -141,7 +140,6 @@ export function SharedTerminal({
   fontSize,
   className,
 }: SharedTerminalProps) {
-  const [theme] = useTheme()
   const mountRef = useRef<HTMLDivElement>(null)
   const [backend, setBackend] = useState<TerminalBackend | null>(null)
   const backendRef = useRef<TerminalBackend | null>(null)
@@ -327,12 +325,21 @@ export function SharedTerminal({
     return teardown
   }, [])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the theme and the class decide the colours that are read from the element.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the class decides the colours read from the element; the observer catches theme changes.
   useEffect(() => {
-    if (mountRef.current) {
-      backend?.setTheme(readTerminalTheme(mountRef.current))
-    }
-  }, [backend, theme, className])
+    const mount = mountRef.current
+    if (!mount || !backend) return
+    const apply = () => backend.setTheme(readTerminalTheme(mount))
+    // On the class and on the first backend, and on every theme change — which
+    // `use-theme` makes by re-stamping `data-theme` even between two dark themes
+    // (Grove → Ocean), so a value watch on light/dark alone would miss it.
+    apply()
+    const observer = new MutationObserver(apply)
+    observer.observe(document.documentElement, {
+      attributeFilter: ['data-theme', 'class'],
+    })
+    return () => observer.disconnect()
+  }, [backend, className])
 
   useEffect(() => {
     if (!mountRef.current) return
