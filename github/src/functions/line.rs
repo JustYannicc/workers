@@ -78,7 +78,13 @@ pub(crate) struct Heard {
     pub why: Option<String>,
     /// Whether the branch has a merge queue: for a merge alone too.
     pub queue: Option<bool>,
-    /// Whether the merge closes issues of other repositories: for a merge alone.
+    /// The branch it goes into: for a merge alone, like the next four.
+    pub base: Option<String>,
+    /// Whether it changes what GitHub runs by itself.
+    pub github: Option<bool>,
+    /// No check ran on it, and none had to.
+    pub unchecked: bool,
+    /// Whether it closes issues of other repositories.
     pub elsewhere: Option<bool>,
     /// The labels that are on the pull request: none are on an issue here.
     pub labels: Option<Vec<String>>,
@@ -102,6 +108,11 @@ pub(crate) struct Deploys {
 impl Deploys {
     /// What the shortest of its words take: it is always said.
     pub(crate) const LEAST: usize = ", may deploy".len();
+
+    /// Whether nothing is known but that there may be something.
+    pub(crate) fn is_unnamed(&self) -> bool {
+        self.is_unknown && self.sure.is_empty() && self.maybe.is_empty()
+    }
 
     /// In at most so many letters, as many names as fit in and how many more there
     /// are. Nothing when it is known that there is nothing.

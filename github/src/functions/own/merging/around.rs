@@ -154,6 +154,18 @@ impl Around {
         self.item()["baseRef"]["past"].get("history")
     }
 
+    /// Whether one of its files is what GitHub runs by itself.
+    pub(super) fn changes_github(&self) -> Option<bool> {
+        let is_one = |path: &String| {
+            let first = path.split('/').next().unwrap_or_default();
+            first.eq_ignore_ascii_case(".github")
+        };
+        match self.files.iter().any(is_one) {
+            true => Some(true),
+            false => self.are_all.then_some(false),
+        }
+    }
+
     /// Whether it is about these two commits: something may have moved since.
     pub(super) fn is_about(&self, ends: &Ends) -> bool {
         self.item()["headRefOid"] == ends.head.as_str()

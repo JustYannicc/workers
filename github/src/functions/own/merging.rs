@@ -28,11 +28,12 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use self::around::Around;
 use self::checks::Stop;
-use self::decision::{cannot, judge};
+use self::decision::{cannot, changes_github, is_unchecked, judge};
 pub(super) use self::look::documents;
 use self::look::{AGAIN_AFTER, About, Seen, is_working, look};
-use self::said::{TOO_LONG, line};
+use self::said::{TOO_LONG, Which, line, sets_off};
 use super::super::line::{Deploys, Heard, Held, whole};
 use super::super::pr::{MERGE_DESC, MERGE_ID, MergeRequest, merge_args};
 use super::super::rules::{self, Standing};
@@ -52,6 +53,7 @@ use crate::reads::who;
 const ANY_ID: &str = "github::pr::merge-any";
 const ANY_DESC: &str = "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. Never gets past a protection of the branch.";
 const DESCRIBE_ID: &str = "github::pr::merge-any::describe";
+const OPEN_DESCRIBE_ID: &str = "github::pr::merge::describe";
 const NOTHING: &str = "Nothing was merged.";
 /// So long the workflows around a pull request may take to be told.
 const AROUND: Duration = Duration::from_secs(5);
@@ -144,13 +146,34 @@ async fn carry_out(
 }
 
 /// What it sets off, as whoever called it hears it.
-fn told(done: MergeResponse, deploys: &Deploys) -> MergeResponse {
-    let words = deploys.words(usize::MAX);
+fn told(done: MergeResponse, heard: &Heard) -> MergeResponse {
+    let deploys = heard.deploys.clone().unwrap_or_default();
     MergeResponse {
-        sets_off: words.strip_prefix(", ").map(str::to_string),
-        deploys: deploys.sure.iter().chain(&deploys.maybe).cloned().collect(),
+        sets_off: sets_off(heard),
+        deploys: deploys.sure.into_iter().chain(deploys.maybe).collect(),
         deploys_unknown: deploys.is_unknown,
         ..done
+    }
+}
+
+/// What the looks say of it for its line and its answer.
+fn heard(
+    call: &MergeRequest,
+    seen: &Seen,
+    around: Option<&Around>,
+    deploys: Option<Deploys>,
+) -> Heard {
+    let item = seen.item();
+    let text = |field: &str| item[field].as_str().map(str::to_string);
+    Heard {
+        title: text("title"),
+        base: text("baseRefName"),
+        queue: item["isMergeQueueEnabled"].as_bool(),
+        github: changes_github(call, seen, around),
+        unchecked: is_unchecked(seen, around),
+        elsewhere: closing::elsewhere(seen).ok(),
+        deploys,
+        ..Heard::default()
     }
 }
 
@@ -166,7 +189,8 @@ async fn merge(
     if let Some((code, why)) = refused(&call, asked) {
         return Err(failure(code, format!("{NOTHING} {why}")));
     }
-    if asked && line(&call, &Heard::default(), None).is_none() {
+    let which = if asked { Which::Any } else { Which::Open };
+    if line(&call, &Heard::default(), None, which).is_none() {
         return Err(failure("too_long", format!("{NOTHING} {TOO_LONG}")));
     }
     let account = match asked {
@@ -229,17 +253,18 @@ async fn merge(
     }
     // It decides something only where no check ran, and holds nothing up for long.
     let (around, deploys) = match about {
-        About::Queue => (None, Deploys::default()),
+        About::Queue => (None, None),
         _ => {
             let to = now.as_ref().unwrap_or(&written);
             let looks = around::look(cfg, to, call.number);
             let looked = tokio::time::timeout(AROUND, looks).await;
             let around = looked.ok().and_then(Result::ok);
             let listed = rules::deploys(iii, to).await;
-            let deploys = deploys::look(cfg, to, around.as_ref(), listed).await;
-            (around, deploys)
+            let deploys = deploys::look(cfg, to, around.as_ref(), listed, AROUND).await;
+            (around, Some(deploys))
         }
     };
+    let heard = heard(&call, &seen, around.as_ref(), deploys);
     if !asked && let Err(stop) = judge(&call, &seen, &standing, about, around.as_ref()) {
         let why = stop.why();
         // The person is asked next, and reads what was seen here.
@@ -252,12 +277,8 @@ async fn merge(
             let key = Key::of(&before.key, to, MERGE_ID, &needs(&call));
             let key = key.and(&ways(&call, head, base));
             let heard = Heard {
-                queue: item["isMergeQueueEnabled"].as_bool(),
-                elsewhere: closing::elsewhere(&seen).ok(),
-                title: item["title"].as_str().map(str::to_string),
                 why: Some(why.to_string()),
-                deploys: Some(deploys),
-                ..Heard::default()
+                ..heard
             };
             memory::remember(key, heard, began);
         }
@@ -277,7 +298,7 @@ async fn merge(
         Some(bot) => landing::queue(cfg, &call, bot, &seen).await,
         None => carry_out(id, cfg, &call)
             .await
-            .map(|done| told(done, &deploys)),
+            .map(|done| told(done, &heard)),
     }
 }
 
@@ -294,8 +315,8 @@ fn refusal(first: &str, call: &MergeRequest, item: &Value) -> String {
 
 // ---- the line for the person ----
 
-/// The line, and whether a bot is passed by. Not known counts as one.
-async fn describe(iii: &IIIClient, cfg: &Config, held: Held) -> (String, bool) {
+/// The line, and whether a bot lands there. Not known counts as one.
+async fn describe(iii: &IIIClient, cfg: &Config, held: Held, which: Which) -> (String, bool) {
     let within = Duration::from_millis(held.within_ms.unwrap_or(WITHIN_MS).min(4_000));
     let refusal = |why: &str| {
         let line =
@@ -310,48 +331,66 @@ async fn describe(iii: &IIIClient, cfg: &Config, held: Held) -> (String, bool) {
         return refusal("Its head_sha is not the whole id of a commit.");
     };
     call.head_sha = head;
-    if refused(&call, true).is_some() {
+    if refused(&call, which == Which::Any).is_some() {
         return refusal("It does not say which commit, and into which branch.");
     }
-    if line(&call, &Heard::default(), None).is_none() {
+    if line(&call, &Heard::default(), None, which).is_none() {
         return refusal(TOO_LONG);
     }
     let until = tokio::time::Instant::now() + within;
     let bot = tokio::time::timeout_at(until, rules::bots_by_name(iii, &call.repo));
-    let heard = hear(cfg, &call, until);
+    let heard = hear(iii, cfg, &call, until, which);
     let (bot, heard) = tokio::join!(bot, heard);
     let bot = bot.ok().flatten().map(|bots| !bots.is_empty());
-    if heard.queue == Some(true) && call.auto != Some(true) {
+    if which == Which::Any && heard.queue == Some(true) && call.auto != Some(true) {
         return refusal("The branch has a merge queue, so it needs `auto: true`.");
     }
-    let said = line(&call, &heard, bot);
+    let said = line(&call, &heard, bot, which);
     (said.unwrap_or_default(), bot != Some(false))
 }
 
-/// What the open one saw a moment ago, or what GitHub says when it comes in time.
-/// That it closes nothing elsewhere takes the messages too, which are not asked
-/// for here.
-async fn hear(cfg: &Config, call: &MergeRequest, until: tokio::time::Instant) -> Heard {
-    let host = call.repo.parts().0;
-    let account = tokio::time::timeout_at(until, who::account(cfg, host)).await;
-    if let Ok(Ok(account)) = account {
+/// What the open one saw a moment ago, or what GitHub says when it comes in time:
+/// each look by itself, since the first ones are there sooner.
+async fn hear(
+    iii: &IIIClient,
+    cfg: &Config,
+    call: &MergeRequest,
+    until: tokio::time::Instant,
+    which: Which,
+) -> Heard {
+    let to = &call.repo;
+    if which == Which::Any
+        && let Ok(Ok(account)) =
+            tokio::time::timeout_at(until, who::account(cfg, to.parts().0)).await
+    {
         let (head, base) = (call.head_sha.as_deref(), call.base.as_deref());
-        let key = Key::of(&account.key, &call.repo, MERGE_ID, &needs(call));
+        let key = Key::of(&account.key, to, MERGE_ID, &needs(call));
         let key = key.and(&ways(call, head, base));
         if let Some(heard) = memory::recall(&key) {
             return heard;
         }
     }
-    let seen = look(cfg, &call.repo, call, About::Asked, None);
-    let seen = tokio::time::timeout_at(until, seen).await;
-    let seen = seen.ok().and_then(Result::ok);
-    let elsewhere = seen.as_ref().and_then(|it| closing::elsewhere(it).ok());
-    let item = seen.map(|seen| seen.item().clone()).unwrap_or_default();
-    Heard {
-        elsewhere,
-        title: item["title"].as_str().map(str::to_string),
-        queue: item["isMergeQueueEnabled"].as_bool(),
-        ..Heard::default()
+    let seen = async |about: About| {
+        let look = look(cfg, to, call, about, None);
+        tokio::time::timeout_at(until, look).await.ok()?.ok()
+    };
+    let around = async {
+        let look = around::look(cfg, to, call.number);
+        let around = tokio::time::timeout_at(until, look).await.ok()?.ok()?;
+        let listed = rules::deploys(iii, to).await;
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        let deploys = deploys::look(cfg, to, Some(&around), listed, left).await;
+        Some((around, deploys))
+    };
+    let (first, whole, around) = tokio::join!(seen(About::Asked), seen(About::Merge), around);
+    let (around, deploys) = around.unzip();
+    match whole.or(first) {
+        Some(seen) => heard(call, &seen, around.as_ref(), deploys),
+        None => Heard {
+            deploys,
+            github: around.as_ref().and_then(Around::changes_github),
+            ..Heard::default()
+        },
     }
 }
 
@@ -359,7 +398,7 @@ async fn hear(cfg: &Config, call: &MergeRequest, until: tokio::time::Instant) ->
 
 fn open_desc() -> String {
     format!(
-        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account into the default branch: every check finished and green, no changes asked for, nothing under .github, not with rebase, and the commit it looked at. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
+        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository, and merges the commit it looked at. What it deploys and whether it changes .github decides nothing: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
     )
 }
 
@@ -375,12 +414,11 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         let (client, cell, emitter) = (iii.clone(), cell.clone(), emitter.clone());
         let id = if asked { ANY_ID } else { MERGE_ID };
         let mut metadata = crate::titles::metadata(id);
-        let desc = if asked {
-            metadata["approval_describe"] = json!(DESCRIBE_ID);
-            ANY_DESC.to_string()
-        } else {
-            open_desc()
+        let (desc, describer) = match asked {
+            true => (ANY_DESC.to_string(), DESCRIBE_ID),
+            false => (open_desc(), OPEN_DESCRIBE_ID),
         };
+        metadata["approval_describe"] = json!(describer);
         let handler = move |Strict(call): Strict<MergeRequest>| {
             let (client, cell, emitter) = (client.clone(), cell.clone(), emitter.clone());
             async move {
@@ -400,24 +438,33 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                 .metadata(metadata),
         );
     }
-    let (client, cell) = (iii.clone(), cell.clone());
-    let describer = move |held: Held| {
-        let (client, cell) = (client.clone(), cell.clone());
-        async move {
-            let cfg = cell.read().await.clone();
-            let (summary, past_bot) = describe(&client, &cfg, held).await;
-            // A merge is a push, which most workflows listen to.
-            Ok::<_, Error>(json!({ "summary": summary, "may_start": true, "past_bot": past_bot }))
-        }
-    };
-    iii.register_function(
-        DESCRIBE_ID,
-        RegisterFunction::new_async(describer)
-            .description(
-                "Describes a call of github::pr::merge-any in one line, for the person who approves it. Changes nothing.",
-            )
-            .metadata(json!({ "internal": true, "read_only": true })),
-    );
+    for (which, id, of) in [
+        (Which::Open, OPEN_DESCRIBE_ID, MERGE_ID),
+        (Which::Any, DESCRIBE_ID, ANY_ID),
+    ] {
+        let (client, cell) = (iii.clone(), cell.clone());
+        let describer = move |held: Held| {
+            let (client, cell) = (client.clone(), cell.clone());
+            async move {
+                let cfg = cell.read().await.clone();
+                let (summary, is_with_bot) = describe(&client, &cfg, held, which).await;
+                // A merge is a push, which most workflows listen to.
+                let mut said = json!({ "summary": summary, "may_start": true });
+                if which == Which::Any {
+                    said["past_bot"] = json!(is_with_bot);
+                }
+                Ok::<_, Error>(said)
+            }
+        };
+        iii.register_function(
+            id,
+            RegisterFunction::new_async(describer)
+                .description(format!(
+                    "Describes a call of {of} in one line, for the person who approves it. Changes nothing."
+                ))
+                .metadata(json!({ "internal": true, "read_only": true })),
+        );
+    }
 }
 
 #[cfg(test)]

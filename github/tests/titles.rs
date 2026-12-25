@@ -106,6 +106,7 @@ async fn every_write_has_a_row_or_none_on_purpose() {
         "github::pr::create",
         "github::pr::create-any",
         "github::pr::merge",
+        "github::pr::merge::describe",
         "github::pr::merge-any",
         "github::pr::merge-any::describe",
         "github::pr::on-event",

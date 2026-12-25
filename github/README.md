@@ -383,7 +383,7 @@ All of this has to hold, looked at right before the merge. What GitHub does not
 say counts as missing:
 
 - The repository is the signed-in account's alone. The pull request is its own too,
-  from a branch of the same repository and into the default branch. It is no draft.
+  from a branch of the same repository. It is no draft.
 - GitHub calls it `MERGEABLE` and `CLEAN`, with no changes asked for. The branch
   has no merge queue.
 - Every check of its newest commit is finished and green, and one of them passed
@@ -408,15 +408,6 @@ say counts as missing:
   is nothing. So a check that still runs may only wait so when the branch requires
   it, and the repository has to allow auto-merge. Everything else has to be there
   already, a green review too.
-- Nothing named `.github` in the root changes, in whatever capitals. It is the
-  same at the newest commit as in the branch it goes into, or as where the two
-  split off. The second only counts when the pull request took no other branch in
-  and has 250 commits at most. The merge that GitHub makes to try it has to leave
-  it alone too. With `method: merge` a single commit may change it and a later one
-  take that back: GitHub runs the workflows of the newest one.
-- `method` is `squash` or `merge`. A `rebase` asks: it brings in each commit by
-  itself, and one that changes `.github` as the branch did meanwhile, with a later
-  one that takes it back, takes back what the branch has.
 - It closes no issue of another repository. GitHub does that with the merge, for a
   word like `Fixes` before `acme/engine#4` or before its address, in the title,
   the text or the message of a commit. Issues of its own repository are closed.
@@ -430,10 +421,15 @@ of both wait, which can send it into another branch or change what it closes, an
 a merge waits for them. Who waits longer than
 `default_timeout_ms` is refused with `busy`, and nothing was written.
 
-**What a merge deploys is said, and never decides anything.** Both functions answer
-with `sets_off`, in words such as `deploys "Shop", may deploy "Release"`, with the
-names alone in `deploys`, and with `deploys_unknown: true` when there may be more.
-The names come from here:
+**What is special about a merge is said, and decides nothing:** what it deploys,
+that it changes `.github` (what GitHub runs by itself), that no check ran, and which
+branch it goes into. `github::pr::merge` has a describer for that too,
+`github::pr::merge::describe`, so that a gate which asks can show it. A person who
+lets a chat merge by itself reads it in the answer: `sets_off` has the words, such as
+`deploys "Shop", may deploy "Release", changes .github`. `deploys` has the names
+alone, and `deploys_unknown: true` says that there may be more. A `rebase` may always
+change `.github`: it brings in each commit by itself, also one that a later one takes
+back. The names come from here:
 
 - `deploys` in `repository_rules`, for what GitHub doesn't show, such as a server
   that fetches the branch by itself: `[{ repository: acme/shop, what: "the shop" }]`.
@@ -453,9 +449,10 @@ deploy".
 writes `comment`, with the whole id of the commit for `{head}`, puts `label` on,
 looks whether both are there, and answers `queued: true` with the address of the
 comment. The same has to hold, but the pull request may be behind its base, and
-its checks may be for another one. The bot has to look at that itself, on what it
-lands: at the checks, at `.github` and at the branch it goes into. It lands later,
-and maybe by a rebase.
+its checks may be for another one. It also has to go into the default branch and to
+leave alone what is named `.github` in the root, in whatever capitals. The bot has
+to look at all of that itself, on what it lands: at the checks, at `.github` and at
+the branch it goes into. It lands later, and maybe by a rebase.
 `delete_branch` and `auto` are refused (`bot_decides`), and `method` is not used.
 When only the comment got there, the error is `half_queued` and has its address.
 The comment is one line and names nobody. No workflow is looked for that listens
@@ -472,8 +469,9 @@ bot lands, and these ask everywhere.
 **`github::pr::merge-any`** needs `head_sha` and `base`, and merges that commit
 into that branch or nothing. The refusal of the other one has both. Its line says
 them, the commit by its first 16 letters and the branch whole, how it is merged,
-whether the branch is deleted, whether it goes past a bot and whether it closes
-issues in other repositories, both also when nobody can tell, and why it asks.
+whether the branch is deleted, what is special about it as above, whether it goes
+past a bot and whether it closes issues in other repositories, and why it asks. What
+nobody can tell in time is said as well, as in `may deploy or change .github`.
 `refuse` holds for it too. Where the branch has a merge queue it needs `auto: true`
 (`merge_queue`): gh leaves it to the queue then, which merges later, with whatever
 is pushed until then.
@@ -619,8 +617,8 @@ approval gate is in between.
   `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
   `github::setup::*` and `github::webhooks::*`.
 - **A commit can change a script that a workflow runs,** and the worker does not
-  look for that. Only `.github/` asks. So it is with a merge: what it brings runs
-  in later workflows.
+  look for that. Only `.github/` asks, and with a merge it is said. What a merge
+  brings runs in later workflows.
 - A check can only show what it tests, and with the base it had then. A workflow
   that tests nothing is green too, and one with `checks: write` can put a green
   check of GitHub Actions on a commit itself.

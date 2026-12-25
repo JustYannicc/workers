@@ -169,20 +169,6 @@ async fn whatever_is_open_is_left_to_a_person() {
         the(s, 482)["merge_state"] = json!("CLEAN");
     };
     asks(&changes, json!({}), "review").await;
-    let roots = |roots: Value| move |s: &mut Value| s["roots"] = roots.clone();
-    let word = "it changes .github";
-    asks(
-        &roots(json!({ HEAD: { ".github": "changed" } })),
-        json!({}),
-        word,
-    )
-    .await;
-    asks(
-        &roots(json!({ HEAD: { ".GitHub": "new" } })),
-        json!({}),
-        word,
-    )
-    .await;
     // The checks are of a run for another branch, or may be of another base.
     let theirs = |s: &mut Value| {
         for check in the(s, 482)["checks"].as_array_mut().unwrap() {
@@ -232,10 +218,6 @@ async fn whatever_is_open_is_left_to_a_person() {
         };
         asks(&now, json!({}), "less than a minute").await;
     }
-    // Which of the ways may run is said, so that it can be chosen.
-    let rebase = json!({ "method": "rebase" });
-    let word = "`squash` or `merge` may run without a question";
-    asks(&|_| {}, rebase, word).await;
     let closes = |s: &mut Value| the(s, 482)["body"] = json!("Fixes acme/engine#12");
     asks(&closes, json!({}), "closes issues in other repositories").await;
     let tied = |s: &mut Value| the(s, 482)["closes"] = json!(["billing#212"]);
@@ -248,19 +230,6 @@ async fn whatever_is_open_is_left_to_a_person() {
     let into = |s: &mut Value| the(s, 481)["base"] = json!("warehouse-backoff");
     let delete = json!({ "delete_branch": true });
     asks(&into, delete, "needs the branch").await;
-    // On another branch both values are other ones.
-    let elsewhere = |s: &mut Value| {
-        the(s, 482)["base"] = json!("production");
-        s["branches"] = json!({ "shop": { "main": "1".repeat(40), "production": "2".repeat(40), "warehouse-backoff": HEAD } });
-    };
-    let said = day
-        .stays_open(&start, elsewhere, OPEN, &call(json!({})))
-        .await;
-    assert!(
-        said.contains("default branch") && said.contains("production"),
-        "{said}"
-    );
-
     let host = call(json!({ "repo": "ghe.example.com/acme/shop" }));
     let said = day.stays_open(&start, |_| {}, OPEN, &host).await;
     assert!(said.contains("ask_first"), "{said}");
@@ -269,7 +238,6 @@ async fn whatever_is_open_is_left_to_a_person() {
         "viewer",
         "r0",
         "r0.owner",
-        "r0.defaultBranchRef",
         "r0.item",
         "r0.item.author",
         "r0.item.commits",
@@ -278,7 +246,6 @@ async fn whatever_is_open_is_left_to_a_person() {
         "r0.item.mergeStateStatus",
         "r0.item.mergeable",
         "r0.item.reviewDecision",
-        "r0.item.potentialMergeCommit",
         "r0.item.isMergeQueueEnabled",
         "r0.item.headRepository",
     ] {
@@ -460,6 +427,90 @@ async fn a_merge_tells_what_it_deploys() {
     assert!(said.get("deploys").is_none(), "{said}");
 }
 
+/// In the account's own repository a chat may merge these, and whoever reads the
+/// line or the answer sees what is special about it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_special_about_a_merge_is_said_and_not_asked() {
+    let (day, start) = a_day(listed()).await;
+    let describer = "github::pr::merge::describe";
+    let plain = |_: &mut Value| {};
+    let changes = |s: &mut Value| s["roots"] = json!({ HEAD: { ".github": "changed" } });
+    let elsewhere = |s: &mut Value| {
+        the(s, 482)["base"] = json!("production");
+        s["branches"] = json!({ "shop": { "main": "1".repeat(40), "production": "2".repeat(40), "warehouse-backoff": HEAD } });
+    };
+    let unchecked = |s: &mut Value| {
+        the(s, 482)["checks"] = json!([]);
+        s["workflows"] = json!({ "ci.yml": "on: { pull_request: { paths: ['server/**'] } }" });
+    };
+    let live = |s: &mut Value| {
+        s["workflows"]["live.yml"] = json!("name: Deploy it\non: { push: { branches: [main] } }");
+    };
+    let squash = json!({ "head_sha": HEAD, "method": "squash" });
+    let rebase = json!({ "head_sha": HEAD, "method": "rebase" });
+    for (change, how, line, answer) in [
+        (&plain as &dyn Fn(&mut Value), &squash, "", Value::Null),
+        (
+            &changes,
+            &squash,
+            ", changes .github",
+            json!("changes .github"),
+        ),
+        (&elsewhere, &squash, "", Value::Null),
+        (&unchecked, &squash, ", no check ran", json!("no check ran")),
+        (
+            &live,
+            &squash,
+            ", deploys \"Deploy it\"",
+            json!("deploys \"Deploy it\""),
+        ),
+        (
+            &plain,
+            &rebase,
+            ", may change .github",
+            json!("may change .github"),
+        ),
+    ] {
+        let call = call(how.clone());
+        day.change(|s| {
+            *s = start.clone();
+            change(s);
+        });
+        let base = the(&mut read(&day.state()), 482)["base"].clone();
+        let base = base.as_str().unwrap_or("main").to_string();
+        let held = json!({ "arguments": call, "within_ms": 4_000 });
+        let said = day.call(describer, held).await;
+        let words = said["summary"].as_str().unwrap();
+        assert!(words.contains(&format!("into \"{base}\"")), "{words}");
+        assert!(words.ends_with(&format!("ed{line}")), "{line}: {words}");
+        assert_eq!(
+            (&said["may_start"], said.get("past_bot")),
+            (&json!(true), None)
+        );
+        let done = day.call(OPEN, call).await;
+        assert_eq!(done["sets_off"], answer, "{done}");
+        assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
+    }
+    // In the half second that a gate has, nothing is known, and that is said.
+    std::fs::write(day.folder.path().join("slow"), "2").unwrap();
+    let said = day
+        .call(describer, json!({ "arguments": call(json!({})) }))
+        .await;
+    let words = said["summary"].as_str().unwrap();
+    assert!(
+        words.contains("may deploy, change .github or close issues elsewhere"),
+        "{words}"
+    );
+    assert!(words.contains(", into its branch"), "{words}");
+    std::fs::remove_file(day.folder.path().join("slow")).unwrap();
+    // One that lands there gets it.
+    let (day, _) = a_day(with_a_bot()).await;
+    let held = json!({ "arguments": call(json!({})), "within_ms": 4_000 });
+    let said = day.call(describer, held).await;
+    let words = said["summary"].as_str().unwrap();
+    assert!(words.contains(", by its landing bot"), "{words}");
+}
+
 /// GitHub waits for what a branch requires. Else gh merges at once, while the
 /// checks still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -510,10 +561,12 @@ async fn auto_never_merges_past_a_check_that_still_runs() {
     assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
 }
 
-/// What git does with `.github`, by what GitHub says of the commits.
+/// What git does with `.github`, by what GitHub says of the commits: for a bot that
+/// lands there. Elsewhere it is said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn github_has_to_stay_as_the_branch_has_it() {
-    let (day, start) = a_day(listed()).await;
+    let (day, mut start) = a_day(with_a_bot()).await;
+    start["labels"] = json!({ "inventory-land": ["000000", "Lands"] });
     let old = json!({ ".github": "old" });
     let new = json!({ ".github": "new" });
     // The branch changed it since, and the pull request did not.
@@ -567,6 +620,7 @@ async fn github_has_to_stay_as_the_branch_has_it() {
     let said = day.stays_open(&start, silent, OPEN, &call(json!({}))).await;
     assert!(said.contains("does not say whether it changes"), "{said}");
     // The branch moves while the two are compared: once more, and then it holds.
+    let (day, start) = a_day(listed()).await;
     let moves = |s: &mut Value| {
         let at = |main: &str| json!({ "shop": { "main": main, "warehouse-backoff": HEAD } });
         s["branches"] = at(TIP);
@@ -1031,14 +1085,13 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let asks = day.engine.metadata_of(ANY);
     assert_eq!(asks["approval_describe"], describer);
     assert_eq!(day.engine.metadata_of(describer)["read_only"], true);
-    assert_eq!(
-        day.engine.metadata_of(OPEN)["approval_describe"],
-        Value::Null
-    );
+    let open = "github::pr::merge::describe";
+    assert_eq!(day.engine.metadata_of(OPEN)["approval_describe"], open);
+    assert_eq!(day.engine.metadata_of(open)["read_only"], true);
     let title = the(&mut start.clone(), 482)["title"].clone();
     let line = |bot: &str| {
         format!(
-            r#"GitHub: merge pull request #482 {title} in "acme/shop", commit "9f2c1ab000000000", into "main", squashed{bot}"#
+            r#"GitHub: merge pull request #482 {title} in "acme/shop", at "9f2c1ab000000000", into "main", squashed{bot}"#
         )
     };
     // The refusal a moment ago says why, also when GitHub is silent by now.
@@ -1075,7 +1128,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let said = day.call(describer, auto).await;
     let said = said["summary"].as_str().unwrap();
     assert!(
-        !said.contains("e2e") && said.contains("now or later, with what"),
+        !said.contains("e2e") && said.contains("now or later, with new pushes"),
         "{said}"
     );
     // What it closes elsewhere is said by itself, with what else is open.
@@ -1088,7 +1141,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let said = day.call(describer, held.clone()).await;
     let said = said["summary"].as_str().unwrap();
     assert!(
-        said.contains(", closes issues elsewhere. It asks since it changes .github"),
+        said.contains(", changes .github, closes issues elsewhere. It asks since it closes"),
         "{said}"
     );
     day.change(|s| s["fails"] = json!("error connecting to api.github.com"));
@@ -1105,11 +1158,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let mut slow = held.clone();
     slow["within_ms"] = json!(4_000);
     let said = day.call(describer, slow).await;
-    // Nobody looked at the messages of its commits.
-    assert_eq!(
-        said["summary"],
-        line(", past its landing bot, may close issues elsewhere")
-    );
+    assert_eq!(said["summary"], line(", past its landing bot"));
     assert_eq!(said["past_bot"], true);
     let mut slow = held.clone();
     slow["within_ms"] = json!(4_000);
@@ -1118,7 +1167,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let said = day.call(describer, slow).await;
     assert_eq!(
         said["summary"],
-        line(", past its landing bot, closes issues elsewhere")
+        line(", closes issues elsewhere, past its landing bot")
     );
     day.change(|s| the(s, 482)["body"] = before);
     // The branch has a queue: without `auto` it is refused after any answer.
@@ -1132,7 +1181,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let said = day.call(describer, slow).await;
     let said = said["summary"].as_str().unwrap();
     assert!(
-        said.contains(", by its merge queue, now or later, with what"),
+        said.contains(", by merge queue, now or later, with new pushes"),
         "{said}"
     );
     // Nobody can tell.
@@ -1141,7 +1190,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     let said = day.call(describer, held).await;
     assert_eq!(said["past_bot"], true);
     let said = said["summary"].as_str().unwrap();
-    assert!(said.contains(", maybe past a landing bot"), "{said}");
+    assert!(said.contains("pass a landing bot"), "{said}");
 }
 
 /// The bot merges later, with the title and the text as they are by then. So they

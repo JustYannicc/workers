@@ -48,6 +48,7 @@ pub(super) async fn look(
     to: &Repo,
     around: Option<&Around>,
     listed: Option<Vec<String>>,
+    within: Duration,
 ) -> Deploys {
     let mut all = Deploys {
         is_unknown: listed.is_none(),
@@ -60,7 +61,7 @@ pub(super) async fn look(
     };
     let (found, is_all) = found(around, base);
     all.is_unknown |= !is_all;
-    for (one, ran) in ran(cfg, to, base, found).await {
+    for (one, ran) in ran(cfg, to, base, found, within.min(WITHIN)).await {
         match ran {
             Some(true) if one.is_sure => all.sure.push(one.name),
             Some(false) => {}
@@ -232,7 +233,13 @@ fn texts(jobs: &Yaml) -> Vec<String> {
 }
 
 /// Each with whether it ran by itself lately: none when GitHub did not say in time.
-async fn ran(cfg: &Config, to: &Repo, base: &str, found: Vec<Found>) -> Vec<(Found, Option<bool>)> {
+async fn ran(
+    cfg: &Config,
+    to: &Repo,
+    base: &str,
+    found: Vec<Found>,
+    within: Duration,
+) -> Vec<(Found, Option<bool>)> {
     let mut looks = tokio::task::JoinSet::new();
     for (n, one) in found.iter().enumerate().take(MOST) {
         let (host, owner, name) = to.parts();
@@ -256,7 +263,7 @@ async fn ran(cfg: &Config, to: &Repo, base: &str, found: Vec<Found>) -> Vec<(Fou
         }
     };
     // What came by then counts.
-    tokio::time::timeout(WITHIN, all).await.ok();
+    tokio::time::timeout(within, all).await.ok();
     found.into_iter().zip(told).collect()
 }
 

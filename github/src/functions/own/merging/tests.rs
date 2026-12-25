@@ -164,19 +164,16 @@ fn everything_has_to_hold_and_be_told() {
         ("/r0/collaborators/totalCount".into(), json!(2)),
         ("/r0/collaborators/edges".into(), json!([])),
         ("/r0/collaborators/edges/0/node/id".into(), json!("U_leo")),
-        ("/r0/defaultBranchRef/name".into(), json!("next")),
         (item("__typename"), json!("Issue")),
         (item("author/id"), json!("U_leo")),
         (item("isCrossRepository"), json!(true)),
         (item("headRepository/id"), json!("R2")),
-        (item("baseRefName"), json!("release")),
         (item("isMergeQueueEnabled"), json!(true)),
         (item("isInMergeQueue"), json!(true)),
         (item("isDraft"), json!(true)),
         (item("headRefOid"), json!(BASE)),
         (item("mergeStateStatus"), json!("UNSTABLE")),
         (item("mergeable"), json!("CONFLICTING")),
-        (item("potentialMergeCommit"), json!({})),
         (item("createdAt"), json!("a moment ago")),
         (item("title"), json!("Fix acme/other#1")),
         (
@@ -228,6 +225,18 @@ fn everything_has_to_hold_and_be_told() {
     let fields = unsaid.pointer_mut(ITEM).unwrap().as_object_mut().unwrap();
     fields.remove("reviewDecision");
     assert!(merges(unsaid).is_err());
+    // Where it goes has to be told, and which branch that is decides nothing.
+    let next = with(&item("baseRefName"), json!("next"));
+    assert_eq!(merges(next.clone()), Ok(()));
+    assert!(decided(next, json!({}), About::Queue).is_err());
+    assert!(merges(with(&item("baseRefName"), Value::Null)).is_err());
+    // So it is with what GitHub runs by itself: a bot looks at that itself.
+    let changes = with(&format!("{COMMIT}/tree"), root("new"));
+    assert_eq!(merges(changes.clone()), Ok(()));
+    assert!(decided(changes, json!({}), About::Queue).is_err());
+    let untried = with(&item("potentialMergeCommit"), Value::Null);
+    assert_eq!(merges(untried.clone()), Ok(()));
+    assert!(decided(untried, json!({}), About::Queue).is_err());
     // GitHub kept something back, whatever that was.
     let part = Seen {
         whole: false,
@@ -324,7 +333,6 @@ fn the_reason_begins_with_the_pull_request() {
     );
     let ended = format!("{COMMIT}/statusCheckRollup/contexts/nodes/0/conclusion");
     first(&ended, json!("FAILURE"), "the check \"Unit\" ended");
-    first(&format!("{COMMIT}/tree"), root("new"), "it changes .github");
 }
 
 /// By GitHub's clock: its own checks may not be there yet.
@@ -363,17 +371,10 @@ fn one_that_was_just_opened_waits() {
 
 #[test]
 fn what_the_call_asks_for_counts_too() {
-    // A rebase brings in each commit by itself, and a bot lands as it likes.
-    for (method, about, may) in [
-        ("rebase", About::Merge, false),
-        ("rebase", About::Queue, true),
-        ("squash", About::Merge, true),
-        ("merge", About::Merge, true),
-    ] {
-        let got = decided(good(), json!({ "method": method }), about);
-        assert_eq!(got.is_ok(), may, "{method}: {got:?}");
-        if let Err(stop) = got {
-            assert!(stop.why().contains("`squash` or `merge` may"), "{stop:?}");
+    for method in ["rebase", "squash", "merge"] {
+        for about in [About::Merge, About::Queue] {
+            let got = decided(good(), json!({ "method": method }), about);
+            assert_eq!(got, Ok(()), "{method}");
         }
     }
     // It goes in now then: nothing is left to wait for.
@@ -515,6 +516,46 @@ fn what_is_in_github_counts_whole() {
     assert_eq!(of_github(&none), Ok(()));
 }
 
+/// What is said of `.github` before a merge, and in its answer.
+#[test]
+fn a_change_of_github_is_said_as_far_as_it_is_known() {
+    let same = || [root("t"), root("t")];
+    let quiet = || rooted(root("a"), root("a"), root("a"), same());
+    let edited = || rooted(root("c"), root("b"), root("a"), same());
+    let mut untold = quiet();
+    untold.data["r0"]["item"]["potentialMergeCommit"] = Value::Null;
+    let around = |files: &[&str], are_all: bool| Around {
+        are_all,
+        ..around([&[], &[], &[]], files)
+    };
+    let squash = call(json!({}));
+    for (seen, files, wants) in [
+        (quiet(), Some(around(&["a"], true)), Some(false)),
+        (quiet(), None, Some(false)),
+        (quiet(), Some(around(&["a"], false)), Some(false)),
+        (edited(), None, Some(true)),
+        (edited(), Some(around(&["a"], true)), Some(true)),
+        (
+            quiet(),
+            Some(around(&["a", ".GitHub/x"], false)),
+            Some(true),
+        ),
+        (
+            quiet(),
+            Some(around(&["docs/.github/x"], true)),
+            Some(false),
+        ),
+        (untold, None, None),
+    ] {
+        let got = changes_github(&squash, &seen, files.as_ref());
+        assert_eq!(got, wants);
+        // A commit of its own may change it, and a later one take that back.
+        let rebase = call(json!({ "method": "rebase" }));
+        let got = changes_github(&rebase, &seen, files.as_ref());
+        assert_eq!(got, wants.filter(|is| *is));
+    }
+}
+
 /// It is about these two commits, or says nothing.
 #[test]
 fn a_look_counts_for_the_two_that_were_compared() {
@@ -598,6 +639,122 @@ fn one_line_of_commits_is_told_whole() {
     for part in ["since", "parents", "messages"] {
         assert_eq!(of(json!({ part: null })), None, "{part}");
     }
+}
+
+/// Everything that is not known takes its room, and names give way.
+#[test]
+fn the_line_says_what_a_merge_does_beside() {
+    let read = |repo: &str, more: Value| {
+        let mut all = json!({ "repo": repo, "number": 12345, "head_sha": HEAD, "base": "main" });
+        let more = more.as_object().unwrap().clone();
+        all.as_object_mut().unwrap().extend(more);
+        call(all)
+    };
+    let shop = read("acme/shop", json!({}));
+    let start = r#"GitHub: merge pull request #12345 in "acme/shop", at "9f2c1ab000000000", into "main", squashed"#;
+    let says = |heard: &Heard, bot: Option<bool>, which: Which| {
+        let said = line(&shop, heard, bot, which).unwrap();
+        said.strip_prefix(start).expect("the start").to_string()
+    };
+    let nothing = Heard::default();
+    assert_eq!(
+        says(&nothing, None, Which::Any),
+        ", may deploy, change .github, close issues elsewhere or pass a landing bot"
+    );
+    assert_eq!(
+        says(&nothing, Some(false), Which::Open),
+        ", may deploy, change .github or close issues elsewhere"
+    );
+    assert!(says(&nothing, None, Which::Open).ends_with(" or go to a landing bot"));
+    let all = Heard {
+        github: Some(true),
+        elsewhere: Some(false),
+        unchecked: true,
+        deploys: Some(Deploys {
+            sure: vec!["Shop".into()],
+            maybe: vec!["Release".into()],
+            is_unknown: false,
+        }),
+        ..Heard::default()
+    };
+    assert_eq!(
+        says(&all, Some(true), Which::Open),
+        r#", no check ran, deploys "Shop", may deploy "Release", changes .github, by its landing bot"#
+    );
+    assert!(says(&all, Some(true), Which::Any).ends_with(", past its landing bot"));
+    let known = Heard {
+        deploys: Some(Deploys::default()),
+        github: Some(false),
+        ..all.clone()
+    };
+    assert_eq!(says(&known, Some(false), Which::Any), ", no check ran");
+    // The answer has all of it, and nothing where that is known.
+    let words = r#"deploys "Shop", may deploy "Release", changes .github, no check ran"#;
+    assert_eq!(sets_off(&all).unwrap(), words);
+    let quiet = Heard {
+        unchecked: false,
+        ..known.clone()
+    };
+    assert_eq!(sets_off(&quiet), None);
+    let unknown = "may deploy, change .github or close issues elsewhere";
+    assert_eq!(sets_off(&nothing).unwrap(), unknown);
+    // A call without the branch: it is told where there is room, and said if not.
+    let mut open = read("acme/shop", json!({}));
+    open.base = None;
+    let into = |base: Option<&str>| {
+        let heard = Heard {
+            base: base.map(str::to_string),
+            ..Heard::default()
+        };
+        line(&open, &heard, None, Which::Open).unwrap()
+    };
+    assert!(into(None).contains(", into its branch, squashed"));
+    assert!(into(Some("next")).contains(r#", into "next", squashed"#));
+    assert!(into(Some(&"b".repeat(240))).contains(", into its branch, squashed"));
+    // Whatever is heard, the line fits or not by the call alone.
+    let many = Heard {
+        title: Some("T".repeat(80)),
+        why: Some("w".repeat(300)),
+        queue: Some(true),
+        deploys: Some(Deploys {
+            sure: (0..9).map(|n| format!("The workflow number {n}")).collect(),
+            maybe: vec!["Release".into()],
+            is_unknown: true,
+        }),
+        ..all.clone()
+    };
+    for which in [Which::Open, Which::Any] {
+        for more in [
+            json!({}),
+            json!({ "auto": true, "delete_branch": true, "method": "merge" }),
+        ] {
+            for length in 1..120 {
+                let call = read(&format!("a/{}", "r".repeat(length)), more.clone());
+                let fits = line(&call, &nothing, None, which).is_some();
+                assert!(fits || length > 22, "{length} {more}");
+                for heard in [&all, &known, &many, &quiet] {
+                    for bot in [None, Some(true), Some(false)] {
+                        let said = line(&call, heard, bot, which);
+                        assert_eq!(said.is_some(), fits, "{length}");
+                        let Some(said) = said else { continue };
+                        assert!(
+                            said.chars().count() <= super::super::super::line::LINE,
+                            "{said}"
+                        );
+                        assert!(said.contains(&whole(call.repo.as_str())), "{said}");
+                        let is_told = heard.deploys == Some(Deploys::default());
+                        assert_eq!(said.contains("deploy"), !is_told, "{said}");
+                    }
+                }
+            }
+        }
+    }
+    let said = line(&shop, &many, None, Which::Any).unwrap();
+    assert!(
+        said.contains(r#"deploys "The workflow number 0""#),
+        "{said}"
+    );
+    assert!(said.contains(" more") && said.contains(" \"TTTT"), "{said}");
 }
 
 /// GitHub closes them with the merge, wherever the account may.
@@ -690,10 +847,10 @@ fn issues_of_other_repositories_are_not_closed_by_the_way() {
         );
         for (elsewhere, words) in [
             (Some(true), ", closes issues elsewhere"),
-            (None, ", may close issues elsewhere"),
+            (None, "close issues elsewhere"),
             (Some(false), ""),
         ] {
-            let said = line(&call, &heard(elsewhere), bot).unwrap();
+            let said = line(&call, &heard(elsewhere), bot, Which::Any).unwrap();
             assert!(said.contains(words), "{said}");
             assert_eq!(said.contains("elsewhere"), !words.is_empty(), "{said}");
             assert!(
@@ -1180,10 +1337,15 @@ fn the_line_has_the_commit_and_the_branch_whole() {
     };
     let none = Heard {
         elsewhere: Some(false),
+        github: Some(false),
+        deploys: Some(Deploys::default()),
         ..Heard::default()
     };
-    let plain = r#"GitHub: merge pull request #482 in "acme/shop", commit "9f2c1ab000000000", into "main", squashed"#;
-    assert_eq!(line(&read(json!({})), &none, Some(false)).unwrap(), plain);
+    let plain = r#"GitHub: merge pull request #482 in "acme/shop", at "9f2c1ab000000000", into "main", squashed"#;
+    assert_eq!(
+        line(&read(json!({})), &none, Some(false), Which::Any).unwrap(),
+        plain
+    );
     let heard = Heard {
         title: Some("Retry".into()),
         why: Some("the check \"e2e\" ended as \"FAILURE\"".into()),
@@ -1191,12 +1353,12 @@ fn the_line_has_the_commit_and_the_branch_whole() {
     };
     let all = json!({ "method": "rebase", "delete_branch": true, "auto": true });
     assert_eq!(
-        line(&read(json!({})), &heard, Some(true)).unwrap(),
-        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", commit "9f2c1ab000000000", into "main", squashed, past its landing bot. It asks since the check "e2e" ended as "FAILURE""#
+        line(&read(json!({})), &heard, Some(true), Which::Any).unwrap(),
+        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", at "9f2c1ab000000000", into "main", squashed, past its landing bot. It asks since the check "e2e" ended as "FAILURE""#
     );
-    let said = line(&read(all), &none, Some(false)).unwrap();
+    let said = line(&read(all), &none, Some(false), Which::Any).unwrap();
     assert!(
-        said.ends_with(", rebased or by a queue, deleting its branch, now or later, with what is pushed by then"),
+        said.ends_with(", rebased, deleting its branch, now or later, with new pushes"),
         "{said}"
     );
     // Every field changes it.
@@ -1210,7 +1372,7 @@ fn the_line_has_the_commit_and_the_branch_whole() {
         json!({ "auto": true }),
     ] {
         assert_ne!(
-            line(&read(more.clone()), &none, Some(false)).unwrap(),
+            line(&read(more.clone()), &none, Some(false), Which::Any).unwrap(),
             plain,
             "{more}"
         );
@@ -1218,7 +1380,13 @@ fn the_line_has_the_commit_and_the_branch_whole() {
     let known = schemars::schema_for!(MergeRequest).schema.object.unwrap();
     assert_eq!(known.properties.len(), 7, "a field is new");
     // A letter of another alphabet is no letter of ours.
-    let said = line(&read(json!({ "base": "m\u{430}in" })), &none, Some(false)).unwrap();
+    let said = line(
+        &read(json!({ "base": "m\u{430}in" })),
+        &none,
+        Some(false),
+        Which::Any,
+    )
+    .unwrap();
     assert!(said.contains(r#"into "m\u{430}in""#), "{said}");
     // The rest gives way, and what does not fit whole is refused: also when only
     // the words about the bot would not fit.
@@ -1243,10 +1411,10 @@ fn the_line_has_the_commit_and_the_branch_whole() {
             };
             let all = [&none, &long, &queued, &unknown, &full].into_iter();
             let all = all.flat_map(|heard| [Some(false), Some(true), None].map(|bot| (heard, bot)));
-            let fits = line(&call, &none, Some(false)).is_some();
+            let fits = line(&call, &none, Some(false), Which::Any).is_some();
             refused += usize::from(!fits && !auto);
             for (heard, bot) in all {
-                let said = line(&call, heard, bot);
+                let said = line(&call, heard, bot, Which::Any);
                 assert_eq!(said.is_some(), fits, "{length}");
                 let Some(said) = said else { continue };
                 assert!(
@@ -1259,17 +1427,12 @@ fn the_line_has_the_commit_and_the_branch_whole() {
                     bot == Some(true),
                     "{said}"
                 );
-                assert_eq!(
-                    said.contains(", maybe past a landing bot"),
-                    bot.is_none(),
-                    "{said}"
-                );
-                assert_eq!(said.contains("later, with what"), auto, "{said}");
+                assert_eq!(said.contains("pass a landing bot"), bot.is_none(), "{said}");
+                assert_eq!(said.contains("later, with new pushes"), auto, "{said}");
                 // How it is merged there is not up to the call.
                 let is_queue = heard.queue == Some(true);
-                assert_eq!(said.contains(", by its merge queue"), is_queue, "{said}");
+                assert_eq!(said.contains(", by merge queue"), is_queue, "{said}");
                 assert_eq!(said.contains("squashed"), !is_queue, "{said}");
-                assert_eq!(said.contains(" or by a queue"), auto && !is_queue, "{said}");
             }
         }
     }

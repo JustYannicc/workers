@@ -177,7 +177,9 @@ fn itself(
 ) -> Result<(), Stop> {
     let asks = |why: &str| Err(Stop::Asks(why.into()));
     let (there, item) = (seen.there(), seen.item());
+    // Elsewhere that is said, and the person who reads it decides by the chat.
     match of_github(seen) {
+        _ if about != About::Queue => {}
         Ok(()) => {}
         Err(Github::Changes) => {
             return asks("it changes .github, which GitHub may run with the repository's secrets");
@@ -224,8 +226,11 @@ fn itself(
         return asks("it comes from another repository, or GitHub does not say");
     }
     let default = &there["defaultBranchRef"]["name"];
-    if !default.is_string() || item["baseRefName"] != *default {
+    if about == About::Queue && (!default.is_string() || item["baseRefName"] != *default) {
         return asks("it does not go into the default branch");
+    }
+    if !item["baseRefName"].is_string() {
+        return asks("GitHub does not say which branch it goes into");
     }
     // The bot runs the checks itself, on what it lands.
     if about != About::Queue && is_one_needed && !is_only(item) {
@@ -235,13 +240,6 @@ fn itself(
     }
     if item["isMergeQueueEnabled"] != false || item["isInMergeQueue"] != false {
         return asks("the branch has a merge queue, which takes only `auto: true`");
-    }
-    // What is known of `.github` is known of a merge. A rebase brings in each
-    // commit by itself, also one that a later one takes back.
-    if about != About::Queue && matches!(call.method, MergeMethod::Rebase) {
-        return asks(
-            "a rebase may change .github with one of its commits: `squash` or `merge` may run without a question",
-        );
     }
     if about == About::Queue && !item.get("autoMergeRequest").is_some_and(Value::is_null) {
         return asks("auto-merge is on, or GitHub does not say");
@@ -280,6 +278,35 @@ fn itself(
         return asks("something is still open on it, or GitHub does not say");
     }
     Ok(())
+}
+
+/// Whether a merge changes what GitHub runs by itself: none when nobody can tell.
+/// GitHub's own try shows more than the files that it changes, and only a merge
+/// without a question looks at that. A rebase brings in each commit by itself, also
+/// one that a later one takes back.
+pub(super) fn changes_github(
+    call: &MergeRequest,
+    seen: &Seen,
+    around: Option<&Around>,
+) -> Option<bool> {
+    let of_files = around.and_then(Around::changes_github);
+    let of_trees = match of_github(seen) {
+        Ok(()) => Some(false),
+        Err(Github::Changes) => Some(true),
+        Err(Github::Tangled | Github::NotTold) => None,
+    };
+    if [of_files, of_trees].contains(&Some(true)) {
+        return Some(true);
+    }
+    let is_alone = !matches!(call.method, MergeMethod::Rebase);
+    of_files.or(of_trees).filter(|_| is_alone)
+}
+
+/// Whether no check ran on it, where none had to.
+pub(super) fn is_unchecked(seen: &Seen, around: Option<&Around>) -> bool {
+    let rollup = newest(seen.item()).get("statusCheckRollup");
+    let of_these = around.and_then(Around::is_checked);
+    rollup == Some(&Value::Null) && of_these == Some(false)
 }
 
 /// Opened, opened again or made ready for review less than a minute ago, by
