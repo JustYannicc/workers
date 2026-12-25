@@ -799,6 +799,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
                             handoffs: Vec::new(),
+                            other_localhost: !tab.shares_localhost(),
                         }
                     }
                 }))
@@ -808,7 +809,10 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 for tab in &mut out {
                     tab.handoffs = sx.waiting_handoffs(&tab.session_id);
                 }
-                Ok::<_, Error>(sessions::ListOutput { sessions: out })
+                Ok::<_, Error>(sessions::ListOutput {
+                    sessions: out,
+                    localhost: iii_processes::localhost_key().map(str::to_string),
+                })
             }
         })
         .description(SESSIONS_LIST_DESC),
