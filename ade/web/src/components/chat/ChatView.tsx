@@ -207,6 +207,7 @@ import {
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
+import { holdReload } from '@/lib/reload-hold'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
@@ -558,29 +559,11 @@ const stops = new Map<string, number>()
 
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
-
-/**
- * The composer clears itself right after it hands a message over. One turned
- * away at once waits for that, or it would be cleared with the draft it is
- * put back into.
- */
-const composerCleared = () => Promise.resolve()
-
-/**
- * Messages that came back to the composer, by entry id, so none does twice:
- * a Stop and a failed send can both bring one back, from two views of a chat.
- */
-const backInComposer = new Set<string>()
-
-/**
- * What was put back of messages that may have arrived, by entry id. One that
- * did can wait in the queue: a Stop that takes it out brings back what the
- * person has deleted of this copy by then.
- */
-const unsureCopies = new Map<
-  string,
-  QueuedRow & { attachments: Attachment[] }
->()
+/** How long it waits for the draft to be saved. */
+const STOP_SAVES_DRAFT_MS = 2_000
+/** A save that failed is made again after this long, so many times. */
+const SAVE_AGAIN_MS = 500
+const SAVE_TRIES = 30
 
 /**
  * Remount the composers of each chat's open views, also for a draft that a
@@ -4286,12 +4269,15 @@ export function ChatView({
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
-    const stopServer = () =>
-      void backend.abortRun?.(sessionId).catch(() => {
+    const stopServer = () => {
+      const stopped = backend.abortRun?.(sessionId).catch(() => {
         stopRequestedRef.current = false
         setStopping(false)
         setStopRequested(false)
       })
+      // A reload before the harness has it would let the reply run on.
+      if (stopped) holdReload(stopped)
+    }
     // Stop means stop: what the person queued is not sent on its own after
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
@@ -4309,10 +4295,31 @@ export function ChatView({
     const conversationId = conversation.id
     // Asked while the connection is down, the queue would only time out.
     const online = Promise.resolve(backend.connected?.())
-    const takeBack = (rows: typeof queued) =>
-      online.then(() =>
-        pullBackQueued(rows, (id) => removeQueued(conversationId, id)),
+    const taking: typeof queued = []
+    const takeBack = async (rows: typeof queued) => {
+      await online
+      // Saved first, then taken out: from there on they are in no queue, and
+      // the page can go away at any moment. After an outage it reloads.
+      taking.push(
+        ...rows.filter(
+          (row) => !backInComposer.has(row.id) && !unsureCopies.has(row.id),
+        ),
       )
+      if (rows.length > 0) {
+        const { getDraftText, getDraftAttachments } = conversationsCtx
+        await Promise.race([
+          conversationsCtx.saveDraftNow(conversationId, {
+            text: draftWithPulledBack(getDraftText(conversationId), taking),
+            attachments: filesWithPulledBack(
+              getDraftAttachments(conversationId),
+              taking,
+            ),
+          }),
+          new Promise((resolve) => setTimeout(resolve, STOP_SAVES_DRAFT_MS)),
+        ])
+      }
+      return pullBackQueued(rows, (id) => removeQueued(conversationId, id))
+    }
     // What the console does not know of, after an outage: read now, but Stop
     // does not wait long for it once it can go out itself. A message being
     // edited is the composer's.
@@ -4338,7 +4345,7 @@ export function ChatView({
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
     // A message sent before the stop is out would be stopped with the rest.
     beginStop(conversationId)
-    void Promise.all([
+    const isOut = Promise.all([
       takeBack(queued),
       ...(listQueued ? [takeBackUnknown()] : []),
     ])
@@ -4392,6 +4399,17 @@ export function ChatView({
         stopServer()
         endStop(conversationId)
       })
+    // And the draft as it is then: with what was typed meanwhile, and without
+    // what had gone to the agent after all.
+    const saveAsItIs = async () => {
+      await isOut
+      if (taking.length === 0) return
+      for (let i = 0; i < SAVE_TRIES; i += 1) {
+        if (await conversationsCtx.saveDraftNow(conversationId)) return
+        await new Promise((resolve) => setTimeout(resolve, SAVE_AGAIN_MS))
+      }
+    }
+    holdReload(saveAsItIs())
   }, [
     backend,
     sessionId,
