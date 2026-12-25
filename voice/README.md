@@ -1037,8 +1037,10 @@ iii call voice::cleanup text="um send it to Ana I mean to Paul today"
 ```
 
 `hints`, `cleanup` and `agreed` are those of `stop`, and so is the answer, with
-the same settings, model and [comparison](#what-the-clean-up-may-change). `text`
-can always be used: when the clean-up is off, fails, takes too long or is
+the same settings, model and [comparison](#what-the-clean-up-may-change). Your
+[dictionary](#vocabulary-from-a-dictionary) is not applied: a dictation has its
+replacements before the clean-up, a text you send here has only what you put in
+it. Send names and terms as `hints`. `text` can always be used: when the clean-up is off, fails, takes too long or is
 refused, and for fewer than four words, it is the text you sent. A text of over
 5952 characters or 3000 words ("5%" is two) is not sent, because its rewrite
 could be cut: `cleanup_error` says so, and you send it in parts. In Chinese,

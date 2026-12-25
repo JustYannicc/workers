@@ -17,7 +17,8 @@
   has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
   `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,
   `cleanup_error` and `cleanup_problem` with the same meaning. The model, the
-  settings and the comparison with what was said are the same. `text` can always
+  settings and the comparison with what was said are the same; the dictionary's
+  replacements are not made, only a dictation has them. `text` can always
   be used: it is the one that was sent when nothing good comes of the clean-up.
   A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
   says so.
