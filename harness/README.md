@@ -1351,6 +1351,11 @@ sub-agent of it, opens is linked with `source: "created"` right after the call:
   the chats of other harnesses (`agent::execute`, `claude-code::Bash`,
   `pi::bash`).
 
+Any other worker links what it opened itself, and nothing has to change here: the
+call the harness makes for a chat has the chat as `__harness_session` in its
+metadata, and `harness::link { session_id, source: "created", items }` takes the
+address, or `kind`, `provider` and `key` for one the harness doesn't know.
+
 For a shell the command has to run, not stand in quotes, a comment or a heredoc,
 and the address has a line of its own. A pull request that was there before
 is left out: one the command names too, one `gh` says already exists, or one
