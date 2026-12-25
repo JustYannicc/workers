@@ -104,6 +104,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
 
     permissionMode: permissions.mode,
     permissionModeLoading: permissions.loading,
+    permissionModeLocked: permissions.lockedReason,
     showPermissionMode: permissions.shown,
     permissionNote: permissions.note,
     onPermissionModeChange: permissions.onChange,

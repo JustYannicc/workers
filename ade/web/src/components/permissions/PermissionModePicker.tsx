@@ -1,6 +1,7 @@
 import { Settings2 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
+import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
@@ -9,6 +10,33 @@ import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
 import { PERMISSION_MODE_ICONS } from './PermissionButton'
 
+const MODES: Array<{
+  value: PermissionMode
+  label: string
+  description: string
+}> = [
+  {
+    value: 'manual',
+    label: 'Manual',
+    description: 'Asks before each function.',
+  },
+  {
+    value: 'auto',
+    label: 'Auto',
+    description: 'Allowed functions run, the rest ask.',
+  },
+  {
+    value: 'full',
+    label: 'Full',
+    description: 'Every function runs, no prompts.',
+  },
+]
+
+/** Why the mode is shown without a choice; `reason` is approval-gate's own. */
+function lockedHint(reason: string): string {
+  return `This console may not change the permission mode. ${reason}`
+}
+
 interface PermissionModePickerProps {
   /** Backend-owned mode for THIS conversation. */
   value: PermissionMode
@@ -16,6 +44,8 @@ interface PermissionModePickerProps {
   onChange: (next: PermissionMode) => void
   /** Disabled while the backend is still loading the initial value. */
   disabled?: boolean
+  /** Why this console may not change it, when it may not. */
+  lockedReason?: string | null
 }
 
 /**
@@ -28,10 +58,20 @@ export function PermissionModePicker({
   value,
   onChange,
   disabled,
+  lockedReason,
 }: PermissionModePickerProps) {
   const [pendingFull, setPendingFull] = useState(false)
   // Alone in a narrow composer, it has to tell the modes apart.
   const ModeIcon = PERMISSION_MODE_ICONS[value]
+
+  if (lockedReason)
+    return (
+      <LockedModelLabel
+        name="approval mode"
+        label={MODES.find((mode) => mode.value === value)?.label ?? value}
+        hint={lockedHint(lockedReason)}
+      />
+    )
 
   function handleSelect(next: PermissionMode) {
     if (disabled || next === value) return
@@ -56,23 +96,7 @@ export function PermissionModePicker({
           leading={<ModeIcon className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
-          options={[
-            {
-              value: 'manual',
-              label: 'Manual',
-              description: 'Asks before each function.',
-            },
-            {
-              value: 'auto',
-              label: 'Auto',
-              description: 'Allowed functions run, the rest ask.',
-            },
-            {
-              value: 'full',
-              label: 'Full',
-              description: 'Every function runs, no prompts.',
-            },
-          ]}
+          options={MODES}
         />
         {value === 'auto' ? (
           <IconButton
@@ -104,6 +128,7 @@ interface PermissionModePickerPanelProps {
   onChange: (next: PermissionMode) => void
   onRequestFull: () => void
   disabled?: boolean
+  lockedReason?: string | null
   className?: string
 }
 
@@ -113,34 +138,26 @@ export function PermissionModePickerPanel({
   onChange,
   onRequestFull,
   disabled,
+  lockedReason,
   className,
 }: PermissionModePickerPanelProps) {
   return (
-    <SheetOptionList
-      value={value}
-      disabled={disabled}
-      className={className}
-      onChange={(next) => {
-        if (next === 'full') onRequestFull()
-        else onChange(next)
-      }}
-      options={[
-        {
-          value: 'manual',
-          label: 'Manual',
-          description: 'Asks before each function.',
-        },
-        {
-          value: 'auto',
-          label: 'Auto',
-          description: 'Allowed functions run, the rest ask.',
-        },
-        {
-          value: 'full',
-          label: 'Full',
-          description: 'Every function runs, no prompts.',
-        },
-      ]}
-    />
+    <>
+      {lockedReason ? (
+        <p className="mb-3 px-1 text-sm text-ink-faint">
+          {lockedHint(lockedReason)}
+        </p>
+      ) : null}
+      <SheetOptionList
+        value={value}
+        disabled={disabled || !!lockedReason}
+        className={className}
+        onChange={(next) => {
+          if (next === 'full') onRequestFull()
+          else onChange(next)
+        }}
+        options={MODES}
+      />
+    </>
   )
 }

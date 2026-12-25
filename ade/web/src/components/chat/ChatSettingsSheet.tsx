@@ -118,6 +118,8 @@ interface ChatSettingsSheetProps {
   showReasoningEffort?: boolean
   catalogLoading?: boolean
   permissionMode: PermissionMode
+  /** Why this console may not change it, when it may not. */
+  permissionModeLocked?: string | null
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
   /** Shown in place of the mode in a chat it does not decide. */
@@ -239,6 +241,7 @@ export function ChatSettingsSheet({
   showReasoningEffort,
   catalogLoading,
   permissionMode,
+  permissionModeLocked,
   permissionModeLoading,
   showPermissionMode = true,
   permissionNote,
@@ -633,6 +636,7 @@ export function ChatSettingsSheet({
           <PermissionModePickerPanel
             value={permissionMode}
             disabled={disabled || permissionModeLoading}
+            lockedReason={permissionModeLocked}
             onRequestFull={() => navigation.push('full-permissions')}
             onChange={(next) => {
               onPermissionModeChange(next)

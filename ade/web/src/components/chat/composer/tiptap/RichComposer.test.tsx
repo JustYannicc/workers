@@ -526,6 +526,28 @@ it("shows Claude Code's own mode in place of iii's", async () => {
   ).not.toBeNull()
 })
 
+it('offers no choice of a mode this console may not change, and says why', async () => {
+  const lockedReason = 'Not in the list.'
+  await render({ permissionModeLocked: lockedReason })
+  expect(button('approval mode')).toBeNull()
+  await click('approval mode: Manual, locked')
+  expect(document.body.textContent).toContain(lockedReason)
+})
+
+it('on a phone says why the mode cannot be changed, and lets nobody pick', async () => {
+  phone = true
+  const lockedReason = 'Not in the list.'
+  await render({ permissionModeLocked: lockedReason })
+  await click('Permissions: Manual')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    lockedReason,
+  )
+  const choices = [
+    ...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input'),
+  ]
+  expect(choices.map((choice) => choice.disabled)).toEqual([true, true, true])
+})
+
 it('a phone asked for the folder opens its settings, not the permissions', async () => {
   phone = true
   const folder = {
