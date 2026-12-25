@@ -2552,6 +2552,14 @@ async fn finish_step(
                     let eid = record_entry_id(&record, &call.id);
                     mark_done(&mut record, &call.id, &eid);
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    // Released from a hold, or asked about after it ran, it can
+                    // still have a card.
+                    crate::needs_you::approvals::spawn_calls_ended(
+                        deps,
+                        &record.session_id,
+                        &record.turn_id,
+                        vec![call.id.clone()],
+                    );
                     continue;
                 }
                 _ => {}
@@ -5385,7 +5393,7 @@ fn retryable_function_result_append_error(error: &HarnessError) -> bool {
             || message.contains("timed out"))
 }
 
-fn interrupted_result() -> call::ResultData {
+pub(crate) fn interrupted_result() -> call::ResultData {
     call::ResultData {
         content: vec![ContentBlock::text(
             "interrupted: executed at most once, result unknown (restart during execution)"

@@ -32,7 +32,17 @@ pub async fn resolve(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
-    let _guard = deps.locks.guard(&req.session_id).await;
+    let _guard = if req.action.as_deref() == Some(CLOSE_INTERRUPTED) {
+        // Not now: a release that still runs holds the lock, for as long as it
+        // takes, and a step of the turn that was delivered again lets go of it
+        // while the model answers.
+        match deps.locks.try_guard(&req.session_id) {
+            Some(guard) if !deps.inflight.contains(&req.session_id) => guard,
+            _ => return Ok(not_resolved()),
+        }
+    } else {
+        deps.locks.guard(&req.session_id).await
+    };
     let cfg = deps.cfg().await;
     let session = deps.session().await;
     if crate::functions::delete_session_tree::guard_owner(deps, &req.session_id)
@@ -50,15 +60,25 @@ pub async fn resolve(
     if record.turn_id != req.turn_id || record.status.is_terminal() {
         return Ok(not_resolved());
     }
-    let Some(checkpoint) = record.calls.get(&req.function_call_id).cloned() else {
-        return Ok(not_resolved());
-    };
-    if checkpoint.state != CallState::Pending {
-        // Already delivered / unknown — duplicate resolves are no-ops.
-        return Ok(not_resolved());
-    }
-
     let action = req.action.as_deref().unwrap_or("deliver");
+    // Before the call itself: a turn never goes on past one left open.
+    // One whose calls were all closed, and that was then cut, goes on too.
+    let stranded = record.is_stranded();
+    Box::pin(close_interrupted(deps, &cfg, &session, &mut record)).await?;
+    let pending = record
+        .calls
+        .get(&req.function_call_id)
+        .filter(|cp| cp.state == CallState::Pending && action != CLOSE_INTERRUPTED)
+        .cloned();
+    let Some(checkpoint) = pending else {
+        // Already delivered / unknown — duplicate resolves are no-ops.
+        let turn_resumed = stranded && persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+        return Ok(FunctionResolveResponse {
+            resolved: stranded && action == CLOSE_INTERRUPTED,
+            turn_resumed,
+        });
+    };
+
     match action {
         "deliver" => {
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
@@ -298,6 +318,8 @@ pub async fn resolve(
                 if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                     cp.state = CallState::Dispatched;
                 }
+                // The hold can be days old: the recovery counts from here.
+                record.updated_at = AgentMessage::now_ms();
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
 
                 // Released by the approval gate's hold: the person approved
@@ -403,6 +425,8 @@ pub async fn resolve(
             if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                 cp.state = CallState::Dispatched;
             }
+            // The hold can be days old: the recovery counts from here.
+            record.updated_at = AgentMessage::now_ms();
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
@@ -568,6 +592,161 @@ pub async fn resolve(
             "unknown resolve action `{other}`"
         ))),
     }
+}
+
+/// The action [`settle_interrupted`] sends to `harness::function::resolve`:
+/// close what a crash cut short, and touch nothing else.
+const CLOSE_INTERRUPTED: &str = "close_interrupted";
+
+/// Close every call of a parked turn that was released and never returned
+/// (`Dispatched`): the harness died while it ran, or its result could not be
+/// stored. A release keeps the session's lock from that checkpoint until the
+/// result is stored, and the caller holds the lock now, so the call runs no
+/// more here. It gets the result of any call a crash cut short (executed at
+/// most once) and never runs again, whatever the caller asked for.
+///
+/// Stored here only while another call is still pending. The last open call is
+/// stored as done together with the turn's next step, which the caller goes on
+/// to: stored before it, a crash in between would leave a parked turn that
+/// nothing goes on with.
+///
+/// A step's own calls are not closed here: its turn is `Running`, and its
+/// redelivery closes them.
+async fn close_interrupted(
+    deps: &Deps,
+    cfg: &crate::config::WorkerConfig,
+    session: &crate::clients::SessionClient,
+    record: &mut crate::types::turn::TurnRecord,
+) -> Result<(), HarnessError> {
+    if record.status != TurnStatus::AwaitingFunctions {
+        return Ok(());
+    }
+    let interrupted: Vec<String> = record
+        .calls
+        .iter()
+        .filter(|(_, cp)| cp.state == CallState::Dispatched)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if interrupted.is_empty() {
+        return Ok(());
+    }
+    for call_id in &interrupted {
+        let entry_id = ids::function_result_entry_id(&record.turn_id, call_id);
+        let data = crate::turn_loop::interrupted_result();
+        let Some(cp) = record.calls.get_mut(call_id) else {
+            continue;
+        };
+        let message = AgentMessage::FunctionResult(FunctionResultMessage {
+            role: FunctionResultRoleTag::FunctionResult,
+            function_call_id: call_id.clone(),
+            function_id: cp.function_id.clone().unwrap_or_default(),
+            content: data.content,
+            details: data.details,
+            is_error: data.is_error,
+            timestamp: AgentMessage::now_ms(),
+        });
+        // Idempotent on the entry id: a result that was logged before the
+        // crash stays the result.
+        session
+            .append(
+                &record.session_id,
+                &message,
+                Some(&entry_id),
+                None,
+                Some(&json!({ "turn_id": record.turn_id })),
+            )
+            .await?;
+        cp.state = CallState::Done;
+        cp.entry_id = Some(entry_id);
+        apply_deferred_contract_updates_after_append(
+            &mut record.function_contract_ledger,
+            call_id,
+            Vec::new(),
+        );
+        tracing::warn!(session_id = %record.session_id, turn_id = %record.turn_id, call_id, "closed a released call that a crash cut short");
+    }
+    if record
+        .calls
+        .values()
+        .any(|cp| cp.state == CallState::Pending)
+    {
+        record.updated_at = AgentMessage::now_ms();
+        crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    }
+    crate::needs_you::approvals::spawn_calls_ended(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        interrupted,
+    );
+    Ok(())
+}
+
+/// What [`settle_interrupted`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Settled {
+    /// Turns that went on.
+    pub resumed: u64,
+    /// Turns that are still where they were: a released call runs, or the turn
+    /// could not go on now. Worth another look.
+    pub open: u64,
+}
+
+/// Close what a crash cut short in the parked turns of `records`: the calls
+/// that were released and never returned, and turns that were cut between
+/// their last call and their next step
+/// ([`crate::types::turn::TurnRecord::recovers_by_itself`]). One that did not
+/// move for a day stays as it is until a decision, a message or a stop.
+///
+/// Each is asked of `harness::function::resolve` through the engine and not
+/// done here. The harness that answers it runs every release of this
+/// namespace, so its lock tells whether the call still runs, also when this is
+/// a second harness process beside it. A turn of another namespace is in that
+/// namespace's state and never among `records`.
+pub async fn settle_interrupted(
+    deps: &Deps,
+    records: &[crate::types::turn::TurnRecord],
+) -> Settled {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let now = AgentMessage::now_ms();
+    let mut settled = Settled::default();
+    for record in records.iter().filter(|r| r.recovers_by_itself(now)) {
+        let Some(call_id) = record.calls.keys().next() else {
+            continue;
+        };
+        // It runs here: no need to ask.
+        if deps.inflight.contains(&record.session_id)
+            || deps.locks.try_guard(&record.session_id).is_none()
+        {
+            settled.open += 1;
+            continue;
+        }
+        let answer = deps
+            .iii
+            .call(iii_sdk::protocol::CallRequest {
+                function_id: crate::functions::FUNCTION_RESOLVE_ID.into(),
+                payload: json!({
+                    "session_id": record.session_id,
+                    "turn_id": record.turn_id,
+                    "function_call_id": call_id,
+                    "action": CLOSE_INTERRUPTED,
+                }),
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+            .await;
+        match answer {
+            Ok(answer) => {
+                settled.resumed += u64::from(answer["turn_resumed"] == true);
+                settled.open += u64::from(answer["resolved"] != true);
+            }
+            Err(error) => {
+                settled.open += 1;
+                tracing::warn!(session_id = %record.session_id, %error, "could not close a released call that a crash cut short; trying again later");
+            }
+        }
+    }
+    settled
 }
 
 /// Persist the record; if no calls remain pending, resume the turn (bump step,

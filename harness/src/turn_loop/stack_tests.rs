@@ -385,6 +385,337 @@ async fn a_redelivered_step_with_a_dispatched_call_closes_it_and_does_not_regene
     assert_eq!(turn["turn_count"], 2, "no new generation is counted");
 }
 
+/// A released call the harness died in: `Dispatched`, with the hold it had.
+fn cut_release(held_by: &str) -> Value {
+    json!({"state": "dispatched", "function_id": "test::hold",
+        "pending_at": 77, "held_by": held_by, "held_arguments": {}})
+}
+
+/// Park the stored turn, as it is while a person decides about its calls.
+async fn park(deps: &Deps) -> TurnRecord {
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+        .await
+        .unwrap()
+        .expect("the turn is stored");
+    record.status = TurnStatus::AwaitingFunctions;
+    record.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, &record, 2_000)
+        .await
+        .unwrap();
+    record
+}
+
+/// The calls approval-gate is told have ended without its decision.
+fn cards_gone(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(f, _)| f == "approval::on-call-ended")
+        .map(|(_, data)| &data["function_call_id"])
+        .collect()
+}
+
+/// The harness died while a released call ran, so its turn is parked on a call
+/// nothing runs. Whatever is asked next about the call, it gets
+/// `interrupted_result`, its card goes, and the model goes on. It never runs
+/// again, also not on a second yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_call_cut_short_is_closed_and_never_runs_again() {
+    for action in ["execute", "deliver", "close_interrupted"] {
+        let (result, calls, turn) = run_on_fake_engine(
+            json!({"call_hold": cut_release(crate::hooks::APPROVAL_GATE_ID)}),
+            json!([hold_reply()]),
+            None,
+            json!({}),
+            |deps| async move {
+                park(&deps).await;
+                let result =
+                    crate::deferred::resolve(&deps, resolve_request("call_hold", action)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                result
+            },
+        )
+        .await;
+        let result = result.unwrap();
+        assert_eq!(result.resolved, action == "close_interrupted");
+        assert!(result.turn_resumed, "{action}: {turn}");
+        assert!(interrupted(&calls, "call_hold"), "{action}: {calls:?}");
+        assert!(
+            !calls.iter().any(|(f, _)| f == "test::hold"),
+            "{action}: the call ran again"
+        );
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+        assert_eq!(enqueued_step(&calls), Some(2), "{action}: {calls:?}");
+        assert_eq!(cards_gone(&calls), ["call_hold"], "{action}");
+        // A card about a folder came after the first hold, and before now.
+        let told = calls.iter().find(|(f, _)| f == "approval::on-call-ended");
+        assert!(told.unwrap().1["ended_at"].as_i64() > Some(77), "{action}");
+    }
+}
+
+/// A call held beside the one that was cut short stays held, with its card.
+/// Released, it runs, and the turn goes on past both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_held_beside_one_cut_short_keeps_its_hold() {
+    let calls = json!({"call_a": cut_release(crate::hooks::APPROVAL_GATE_ID),
+        "call_b": held_call()});
+    let (parked, calls, turn) = run_on_fake_engine(
+        calls,
+        json!([hold_reply_calling(&["call_a", "call_b"])]),
+        None,
+        json!({}),
+        |deps| async move {
+            park(&deps).await;
+            let closing = resolve_request("call_a", "close_interrupted");
+            let closed = crate::deferred::resolve(&deps, closing).await.unwrap();
+            let parked = park(&deps).await;
+            let released = resolve_request("call_b", "execute");
+            let released = crate::deferred::resolve(&deps, released).await.unwrap();
+            assert!(closed.resolved && !closed.turn_resumed);
+            assert!(released.resolved && released.turn_resumed);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            parked
+        },
+    )
+    .await;
+    assert_eq!(parked.calls["call_a"].state, CallState::Done);
+    assert_eq!(parked.calls["call_b"].state, CallState::Pending);
+    assert_eq!(parked.step, 1, "the turn waits for call_b");
+    let runs = calls.iter().filter(|(f, _)| f == "test::hold").count();
+    assert_eq!(runs, 1, "call_b runs, call_a does not: {calls:?}");
+    assert!(interrupted(&calls, "call_a"), "{calls:?}");
+    assert!(!interrupted(&calls, "call_b"), "{calls:?}");
+    assert_eq!(cards_gone(&calls), ["call_a"]);
+    assert_eq!(turn["step"], 2, "{turn}");
+}
+
+/// A sibling released before the sweep comes does not take the turn past the
+/// call that was cut short: that one is closed first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_closes_the_call_cut_short_beside_it() {
+    let calls = json!({"call_a": cut_release("test::gate"), "call_b": held_call()});
+    let (result, calls, turn) = run_on_fake_engine(
+        calls,
+        json!([hold_reply_calling(&["call_a", "call_b"])]),
+        None,
+        json!({}),
+        |deps| async move {
+            park(&deps).await;
+            let result =
+                crate::deferred::resolve(&deps, resolve_request("call_b", "execute")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            result
+        },
+    )
+    .await;
+    assert!(result.unwrap().turn_resumed);
+    assert!(interrupted(&calls, "call_a"), "{calls:?}");
+    let runs = calls.iter().filter(|(f, _)| f == "test::hold").count();
+    assert_eq!(runs, 1, "{calls:?}");
+    assert_eq!(turn["calls"]["call_a"]["state"], "done", "{turn}");
+}
+
+/// A call that was cut short is stored as closed on every way out of the
+/// resolve that closed it, also when the resolve then finds nothing to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_call_is_stored_whatever_was_asked() {
+    let external = json!({"state": "pending", "function_id": "test::external"});
+    for (asked, action, siblings) in [
+        ("call_unknown", "deliver", json!({})),
+        ("call_b", "execute", json!({"call_b": external})),
+        ("call_b", "no_such_action", json!({"call_b": held_call()})),
+    ] {
+        let mut checkpoints = siblings;
+        checkpoints["call_a"] = cut_release("test::gate");
+        let (_, calls, turn) =
+            run_on_fake_engine(checkpoints, json!([]), None, json!({}), |deps| async move {
+                park(&deps).await;
+                let _ = crate::deferred::resolve(&deps, resolve_request(asked, action)).await;
+            })
+            .await;
+        assert!(interrupted(&calls, "call_a"), "{action}: {calls:?}");
+        assert_eq!(turn["calls"]["call_a"]["state"], "done", "{action}: {turn}");
+        let goes_on = asked == "call_unknown";
+        assert_eq!(enqueued_step(&calls).is_some(), goes_on, "{action}");
+    }
+}
+
+/// The last open call is stored as done only together with the turn's next
+/// step. When that write fails the recovery still finds the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_call_is_not_stored_without_the_next_step() {
+    fn next_step(function: &str, data: &Value) -> bool {
+        function == "state::set" && data["scope"] == "harness_turn" && data["value"]["step"] == 2
+    }
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": cut_release("test::gate")}),
+        json!([hold_reply()]),
+        None,
+        json!({}),
+        next_step,
+        |deps| async move {
+            park(&deps).await;
+            let closing = resolve_request("call_hold", "close_interrupted");
+            crate::deferred::resolve(&deps, closing).await
+        },
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(interrupted(&calls, "call_hold"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "dispatched", "{turn}");
+    let turn: TurnRecord = serde_json::from_value(turn).unwrap();
+    assert!(turn.is_stranded());
+}
+
+/// A parked turn whose calls are all settled waits for nothing: the recovery
+/// asks about it, and it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_turn_with_every_call_settled_goes_on() {
+    let settled = json!({"call_hold": {"state": "done", "function_id": "test::hold",
+        "held_by": "test::gate", "entry_id": "e_t1_call_hold"}});
+    let (result, calls, turn) =
+        run_on_fake_engine(settled, json!([]), None, json!({}), |deps| async move {
+            let parked = park(&deps).await;
+            crate::deferred::settle_interrupted(&deps, &[parked]).await;
+            let asked = resolve_request("call_hold", "close_interrupted");
+            crate::deferred::resolve(&deps, asked).await
+        })
+        .await;
+    let result = result.unwrap();
+    assert!(result.resolved && result.turn_resumed);
+    let asks = calls
+        .iter()
+        .filter(|(f, _)| f == "harness::function::resolve");
+    assert_eq!(asks.count(), 1, "{calls:?}");
+    assert!(!interrupted(&calls, "call_hold"), "{calls:?}");
+    assert_eq!(turn["step"], 2, "{turn}");
+    assert_eq!(turn["status"], "running", "{turn}");
+}
+
+/// The recovery goes on by itself only with a turn that moved within a day. An
+/// older one stays as it is, until something is decided in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recovery_leaves_a_chat_that_hung_for_days_to_the_person() {
+    const HOUR: i64 = 3_600_000;
+    let cut = json!({"call_hold": cut_release("test::gate")});
+    let (_, calls, turn) = run_on_fake_engine(cut, json!([]), None, json!({}), |deps| async move {
+        let hung_for = |mut record: TurnRecord, hours: i64| {
+            record.updated_at -= hours * HOUR;
+            record
+        };
+        let parked = park(&deps).await;
+        let recent = hung_for(parked.clone(), 23);
+        let old = hung_for(parked, 25);
+        let settle = async |record: &TurnRecord| {
+            let records = std::slice::from_ref(record);
+            crate::deferred::settle_interrupted(&deps, records).await
+        };
+        assert_eq!(settle(&recent).await.open, 1, "asked, and not answered");
+        assert_eq!(settle(&old).await, Default::default(), "not asked");
+
+        crate::state::put_turn(&deps.iii, &old, 2_000)
+            .await
+            .unwrap();
+        let yes = resolve_request("call_hold", "execute");
+        let yes = crate::deferred::resolve(&deps, yes).await.unwrap();
+        assert!(yes.turn_resumed, "a decision ends the hang");
+    })
+    .await;
+    let asks = calls
+        .iter()
+        .filter(|(f, _)| f == "harness::function::resolve");
+    assert_eq!(asks.count(), 1, "{calls:?}");
+    assert_eq!(turn["step"], 2, "{turn}");
+}
+
+/// A call can be held for days before it is released. If the harness dies in
+/// it then, the turn hangs since the release, not since the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_makes_an_old_turn_recent() {
+    let before = AgentMessage::now_ms();
+    let (_, calls, _) = release(json!({"call_hold": held_call()}), json!({})).await;
+    let released = calls
+        .iter()
+        .find(|(f, data)| {
+            f == "state::set" && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
+        })
+        .map(|(_, data)| &data["value"]["updated_at"])
+        .expect("the release is stored before the call runs");
+    assert!(released.as_i64() >= Some(before), "{released}");
+}
+
+/// A step of a parked turn can be delivered again and let go of the lock while
+/// the model answers. The recovery starts no other step beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_whose_step_runs_is_not_settled() {
+    let cut = json!({"call_hold": cut_release("test::gate")});
+    let (_, calls, turn) = run_on_fake_engine(cut, json!([]), None, json!({}), |deps| async move {
+        let parked = park(&deps).await;
+        let step = deps.inflight.enter("s");
+        let settled = crate::deferred::settle_interrupted(&deps, &[parked]).await;
+        assert_eq!((settled.resumed, settled.open), (0, 1));
+        let asked = || resolve_request("call_hold", "close_interrupted");
+        let not_now = crate::deferred::resolve(&deps, asked()).await.unwrap();
+        assert!(!not_now.resolved && !not_now.turn_resumed);
+        let still = park(&deps).await;
+        assert_eq!(still.calls["call_hold"].state, CallState::Dispatched);
+        drop(step);
+        let later = crate::deferred::resolve(&deps, asked()).await.unwrap();
+        assert!(later.resolved && later.turn_resumed);
+    })
+    .await;
+    assert!(
+        !calls.iter().any(|(f, _)| f == "harness::function::resolve"),
+        "{calls:?}"
+    );
+    assert_eq!(turn["step"], 2, "{turn}");
+}
+
+/// The pass at the start and in the sweep asks only about a parked turn whose
+/// released call runs no more: not about one that still runs here, however
+/// long, nor about a held call or a running step's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_release_that_runs_no_more_is_settled() {
+    let cut = json!({"call_hold": cut_release("test::gate")});
+    let (asked, calls, _) =
+        run_on_fake_engine(cut, json!([]), None, json!({}), |deps| async move {
+            let parked = park(&deps).await;
+            let running = TurnRecord {
+                status: TurnStatus::Running,
+                ..parked.clone()
+            };
+            let mut held = parked.clone();
+            held.calls.get_mut("call_hold").unwrap().state = CallState::Pending;
+            let release = deps.locks.guard("s").await;
+            let busy =
+                crate::deferred::settle_interrupted(&deps, std::slice::from_ref(&parked)).await;
+            assert_eq!(busy.open, 1, "it runs: worth another look");
+            drop(release);
+            crate::deferred::settle_interrupted(&deps, &[running, held]).await;
+            let mark = crate::state::get_turn_unhydrated(&deps.iii, "mark", 2_000).await;
+            mark.unwrap();
+            crate::deferred::settle_interrupted(&deps, &[parked]).await
+        })
+        .await;
+    assert_eq!((asked.resumed, asked.open), (0, 1), "nobody answered it");
+    let mark = calls
+        .iter()
+        .position(|(f, data)| f == "state::get" && data["key"] == "mark")
+        .unwrap();
+    let asks: Vec<(usize, &Value)> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, (f, _))| f == "harness::function::resolve")
+        .map(|(at, (_, data))| (at, data))
+        .collect();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert!(asks[0].0 > mark, "{asks:?}");
+    assert_eq!(
+        *asks[0].1,
+        json!({"session_id": "s", "turn_id": "t1", "function_call_id": "call_hold",
+            "action": "close_interrupted"})
+    );
+}
+
 /// With no dispatched call (none checkpointed yet, or all done) the
 /// redelivered step regenerates as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
