@@ -6,7 +6,7 @@ import {
 } from '@/hooks/use-conversations'
 import { createDraftAttachmentStore } from '@/lib/attachments/draft-attachments'
 import type { Conversation } from '@/types/chat'
-import { beginChatSend } from './chat-sends'
+import { beginChatSend, chatSendsSettled } from './chat-sends'
 import type { ChatWindowTarget } from './chat-window-target'
 import { GIVING_BACK_MS, SEND_WAIT_MS } from './chat-window-times'
 import { CHAT_WINDOW_BLOCKED, ChatWindows } from './chat-windows'
@@ -102,6 +102,8 @@ function page(
   const shown: ChatWindowTarget[] = []
   const became: [string, ChatWindowTarget | undefined][] = []
   const beside = { unsaved: false }
+  // Each window counts its own messages.
+  const sends = `window ${pages.length}`
   let record = { id: ID, draftText: server } as Conversation
   const texts = new Map<string, string>()
   const lastSaved = new Map<string, SavedDraft>()
@@ -117,6 +119,8 @@ function page(
     attachments: createDraftAttachmentStore(),
     lastSaved,
     sent: new Map(),
+    read: new Map(),
+    sendsSettled: (_id, ms) => chatSendsSettled(sends, ms),
     uploads,
     saves,
     flush: () => {},
@@ -141,6 +145,8 @@ function page(
     shown,
     became,
     beside,
+    /** A message leaves the composer; the answer says that it arrived. */
+    send: () => beginChatSend(sends),
     uploads,
     saves,
     stop,
@@ -411,7 +417,7 @@ describe('a message still on its way out', () => {
     // The composer is empty already; the words are only in the send.
     own.type('')
     own.saved()
-    const settled = beginChatSend(ID)
+    const settled = own.send()
     main.windows.bringBack(ID)
     await settle(20_000)
     expect(popup.closed).toBe(false)
@@ -426,7 +432,7 @@ describe('a message still on its way out', () => {
 
   it('goes along to the new window the same way', async () => {
     const main = page(null)
-    const settled = beginChatSend(ID)
+    const settled = main.send()
     const popup = openedFrom(main)
     await settle(1_000)
     expect(main.windows.place(ID)).toBe('opening')
@@ -440,7 +446,7 @@ describe('a message still on its way out', () => {
 
   it('keeps the chat where it is when it hangs', async () => {
     const { main, own, popup } = await pair()
-    const settled = beginChatSend(ID)
+    const settled = own.send()
     main.windows.bringBack(ID)
     await settle(SEND_WAIT_MS + 10)
     expect(popup.closed).toBe(false)
@@ -452,7 +458,7 @@ describe('a message still on its way out', () => {
 
   it('reaches a window that already has the chat, however long it took', async () => {
     const main = page(null)
-    const settled = beginChatSend(ID)
+    const settled = main.send()
     const own = page(ID, new FakeWindow('', ADDRESS))
     own.type('typed meanwhile')
     own.saved()
@@ -525,7 +531,7 @@ describe('words nobody may lose', () => {
   it('a window overtaken while it gives the chat back saves nothing over it', async () => {
     const { main, own } = await pair()
     own.type('from the slow window')
-    const settled = beginChatSend(ID)
+    const settled = own.send()
     main.windows.bringBack(ID)
     await settle()
     new FakeChannel().postMessage({ type: 'taken', id: ID })
@@ -580,7 +586,7 @@ describe('a window that is slow to give the chat back', () => {
   it('has as long as everything it waits for', async () => {
     const { main, own } = await pair()
     own.type('last words')
-    const settled = beginChatSend(ID)
+    const settled = own.send()
     // Each of them just within what it may take.
     own.uploads.set(ID, lasting(SEND_WAIT_MS * 2 - 2_000))
     own.saves.set(ID, lasting(SEND_WAIT_MS * 3 - 4_000))
@@ -639,7 +645,7 @@ describe('when something goes wrong on the way back', () => {
   it('a window that crashed while giving back is gone in the end', async () => {
     const { main, own } = await pair()
     server = 'saved'
-    const settled = beginChatSend(ID)
+    const settled = own.send()
     main.windows.bringBack(ID)
     await settle()
     own.stop()

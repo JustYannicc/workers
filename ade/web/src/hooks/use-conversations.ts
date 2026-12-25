@@ -66,6 +66,7 @@ import {
 } from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { chatSendsSettled } from '@/lib/chat-sends'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
@@ -2586,6 +2587,17 @@ export function useConversations(
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
   /** Saves sent since, not confirmed: the session may hold any of them. */
   const sentDraftsRef = useRef(new Map<string, SavedDraft[]>())
+  /** Each draft as it was when the first word or file was changed here. */
+  const readDraftsRef = useRef(new Map<string, SavedDraft>())
+  const noteReadDraft = useCallback((id: string) => {
+    if (readDraftsRef.current.has(id)) return
+    const conv = conversationsRef.current.find((c) => c.id === id)
+    if (!conv) return
+    readDraftsRef.current.set(id, {
+      text: conv.draftText ?? '',
+      attachmentIds: draftAttachmentIds(conv.draftAttachments ?? []),
+    })
+  }, [])
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -4238,6 +4250,7 @@ export function useConversations(
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         sentDraftsRef.current.delete(deletedId)
+        readDraftsRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
@@ -4832,6 +4845,7 @@ export function useConversations(
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
+      noteReadDraft(id)
       draftTextsRef.current.set(id, text)
       const conv = conversationsRef.current.find((c) => c.id === id)
       // Local drafts have no session yet; their text lives in the ref map so
@@ -4845,7 +4859,7 @@ export function useConversations(
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, noteReadDraft, queueDraftSave],
   )
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -4932,6 +4946,7 @@ export function useConversations(
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
       const touched =
         draftTextsRef.current.has(id) || draftAttachmentsRef.current.has(id)
+      noteReadDraft(id)
       const next = draftAttachmentsRef.current.set(id, attachments)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
@@ -4963,7 +4978,13 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      noteReadDraft,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+    ],
   )
 
   const getDraftAttachments = useCallback(
@@ -4987,6 +5008,8 @@ export function useConversations(
         attachments: draftAttachmentsRef.current,
         lastSaved: lastSavedDraftRef.current,
         sent: sentDraftsRef.current,
+        read: readDraftsRef.current,
+        sendsSettled: chatSendsSettled,
         uploads: draftUploadChainRef.current,
         saves: draftSaveChainRef.current,
         flush: flushDraft,
