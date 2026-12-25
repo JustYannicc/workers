@@ -1991,8 +1991,9 @@ none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
 2) and then gives up; a new time named meanwhile counts instead, up to 20
 refusals in a row. A turn that wrote something and ran 15 minutes or more
 before it met the limit is no refusal: that limit is a new one, and the setting
-decides again whether the chat waits for it, unless the person said so while the
-turn ran (`carry-on`, `dont-wait`). A person's own try
+decides again whether the chat waits for it, unless the person asked for that
+while the turn ran (`carry-on`). Their `dont-wait` or `harness::stop` holds until
+an answer gets through or they ask again. A person's own try
 (`harness::retry`, a message) starts at once and uses up none of these:
 refused, a waiting chat waits on, and one that did not wait does not start to.
 A turn the harness started that wrote nothing and failed for a passing reason
