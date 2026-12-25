@@ -1,5 +1,6 @@
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
+import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import {
@@ -899,6 +900,8 @@ export interface GitSummary {
   repo: string | null
   /** The repository's top folder: the key two folders of one repository share. */
   root: string | null
+  /** The main checkout, when the folder is in a linked worktree of it. */
+  worktreeOf: string | null
   /** Each file `git status` lists, with what happened to it. */
   files: GitFileChange[]
 }
@@ -1026,7 +1029,7 @@ export async function readGitSummary(
     git(['status', '--porcelain=v1', '--branch', '--untracked-files=all']),
     git(['diff', 'HEAD', '--numstat']),
     git(['remote', 'get-url', 'origin']),
-    git(['rev-parse', '--show-toplevel']),
+    git(['rev-parse', ...CHECKOUT_FLAGS]),
   ])
   if (status.status !== 'fulfilled' || status.value.exit_code !== 0) return null
   const lines = status.value.stdout.split('\n').filter(Boolean)
@@ -1051,10 +1054,11 @@ export async function readGitSummary(
       remote.status === 'fulfilled' && remote.value.exit_code === 0
         ? parseGithubRemote(remote.value.stdout)
         : null,
-    root:
+    ...parseCheckout(
       top.status === 'fulfilled' && top.value?.exit_code === 0
-        ? top.value.stdout.trim() || null
-        : null,
+        ? top.value.stdout
+        : '',
+    ),
     files,
   }
 }
@@ -1237,24 +1241,16 @@ export function ghSource(gh: GhRunner): PullRequestSource {
   }
 }
 
-export type PullRequestAction =
-  | 'merge-when-ready'
-  | 'cancel-merge-when-ready'
-  | 'draft'
-  | 'ready'
+/** Actions that ask nothing first. Merging does: `lib/merge-when-ready`. */
+export type PullRequestAction = 'cancel-merge-when-ready' | 'draft' | 'ready'
 
-/**
- * The `gh` argv of an action on a PR. ponytail: merge when ready squashes,
- * as these repositories do; one that forbids squash says so in the error.
- */
+/** The `gh` argv of an action on a PR. */
 export function pullRequestCommand(
   pr: PullRequestRef,
   action: PullRequestAction,
 ): string[] {
   const target = [String(pr.number), '-R', pr.repo]
   switch (action) {
-    case 'merge-when-ready':
-      return ['pr', 'merge', ...target, '--auto', '--squash']
     case 'cancel-merge-when-ready':
       return ['pr', 'merge', ...target, '--disable-auto']
     case 'draft':
@@ -1265,12 +1261,18 @@ export function pullRequestCommand(
 }
 
 /** Run an action on a PR; its error text, or null when it went through. */
-export async function runPullRequestAction(
+export const runPullRequestAction = (
   gh: GhRunner,
   pr: PullRequestRef,
   action: PullRequestAction,
+): Promise<string | null> => runGh(gh, pullRequestCommand(pr, action))
+
+/** Run `gh` for its effect; its error text, or null when it went through. */
+export async function runGh(
+  gh: GhRunner,
+  args: string[],
 ): Promise<string | null> {
-  const out = await gh(pullRequestCommand(pr, action))
+  const out = await gh(args)
   if (!out) return 'gh could not run.'
   if (out.exitCode === 0) return null
   return out.stderr.trim() || out.stdout.trim() || 'gh failed.'

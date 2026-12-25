@@ -234,7 +234,7 @@ export const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       </span>
       {description ? (
         <span className="flex min-w-0 flex-1 flex-col">
-          {labelNode}
+          {pathLabelNode ?? labelNode}
           <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
             {description}
           </span>

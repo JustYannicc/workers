@@ -224,6 +224,8 @@ import { ScriptMenuItems } from './ScriptMenuItems'
 import { ScriptsRow } from './ScriptsRow'
 import { ServersSection, serversOfChat } from './ServersSection'
 import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
+import { useMergeWhenReady } from './use-merge-when-ready'
+import { WorktreeOf } from './WorktreeOf'
 
 /** Sub-agents are what people come here for; every other section shows less. */
 const SUBAGENT_CAP = 5
@@ -678,6 +680,7 @@ export function ChatContextPanel({
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
+  const worktreeOf = summary?.worktreeOf ?? null
   // `gh` for reads and actions: the github worker when it is there,
   // otherwise `gh` in the folder.
   const ghVia = githubAvailable
@@ -830,15 +833,20 @@ export function ChatContextPanel({
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
-  const actOnPr = async (pr: PullRequestRow, action: PullRequestAction) => {
+  const rereadPrs = () => setPrTick((tick) => tick + 1)
+  const { ask: askToMerge, dialog: mergeDialog } = useMergeWhenReady(rereadPrs)
+  const actOnPr = async (pr: PullRequestRow, action: MenuAction) => {
     const gh = await withGh()
     if (!gh) return
     busy(pr, true)
     setPrError(null)
     try {
-      const error = await runPullRequestAction(gh, pr, action)
+      const asks = action === 'merge-when-ready'
+      const error = asks
+        ? await askToMerge(gh, pr)
+        : await runPullRequestAction(gh, pr, action)
       if (error) setPrError(`#${pr.number}: ${error}`)
-      else setPrTick((tick) => tick + 1)
+      else if (!asks) rereadPrs()
     } finally {
       busy(pr, false)
     }
@@ -1321,7 +1329,10 @@ export function ChatContextPanel({
                     suffix={parentDir(workingDir)}
                     suffixIsPath
                     title={workingDir}
-                    ariaLabel={`Folder ${workingDir}`}
+                    description={
+                      worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                    }
+                    ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
                     meta={<ChevronDown aria-hidden className="size-4" />}
                   />
                 </DropdownMenuTrigger>
@@ -2437,6 +2448,7 @@ export function ChatContextPanel({
             setConfirmObserver(null)
           }}
         />
+        {mergeDialog}
         <LiveRegion announcement={announcement} />
       </div>
     </SectionMover.Provider>
@@ -2638,6 +2650,8 @@ function PullRequestFacts({
   )
 }
 
+type MenuAction = PullRequestAction | 'merge-when-ready'
+
 /**
  * A pull request's actions. Auto-fix and merge when ready show their state
  * as a check; one that cannot run says why beside it.
@@ -2665,7 +2679,7 @@ function PullRequestMenu({
   autoFix: boolean
   autoFixAvailable: boolean
   onViewChanges: () => void
-  onAction: (action: PullRequestAction) => void
+  onAction: (action: MenuAction) => void
   onAutoFix: (on: boolean) => void
   onDismiss?: () => void
 }) {
@@ -2737,7 +2751,7 @@ function PullRequestMenu({
             <DropdownMenuCheckboxItem
               box
               checked={pr.autoMerge}
-              disabled={!canWrite || draft}
+              disabled={!canWrite || draft || busy}
               aria-label="Merge when ready"
               aria-describedby={mergeReason ? `${ids}-merge` : undefined}
               onCheckedChange={(on) =>
