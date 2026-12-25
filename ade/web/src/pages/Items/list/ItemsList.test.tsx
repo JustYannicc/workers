@@ -157,8 +157,11 @@ describe('an empty list says why', () => {
     })
     expect(host.textContent).toContain('Nothing matches “lamp”')
     await press('Clear search and filters')
-    await act(() => new Promise((done) => setTimeout(done, 300)))
-    expect(host.textContent).toContain('Change 1')
+    // The services are asked once the words stand still.
+    await vi.waitFor(async () => {
+      await settle()
+      expect(host.textContent).toContain('Change 1')
+    }, 3_000)
   })
 
   it('nothing could be read', async () => {

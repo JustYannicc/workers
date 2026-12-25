@@ -64,6 +64,8 @@ it('believes the worker when it says that nobody knows', () => {
   expect(failed('timeout: No answer in 30 s.')).toBe(true)
   expect(failed('offline: No connection to the service.')).toBe(false)
   expect(failed('offline: dial tcp: i/o timeout')).toBe(false)
+  // Another code whose words speak of it.
+  expect(failed('unavailable: the runner is offline: 502')).toBe(true)
   // Its code can be all that is left of it.
   expect(gotNoAnswer(new Error('merge_unknown: Try again.'))).toBe(false)
   expect(gotNoAnswer(new Error('offline: No connection.'))).toBe(false)

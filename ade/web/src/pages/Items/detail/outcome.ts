@@ -174,17 +174,19 @@ export function outcomeOf({
   }
   const problem = problemOf(failure)
   const isLost = gotNoAnswer(failure)
+  const isHalf = problem.code === 'half_done'
   const isWords = action.action === 'comment' || action.action === 'review'
   // Words that were refused aren't there, whoever says the same by chance.
   const shows =
-    after && (isLost || !isWords)
+    after && (isLost || isHalf || !isWords)
       ? showsIt(action, extra, before, after, about, me, at)
       : null
-  const words = isWords ? [] : saidWith(action, extra)
+  const sent = saidWith(action, extra)
+  const words = isWords ? [] : sent
   if (after && shows !== null && words.length > 0) {
     const posted = areNew(words, before, after, me, about, at)
     // A service does the one before the other: the words may only be late.
-    if (shows && !posted && (isLost || problem.code === 'half_done'))
+    if (shows && !posted && (isLost || isHalf))
       return {
         became: 'unsure',
         text: `${done} Your comment doesn't show here yet. Look again before you send it once more.${isLost ? '' : ` ${problem.message}`}`,
@@ -202,7 +204,7 @@ export function outcomeOf({
         note: posted === false ? 'missing' : 'unknown',
       }
     // It broke in the second step, and that went well all the same.
-    if (shows && posted && problem.code === 'half_done')
+    if (shows && posted && isHalf)
       return { became: 'done', text: done, note: 'posted' }
     if (!shows && posted)
       return {
@@ -224,18 +226,20 @@ export function outcomeOf({
       text: 'It goes into another branch now, so nothing was done. Look at it, then decide again.',
       problem,
     }
-  if (problem.code === 'half_done' && words.length > 0)
+  if (isHalf && sent.length > 0 && !(isWords && shows))
     return {
       became: 'unsure',
       text: `Only a part of it was done: ${problem.message} Whether your comment is there isn't known. Look before you send it again.`,
       problem,
       note: 'unknown',
     }
-  if (problem.code === 'half_done')
+  if (isHalf)
     return {
       became: 'refused',
       text: `Only a part of it was done: ${problem.message}`,
       problem,
+      // Its words are there: they don't go out again.
+      ...(isWords && shows ? { note: 'posted' as const } : {}),
     }
   const isMerged = after?.item.state.category === 'merged'
   if (

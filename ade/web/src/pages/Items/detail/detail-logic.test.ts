@@ -441,6 +441,28 @@ describe('what became of a write', () => {
     })
   })
 
+  it('keeps a comment from going out twice when only its half was done', () => {
+    const comment = act('comment', {
+      needs: [{ field: 'body', name: 'Comment', required: true }],
+    })
+    const half = { code: 'half_done', message: 'The thread stays open.' }
+    const of = (after: typeof before | null) =>
+      outcomeOf({
+        action: comment,
+        extra: { body: 'Words of mine' },
+        before: beforeOf(before),
+        after,
+        failure: half,
+        me: 'mira',
+      })
+    for (const after of [before, null])
+      expect(of(after)).toMatchObject({ became: 'unsure', note: 'unknown' })
+    // There after all: its box is emptied, and the rest is said.
+    const there = of(answerWith({ talk: [said('mine')] }))
+    expect(there).toMatchObject({ became: 'refused', note: 'posted' })
+    expect(there.text).toContain('The thread stays open.')
+  })
+
   it('asks again when the commit has moved', () => {
     const moved = { code: 'head_moved', message: 'The newest is bbbbbbb.' }
     expect(became(before, moved).became).toBe('moved')

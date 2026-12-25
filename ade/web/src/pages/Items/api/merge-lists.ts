@@ -1,4 +1,4 @@
-import type { ItemRow, Late, ListAnswer, Problem, ProblemCode } from '../types'
+import type { ItemRow, Late, ListAnswer, Problem } from '../types'
 
 /** One worker's part of a page of the list. */
 export interface WorkerPage {
@@ -91,7 +91,3 @@ export function mergeLists(pages: readonly ListPage[]): MergedList {
     total,
   }
 }
-
-/** Problems a person can do something about by signing in. */
-export const needsSignIn = (code: ProblemCode) =>
-  code === 'not_signed_in' || code === 'saml' || code === 'missing_scope'

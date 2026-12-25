@@ -9,6 +9,7 @@ import { useSecondClick } from '@/components/pull-request/use-second-click'
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -49,10 +50,11 @@ export function useMethod() {
   const switches = mergeSwitches(merge)
   // For this one only: a branch is never deleted out of habit.
   const [ticked, setTicked] = useState<{ id: string; on: string[] }>()
-  const on =
-    ticked?.id === item.id
-      ? ticked.on
-      : switches.flatMap(({ field, value }) => (value === true ? field : []))
+  /** As the service has it. */
+  const preset = switches.flatMap(({ field, value }) =>
+    value === true ? field : [],
+  )
+  const on = ticked?.id === item.id ? ticked.on : preset
   const own = picked?.id === item.id ? picked.method : null
   // Auto-merge has its own already.
   const set = item.merge?.auto?.method
@@ -64,7 +66,10 @@ export function useMethod() {
       setLast(method)
       keepLastMethod(method)
     },
+    nameOf: (method: string) =>
+      merge?.choices?.find(({ id }) => id === method)?.name,
     switches,
+    preset,
     on,
     turn: (field: string, isOn: boolean) =>
       setTicked({
@@ -85,9 +90,15 @@ const alsoOf = ({ switches, on }: Pick<Method, 'switches' | 'on'>) =>
  * What a merge does besides, such as deleting the branch: said where it is
  * always seen, since it can be ticked already when the item comes.
  */
-export function MergeNote({ method: { switches, on } }: { method: Method }) {
+export function MergeNote({
+  method: { switches, preset, on },
+}: {
+  method: Method
+}) {
   const { answer } = useItemActions()
-  const also = alsoOf({ switches, on })
+  // Going in by itself it does what the service has; the ticks are for "now".
+  const waits = primaryOf(answer)?.kind === 'waits'
+  const also = alsoOf({ switches, on: waits ? preset : on })
   if (!also || !canGoIn(answer)) return null
   return (
     <p dir="auto" className="px-4 pb-1 text-xs text-warn-strong wrap-anywhere">
@@ -113,8 +124,10 @@ export function MainMergeButton({
   useLayoutEffect(() => {
     const here = place.current
     return () => {
-      if (here?.contains(document.activeElement))
-        document.querySelector<HTMLElement>('[data-item-more]')?.focus()
+      if (!here?.contains(document.activeElement)) return
+      // Another pane can have a menu of its own.
+      const pane = here.closest('[data-item-pane]') ?? document
+      pane.querySelector<HTMLElement>('[data-item-more]')?.focus()
     }
   }, [])
   return (
@@ -125,6 +138,7 @@ export function MainMergeButton({
         commit={item.branch?.head_sha ?? ''}
         base={item.branch?.base ?? ''}
         method={method.method}
+        methodName={method.nameOf(method.method)}
         provider={item.provider}
         also={alsoOf(method)}
         queues={!!action.queues}
@@ -141,31 +155,38 @@ export function MainMergeButton({
 
 /** What of merging isn't the main button: now, later, not at all, and how. */
 export function MergeMenu({
-  method: { all, method, choose, switches, on, turn },
+  method: { all, method, choose, nameOf, switches, on, turn },
 }: {
   method: Method
 }) {
   const { answer, busy, run, start } = useItemActions()
   const { item, can } = answer
-  const second = useSecondClick(
-    [item.id, item.branch?.head_sha, item.branch?.base, method, ...on].join(
-      ' ',
-    ),
-  )
   const primary = primaryOf(answer)
+  const waits = primary?.kind === 'waits'
   const inQueue = isQueued(answer)
   const now = inQueue ? undefined : findAction(can, 'merge')
   const later = findAction(can, 'auto_merge')
+  const commit = item.branch?.head_sha ?? ''
+  const base = item.branch?.base ?? ''
+  const second = useSecondClick(
+    [item.id, commit, base, method, now?.queues, later?.queues, ...on].join(
+      ' ',
+    ),
+  )
   const isOpen = canGoIn(answer)
   const off = findAction(can, inQueue ? 'leave_queue' : 'stop_auto_merge')
   const isMain = (does: string) =>
     primary?.kind === 'merge' && primary.does === does
   const twice = [
     // While it waits, or could: the way around that.
-    ...(isOpen &&
-    now &&
-    (primary?.kind === 'waits' || isMain('turn-on-auto-merge'))
-      ? [{ action: now, label: 'Merge now', does: 'merge' as const }]
+    ...(isOpen && now && (waits || isMain('turn-on-auto-merge'))
+      ? [
+          {
+            action: now,
+            label: now.queues ? 'Add to the merge queue' : 'Merge now',
+            does: 'merge' as const,
+          },
+        ]
       : []),
     // With nothing missing the service would merge at once: that is "Merge".
     ...(isOpen &&
@@ -193,13 +214,18 @@ export function MergeMenu({
       {twice.map(({ action, label, does }) => {
         const isArmed = second.isArmed(action.action)
         const why = action.blocked?.why
+        const queues = !!action.queues
+        const what =
+          does === 'merge' && queues
+            ? label
+            : methodLabel(method, nameOf(method))
         return (
           <DropdownMenuItem
             key={action.action}
             closeOnClick={isArmed}
             disabled={!!busy || !!why}
             data-agent-confirm={`${label} ${item.label} in ${item.scope}`}
-            aria-description={`${methodLabel(method)}: ${item.label} in ${item.scope}, commit ${item.branch?.head_sha.slice(0, 7)} into ${item.branch?.base}.${also ? ` It also does this: ${also}.` : ''}`}
+            aria-description={`${what}: ${item.label} in ${item.scope}, commit ${commit.slice(0, 7)} into ${base}.${also ? ` It also does this: ${also}.` : ''}`}
             {...second.props(
               action.action,
               () => void run(action, mergeInput(action, method, on)),
@@ -209,18 +235,19 @@ export function MergeMenu({
             <span className="flex max-w-64 min-w-0 flex-col">
               <span>
                 {isArmed
-                  ? sureLabel(
-                      does,
-                      item.branch?.head_sha ?? '',
-                      item.branch?.base ?? '',
-                      item.provider,
-                      !!action.queues,
-                    )
+                  ? sureLabel(does, {
+                      commit,
+                      base,
+                      method,
+                      methodName: nameOf(method),
+                      provider: item.provider,
+                      queues,
+                    })
                   : label}
               </span>
               {why || action === later ? (
                 <span className="text-xs text-ink-faint">
-                  {why ?? autoMergeWaits(item.provider)}
+                  {why ?? autoMergeWaits(item.provider, queues)}
                 </span>
               ) : null}
             </span>
@@ -237,9 +264,12 @@ export function MergeMenu({
         <>
           {twice.length > 0 || off ? <DropdownMenuSeparator /> : null}
           <DropdownMenuRadioGroup value={method} onValueChange={choose}>
+            {waits ? (
+              <DropdownMenuLabel>If you merge it now</DropdownMenuLabel>
+            ) : null}
             {all.map((one) => (
               <DropdownMenuRadioItem key={one} value={one} closeOnClick={false}>
-                {methodLabel(one)}
+                {methodLabel(one, nameOf(one))}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>

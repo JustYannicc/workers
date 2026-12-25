@@ -3,9 +3,7 @@ import type {
   ChoicesAnswer,
   ChoicesRequest,
   FileAnswer,
-  FileRequest,
   FilesAnswer,
-  FilesRequest,
   Item,
   ItemAnswer,
 } from '../types'
@@ -15,6 +13,27 @@ import { viewFile, withCan } from './can-talk.ts'
 import { type CodeFile, MOST_LINES, patchOf } from './code.ts'
 import { codeOf } from './code-sets.ts'
 import { detailOf, rowOf, rows } from './state.ts'
+
+interface FilesRequest {
+  id: string
+  /** The head the page shows. Fails with `head_moved` or `base_moved`. */
+  head_sha?: string
+  /** Only what this commit changes: without ticks, threads and comments. */
+  commit?: string
+  after?: string
+  path?: string
+  patches?: boolean
+  fresh?: boolean
+}
+
+/** One side of a file; `old` is where the branch left its base. */
+interface FileRequest {
+  id: string
+  /** Always the name it has now. */
+  path: string
+  head_sha: string
+  side?: 'new' | 'old'
+}
 
 const now = () => new Date().toISOString()
 
