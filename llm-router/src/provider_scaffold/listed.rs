@@ -121,10 +121,9 @@ pub fn read(model: &mut Model, row: &Value) {
         model.supports_thinking_off = Some(has("none"));
         model.reasoning_efforts = Some(efforts);
     }
-    let reasons = first(row, REASONS, Value::as_bool).filter(|_| !names);
     if names {
         model.supports_thinking = Some(true);
-    } else if let Some(reasons) = reasons
+    } else if let Some(reasons) = first(row, REASONS, Value::as_bool)
         // A bare yes would offer levels the model may not take. Those that do
         // take some are in the router's model file.
         && (!reasons || model.reasoning_efforts.is_some())
