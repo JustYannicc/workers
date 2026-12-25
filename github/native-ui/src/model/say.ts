@@ -405,6 +405,8 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'This needs a newer github worker', detail: 'Update it on the engine.' }
     case 'timeout':
       return { title: 'It took too long', detail: message }
+    case 'unavailable':
+      return { title: 'GitHub gave no answer', detail: 'See whether it is there before you do it again.' }
     default:
       if (/HTTP 50[0234]/.test(message))
         return {

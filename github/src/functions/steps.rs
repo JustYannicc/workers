@@ -10,19 +10,25 @@ pub(crate) const HALF_DONE: &str = "half_done";
 
 /// Whether GitHub, or gh, never said how a write ended. A connection that broke
 /// is told in Go's words, most often with the address: `Post "https://…": EOF`.
-/// When none was made (`dial tcp`) nothing was sent, and an `HTTP 4..` is an
-/// answer: no.
+/// When none was made (`dial tcp`) nothing was sent, and a status of 400 to 499
+/// is an answer: no. `gh api` writes a status as `HTTP 502`, the commands that
+/// write, such as `gh pr comment`, as `status code: 502`, with the body after it.
 fn is_unknown(code: &str, why: &str) -> bool {
     let words = [
         "\"https://",
         "EOF",
         "stream error",
+        // The connection was cut while the answer was read.
+        "read tcp",
         "HTTP 50",
+        "status code: 50",
         // GraphQL's own words for a query it gave up on.
         "Something went wrong while executing your query",
         KILLED,
     ];
-    let answered = ["dial tcp", "HTTP 4"].iter().any(|word| why.contains(word));
+    let answered = ["dial tcp", "HTTP 4", "status code: 4"]
+        .iter()
+        .any(|word| why.contains(word));
     code == "timeout" || (!answered && words.iter().any(|word| why.contains(word)))
 }
 
@@ -149,6 +155,19 @@ mod tests {
                 "unavailable",
             ),
             (failure("github_error", "gh: HTTP 502"), "unavailable"),
+            // As `gh pr comment` and the other commands that write say it.
+            (
+                Error::Handler(
+                    "gh exited 1: non-200 OK status code: 502 Bad Gateway body: \"<html>\"".into(),
+                ),
+                "unavailable",
+            ),
+            (
+                Error::Handler(
+                    "gh exited 1: read tcp 192.0.2.7:1->192.0.2.1:443: read: connection reset by peer".into(),
+                ),
+                "unavailable",
+            ),
             (failure("timeout", "gh timed out after 30000 ms"), "timeout"),
             // Already told with its code.
             (failure("timeout", "timeout: gh timed out"), "timeout"),
@@ -177,11 +196,16 @@ mod tests {
             let same = (code.to_string(), why.to_string());
             assert_eq!(said(unsure(failure(code, why))), same);
         }
-        let no = "github::pr::merge: gh exited 1: Pull request is not mergeable";
-        let Error::Handler(words) = unsure(Error::Handler(no.into())) else {
-            panic!("another error");
-        };
-        assert_eq!(words, no);
+        for no in [
+            "github::pr::merge: gh exited 1: Pull request is not mergeable",
+            // The body that gh quotes has an address in it.
+            "gh exited 1: non-200 OK status code: 403 Forbidden body: \"{\\\"documentation_url\\\": \\\"https://docs.github.com/rest\\\", \\\"message\\\": \\\"You have exceeded a secondary rate limit.\\\"}\"",
+        ] {
+            let Error::Handler(words) = unsure(Error::Handler(no.into())) else {
+                panic!("another error");
+            };
+            assert_eq!(words, no);
+        }
     }
 
     #[test]

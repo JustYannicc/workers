@@ -728,10 +728,12 @@ and its message says what is done, what is not, and why. Send only what is
 missing: nothing here is sent a second time by itself.
 
 **A write without an answer.** After an `HTTP 5xx`, a connection that broke or a
-`gh` that was killed nobody knows whether GitHub took it. Every write then fails
+`gh` that was killed nobody knows whether GitHub took it. The write then fails
 with `unavailable`, and with `timeout` when `gh` ran out of time; the message
 begins with that code. Read the thing with `github::item` before you send it
-again, or a comment is there twice. Any other error is a refusal.
+again, or a comment is there twice. Any other error is an answer: read it. After
+`github::pr::merge` with `delete_branch` it can be about the branch alone, and
+the pull request is merged. `github::exec` returns all of this as data.
 
 gh itself sends labels apart from the rest of an edit and reports only the first
 failure. When an edit with both fails, some of it may be done, and the message
