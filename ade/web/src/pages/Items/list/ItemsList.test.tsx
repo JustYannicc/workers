@@ -25,6 +25,10 @@ vi.mock('../api/calls', async (original) => ({
   },
 }))
 
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: async () => ({ views: [] }) }),
+}))
+
 const item = (key: string, more: Partial<Item> = {}): Item => ({
   id: `pull_request:git.example.com/quay/tide#${key}`,
   kind: 'pull_request',
