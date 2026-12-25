@@ -136,7 +136,7 @@ export function draftLike(
   chat: Conversation,
   own: Partial<Conversation> = {},
 ): Conversation {
-  const { noProject: _last, ...empty } = emptyConversation(
+  const empty = emptyConversation(
     chat.model,
     chat.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
     undefined,

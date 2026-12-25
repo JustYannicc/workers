@@ -64,12 +64,24 @@
   in. One with changes, ignored files such as `.env`, or commits that are nowhere else stays, and so
   does one something still runs in. Needs a harness with
   `worktrees.tidy_after_days` and an IDE worker with `shell::worktree::sweep`.
+- **What worktrees take on the disk.** The line in a new chat says how much its worktree's files
+  take, where they share no space with another copy. Settings › Chat › "Worktrees made for chats"
+  lists them with their size and last use, and removes one when nothing in it gets lost. Needs an
+  IDE worker with `shell::worktree::usage`.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
   and neither does the chat that carries on after another agent profile is picked.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

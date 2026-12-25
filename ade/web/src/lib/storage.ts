@@ -160,9 +160,8 @@ export function saveLastSpeed(speed: string): void {
 
 const NEW_CHAT_NO_PROJECT_KEY = 'iii-chat-new-no-project'
 
-/** The person's last pick for a new chat's folder was "No project": the
-    next new chat starts unscoped too, instead of in the last project, until
-    a folder is picked again. */
+/** The person's last pick for a new chat was "No project": the next new chat
+    that asks has it marked. It decides nothing by itself. */
 export function loadNewChatNoProject(): boolean {
   try {
     return localStorage.getItem(NEW_CHAT_NO_PROJECT_KEY) === '1'
@@ -182,6 +181,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
 
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
 const NEW_CHAT_DRAFT_OWNER_KEY = 'iii-chat-new-draft-owner'
+const NEW_CHAT_DRAFT_NO_PROJECT_KEY = 'iii-chat-new-draft-no-project'
 
 /** What was typed in the new chat: a local draft with no session yet, so
     nothing on the server holds it. Kept here to outlive the browser; once
@@ -203,17 +203,33 @@ export function loadNewChatDraftOwner(): string {
   }
 }
 
-export function saveNewChatDraft(text: string, chatId = ''): void {
+/** `chatId`: the chat it is typed in. `noProject`: that chat was set to "No
+    project", and still is when its text comes back. */
+export function saveNewChatDraft(
+  text: string,
+  {
+    chatId = '',
+    noProject = false,
+  }: { chatId?: string; noProject?: boolean } = {},
+): void {
+  const keep = (key: string, value: string) => {
+    if (text && value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+  }
   try {
-    if (text) {
-      localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
-      localStorage.setItem(NEW_CHAT_DRAFT_OWNER_KEY, chatId)
-    } else {
-      localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
-      localStorage.removeItem(NEW_CHAT_DRAFT_OWNER_KEY)
-    }
+    keep(NEW_CHAT_DRAFT_KEY, text)
+    keep(NEW_CHAT_DRAFT_OWNER_KEY, chatId)
+    keep(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '')
   } catch {
     /* best-effort */
+  }
+}
+
+export function loadNewChatDraftNoProject(): boolean {
+  try {
+    return localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY) === '1'
+  } catch {
+    return false
   }
 }
 

@@ -74,6 +74,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AskProjectRow } from './AskProjectRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { NextPromptRow } from './NextPromptRow'
@@ -700,6 +701,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <AskProjectRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"
