@@ -172,13 +172,16 @@ describe('a reply that streams', () => {
         ({ source, on }) =>
           on && source.function_id === `session::on-message-${kind}`,
       )
+    const deliver = (target: string, event: object) =>
+      handlers.get(target)?.({ session_id: CHAT, timestamp: 1, ...event })
     return {
       client,
       read,
       of,
+      deliver,
+      handled: (target: string) => handlers.has(target),
       send: (kind: string, event: object) => {
-        for (const { target } of of(kind))
-          handlers.get(target)?.({ session_id: CHAT, timestamp: 1, ...event })
+        for (const { target } of of(kind)) deliver(target, event)
       },
     }
   }
@@ -228,6 +231,30 @@ describe('a reply that streams', () => {
     off()
     for (const kind of ['added', 'updated', 'streamed'])
       expect(of(kind)).toHaveLength(0)
+  })
+
+  it('takes the end of a reply that was on its way to the observer it replaced', () => {
+    vi.useFakeTimers()
+    try {
+      const { client, of, deliver, handled } = engine()
+      const onMessageUpdated = vi.fn()
+      subscribeSessionTranscript(client, CHAT, {
+        onMessageAdded: vi.fn(),
+        onMessageUpdated,
+      })
+      const before = of('updated')[0].target
+      of('streamed')[0].state?.('active')
+      of('updated')[1].state?.('active')
+      const end = { entry_id: 'e', revision: 9, message: reply('Done', false) }
+      deliver(before, end)
+      expect(onMessageUpdated).toHaveBeenCalledWith(
+        expect.objectContaining(end),
+      )
+      vi.advanceTimersByTime(5_000)
+      expect(handled(before)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('hands on the whole message for every piece, and the end as it comes', () => {

@@ -41,7 +41,7 @@ function bind<P>(
   /** Distinguishes per-session observers from the global ones. */
   scope: string,
   onState?: OnState,
-): () => void {
+): (handlerStaysMs?: number) => void {
   const localFnId = `${HANDLER_BASE}_${functionId.replace(/::/g, '_')}_${scope}`
   const offHandler = client.on(localFnId, (payload: unknown) => {
     if (payload && typeof payload === 'object') onEvent(payload as P)
@@ -60,10 +60,11 @@ function bind<P>(
     throw error
   }
   let on = true
-  return () => {
+  return (handlerStaysMs) => {
     if (!on) return
     on = false
-    offHandler()
+    if (handlerStaysMs) setTimeout(offHandler, handlerStaysMs)
+    else offHandler()
     try {
       offObserver()
     } catch {
@@ -71,6 +72,9 @@ function bind<P>(
     }
   }
 }
+
+/** How long a replaced observer still takes what was sent to it before. */
+const LATE_DELIVERY_MS = 5_000
 
 export interface SessionDirectoryHandlers {
   onCreated?: (event: SessionCreatedEvent) => void
@@ -170,7 +174,7 @@ export function subscribeSessionTranscript(
   })
 
   const offs: Array<() => void> = [() => replies.dispose()]
-  let offUpdated: (() => void) | undefined
+  let offUpdated: ReturnType<typeof bind> | undefined
   let pieces = false
   let turn = 0
   const observeUpdated = () => {
@@ -185,12 +189,13 @@ export function subscribeSessionTranscript(
       `${scope}_${++turn}`,
       previous
         ? (state) => {
-            // Not before: a write in between would reach neither.
-            if (state === 'active') previous()
+            // Not before: a write in between would reach neither. One that
+            // is on its way to the old observer still arrives.
+            if (state === 'active') previous(LATE_DELIVERY_MS)
           }
         : undefined,
     )
-    if (previous) offs.push(previous)
+    if (previous) offs.push(() => previous())
   }
   try {
     offs.push(
