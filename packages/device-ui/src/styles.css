@@ -160,9 +160,11 @@
   color: var(--color-alert-strong);
 }
 
-/* Narrow panes drop the gesture hint; every action stays in the toolbar. */
+/* Narrow panes drop the gesture hint and the version; every action stays in
+   the toolbar. */
 @container (max-width: 30rem) {
-  [data-iii-ui="device-ui"] .ios-ui-status > :last-child {
+  [data-iii-ui="device-ui"] .ios-ui-status > :last-child,
+  [data-iii-ui="device-ui"] .ios-ui-crumb {
     display: none;
   }
 }

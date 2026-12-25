@@ -46,7 +46,7 @@ pub struct BootInput {
     pub tenant: Option<String>,
     pub udid: String,
     /// Show the console's live preview for this boot. Default true; the
-    /// Simulators page passes false because it already shows the phone.
+    /// Devices page passes false because it already shows the phone.
     #[serde(default)]
     pub preview: Option<bool>,
     /// Start it although memory or disk are short. For a person who was told:

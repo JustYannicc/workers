@@ -13,7 +13,7 @@ import { registerDevices, registerScreenshots, WORKERS } from '@iii-workers/devi
 import { IosSimulatorConfigForm } from './src/config'
 
 export default function setup(host: Host) {
-  registerDevices(host, 'ios-simulator', 'Simulators', WORKERS)
+  registerDevices(host, 'ios-simulator', 'Devices', WORKERS)
   registerScreenshots(host, 'ios-simulator')
   host.configForms.register('ios-simulator', IosSimulatorConfigForm)
 }

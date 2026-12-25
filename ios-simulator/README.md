@@ -18,7 +18,7 @@ iii call compose::add worker=ios-simulator
 ```
 
 Requires macOS with Xcode and at least one iOS runtime installed
-(Xcode › Settings › Components). Open the **Simulators** page in the console.
+(Xcode › Settings › Components). Open the **Devices** page in the console.
 
 ## Quickstart
 
@@ -70,10 +70,10 @@ When an agent boots a simulator, opens it (`ios-simulator::open`) or drives it
 (gesture, button, typing, apps, URLs, screenshot, recording), and when Xcode or
 a terminal boots one, a live preview of it floats in a corner of the console,
 like the browser worker's: drag it, pinch or double-click to resize, tap to fan
-several out, expand to open the Simulators page. Hiding a card keeps it hidden
+several out, expand to open the Devices page. Hiding a card keeps it hidden
 while the agent keeps working, until two quiet minutes pass or
 `ios-simulator::open` asks for it again. Nothing pops for a simulator the
-Simulators page already shows in that window, or for a boot started from the
+Devices page already shows in that window, or for a boot started from the
 page.
 
 ## Who has control
