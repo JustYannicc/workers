@@ -97,6 +97,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { TranscriptMinimap } from './TranscriptMinimap'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -132,6 +133,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { type RowLanding, useJumpToRow } from './use-jump-to-row'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -862,6 +864,7 @@ export function MessageList({
         pinned: pinnedRowIndexes,
       }),
   })
+  const landingRef = useRef<RowLanding | null>(null)
   // Keep what a paused reader sees still when a row above them changes height.
   // While following, the tail loop owns the offset. Live rects, because
   // `item.start` is stale until the next render while each correction in this
@@ -873,7 +876,7 @@ export function MessageList({
     delta,
     instance,
   ) => {
-    if (tailStateRef.current !== 'paused') return false
+    if (tailStateRef.current !== 'paused' || landingRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
@@ -1394,6 +1397,15 @@ export function MessageList({
     cancelTailAnimation()
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
+
+  const jumpToRow = useJumpToRow({
+    landingRef,
+    containerRef,
+    virtualizer,
+    reducedMotionRef,
+    writeScrollTop,
+    pauseTailFollow,
+  })
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
@@ -1922,6 +1934,15 @@ export function MessageList({
         onTouchEnd={clearTouchPosition}
         onTouchCancel={clearTouchPosition}
       >
+        {windowed && !opening && density !== 'dock' ? (
+          <TranscriptMinimap
+            containerRef={containerRef}
+            contentRef={contentRef}
+            virtualizer={virtualizer}
+            rows={flatRows}
+            onJump={jumpToRow}
+          />
+        ) : null}
         <div
           ref={contentRef}
           className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
