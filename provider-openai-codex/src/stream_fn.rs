@@ -3,7 +3,7 @@ use crate::accounts::{CodexAuth, requested_account};
 use crate::config::build_config;
 use crate::discovery::tier_of;
 use crate::errors::classify_bus_error;
-use crate::reasoning::{is_reasoning_model, native_reasoning_effort, reasoning_effort_for};
+use crate::reasoning::{is_reasoning_model, native_reasoning_effort, shared_effort};
 use crate::request::{BodyArgs, build_body, build_headers, resolve_cache_routing};
 use crate::session::SessionError;
 use crate::sse::synthetic_error_event;
@@ -169,14 +169,15 @@ async fn run_stream_call(
     let reasoning_effort = if native_effort.is_some() {
         native_effort
     } else if supports_thinking {
-        let effort = reasoning_effort_for(input.thinking_level, &cfg.model);
+        let row = model_meta.as_ref();
+        let effort = (input.thinking_level).and_then(|level| shared_effort(level, row, &cfg.model));
         if input.thinking_level.is_some() && effort.is_none() {
             warnings.push(format!(
                 "thinking_level ignored: {} does not accept reasoning effort",
                 cfg.model
             ));
         }
-        effort.map(str::to_string)
+        effort
     } else {
         if input.thinking_level.is_some() {
             warnings.push(format!(
