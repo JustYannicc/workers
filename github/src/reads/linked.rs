@@ -689,11 +689,11 @@ mod tests {
             } else {
                 InvalidScope
             };
-            let got = item("issue", scope, key).place();
-            assert_eq!(got, Err(wants), "{scope} {key}");
+            let odd_one = item("issue", scope, key);
+            assert_eq!(odd_one.place(), Err(wants), "{scope} {key}");
         }
-        let got = item("discussion", "acme/shop", "7").place();
-        assert_eq!(got, Err(InvalidKind));
+        let discussion = item("discussion", "acme/shop", "7");
+        assert_eq!(discussion.place(), Err(InvalidKind));
         let good = item("issue", "acme/shop", "2147483647");
         let place = good.place().unwrap();
         assert_eq!(place, ("acme", "shop", i32::MAX));
