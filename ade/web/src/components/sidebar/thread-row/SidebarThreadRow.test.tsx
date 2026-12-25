@@ -23,9 +23,9 @@ const line = (name: string) =>
   host.querySelector(`[data-row-line="${name}"]`)?.textContent ?? null
 /** The harness marks on a line, in the order they are drawn. */
 const marks = (name: string) =>
-  [
-    ...host.querySelectorAll(`[data-row-line="${name}"] [data-logo]`),
-  ].map((mark) => mark.getAttribute('data-logo'))
+  [...host.querySelectorAll(`[data-row-line="${name}"] [data-logo]`)].map(
+    (mark) => mark.getAttribute('data-logo'),
+  )
 const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
 
 beforeEach(() => {
