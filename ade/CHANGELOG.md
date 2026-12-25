@@ -40,7 +40,7 @@
 - **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
   theme's page, in the theme's own code colours where it brings some and in iii's otherwise, made
   readable there.
-- **See-through menus.** Settings, Appearance has a slider from solid, which stays the default, to 30 %.
+- **See-through menus.** Settings, Appearance has a slider from solid, which stays the default, to 35 %.
   The text in a menu is measured over black and over white and moved where it wouldn't read, so it reads
   whatever lies behind. Dialogs, approvals and the composer stay solid, and so do menus with more
   contrast or when the device asks for less transparency.

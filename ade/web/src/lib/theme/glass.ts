@@ -21,7 +21,7 @@ import { BLACK, type Mode, type Role, WHITE } from './palette'
 
 /** How much shines through at most, in percent. Beyond it, quiet and strong
  *  text would have to look the same to be read. */
-export const MAX_GLASS = 30
+export const MAX_GLASS = 35
 
 /** White as a dark menu's `brightness(0.6)` leaves it (`index.css`). */
 export const DIMMED = 0.6
