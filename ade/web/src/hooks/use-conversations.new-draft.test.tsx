@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
+import { onComposerFocusRequest } from '@/lib/composer-insert'
 import { heldMessages, holdMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import { placeWasChosen } from '@/lib/new-chat-places'
@@ -538,4 +539,18 @@ describe('the new chat across a browser restart', () => {
       'harness',
     )
   })
+})
+
+it.each([
+  ['puts the caret in it with a mouse', true, 1],
+  ['leaves the keyboard down with touch', false, 0],
+])('hands the unsent chat back, and %s', async (_what, matches, times) => {
+  vi.stubGlobal('matchMedia', () => ({ matches }))
+  await boot()
+  const focused = vi.fn()
+  const off = onComposerFocusRequest(focused)
+  const before = newChat().id
+  await act(async () => expect(api.createNew()).toBe(before))
+  expect(focused).toHaveBeenCalledTimes(times)
+  off()
 })

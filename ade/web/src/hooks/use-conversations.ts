@@ -42,6 +42,7 @@ import {
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
+import { hasDesktopPointer } from '@/hooks/use-media-query'
 import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
@@ -3890,7 +3891,8 @@ export function useConversations(
             keepFolder: undefined,
           }))
         setActiveId(pending.id)
-        requestComposerFocus()
+        // Not on a phone: as when a chat opens, its keyboard waits for a tap.
+        if (hasDesktopPointer()) requestComposerFocus()
         return pending.id
       }
       const next = emptyConversation(
