@@ -12,16 +12,9 @@ import {
   CircleCheck,
   MessageCircleQuestionMark,
 } from '@iii-workers/icons'
-import {
-  type ReactNode,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useSyncExternalStore,
-} from 'react'
+import { type ReactNode, useEffect, useRef, useSyncExternalStore } from 'react'
 import { toastManager } from '@/components/ui/Toast'
 import type { NoticeDesk } from '@/lib/notices/desk'
-import { noticeKey } from '@/lib/notices/dismissed'
 import type { Notice, NoticeKind } from '@/lib/notices/harness'
 import { noticeTitle } from '@/lib/notices/words'
 
@@ -44,49 +37,51 @@ export function NoticeToasts({
   desk: NoticeDesk
   name: (notice: Notice) => string | undefined
 }) {
-  const notices = useSyncExternalStore(desk.subscribe, desk.toasts)
-  /** What is up here, by the toast's id. */
-  const up = useRef(new Map<string, Notice>())
+  const toasts = useSyncExternalStore(desk.subscribe, desk.toasts)
+  /** What is up here, by the toast's id, and the name it says. */
+  const up = useRef(new Map<string, { notice: Notice; name: string }>())
 
-  const add = useEffectEvent((id: string, notice: Notice) => {
+  const put = (id: string, notice: Notice, name: string) =>
+    // One that is up keeps its place and changes its words.
     toastManager.add({
-      // The same chat's next notice takes the place of its last one.
       id,
       timeout: 0,
       priority: notice.kind === 'done' ? 'low' : 'high',
       title: noticeTitle(notice),
-      description: name(notice) ?? '',
+      description: name,
       data: {
         leadingIcon: ICON[notice.kind],
         dismissAfterVisibleMs:
           notice.kind === 'done' ? DONE_TOAST_MS : undefined,
-        onDrawn: () => desk.drawn(notice),
+        onReadable: (readable) => desk.readable(notice, readable),
       },
       // Closed by the person or by its time, not because it went.
       onClose: () => {
-        if (up.current.get(id) === notice) desk.dismiss(notice)
+        if (up.current.get(id)?.notice === notice) desk.dismiss(notice)
       },
       // Several chats are in the list beside it already.
       actionProps: notice.chats
         ? { children: '' }
         : { children: 'Open chat', onClick: () => desk.open(notice) },
     })
-  })
 
+  // With every drawing: the names in them change by themselves.
   useEffect(() => {
-    const next = new Map(notices.map((notice) => [toastId(notice), notice]))
+    const ids = new Set(toasts.map(({ key }) => toastId(key)))
     for (const id of [...up.current.keys()]) {
-      if (next.has(id)) continue
+      if (ids.has(id)) continue
       up.current.delete(id)
       toastManager.close(id)
     }
-    for (const [id, notice] of next) {
+    for (const { key, notice } of toasts) {
+      const id = toastId(key)
+      const said = name(notice) ?? ''
       const was = up.current.get(id)
-      if (was && noticeKey(was) === noticeKey(notice)) continue
-      up.current.set(id, notice)
-      add(id, notice)
+      if (was?.notice === notice && was.name === said) continue
+      up.current.set(id, { notice, name: said })
+      put(id, notice, said)
     }
-  }, [notices])
+  })
 
   useEffect(() => {
     const shown = up.current
@@ -100,4 +95,5 @@ export function NoticeToasts({
   return null
 }
 
-const toastId = ({ id }: Notice) => `notice:${id}`
+/** News has a toast of its own, so it comes to the front. */
+const toastId = (key: string) => `notice:${key}`

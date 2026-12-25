@@ -8,11 +8,11 @@
 import type { CompletionBellKind } from '@/lib/completion-bell'
 import type { BrowserWindows, WindowMessage } from './browser-windows'
 import {
-  DismissedNotices,
   keepHeld,
   type NoticeRef,
   noticeKey,
   noticeRef,
+  RememberedNotices,
   SettledNotices,
   takeHeld,
 } from './dismissed'
@@ -23,6 +23,12 @@ import {
   hasNotificationSound,
   type NoticeSettings,
 } from './settings'
+import {
+  confirmShown,
+  isOnScreen,
+  type ShownNotice,
+  sameList,
+} from './shown-notice'
 import { SystemNotices } from './system-notice'
 import { noticeTitle } from './words'
 
@@ -30,9 +36,6 @@ import { noticeTitle } from './words'
 export const TOOK_MS = 1_000
 /** A window that goes may only reload: then it is back in front by then. */
 export const HEIR_MS = 2_000
-/** The harness is starting, or away for a moment. */
-const TELL_AGAIN_MS = 2_000
-const TELL_AT_MOST = 5
 /** Take-backs remembered at most, the oldest go first. */
 const MAX_REMEMBERED = 500
 
@@ -51,6 +54,8 @@ export interface DeskEnv {
   host: DeskHost
   settings: () => NoticeSettings
   permission: () => NoticePermission
+  /** The browser threw instead of showing one. */
+  refused: () => void
   inUse: () => boolean
   /** The person is here, though they clicked outside the page. */
   used: () => void
@@ -60,30 +65,38 @@ export interface DeskEnv {
   play: (kind: CompletionBellKind) => Promise<boolean>
 }
 
-interface Entry {
-  notice: Notice
+interface Entry extends ShownNotice {
   /** When it came, in the order of events. */
   at: number
-  /** Its toast is up; the person may still be somewhere else. */
-  drawn?: boolean
+  /** Its toast can be read; the person may still be somewhere else. */
+  readable?: boolean
+  /** The system has said it, by this window or another one. */
+  raised?: boolean
+  /** It rang here with no window in front. */
+  rang?: boolean
   /** The harness knows that it was shown. */
   told?: boolean
 }
 
-const NONE: readonly Notice[] = []
+const NONE: readonly ShownNotice[] = []
 
 export class NoticeDesk {
   private readonly entries = new Map<string, Entry>()
   private readonly takenBack = new SettledNotices(MAX_REMEMBERED)
-  private readonly dismissed: DismissedNotices
+  /** Closed by the person, or seen. */
+  private readonly dismissed: RememberedNotices
+  /** This browser has made its sound. */
+  private readonly sounded: RememberedNotices
   private readonly waiting = new Map<string, () => void>()
   private readonly system = new SystemNotices()
   private readonly listeners = new Set<() => void>()
   private events = 0
-  private shown: readonly Notice[] = NONE
+  private shown: readonly ShownNotice[] = NONE
 
   constructor(private readonly env: DeskEnv) {
-    this.dismissed = new DismissedNotices(env.window)
+    const { window } = env
+    this.dismissed = new RememberedNotices(window, 'iii-notices-dismissed')
+    this.sounded = new RememberedNotices(window, 'iii-notices-rang')
   }
 
   // ── What the page and the presence read ──
@@ -96,7 +109,7 @@ export class NoticeDesk {
   }
 
   /** The toasts of this window: the same list until one comes or goes. */
-  readonly toasts = (): readonly Notice[] => this.shown
+  readonly toasts = (): readonly ShownNotice[] => this.shown
 
   readonly shows = (): Shows => {
     const { mode, onlyNeedsYou } = this.env.settings()
@@ -122,7 +135,7 @@ export class NoticeDesk {
     }
     if (this.isOver(notice) || (had && revision < had.revision)) return
     if (ring === undefined && show_on === undefined) {
-      if (had && had.revision < revision) this.update(notice)
+      if (had && had.revision < revision) this.reword(notice)
       return
     }
     const rings = ring === this.env.deviceId
@@ -131,11 +144,8 @@ export class NoticeDesk {
       if (had && had.revision < revision) this.drop(id)
       return
     }
-    if (had?.revision !== revision) {
-      this.system.close(id)
-      this.entries.set(id, { notice, at: this.events })
-      this.refresh()
-    }
+    if (had?.revision !== revision) this.put(notice)
+    else this.askedAgain(notice)
     void this.show(notice)
     if (rings) void this.ring(notice)
   }
@@ -152,30 +162,36 @@ export class NoticeDesk {
       if (at > mark) continue
       const now = known.get(id)
       if (!now) this.drop(id)
-      else if (now.revision > notice.revision) this.update(now)
+      else if (now.revision <= notice.revision) continue
+      // A bundle also gets a new revision when one of its chats was seen.
+      else if (now.kind === 'done') this.reword(now, true)
+      else this.catchUp(now)
     }
     if (!first) return
-    const { window, windows } = this.env
-    const held = new Set(takeHeld(window).map(noticeKey))
+    const { from, held } = takeHeld(this.env.window)
     for (const notice of open) {
       if (this.isOver(notice) || !this.wants(notice)) continue
       const wasUp = held.has(noticeKey(notice))
-      if (this.entries.has(notice.id) || (notice.kind === 'done' && !wasUp))
-        continue
-      this.entries.set(notice.id, { notice, at: this.events })
-      if (wasUp) void this.notify(notice, windows.id)
+      // The windows that stayed know the page that left by the same name.
+      const after = wasUp ? from : ''
+      // It may have come while this page was loading.
+      if (wasUp && this.entry(notice)) void this.notify(notice, after)
+      else if (
+        !this.entries.has(notice.id) &&
+        (wasUp || notice.kind !== 'done')
+      )
+        this.catchUp(notice, after)
     }
-    this.refresh()
   }
 
   // ── What the person does ──
 
-  /** Its toast is on screen in this window. */
-  readonly drawn = (notice: Notice): void => {
+  /** Whether its toast can be read in this window, or lies behind another. */
+  readonly readable = (notice: Notice, readable: boolean): void => {
     const entry = this.entry(notice)
     if (!entry) return
-    entry.drawn = true
-    this.tellDrawn()
+    entry.readable = readable
+    this.tellReadable()
   }
 
   readonly dismiss = (notice: Notice): void => {
@@ -196,6 +212,11 @@ export class NoticeDesk {
 
   heard(message: WindowMessage): void {
     switch (message.type) {
+      case 'raised': {
+        const entry = this.entry(message)
+        if (entry) entry.raised = true
+        return
+      }
       case 'took':
         this.waiting.get(noticeKey(message))?.()
         return
@@ -218,13 +239,14 @@ export class NoticeDesk {
     const { windows, inUse } = this.env
     const looking = windows.front() !== null
     // Back at the console: from here on the toasts have it.
-    if (looking)
-      for (const notice of this.system.closeAll())
-        if (notice.kind === 'done') this.dismiss(notice)
+    if (looking) this.system.closeAll()
+    else this.hideNames()
     const watched = windows.chatsInFront()
     const seen = windows.front() === windows.id && inUse()
-    for (const { notice } of [...this.entries.values()]) {
+    for (const { notice, raised } of [...this.entries.values()]) {
       if (!this.wants(notice)) this.drop(notice.id)
+      // That it is done was said already.
+      else if (looking && raised && notice.kind === 'done') this.dismiss(notice)
       else if (seen && isOnScreen(notice, watched)) {
         this.tell(notice)
         // What needs the person is back once they leave it unsettled.
@@ -232,23 +254,28 @@ export class NoticeDesk {
       }
     }
     // Behind another app the system's notice speaks, not a second one here.
-    const here = ({ notice, drawn }: Entry) =>
-      !isOnScreen(notice, watched) && (looking || drawn || !this.canNotify())
+    const up = new Set(this.shown.map(({ key }) => key))
+    const here = ({ notice, key }: Entry) =>
+      !isOnScreen(notice, watched) &&
+      (looking || up.has(key) || !this.canNotify())
     const toasts = windows.speaks
-      ? [...this.entries.values()].filter(here).map(({ notice }) => notice)
+      ? [...this.entries.values()].filter(here)
       : NONE
     if (!sameList(toasts, this.shown)) {
-      this.shown = toasts
+      this.shown = toasts.map(({ key, notice }) => ({ key, notice }))
       for (const listener of this.listeners) listener()
     }
-    this.tellDrawn()
+    this.tellReadable()
+    this.tellHeard()
   }
 
   /** This window goes: what it has up is for the others, or the next page. */
   leave(): void {
     const { window, windows } = this.env
-    const held = [...this.system.closeAll(), ...this.shown].map(noticeRef)
-    if (windows.alone) keepHeld(window, held)
+    const toasts = this.shown.map(({ notice }) => notice)
+    const held = [...this.system.closeAll(), ...toasts].map(noticeRef)
+    // Also with other windows open: they may be reloading as well.
+    keepHeld(window, windows.id, held)
     windows.say({ type: 'gone', held })
     // A timer may still be running here.
     this.entries.clear()
@@ -257,21 +284,56 @@ export class NoticeDesk {
 
   // ── Showing ──
 
-  /** It says something else now, where it is shown: no news, and no sound. */
-  private update(notice: Notice): void {
+  /** News: in front of all others, also of its chat's last one. */
+  private put(notice: Notice, key = noticeKey(notice)): void {
     const { id } = notice
-    const { drawn, told } = this.entries.get(id) ?? {}
-    if (!this.wants(notice)) {
-      this.drop(id)
-      return
-    }
-    this.entries.set(id, { notice, at: this.events, drawn, told })
+    this.system.close(id)
+    this.entries.delete(id)
+    this.entries.set(id, { key, notice, at: this.events })
+    this.refresh()
+  }
+
+  /** News from while this browser was away: seen, but not heard. */
+  private catchUp(notice: Notice, after = ''): void {
+    this.put(notice)
+    void this.notify(notice, after)
+  }
+
+  /** The same news in other words, in its place: no banner and no sound. */
+  private reword(notice: Notice, untold = false): void {
+    const { id } = notice
+    const entry = this.entries.get(id)
+    if (!entry) return
+    const told = entry.told && !untold
+    this.entries.set(id, { ...entry, notice, at: this.events, told })
     if (this.system.isUp(id)) this.raise(notice)
     this.refresh()
   }
 
+  /**
+   * The harness has not heard that it was shown. One that lies behind others,
+   * unread, comes to the front; one that was seen or heard is only confirmed.
+   */
+  private askedAgain(notice: Notice): void {
+    const { windows } = this.env
+    const told = this.entry(notice)?.told
+    if (!told && windows.front() !== null)
+      this.put(notice, `${noticeKey(notice)}:${this.events}`)
+    const entry = this.entry(notice)
+    if (!entry || !windows.speaks || !(told || this.sounded.has(notice))) return
+    entry.told = false
+    this.tell(notice)
+  }
+
+  /** Names were turned off with some of them up. */
+  private hideNames(): void {
+    for (const notice of this.system.named())
+      if (!this.env.host.name(notice)) this.raise(notice)
+  }
+
   private async show(notice: Notice): Promise<void> {
     const { windows } = this.env
+    if (this.entry(notice)?.raised) return
     const front = windows.front()
     if (front === windows.id) return
     if (front !== null) {
@@ -285,10 +347,7 @@ export class NoticeDesk {
   /** A system notice, by the first window that can, while none is in front. */
   private async notify(notice: Notice, after = ''): Promise<void> {
     const { windows, once } = this.env
-    const wanted = () =>
-      windows.front() === null &&
-      this.canNotify() &&
-      this.entry(notice) !== undefined
+    const wanted = () => windows.front() === null && this.canNotify()
     if (!wanted()) return
     await once(
       `system:${noticeKey(notice)}:${after}`,
@@ -297,19 +356,32 @@ export class NoticeDesk {
   }
 
   private raise(notice: Notice): boolean {
-    const { host, window } = this.env
-    return this.system.show(notice, noticeTitle(notice), host.name(notice), {
-      shown: () => this.tell(notice),
-      click: () => {
-        window.focus()
-        this.open(notice)
+    const { host, window, windows, refused } = this.env
+    const entry = this.entry(notice)
+    if (!entry) return false
+    const body = host.name(notice)
+    const up = this.system.show(
+      { notice, key: entry.key, body },
+      noticeTitle(notice),
+      {
+        shown: () => this.tell(notice),
+        click: () => {
+          window.focus()
+          this.open(notice)
+        },
       },
-    })
+    )
+    if (up) {
+      entry.raised = true
+      windows.say({ type: 'raised', ...noticeRef(notice) })
+    } else refused()
+    return up
   }
 
   private async ring(notice: Notice): Promise<void> {
     const { windows, once, play, inUse } = this.env
     const wanted = () =>
+      !this.sounded.has(notice) &&
       this.shows().sound &&
       this.wants(notice) &&
       !this.isOver(notice) &&
@@ -318,13 +390,13 @@ export class NoticeDesk {
     const rang = await once(`sound:${noticeKey(notice)}`, async () =>
       wanted() ? play(bad ? 'failed' : 'completed') : false,
     )
-    // The sound was all of it: no toast over the chat itself, and none seen
-    // behind another app. Unsaid, the next device would ring as well.
-    const onlySound =
-      windows.front() === null
-        ? !this.canNotify()
-        : isOnScreen(notice, windows.chatsInFront())
-    if (rang && onlySound) this.tell(notice)
+    if (!rang) return
+    this.sounded.add(notice)
+    // No toast over the chat itself: the sound was all of it.
+    if (isOnScreen(notice, windows.chatsInFront())) this.tell(notice)
+    const entry = this.entry(notice)
+    if (entry) entry.rang = windows.front() === null
+    this.tellHeard()
   }
 
   /** Whether the window in front has it, or it is over by itself. */
@@ -374,11 +446,21 @@ export class NoticeDesk {
     this.refresh()
   }
 
-  private tellDrawn(): void {
+  private tellReadable(): void {
     const { windows } = this.env
     if (windows.front() !== windows.id) return
-    for (const { notice, drawn } of this.entries.values())
-      if (drawn) this.tell(notice)
+    for (const { notice, readable } of this.entries.values())
+      if (readable) this.tell(notice)
+  }
+
+  /**
+   * With no window in front and no way to a system notice the sound was all of
+   * it. Unsaid, the next device would ring as well.
+   */
+  private tellHeard(): void {
+    if (this.canNotify()) return
+    for (const { notice, rang } of this.entries.values())
+      if (rang) this.tell(notice)
   }
 
   /** The harness waits ten seconds for this, then tries the next way. */
@@ -389,22 +471,6 @@ export class NoticeDesk {
     const { window, windows, harness, deviceId } = this.env
     if (windows.front() === windows.id)
       windows.say({ type: 'took', ...noticeRef(notice) })
-    const say = (again: number): Promise<void> =>
-      harness.shown(deviceId, notice).catch(() => {
-        if (again > 0) window.setTimeout(() => say(again - 1), TELL_AGAIN_MS)
-      })
-    void say(TELL_AT_MOST - 1)
+    confirmShown(window, () => harness.shown(deviceId, notice))
   }
-}
-
-function sameList(a: readonly Notice[], b: readonly Notice[]): boolean {
-  return a.length === b.length && a.every((notice, i) => notice === b[i])
-}
-
-/** All of a bundle's chats, or it still has something to say. */
-function isOnScreen(
-  { session_id, chats }: Notice,
-  watched: readonly string[],
-): boolean {
-  return (chats ?? [session_id]).every((id) => watched.includes(id))
 }

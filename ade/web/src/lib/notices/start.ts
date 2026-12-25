@@ -11,7 +11,11 @@ import { oncePerBrowser } from '@/lib/once-per-browser'
 import { BrowserWindows } from './browser-windows'
 import { type DeskHost, NoticeDesk } from './desk'
 import type { NoticesHarness } from './harness'
-import { getNoticePermission, subscribeNoticePermission } from './permission'
+import {
+  getNoticePermission,
+  noteNoticesRefused,
+  subscribeNoticePermission,
+} from './permission'
 import { PresenceBeat } from './presence'
 import {
   getNoticeSettings,
@@ -63,6 +67,7 @@ export function startNotices(env: NoticesEnv): Notices {
     host,
     settings: getNoticeSettings,
     permission: getNoticePermission,
+    refused: noteNoticesRefused,
     inUse: () => presence.inUse(),
     used: () => presence.used(),
     touched: () => presence.touched(),
@@ -103,7 +108,14 @@ export function startNotices(env: NoticesEnv): Notices {
       desk.heard(message)
     })
     const offPresence = presence.start()
-    const offSettings = subscribeNoticeSettings(changed)
+    let { mode } = getNoticeSettings()
+    const offSettings = subscribeNoticeSettings(() => {
+      const was = mode
+      mode = getNoticeSettings().mode
+      // "Off" let go of what waits.
+      if (was === 'off' && mode !== 'off') presence.again()
+      changed()
+    })
     const offPermission = subscribeNoticePermission(changed)
     const offChats = subscribeChatsOnScreen(() => windows.look())
     return () => {

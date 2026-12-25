@@ -4,7 +4,7 @@
  *
  * Changed for iii: the console's buttons, icons and colours; one stack at the
  * top right; no expandable text, copy button, second action, toasts tied to a
- * thread or toasts at an element; a toast says when it is on screen.
+ * thread or toasts at an element; a toast says whether it can be read.
  */
 import { Toast } from '@base-ui/react/toast'
 import { X } from '@iii-workers/icons'
@@ -25,7 +25,8 @@ export interface ToastData {
   leadingIcon?: ReactNode
   /** Closes by itself after this long in front of the person. */
   dismissAfterVisibleMs?: number
-  onDrawn?: () => void
+  /** Whether it lies in front, or behind another one. */
+  onReadable?: (readable: boolean) => void
 }
 
 type ToastManager = ReturnType<typeof Toast.createToastManager<ToastData>>
@@ -106,9 +107,13 @@ function ToastVisibleAutoDismiss({
   return null
 }
 
-function ToastDrawn({ onDrawn }: { onDrawn: (() => void) | undefined }) {
-  const tell = useEffectEvent(() => onDrawn?.())
-  useEffect(() => tell(), [])
+/** There as long as the toast it is in can be read. */
+function ToastReadable({ onReadable }: Pick<ToastData, 'onReadable'>) {
+  const tell = useEffectEvent((readable: boolean) => onReadable?.(readable))
+  useEffect(() => {
+    tell(true)
+    return () => tell(false)
+  }, [])
   return null
 }
 
@@ -196,15 +201,11 @@ function Toasts() {
             swipeDirection={['right', 'up']}
             toast={toast}
           >
-            {/* An update in place is a new toast to both of them. */}
+            {/* An update in place starts its time again. */}
             <ToastVisibleAutoDismiss
               key={`dismiss-${toast.updateKey}`}
               dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
               toastId={toast.id}
-            />
-            <ToastDrawn
-              key={`drawn-${toast.updateKey}`}
-              onDrawn={toast.data?.onDrawn}
             />
             <div className="absolute -top-1.5 -right-1.5 z-20">
               <Toast.Close
@@ -221,6 +222,20 @@ function Toasts() {
               </Toast.Close>
             </div>
             <Toast.Content
+              data-toast-content=""
+              render={(props, { expanded, behind }) => (
+                <div {...props}>
+                  {props.children}
+                  {(expanded || !behind) &&
+                  !toast.limited &&
+                  toast.transitionStatus !== 'ending' ? (
+                    <ToastReadable
+                      key={toast.updateKey}
+                      onReadable={toast.data?.onReadable}
+                    />
+                  ) : null}
+                </div>
+              )}
               className={cn(
                 'pointer-events-auto flex min-h-0 items-center justify-between gap-1.5 overflow-y-visible py-3 pr-6 pl-3.5 text-sm transition-opacity duration-250 [overflow-x:clip] data-expanded:opacity-100',
                 shouldHideCollapsedToastContent(

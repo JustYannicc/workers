@@ -11,7 +11,8 @@ const SHOWN = 'harness::notices::shown'
 const ON_CHANGED = 'harness::notices::on-changed'
 const ON_READY = 'harness::on-ready'
 const WATCH_FN = 'ade::notices-watch'
-const CALL_MS = 10_000
+/** The harness waits ten seconds: time for a second try. */
+const CALL_MS = 4_000
 
 const KINDS = ['needs-you', 'done', 'failed', 'limit'] as const
 export type NoticeKind = (typeof KINDS)[number]

@@ -15,8 +15,10 @@ export type WindowMessage =
   | ({ type: 'here'; from: string } & WindowState)
   /** `held`: the notices it had up. */
   | { type: 'gone'; from: string; held: NoticeRef[] }
-  /** The harness has heard `said` from this browser. */
+  /** The harness has heard `said` from this browser; empty: maybe not. */
   | { type: 'beat'; from: string; said: string }
+  /** It is the system's notice, by this window. */
+  | ({ type: 'raised'; from: string } & NoticeRef)
   /** The window in front shows it. */
   | ({ type: 'took'; from: string } & NoticeRef)
   /** The person closed it, opened its chat, or it was up long enough. */

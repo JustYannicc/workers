@@ -7,6 +7,10 @@ import {
   seedChatSettingsForTests,
 } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  noteNoticesRefused,
+  resetNoticePermissionForTests,
+} from '@/lib/notices/permission'
 import { getNoticeSettings, updateNoticeSettings } from '@/lib/notices/settings'
 import {
   GENERAL_ANCHOR,
@@ -74,8 +78,18 @@ async function choose(label: string, option: string) {
   })
 }
 
+/** As a person does: React hears of it. */
+function typeInto(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
 beforeEach(() => {
   localStorage.clear()
+  resetNoticePermissionForTests()
   vi.clearAllMocks()
   permission = 'default'
   requestPermission.mockImplementation(async () => permission)
@@ -171,6 +185,28 @@ describe('Settings › Notifications', () => {
     )
   })
 
+  it('N27: taken away with the sound off: it does not promise a sound', async () => {
+    updateNoticeSettings({ mode: 'notifications' })
+    permission = 'denied'
+    await mount()
+    const said = host.querySelector('[role="alert"]')?.textContent
+    expect(said).toContain('no longer allows notifications')
+    expect(said).not.toContain('sound')
+    expect(said).toContain('only while the ADE is in front')
+  })
+
+  it('N27: a browser that threw instead of showing one: it says so', async () => {
+    permission = 'granted'
+    updateNoticeSettings({ mode: 'notifications-and-sound' })
+    await mount()
+    await act(async () => noteNoticesRefused())
+    const said = host.querySelector('[role="alert"]')?.textContent
+    expect(said).toContain('Notifications are unavailable in this browser.')
+    expect(said).toContain('The sound still works.')
+    await choose('Chat notifications', 'Notifications only')
+    expect(getNoticeSettings().mode).toBe('notifications-and-sound')
+  })
+
   it('N27: a browser without notifications says so and keeps the sound', async () => {
     vi.stubGlobal('Notification', undefined)
     await mount()
@@ -230,6 +266,41 @@ describe('Settings › Notifications', () => {
         },
       },
     })
+  })
+
+  it('N29: from one time to the other with Tab: the focus gets there', async () => {
+    const night = { from: '22:00', to: '07:00', time_zone: 'UTC' }
+    await mount({ phone_available: true, phone: 'all', quiet_hours: night })
+    mocks.call.mockResolvedValue(
+      settings({
+        phone_available: true,
+        phone: 'all',
+        quiet_hours: { ...night, from: '23:00' },
+      }),
+    )
+    const field = (label: string) =>
+      host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+    const from = field('Quiet from')
+    const to = field('Quiet until')
+    await act(async () => {
+      from?.focus()
+      if (from) typeInto(from, '23:00')
+    })
+    await act(async () => to?.focus())
+    expect(mocks.call).toHaveBeenLastCalledWith('harness::chat-settings::set', {
+      patch: {
+        notices: {
+          quiet_hours: {
+            from: '23:00',
+            to: '07:00',
+            time_zone: expect.any(String),
+          },
+        },
+      },
+    })
+    expect(field('Quiet until')).toBe(to)
+    expect(document.activeElement).toBe(to)
+    expect(field('Quiet from')?.value).toBe('23:00')
   })
 
   it('N29: a choice the harness refuses is put back, and it says so', async () => {

@@ -111,6 +111,13 @@ const shownCalls = () =>
   mocks.call.mock.calls.filter(([id]) => id === 'harness::notices::shown')
 const region = () =>
   document.querySelector('[role="region"][aria-label="Notifications"]')
+/** Those that lie in front: the others show no words. */
+const readable = () =>
+  [...document.querySelectorAll('[data-toast-content]:not([data-behind])')].map(
+    ({ textContent }) => textContent,
+  )
+const confirmed = () =>
+  shownCalls().map(([, { id, revision }]) => `${id}:${revision}`)
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find(
     (candidate) =>
@@ -232,6 +239,98 @@ describe('NoticesHost', () => {
     expect(region()?.textContent).toContain('A chat failed')
     expect(region()?.textContent).not.toContain('A chat needs you')
     expect(shownCalls()).toHaveLength(2)
+  })
+
+  it('N16: the newer one of a chat comes in front of the others', async () => {
+    updateNoticeSettings({ showNames: true })
+    await mount()
+    await show(notice({ kind: 'failed' }))
+    await show(notice({ id: 'n-b', session_id: 'chat-b' }))
+    const asked = notice()
+    await show(asked)
+    expect(readable()).toEqual(['A chat needs youGroceriesOpen chat'])
+    expect(confirmed().at(-1)).toBe(`n-a:${asked.revision}`)
+  })
+
+  it('N16: one that comes while its old toast is closing is there', async () => {
+    await mount()
+    const asked = notice()
+    await show(asked)
+    const next = notice({ kind: 'failed' })
+    await act(async () => {
+      send('take-back', { ...asked, revision: asked.revision + 1 })
+      await vi.advanceTimersByTimeAsync(0)
+      send('show', next)
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    await pass(1_000)
+    expect(readable()).toEqual(['A chat failedOpen chat'])
+    expect(confirmed()).toContain(`n-a:${next.revision}`)
+  })
+
+  it('N32: one behind another is confirmed once the stack is opened', async () => {
+    await mount()
+    const covered = notice()
+    const front = notice({ id: 'n-b', session_id: 'chat-b' })
+    await act(async () => {
+      send('show', covered)
+      send('show', front)
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(confirmed()).toEqual([`n-b:${front.revision}`])
+    await act(async () => {
+      region()?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(confirmed()).toContain(`n-a:${covered.revision}`)
+  })
+
+  it('N32: covered while the person was away, it is not confirmed when they are back', async () => {
+    await mount()
+    const focus = vi.mocked(document.hasFocus)
+    // It can't be heard here either, or the sound would confirm it.
+    mocks.once.mockResolvedValue(false)
+    focus.mockReturnValue(false)
+    const look = () =>
+      act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    await look()
+    const covered = notice()
+    const front = notice({ id: 'n-b', session_id: 'chat-b' })
+    await show(covered)
+    await show(front)
+    const before = confirmed()
+    focus.mockReturnValue(true)
+    await look()
+    expect(before).toEqual([])
+    expect(confirmed()).toEqual([`n-b:${front.revision}`])
+  })
+
+  it('N15: a bundle that shrinks stays where it is', async () => {
+    await mount()
+    const three = notice({ kind: 'done', chats: ['a', 'b', 'c'] })
+    await show(three)
+    await show(notice({ id: 'n-b', session_id: 'chat-b' }))
+    await act(async () => {
+      const chats = ['a', 'b']
+      mocks.handlers[0]({
+        op: 'show',
+        notice: { ...three, revision: three.revision + 1, chats },
+      })
+    })
+    expect(region()?.textContent).toContain('2 chats are done')
+    expect(readable()).toEqual(['A chat needs youOpen chat'])
+  })
+
+  it('N22: names turned off: they go from what is up', async () => {
+    updateNoticeSettings({ showNames: true })
+    await mount()
+    await show(notice())
+    expect(region()?.textContent).toContain('Groceries')
+    await act(async () => updateNoticeSettings({ showNames: false }))
+    expect(region()?.textContent).not.toContain('Groceries')
+    expect(region()?.textContent).toContain('A chat needs you')
+    expect(confirmed()).toHaveLength(1)
   })
 
   it('N36: "done" goes by itself, what needs the person stays', async () => {

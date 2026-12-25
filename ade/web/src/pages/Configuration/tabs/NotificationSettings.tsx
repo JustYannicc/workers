@@ -41,14 +41,23 @@ const MODES = Object.entries(NOTIFICATION_MODE_LABELS).map(
 const REFUSED: Record<Exclude<NoticePermission, 'granted'>, string> = {
   unsupported:
     'Notifications need a supported browser over HTTPS. Sound only is still available.',
+  unavailable:
+    'Notifications are unavailable in this browser. Sound only is still available.',
   denied:
     'Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.',
   default:
     'Allow notifications when your browser asks, then choose this option again. Sound only is still available.',
 }
-/** They were allowed when this was chosen. */
-const TAKEN_AWAY =
-  'Your browser no longer allows notifications from this page. Allow them in your browser or system settings, or choose this option again. The sound still works.'
+/** They were allowed when `mode` was chosen, and it is what still holds. */
+function lost(mode: NotificationMode, permission: NoticePermission): string {
+  const why =
+    permission === 'denied' || permission === 'default'
+      ? 'Your browser no longer allows notifications from this page. Allow them in your browser or system settings, or choose this option again.'
+      : 'Notifications are unavailable in this browser.'
+  return hasNotificationSound(mode)
+    ? `${why} The sound still works.`
+    : `${why} You see notices only while the ADE is in front.`
+}
 
 export function NotificationSettings() {
   const { mode, onlyNeedsYou, showNames } = useNoticeSettings()
@@ -75,7 +84,7 @@ export function NotificationSettings() {
     refused !== null && refused !== 'granted' && permission !== 'granted'
       ? REFUSED[refused]
       : hasDesktopNotifications(mode) && permission !== 'granted'
-        ? TAKEN_AWAY
+        ? lost(mode, permission)
         : null
 
   return (

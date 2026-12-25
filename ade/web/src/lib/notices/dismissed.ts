@@ -1,15 +1,15 @@
 /**
  * What this browser remembers about notices beyond a page: which ones the
- * person is done with, and which system notices a reload closed.
+ * person is done with, which ones it rang for, and which system notices a
+ * reload closed.
  */
 
 import type { Notice } from './harness'
 
 export type NoticeRef = Pick<Notice, 'id' | 'revision'>
 
-const DISMISSED_KEY = 'iii-notices-dismissed'
 const HELD_KEY = 'iii-notices-held'
-const MAX_DISMISSED = 200
+const MAX_REMEMBERED = 200
 
 export const noticeRef = ({ id, revision }: NoticeRef): NoticeRef => ({
   id,
@@ -61,21 +61,21 @@ function parsed(text: string | null): [string, number][] {
   }
 }
 
-/** Closed or seen in any window of this browser. */
-export class DismissedNotices {
-  private readonly own = new SettledNotices(MAX_DISMISSED)
+/** What is so for every window of this browser, and after a reload. */
+export class RememberedNotices {
+  private readonly own = new SettledNotices(MAX_REMEMBERED)
 
-  constructor(private readonly window: Window) {}
+  constructor(
+    private readonly window: Window,
+    private readonly key: string,
+  ) {}
 
   add(notice: NoticeRef): void {
     this.own.add(notice)
     const all = this.stored()
     all.add(notice)
     try {
-      this.window.localStorage.setItem(
-        DISMISSED_KEY,
-        JSON.stringify(all.entries()),
-      )
+      this.window.localStorage.setItem(this.key, JSON.stringify(all.entries()))
     } catch {
       // Storage blocked: the other windows are told, and a reload forgets.
     }
@@ -91,9 +91,9 @@ export class DismissedNotices {
   }
 
   private stored(): SettledNotices {
-    const all = new SettledNotices(MAX_DISMISSED)
+    const all = new SettledNotices(MAX_REMEMBERED)
     try {
-      const text = this.window.localStorage.getItem(DISMISSED_KEY)
+      const text = this.window.localStorage.getItem(this.key)
       for (const [id, revision] of parsed(text)) all.add({ id, revision })
     } catch {
       // As above.
@@ -102,13 +102,23 @@ export class DismissedNotices {
   }
 }
 
-/** What this page had up, for the page that may load in its place. */
-export function keepHeld(window: Window, held: NoticeRef[]): void {
+/** What a page had up, and which one it was. */
+interface Held {
+  from: string
+  held: Set<string>
+}
+
+/** For the page that may load in its place. */
+export function keepHeld(
+  window: Window,
+  from: string,
+  held: NoticeRef[],
+): void {
   try {
     if (held.length > 0)
       window.sessionStorage.setItem(
         HELD_KEY,
-        JSON.stringify(held.map(({ id, revision }) => [id, revision])),
+        JSON.stringify([from, ...held.map(noticeKey)]),
       )
     else window.sessionStorage.removeItem(HELD_KEY)
   } catch {
@@ -117,12 +127,13 @@ export function keepHeld(window: Window, held: NoticeRef[]): void {
 }
 
 /** Read once and gone. */
-export function takeHeld(window: Window): NoticeRef[] {
+export function takeHeld(window: Window): Held {
   try {
     const text = window.sessionStorage.getItem(HELD_KEY)
     window.sessionStorage.removeItem(HELD_KEY)
-    return parsed(text).map(([id, revision]) => ({ id, revision }))
+    const [from, ...held]: string[] = JSON.parse(text ?? '[""]')
+    return { from, held: new Set(held) }
   } catch {
-    return []
+    return { from: '', held: new Set() }
   }
 }

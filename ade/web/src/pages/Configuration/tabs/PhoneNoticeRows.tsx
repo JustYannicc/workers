@@ -83,8 +83,6 @@ export function PhoneNoticeRows({
             <span className="flex items-center gap-2 text-sm">
               {quiet ? (
                 <QuietTimes
-                  // Changed on another device: start from that.
-                  key={`${quiet.from}-${quiet.to}`}
                   quiet={quiet}
                   save={(next) => change({ quiet_hours: next })}
                 />
@@ -115,14 +113,14 @@ function QuietTimes({
   quiet: QuietHours
   save: (next: QuietHours) => void
 }) {
-  const [from, setFrom] = useState(quiet.from)
-  const [to, setTo] = useState(quiet.to)
+  /** What is being typed; the rest is as it was saved, here or elsewhere. */
+  const [typed, setTyped] = useState<{ from?: string; to?: string }>({})
+  const { from, to } = { ...quiet, ...typed }
   // Once a field is left, not with every digit on the way.
   const done = () => {
-    if (!isTimeOfDay(from) || !isTimeOfDay(to)) {
-      setFrom(quiet.from)
-      setTo(quiet.to)
-    } else if (from !== quiet.from || to !== quiet.to)
+    setTyped({})
+    if (!isTimeOfDay(from) || !isTimeOfDay(to)) return
+    if (from !== quiet.from || to !== quiet.to)
       save({ from, to, time_zone: timeZone() })
   }
   return (
@@ -132,7 +130,7 @@ function QuietTimes({
         aria-label="Quiet from"
         className="w-28"
         value={from}
-        onChange={(event) => setFrom(event.target.value)}
+        onChange={(event) => setTyped({ from: event.target.value })}
         onBlur={done}
       />
       <span className="text-muted-foreground">to</span>
@@ -141,7 +139,7 @@ function QuietTimes({
         aria-label="Quiet until"
         className="w-28"
         value={to}
-        onChange={(event) => setTo(event.target.value)}
+        onChange={(event) => setTyped({ to: event.target.value })}
         onBlur={done}
       />
     </>
