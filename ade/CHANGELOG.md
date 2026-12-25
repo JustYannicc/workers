@@ -132,6 +132,9 @@
 
 ### Fixed
 
+- **A reload no longer loses a new chat's first message.** While its files uploaded, and until the
+  harness had answered, the message was only on the page. It is now kept with its files, and is back
+  in the composer after the reload unless the harness has it already.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
