@@ -22,6 +22,9 @@ const github = vi.hoisted(() => ({
   item: null as unknown,
   steps: [] as unknown[],
   refuse: null as string | null,
+  /** The number this chat's watch is on; null when it can't be read. */
+  watched: null as number | null,
+  unwatch: null as string | null,
   calls: [] as string[],
 }))
 
@@ -41,6 +44,19 @@ vi.mock('@/lib/iii-client', () => ({
         }
       github.calls.push(fn === 'github::exec' ? args.join(' ') : fn)
       if (fn === 'github::item') return github.item
+      if (fn === 'github::pr::watch-status' || fn === 'github::pr::unwatch') {
+        const ends = fn === 'github::pr::unwatch'
+        if (ends && github.unwatch) throw new Error(github.unwatch)
+        return {
+          watch_id: 'w1',
+          repo: 'O/r',
+          number: github.watched,
+          status: ends ? 'stopped' : 'active',
+          ...(ends ? { stopped_because: 'unwatched' } : {}),
+          snapshot: {},
+        }
+      }
+      if (fn === 'harness::observers::dispose') return { removed: true }
       if (fn === 'github::run::failed-log') return { steps: github.steps }
       if (fn !== 'github::exec') throw new Error(fn)
       const said = (value: unknown) => ({
@@ -115,7 +131,20 @@ async function render({
           conversation={conversation}
           conversations={[conversation]}
           connectionState="connected"
-          observers={[]}
+          observers={
+            github.watched === null
+              ? []
+              : [
+                  {
+                    id: 'o1',
+                    functionId: 'github::pr::on-event',
+                    args: { watch_id: 'w1' },
+                    delivery: { kind: 'notify' },
+                    action: 'Something happened',
+                  },
+                ]
+          }
+          observersListed
           onDisposeObserver={() => {}}
           onOpenConversation={() => {}}
           shellAvailable
@@ -198,6 +227,8 @@ beforeEach(() => {
     item: null,
     steps: [],
     refuse: null,
+    watched: null,
+    unwatch: null,
     calls: [],
   })
 })
@@ -446,6 +477,67 @@ describe('Merge', () => {
     await act(async () => confirm()?.click())
     await settle()
     expect(question()?.textContent).toContain('Base branch was modified')
+  })
+})
+
+describe('watching', () => {
+  const EYE = 'Stop watching #9'
+
+  it('has an eye on the one it watches; a click stops it, unasked', async () => {
+    github.watched = 9
+    await render()
+    expect(next()).toEqual(['Merge #9'])
+    await press(EYE)
+    expect(question()).toBeNull()
+    // The watch first, then what listened to it.
+    expect(github.calls.filter((call) => /unwatch|dispose/.test(call))).toEqual(
+      ['github::pr::unwatch', 'harness::observers::dispose'],
+    )
+    expect(button(EYE)).toBeUndefined()
+  })
+
+  it('has none on another one', async () => {
+    github.watched = 8
+    await render()
+    expect(button(EYE)).toBeUndefined()
+  })
+
+  it('keeps it, with the reason, when it could not stop', async () => {
+    github.watched = 9
+    github.unwatch = 'no network'
+    await render()
+    await press(EYE)
+    expect(section()?.textContent).toContain('no network')
+    expect(button(EYE)).toBeDefined()
+  })
+
+  it('is asked of the agent from the menu, and not sent', async () => {
+    const watch = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (el) => el.textContent === 'Watch for changes',
+      )
+    await render({ capabilities: { pullRequestWatch: true } })
+    await press('Actions for o/r#9')
+    await act(async () => watch()?.click())
+    await settle()
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      'Babysit https://github.com/o/r/pull/9 until it is merged.',
+      false,
+    )
+  })
+
+  it('is not offered twice, or where no worker can', async () => {
+    const offered = async () => {
+      await press('Actions for o/r#9')
+      return document.body.textContent?.includes('Watch for changes')
+    }
+    await render()
+    expect(await offered()).toBe(false)
+    act(() => root?.unmount())
+    root = null
+    github.watched = 9
+    await render({ capabilities: { pullRequestWatch: true } })
+    expect(await offered()).toBe(false)
   })
 })
 

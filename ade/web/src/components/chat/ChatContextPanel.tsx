@@ -11,6 +11,7 @@ import {
   Copy,
   EllipsisVertical,
   ExternalLink,
+  Eye,
   EyeOff,
   FileCode,
   FileDiff,
@@ -83,7 +84,7 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
-import { useWatches } from '@/hooks/use-watches'
+import { type ChatWatch, useWatches } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -142,6 +143,7 @@ import {
   useFoldedGroups,
   useHiddenSections,
 } from '@/lib/context-groups'
+import { errText } from '@/lib/errors'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { keepsOwnMenu } from '@/lib/keeps-own-menu'
@@ -227,13 +229,17 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { PullRequestButton } from './PullRequestButton'
+import { PullRequestEye, watchOf } from './PullRequestEye'
 import type { ReorderTarget } from './ReorderHandle'
 import { ScriptMenuItems } from './ScriptMenuItems'
 import { ScriptsRow } from './ScriptsRow'
 import { ServersSection, serversOfChat } from './ServersSection'
 import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { useMergeWhenReady } from './use-merge-when-ready'
-import { usePullRequestTasks } from './use-pull-request-tasks'
+import {
+  type PullRequestTask,
+  usePullRequestTasks,
+} from './use-pull-request-tasks'
 import { WatchRow } from './WatchRow'
 import { WorktreeOf } from './WorktreeOf'
 
@@ -901,7 +907,7 @@ export function ChatContextPanel({
   )
   const writePrTask = async (
     pr: PullRequestRow,
-    kind: 'fix' | 'resolve',
+    kind: PullRequestTask,
     newChat = false,
   ) => {
     busy(pr, true)
@@ -1182,6 +1188,13 @@ export function ChatContextPanel({
     active: active && connectionState === 'connected',
     reread: `${observerEvents.length} ${conversation.status} ${focusTick}`,
   })
+  const { pullRequestWatch: canWatch } = useKnownChatCapabilities()
+  const stopWatching = async (pr: PullRequestRow, watch: ChatWatch) => {
+    setPrError(null)
+    await watches
+      .turnOff(watch)
+      .catch((error: unknown) => setPrError(`#${pr.number}: ${errText(error)}`))
+  }
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
   // selected wash, so the person sees which one they are looking at.
@@ -1692,6 +1705,7 @@ export function ChatContextPanel({
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
             const next = buttonOf(pr)
+            const watch = watchOf(pr, watches.byRow.values())
             const task =
               next?.kind === 'fix' || next?.kind === 'resolve'
                 ? next.kind
@@ -1737,18 +1751,26 @@ export function ChatContextPanel({
                   )
                 }
                 button={
-                  next && (!task || onAskAgent) ? (
-                    <PullRequestButton
-                      state={next}
-                      number={pr.number}
-                      busy={!!prBusy[pullRequestKey(pr)]}
-                      onAct={(kind) =>
-                        void (kind === 'fix' || kind === 'resolve'
-                          ? writePrTask(pr, kind)
-                          : actOnPr(pr, kind))
-                      }
-                    />
-                  ) : null
+                  <>
+                    {watch ? (
+                      <PullRequestEye
+                        number={pr.number}
+                        onStop={() => stopWatching(pr, watch)}
+                      />
+                    ) : null}
+                    {next && (!task || onAskAgent) ? (
+                      <PullRequestButton
+                        state={next}
+                        number={pr.number}
+                        busy={!!prBusy[pullRequestKey(pr)]}
+                        onAct={(kind) =>
+                          void (kind === 'fix' || kind === 'resolve'
+                            ? writePrTask(pr, kind)
+                            : actOnPr(pr, kind))
+                        }
+                      />
+                    ) : null}
+                  </>
                 }
                 // The line below says it too: with a button there is no room.
                 meta={
@@ -1770,6 +1792,11 @@ export function ChatContextPanel({
                             const origin = prOrigin(pr)
                             if (origin) show(origin)
                           }
+                        : undefined
+                    }
+                    onWatch={
+                      canWatch && onAskAgent && !watch
+                        ? () => void writePrTask(pr, 'watch')
                         : undefined
                     }
                     newChatTask={
@@ -2784,7 +2811,10 @@ function PullRequestMenu({
   onDismiss,
   onShow,
   newChatTask,
+  onWatch,
 }: {
+  /** Absent while it is watched, or where nobody can. */
+  onWatch?: () => void
   /** The button's task, in a chat of its own. */
   newChatTask?: { label: string; onSelect: () => void }
   /** Linked to the chat, rather than found by its branch or a mention. */
@@ -2859,6 +2889,12 @@ function PullRequestMenu({
               <DropdownMenuItem onSelect={newChatTask.onSelect}>
                 <MessagesSquare aria-hidden className="size-4 text-ink-faint" />
                 {newChatTask.label}
+              </DropdownMenuItem>
+            ) : null}
+            {onWatch ? (
+              <DropdownMenuItem onSelect={onWatch}>
+                <Eye aria-hidden className="size-4 text-ink-faint" />
+                Watch for changes
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuCheckboxItem

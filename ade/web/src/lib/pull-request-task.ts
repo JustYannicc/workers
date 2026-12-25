@@ -77,6 +77,11 @@ export function resolveConflictsTask(pr: TaskSubject, newChat = false): string {
   ].join('\n')
 }
 
+/** The `babysit` skill does the rest, and says when it stops. */
+export function watchTask(pr: Pick<TaskSubject, 'url'>): string {
+  return `Babysit ${field(pr.url)} until it is merged.`
+}
+
 export function fixChecksTask(
   pr: TaskSubject,
   /** Null when they could not be read. */
