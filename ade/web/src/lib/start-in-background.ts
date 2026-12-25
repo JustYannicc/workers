@@ -45,6 +45,7 @@ import {
 } from '@/lib/backend/approval-settings'
 import { predictedUserEntryId } from '@/lib/backend/harness-send'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend/types'
+import { noticeInterrupted } from '@/lib/background-notices'
 import {
   beginChatStart,
   type ChatStart,
@@ -57,8 +58,12 @@ import { refillComposers } from '@/lib/composer-refills'
 import { errText } from '@/lib/errors'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import {
+  type HasMessage,
+  heldArrived,
+  heldMessages,
   holdMessage,
   holdOn,
+  holdSent,
   releaseMessage,
   returnMessage,
 } from '@/lib/held-message'
@@ -214,14 +219,10 @@ async function startOne(
     Promise.race([work, stopped])
   stopped.catch(() => undefined)
   let hasSession = false
-  let waits = true
-  const settle = () => {
-    if (!waits) return
-    waits = false
-    // Without a session nothing else brings the chat and its message back.
+  // Without a session nothing else brings the chat and its message back.
+  const letGo = () => {
     if (hasSession || !deps.chats.hasConversation(id)) releaseMessage(id)
     else returnMessage(id)
-    begun.end()
   }
 
   try {
@@ -274,10 +275,12 @@ async function startOne(
         : {}),
       createdAt: Date.now(),
     })
-    // From here on Stop is the harness's, as in any chat.
-    settle()
+    // From here on Stop is the harness's, as in any chat. A reload finds the
+    // message until its answer is here.
+    holdSent(id, row)
+    begun.end()
     try {
-      await sendOnce(message, model.id, options, deps.send)
+      await sendOnce(id, message, model.id, options, deps.send)
     } catch (err) {
       const arrived = await deps.hasMessage?.(id, row)
       if (!arrived) {
@@ -292,15 +295,34 @@ async function startOne(
     }
     return { chatId: id, state: 'started', notices }
   } catch (err) {
-    if (!deps.chats.hasConversation(id))
+    if (!deps.chats.hasConversation(id)) {
+      releaseMessage(id)
       return { chatId: id, state: 'deleted', notices }
+    }
     // Made for this chat, and nothing has run in it: its next try gets it.
     if (place && !hasSession) keepChatStart(draft, place)
-    settle()
+    begun.end()
+    letGo()
     giveBack(message, id, deps)
     return { chatId: id, state: 'draft', reason: errText(err), notices }
   } finally {
-    settle()
+    begun.end()
+    if (hasSession) releaseMessage(id)
+  }
+}
+
+/**
+ * On boot: which messages a reload left on their way, in chats that have a
+ * session. Opening the chat puts one that did not arrive into its composer.
+ */
+export async function noticeInterruptedSends(
+  shownId: string | null | undefined,
+  hasMessage?: HasMessage,
+): Promise<void> {
+  for (const held of heldMessages(true)) {
+    if (held.chatId === shownId || (await heldArrived(held, hasMessage)))
+      continue
+    noticeInterrupted(held.chatId, held.text)
   }
 }
 
@@ -424,8 +446,10 @@ async function readMessage(
 
 /** An answer can get lost although the message arrived. The repeat has the
     same key, so the harness takes the message once. It waits for the
-    connection: what lost the answer would lose the repeat as well. */
+    connection: what lost the answer would lose the repeat as well. Until
+    then the chat is starting again, and Stop keeps it from going out. */
 async function sendOnce(
+  id: string,
   message: ComposerSubmitPayload,
   model: string,
   options: ChatStreamOptions,
@@ -435,7 +459,10 @@ async function sendOnce(
   try {
     await send(words, model, options)
   } catch {
-    await connected()
+    const again = beginChatStart(id)
+    const stopped = await Promise.race([connected(), again?.stopped])
+    again?.end()
+    if (stopped) throw new Error('stopped before it was sent')
     await send(words, model, options)
   }
 }

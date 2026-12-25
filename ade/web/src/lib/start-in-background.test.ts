@@ -57,12 +57,23 @@ import { emptyConversation } from '@/hooks/use-conversations'
 import type { Attachment, Conversation, ModelOption } from '@/types/chat'
 import { predictedUserEntryId } from './backend/harness-send'
 import type { ChatProject } from './backend/projects'
+import {
+  backgroundNotices,
+  dismissBackgroundNotice,
+} from './background-notices'
 import { isChatStarting, stopChatStart } from './chat-start'
 import { composerRefills } from './composer-refills'
-import { heldMessages, releaseMessage } from './held-message'
+import {
+  heldMessages,
+  holdMessage,
+  holdSent,
+  releaseMessage,
+  takeHeldMessage,
+} from './held-message'
 import {
   type BackgroundDeps,
   draftLike,
+  noticeInterruptedSends,
   startInBackground,
 } from './start-in-background'
 
@@ -333,6 +344,23 @@ describe('one chat', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  it('Stop while it waits for the connection sends nothing again', async () => {
+    mocks.onConnection.mockImplementation(() => () => {})
+    send.mockRejectedValueOnce(new Error('offline'))
+    const draft = chat()
+    const run = startInBackground(message, [draft], deps)
+    await vi.waitFor(() => expect(mocks.onConnection).toHaveBeenCalled())
+    // A reload finds the message, and opening the chat takes nothing back.
+    expect(heldMessages(true)).toMatchObject([
+      { chatId: draft.id, text: 'fix the build', sent: expect.any(String) },
+    ])
+    expect(await takeHeldMessage(draft.id)).toBeNull()
+    expect(stopChatStart(draft.id)).toBe(true)
+    expect((await run)[0].state).toBe('draft')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(heldMessages(true)).toEqual([])
+  })
+
   it('never runs in another folder when its own is gone', async () => {
     mocks.startNewChat.mockResolvedValue(null)
     mocks.activateWorkingDir.mockResolvedValue({
@@ -584,5 +612,43 @@ describe('the next new chat', () => {
     })
     expect(draftLike(from).keepFolder).toBeUndefined()
     seedChatProjectsForTests(null)
+  })
+})
+
+describe('a message that a reload left on its way', () => {
+  const left = (id: string) => {
+    holdMessage(chat({ id }), 'fix the build', [])
+    // As the page after the reload finds it: nothing goes out here.
+    holdSent(id, 'e_1')
+    const stored = { ...sessionStorage }
+    releaseMessage(id)
+    holdMessage(chat({ id }), 'fix the build', [])
+    for (const [key, value] of Object.entries(stored))
+      sessionStorage.setItem(key, value)
+  }
+
+  it('is not taken back when it has arrived', async () => {
+    left('a')
+    expect(await takeHeldMessage('a', async () => true)).toBeNull()
+    expect(heldMessages(true)).toEqual([])
+    left('b')
+    await noticeInterruptedSends(null, async () => true)
+    expect(backgroundNotices()).toEqual([])
+    expect(heldMessages(true)).toEqual([])
+  })
+
+  it('says so when it has not, and when nobody knows', async () => {
+    left('a')
+    await noticeInterruptedSends(null, async () => false)
+    expect(backgroundNotices().map((n) => n.chatId)).toEqual(['a'])
+    dismissBackgroundNotice('a')
+    expect(await takeHeldMessage('a', async () => false)).toMatchObject({
+      text: 'fix the build',
+      unsure: false,
+    })
+    left('b')
+    expect(await takeHeldMessage('b', async () => undefined)).toMatchObject({
+      unsure: true,
+    })
   })
 })

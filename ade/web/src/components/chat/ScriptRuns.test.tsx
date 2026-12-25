@@ -94,6 +94,10 @@ it('gives back the message a reload kept from going out, once', async () => {
   holdOn('c')
   const back = vi.fn()
   await show({}, back)
-  expect(back).toHaveBeenCalledExactlyOnceWith({ text: 'Go', attachments: [] })
+  expect(back).toHaveBeenCalledExactlyOnceWith({
+    text: 'Go',
+    attachments: [],
+    unsure: false,
+  })
   expect(sessionStorage).toHaveLength(0)
 })

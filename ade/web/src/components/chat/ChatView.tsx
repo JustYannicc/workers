@@ -176,7 +176,12 @@ import {
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
-import { holdMessage, holdOn, releaseMessage } from '@/lib/held-message'
+import {
+  holdMessage,
+  holdOn,
+  releaseMessage,
+  returnMessage,
+} from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
@@ -2837,7 +2842,7 @@ export function ChatView({
     sendingQuoteRef.current = null
     quote?.sent()
   }, [])
-  const leftBehindRef = useRef(false)
+  const inSideChat = side !== undefined
   const restoreDraft = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
@@ -2855,8 +2860,12 @@ export function ChatView({
       }
       putBack(conversation.id, [copy])
       refillComposers(conversation.id)
-      // Sent with "Start in background": the person is in the next chat.
-      if (leftBehindRef.current)
+      // The person is in another chat by now, and this one says nothing.
+      if (
+        !inSideChat &&
+        !composerRefills.has(conversation.id) &&
+        conversationsCtx.hasConversation(conversation.id)
+      )
         noticeBackgroundStart({
           chatId: conversation.id,
           title: copy.text,
@@ -2864,7 +2873,21 @@ export function ChatView({
         })
       return copy
     },
-    [conversationsCtx, putBack, conversation.id],
+    [conversationsCtx, putBack, conversation.id, inSideChat],
+  )
+  const takeBack = useCallback(
+    (message: ComposerSubmitPayload & { unsure: boolean }) => {
+      restoreDraft(message)
+      if (message.unsure)
+        onAppendMessage(
+          conversation.id,
+          makeSystemNotice(
+            'the page was reloaded while this message went out. It may have arrived: look before you send it again.',
+            'warn',
+          ),
+        )
+    },
+    [restoreDraft, onAppendMessage, conversation.id],
   )
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
@@ -3004,6 +3027,7 @@ export function ChatView({
       // Before the session exists: a failure keeps the draft, and nothing
       // runs in the person's own checkout instead.
       let start: ChatStart | null = null
+      let hasSession = false
       const begun =
         !readOnly && backend.id === 'real' && conversation.draft
           ? beginChatStart(conversationId)
@@ -3074,6 +3098,7 @@ export function ChatView({
             return
           }
         }
+        hasSession = true
         if (begun) {
           chatStarted(conversationId)
           if (start?.folder) workingDirRef.current = start.folder
@@ -3092,7 +3117,13 @@ export function ChatView({
         }
       } finally {
         if (begun) {
-          releaseMessage(conversationId)
+          if (hasSession) releaseMessage(conversationId)
+          else
+            returnMessage(conversationId, {
+              text: conversationsCtx?.getDraftText(conversationId),
+              attachments:
+                conversationsCtx?.getDraftAttachments(conversationId),
+            })
           begun.end()
         }
       }
@@ -4017,10 +4048,7 @@ export function ChatView({
         command || (from.draft && (!(effectiveModel ?? from.model) || unread))
       if (!from.draft || stays || !conversationsCtx || !send) {
         const leaves = !stays && onOpenNextChat !== undefined
-        leftBehindRef.current = leaves
-        void handleSubmit(payload).finally(() => {
-          leftBehindRef.current = false
-        })
+        void handleSubmit(payload)
         if (leaves) onOpenNextChat(from)
         return
       }
@@ -5824,7 +5852,8 @@ export function ChatView({
               {workingDirEnabled ? (
                 <ScriptRuns
                   chatId={conversation.id}
-                  onHeldMessage={restoreDraft}
+                  onHeldMessage={takeBack}
+                  hasMessage={backend.hasMessage}
                 />
               ) : null}
               <ChecklistStatus key={conversation.id} lists={checklists} />

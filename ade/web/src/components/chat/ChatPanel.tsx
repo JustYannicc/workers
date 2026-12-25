@@ -16,6 +16,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { unsentDraft } from '@/hooks/use-conversations'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
@@ -54,7 +55,7 @@ import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
-import { draftLike } from '@/lib/start-in-background'
+import { draftLike, noticeInterruptedSends } from '@/lib/start-in-background'
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
@@ -162,6 +163,8 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    getDraftText,
+    getDraftAttachments,
     addDraft,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
@@ -451,13 +454,26 @@ export function ChatPanel({
   // Start in background: the same choices in an empty chat, ready to write in.
   const openNextChat = useCallback(
     (from: Conversation) => {
-      const next = draftLike(from)
-      addDraft(next)
+      // One that holds words of its own is the next one already: it is in no
+      // list, so another one would hide it.
+      const begun = unsentDraft(
+        conversations.filter(({ id }) => id !== from.id),
+        null,
+      )
+      const written =
+        begun && (getDraftText(begun.id) || getDraftAttachments(begun.id))
+      const next = begun && written ? begun : draftLike(from)
+      if (next !== begun) addDraft(next)
       handleSelect(next.id)
       requestComposerFocus()
     },
-    [addDraft, handleSelect],
+    [addDraft, handleSelect, conversations, getDraftText, getDraftAttachments],
   )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
+  useEffect(() => {
+    if (!pinned)
+      void noticeInterruptedSends(displayedConversation?.id, backend.hasMessage)
+  }, [])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
 

@@ -15,6 +15,7 @@ import {
   setSessionDraft,
   setSessionMeta,
 } from '@/lib/sessions/api'
+import { deleteSessionTree } from '@/lib/sessions/delete-tree'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import { listedRows } from '@/lib/starting-rows'
@@ -31,6 +32,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   patchSessionMeta: vi.fn(),
   setSessionMeta: vi.fn(),
   setSessionDraft: vi.fn(),
+}))
+vi.mock('@/lib/sessions/delete-tree', async (original) => ({
+  ...(await original<typeof import('@/lib/sessions/delete-tree')>()),
+  deleteSessionTree: vi.fn(async () => ({ deleted_session_ids: [] })),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
@@ -292,10 +297,72 @@ describe('the new chat across a browser restart', () => {
       other = api.createNew()
     })
     expect(other).not.toBe('c-held')
-    // Its words deleted, there is nothing left to come back to.
+    expect(listedRows(api.conversations)[0].title).toBe('Go')
+    // Emptied and written anew it stays there; empty at a reload, it goes.
     await act(async () => api.setDraftText('c-held', ''))
+    await act(async () => api.setDraftText('c-held', 'Stop'))
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Stop')
+    await act(async () => api.setDraftText('c-held', ''))
+    await boot()
+    await vi.waitFor(() => expect(heldMessages()).toEqual([]))
     expect(listedRows(api.conversations)).toEqual([])
-    expect(heldMessages()).toEqual([])
+  })
+
+  it('never takes the place of what is typed in the new chat', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    let next = ''
+    await act(async () => {
+      next = api.createNew()
+    })
+    await act(async () => api.setDraftText(next, 'typed in the next one'))
+    await act(async () => api.setDraftText('c-held', 'Go on'))
+    await boot()
+    expect(api.conversations.map((c) => api.getDraftText(c.id))).toEqual([
+      'typed in the next one',
+      'Go on',
+    ])
+  })
+
+  it('keeps what was picked for a held message since', async () => {
+    hold('c-held', 'Go', { model: 'a::gone', workingDir: '/w/acme' })
+    await boot()
+    await act(async () => api.setModel('c-held', 'b::two'))
+    await boot()
+    expect(api.conversations.find((c) => c.id === 'c-held')).toMatchObject({
+      model: 'b::two',
+      workingDir: '/w/acme',
+    })
+  })
+
+  it('hands a held message to its session, once there is one after all', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    engineKeeps()
+    await act(async () => api.ensureSession('c-held', 'Go'))
+    await vi.waitFor(() => expect(heldMessages()).toEqual([]))
+    expect(api.getDraftText('c-held')).toBe('Go')
+    await vi.waitFor(() =>
+      expect(vi.mocked(setSessionDraft).mock.lastCall?.slice(0, 2)).toEqual([
+        'c-held',
+        'Go',
+      ]),
+    )
+  })
+
+  it('takes away the session of a chat deleted while the engine made it', async () => {
+    await boot()
+    const { id } = newChat()
+    let made = (_: unknown) => {}
+    vi.mocked(ensureSession).mockReturnValue(
+      new Promise((resolve) => (made = resolve)) as never,
+    )
+    const ensured = api.ensureSession(id, 'Go')
+    await act(async () => api.remove(id))
+    made({ meta: { session_id: id, metadata: {} } })
+    await expect(ensured).rejects.toThrow('deleted')
+    expect(vi.mocked(deleteSessionTree)).toHaveBeenCalledWith(id)
   })
 
   it('stops a chat that is deleted while it starts', async () => {

@@ -37,29 +37,32 @@ export interface HeldMessage {
   chatId: string
   text: string
   choices: Partial<Pick<Conversation, (typeof CHOICES)[number]>>
-  /** It is the chat's draft again, which has changed since, maybe. */
+  /** It is the chat's draft again; `text`, `choices` and files follow it. */
   returned?: true
+  /** The message was on its way, as this transcript entry. */
+  sent?: string
 }
 
 /* Which chats have a message held, whether or not the browser stores it. */
 
-let held: Set<string> | null = null
+let held: Map<string, string> | null = null
 const listeners = new Set<() => void>()
 
-function heldChats(): Set<string> {
+/** Their words, by chat id. */
+function heldChats(): Map<string, string> {
   if (held) return held
-  held = new Set()
-  try {
-    for (const key of Object.keys(sessionStorage))
-      if (key.startsWith(KEY)) held.add(key.slice(KEY.length))
-  } catch {
-    // nothing was held then
-  }
+  held = new Map()
+  for (const { chatId, text } of [...heldMessages(), ...heldMessages(true)])
+    held.set(chatId, text)
   return held
 }
 
 export function isMessageHeld(chatId: string): boolean {
   return heldChats().has(chatId)
+}
+
+export function heldText(chatId: string): string | undefined {
+  return heldChats().get(chatId)
 }
 
 export function onHeldMessages(listener: () => void): () => void {
@@ -71,14 +74,17 @@ function changed(): void {
   for (const listener of listeners) listener()
 }
 
+const choicesOf = (chat: Conversation) =>
+  Object.fromEntries(CHOICES.map((key) => [key, chat[key]]))
+
 export function holdMessage(
   chat: Conversation,
   text: string,
   attachments: readonly Attachment[],
 ): void {
-  heldChats().add(chat.id)
+  heldChats().set(chat.id, text)
   changed()
-  const choices = Object.fromEntries(CHOICES.map((key) => [key, chat[key]]))
+  const choices = choicesOf(chat)
   try {
     sessionStorage.setItem(
       KEY + chat.id,
@@ -90,11 +96,7 @@ export function holdMessage(
   if (attachments.length > 0) holdFiles(chat.id, attachments)
 }
 
-/** The files of a message that is its chat's draft again, as they are now. */
-export function holdFiles(
-  chatId: string,
-  attachments: readonly Attachment[],
-): void {
+function holdFiles(chatId: string, attachments: readonly Attachment[]): void {
   void files('readwrite', (store) => store.put([...attachments], chatId)).catch(
     () => undefined,
   )
@@ -104,8 +106,41 @@ export function holdFiles(
  * The chat did not start and has no session: the message is its draft again.
  * It stays held, because nothing else brings such a chat back.
  */
-export function returnMessage(chatId: string): void {
+export function returnMessage(
+  chatId: string,
+  now: { text?: string; attachments?: readonly Attachment[] } = {},
+): void {
   mark(chatId, { returned: true })
+  keepReturned(chatId, now)
+}
+
+/** What the person has changed since in a message that is a draft again. */
+export function keepReturned(
+  chatId: string,
+  change: {
+    text?: string
+    attachments?: readonly Attachment[]
+    chat?: Conversation
+  },
+): void {
+  if (!isMessageHeld(chatId)) return
+  const { text, attachments, chat } = change
+  if (attachments) holdFiles(chatId, attachments)
+  if (text !== undefined) heldChats().set(chatId, text)
+  if (text === undefined && !chat) return
+  mark(chatId, {
+    ...(text === undefined ? {} : { text }),
+    ...(chat ? { choices: choicesOf(chat) } : {}),
+  })
+}
+
+/* Sends this page still waits for: opening the chat takes nothing back. */
+const goingOut = new Set<string>()
+
+/** It is on its way now, as `entryId`, until `releaseMessage`. */
+export function holdSent(chatId: string, entryId: string): void {
+  goingOut.add(chatId)
+  mark(chatId, { started: true, sent: entryId })
 }
 
 /** The chat has its session now, which only waits for the setup script. */
@@ -113,45 +148,62 @@ export function holdOn(chatId: string): void {
   mark(chatId, { started: true })
 }
 
-function mark(
-  chatId: string,
-  as: { started: true } | { returned: true },
-): void {
+function mark(chatId: string, as: Record<string, unknown>): void {
   try {
     const stored = sessionStorage.getItem(KEY + chatId)
-    if (stored)
-      sessionStorage.setItem(
-        KEY + chatId,
-        JSON.stringify({ ...JSON.parse(stored), ...as }),
-      )
+    if (!stored) return
+    const next = JSON.stringify({ ...JSON.parse(stored), ...as })
+    // Asked at every change of any chat, and nearly always the same.
+    if (next !== stored) sessionStorage.setItem(KEY + chatId, next)
   } catch {
     // Without it only a reload in the middle of the wait loses the message.
   }
 }
 
+/** Whether the chat has the entry; undefined when nobody can say. */
+export type HasMessage = (
+  chatId: string,
+  entryId: string,
+) => Promise<boolean | undefined>
+
+/** One that a reload left on its way has arrived after all. */
+export async function heldArrived(
+  { chatId, sent }: HeldMessage,
+  hasMessage?: HasMessage,
+): Promise<boolean> {
+  if (!sent || !(await hasMessage?.(chatId, sent))) return false
+  releaseMessage(chatId)
+  return true
+}
+
 /**
  * The message a reload kept from going out, once, for a chat that has its
- * session already; null when there is none.
+ * session already; null when there is none. `unsure`: it was on its way.
  */
 export async function takeHeldMessage(
   chatId: string,
-): Promise<{ text: string; attachments: Attachment[] } | null> {
-  if (isChatStarting(chatId)) return null
-  let text: unknown
-  try {
-    const held = JSON.parse(sessionStorage.getItem(KEY + chatId) ?? 'null')
-    if (!held?.started) return null
-    text = held.text
-  } catch {
-    return null
-  }
-  const attachments = await heldFiles(chatId)
+  hasMessage?: HasMessage,
+): Promise<{
+  text: string
+  attachments: Attachment[]
+  unsure: boolean
+} | null> {
+  if (isChatStarting(chatId) || goingOut.has(chatId)) return null
+  const held = heldMessages(true).find((one) => one.chatId === chatId)
+  if (!held) return null
+  const arrived = held.sent ? await hasMessage?.(chatId, held.sent) : false
+  const attachments = arrived ? [] : await heldFiles(chatId)
+  // Another view of the chat was faster.
+  if (!isMessageHeld(chatId)) return null
   releaseMessage(chatId)
-  return typeof text === 'string' ? { text, attachments } : null
+  return arrived
+    ? null
+    : { text: held.text, attachments, unsure: arrived === undefined }
 }
 
 /** The message is sent, or back in the composer. */
 export function releaseMessage(chatId: string): void {
+  goingOut.delete(chatId)
   if (!heldChats().delete(chatId)) return
   changed()
   try {
@@ -182,11 +234,12 @@ export function heldMessages(started = false): HeldMessage[] {
           typeof held.text === 'string' && Boolean(held.started) === started,
       )
       .sort((a, b) => a.at - b.at)
-      .map(({ chatId, text, choices, returned }) => ({
+      .map(({ chatId, text, choices, returned, sent }) => ({
         chatId,
         text,
         choices,
         ...(returned ? { returned } : {}),
+        ...(sent ? { sent } : {}),
       }))
   } catch {
     return []

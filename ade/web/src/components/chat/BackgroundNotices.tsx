@@ -61,7 +61,7 @@ export function BackgroundNotices({
             chatId,
             title,
             state: 'draft' as const,
-            text: `Not started: ${reason}`,
+            text: `Not sent: ${reason}`,
             dismiss: () => dismissBackgroundNotice(chatId),
           },
     ),

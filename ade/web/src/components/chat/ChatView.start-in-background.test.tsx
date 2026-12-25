@@ -67,6 +67,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     setDraftText: mocks.setDraftText,
     setDraftAttachments: mocks.setDraftAttachments,
     settleUnsentMessage: vi.fn(),
+    hasConversation: () => true,
     saveDetails: vi.fn(),
     setHarness: vi.fn(),
     shellAvailable: true,
@@ -220,12 +221,18 @@ it('stays in the chat while the models are not read yet', async () => {
 
 it('says that a message of a chat left behind came back', async () => {
   await show({ ...draft, draft: false })
+  let refuse = () => {}
   mocks.stream.mockImplementation(async function* () {
     yield* []
+    await new Promise<void>((resolve) => {
+      refuse = resolve
+    })
     throw new Error('refused')
   })
   await background()
   expect(mocks.next).toHaveBeenCalled()
+  await show({ ...draft, id: 'c-next' })
+  refuse()
   await vi.waitFor(() =>
     expect(backgroundNotices()).toMatchObject([
       { chatId: 'c-new', reason: 'the message is back in its composer' },

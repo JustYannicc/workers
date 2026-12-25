@@ -6,7 +6,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { Tray } from '@/components/ui/TrayButton'
 import { useRestoredScriptRuns } from '@/hooks/use-script-runs'
-import { takeHeldMessage } from '@/lib/held-message'
+import { type HasMessage, takeHeldMessage } from '@/lib/held-message'
 import {
   allowScript,
   dismissScript,
@@ -57,20 +57,28 @@ export function scriptRunText(run: ScriptRun): string {
 export function ScriptRuns({
   chatId,
   onHeldMessage,
+  hasMessage,
 }: {
   chatId: string
   /** A reload kept the chat's first message from going out: here it is. */
-  onHeldMessage?: (message: { text: string; attachments: Attachment[] }) => void
+  onHeldMessage?: (message: {
+    text: string
+    attachments: Attachment[]
+    unsure: boolean
+  }) => void
+  hasMessage?: HasMessage
 }) {
   const runs = useRestoredScriptRuns(chatId)
   const giveBack = useRef(onHeldMessage)
   giveBack.current = onHeldMessage
+  const arrived = useRef(hasMessage)
+  arrived.current = hasMessage
   useEffect(() => {
     // A turn later: the chat around it takes text back once it is mounted.
     queueMicrotask(async () => {
       // This chat's: another one may be open once the files are read.
       const give = giveBack.current
-      const held = give && (await takeHeldMessage(chatId))
+      const held = give && (await takeHeldMessage(chatId, arrived.current))
       if (held) give(held)
     })
   }, [chatId])

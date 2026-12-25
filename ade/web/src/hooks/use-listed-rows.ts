@@ -22,6 +22,9 @@ export function useListedRows(
 ): Conversation[] {
   const read = () => startingKey(conversations)
   const key = useSyncExternalStore(subscribe, read, read)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` says when a start changed.
-  return useMemo(() => listedRows(conversations), [conversations, key])
+  return useMemo(() => {
+    // It says when a start changed.
+    void key
+    return listedRows(conversations)
+  }, [conversations, key])
 }

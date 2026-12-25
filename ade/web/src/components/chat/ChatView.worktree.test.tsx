@@ -274,7 +274,8 @@ it('gives the message and its files back when it is stopped, from any view', asy
   expect(mocks.stream).not.toHaveBeenCalled()
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
   expect(mocks.setDraftAttachments).toHaveBeenCalledWith('c-new', [file])
-  expect(heldMessages()).toEqual([])
+  // Kept for a reload, and in the list, until it is sent.
+  expect(heldMessages()).toMatchObject([{ text: 'Go', returned: true }])
   // Free again: the next send asks for the worktree, which is still made.
   expect(mocks.composer?.submitBlocked).toBe(false)
   mocks.start.mockResolvedValue(inWorktree)

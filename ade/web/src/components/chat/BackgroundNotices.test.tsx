@@ -87,7 +87,7 @@ it('keeps a reason until it is dismissed', async () => {
       reason: 'disk full',
     }),
   )
-  expect(words()).toContain('Not started: disk full')
+  expect(words()).toContain('Not sent: disk full')
   await press('Dismiss notice')
   expect(words()).toBe('')
 })
