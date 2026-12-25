@@ -319,6 +319,8 @@ describe('the button for what is left', () => {
           head: 'c0ffee1',
           fingerprint: 'fp-1',
           address: ADDRESS,
+          // The yes is for this repository as well.
+          opens_into: { scope: 'o/r', branch: 'main' },
         },
         session_id: 'main',
         fallback_model: 'openai::one',
@@ -443,6 +445,8 @@ describe('what is asked beforehand', () => {
       allow: ['others_commits', 'default_branch'],
     })
     expect(published()[0]?.new_branch).toBeUndefined()
+    // Nothing is opened, so there is nothing to say about where.
+    expect(published()[0]?.seen).not.toHaveProperty('opens_into.scope')
   })
 
   const secret = next({

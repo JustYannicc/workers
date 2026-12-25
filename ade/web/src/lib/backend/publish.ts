@@ -98,6 +98,8 @@ export interface PublishRequest {
     head?: string
     fingerprint: string
     address?: string
+    /** Where the pull request goes. */
+    opens_into?: PublishNext['opens_into']
   }
   files?: string[]
   message?: string

@@ -123,6 +123,7 @@ export function publishRequest(
       head: next.head,
       fingerprint: next.changes.fingerprint,
       address: addressOf(next, onNewBranch),
+      opens_into: opens(next, onNewBranch) ? next.opens_into : undefined,
     },
     files,
     message: typed(choice.message),
