@@ -11,6 +11,7 @@
 //! - `process.rs`: the program itself, from the start to the end of its group.
 //! - `turns.rs`: whose turn a message belongs to, when one begins and ends.
 //! - `failure.rs`: what went wrong in one.
+//! - `skill.rs`: a skill of the person's, handed over as Claude Code's own.
 //!
 //! The protocol is not promised to stay as it is. What this worker does not
 //! know is passed over, or refused when Claude Code waits for an answer, and a
@@ -22,5 +23,6 @@ pub mod connection;
 pub mod failure;
 pub mod message;
 pub mod process;
+pub mod skill;
 pub mod trust;
 pub mod turns;
