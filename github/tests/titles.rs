@@ -28,6 +28,33 @@ async fn every_public_function_has_a_title() {
     assert_eq!(iii_function_titles::problems(&registered), [""; 0]);
 }
 
+/// What an agent may call without asking, and the describers, which change nothing:
+/// no more and no less. For those that run gh, `repo_host.rs` sees that they write
+/// nothing to GitHub.
+#[tokio::test]
+async fn what_only_reads_is_marked_and_nothing_else() {
+    let mut reads: Vec<&str> = include_str!("../iii-permissions.yaml")
+        .lines()
+        .filter_map(|line| line.strip_prefix("  - "))
+        .filter(|id| id.starts_with("github::"))
+        .collect();
+    reads.sort_unstable();
+    let registered = all().await;
+    let marked = registered
+        .iter()
+        .filter(|(_, metadata)| metadata["read_only"] == true)
+        .map(|(id, _)| id.as_str());
+    let (describers, marked): (Vec<&str>, Vec<&str>) =
+        marked.partition(|id| id.ends_with("::describe"));
+    assert_eq!(marked, reads);
+    let all: Vec<&str> = registered
+        .keys()
+        .map(String::as_str)
+        .filter(|id| id.ends_with("::describe"))
+        .collect();
+    assert_eq!(describers, all);
+}
+
 const READS: [&str; 34] = [
     "github::pending",
     "github::item",
