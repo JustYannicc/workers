@@ -362,6 +362,7 @@ Errors carry `{ code, message }`:
 |---|---|
 | `NO_MODEL` | `commit_messages.model` is unset and no `fallback_model` was passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
+| `LEVEL_NEEDS_PROVIDER` | `commit_messages.thinking` is a level only the model's provider knows (such as `max`), and the model is a bare id: write it as `provider::model`. |
 | `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
 | `EMPTY_MESSAGE` | The model answered with no text. |
 

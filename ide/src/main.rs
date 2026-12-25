@@ -702,8 +702,9 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                  Optional `recent_subjects` give the repository's style; `fallback_model` \
                  (provider::model) is used when commit_messages.model is unset. Returns \
                  { message, model }. Errors return { code, message }: NO_MODEL no model \
-                 configured or passed, EMPTY_CHANGES blank diff, ROUTER_FAILED the model call \
-                 failed, EMPTY_MESSAGE the model returned no text.",
+                 configured or passed, LEVEL_NEEDS_PROVIDER a thinking level only a provider knows for a \
+                 bare model id, EMPTY_CHANGES blank diff, ROUTER_FAILED the model call failed, \
+                 EMPTY_MESSAGE the model returned no text.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
