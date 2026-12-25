@@ -1,4 +1,9 @@
-import { type MergeFacts, mainButton } from '@/lib/merge-button'
+import {
+  autoMergeLabel,
+  type MergeFacts,
+  mainButton,
+  queueLabel,
+} from '@/lib/merge-button'
 import type { ItemAction, ItemAnswer } from '../types'
 import { summarizeChecks } from './checks'
 
@@ -128,7 +133,8 @@ export type Primary =
   | { kind: 'state' }
   | { kind: 'action'; action: ItemAction }
   | { kind: 'conflicts' }
-  | { kind: 'waits'; inQueue: boolean }
+  /** By itself, and where that stands. */
+  | { kind: 'waits'; label: string }
   | { kind: 'merge'; does: 'merge' | 'turn-on-auto-merge'; action: ItemAction }
 
 const CHECKS = {
@@ -143,14 +149,17 @@ export const methodsOf = (action: ItemAction | undefined): string[] =>
   action?.needs?.find(({ field }) => field === 'method')?.values ?? []
 
 export const isQueued = ({ item, can }: ItemAnswer) =>
-  item.merge?.state === 'waiting' || !!findAction(can, 'leave_queue')
+  item.merge?.state === 'waiting' ||
+  !!item.merge?.queue ||
+  !!findAction(can, 'leave_queue')
 
 /** What the shared button goes by, from what the worker says can be done. */
 export function mergeFacts(answer: ItemAnswer): MergeFacts {
   const { item, can, checks } = answer
   const has = (name: string) => findAction(can, name)
   const auto = has('auto_merge')
-  const isOn = !!has('stop_auto_merge') || isQueued(answer)
+  const isOn =
+    !!item.merge?.auto || !!has('stop_auto_merge') || isQueued(answer)
   return {
     state: item.state.category,
     conflicts: item.merge?.state === 'conflict',
@@ -175,7 +184,12 @@ export function primaryOf(answer: ItemAnswer): Primary | null {
     case 'resolve':
       return { kind: 'conflicts' }
     case 'auto-merge-is-on':
-      return { kind: 'waits', inQueue: isQueued(answer) }
+      return {
+        kind: 'waits',
+        label: isQueued(answer)
+          ? queueLabel(item.merge?.queue?.position, item.merge?.queue?.state)
+          : `${autoMergeLabel(item.merge?.auto?.method)} is on`,
+      }
     case 'ready': {
       const action = findAction(can, 'ready')
       return action ? { kind: 'action', action } : null

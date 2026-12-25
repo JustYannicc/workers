@@ -68,6 +68,10 @@ export interface Item {
   merge?: {
     state: 'ready' | 'conflict' | 'waiting' | 'blocked' | 'unknown'
     name?: string | null
+    /** It goes in by itself once nothing is missing, and how. */
+    auto?: { method?: string | null } | null
+    /** 1 is next. */
+    queue?: { position: number; state: string } | null
   } | null
   size?: { additions: number; deletions: number; files: number } | null
   private?: boolean | null

@@ -89,7 +89,9 @@ export function showsIt(
 }
 
 const mergesLater = (answer: ItemAnswer) =>
-  isQueued(answer) || !!findAction(answer.can, 'stop_auto_merge')
+  isQueued(answer) ||
+  !!answer.item.merge?.auto ||
+  !!findAction(answer.can, 'stop_auto_merge')
 
 /** A merge can end in three ways, and the service says "done" to each. */
 function doneWords(action: ItemAction, after: ItemAnswer | null): string {

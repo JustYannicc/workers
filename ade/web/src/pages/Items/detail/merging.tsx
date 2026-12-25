@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
 } from '@/components/shadcn/dropdown-menu'
 import {
-  AUTO_MERGE_WAITS,
+  autoMergeWaits,
   chooseMethod,
   keepLastMethod,
   methodLabel,
@@ -38,9 +38,11 @@ export function useMethod() {
     findAction(can, 'merge') ?? findAction(can, 'auto_merge'),
   )
   const own = picked?.id === item.id ? picked.method : null
+  // Auto-merge has its own already.
+  const set = item.merge?.auto?.method
   return {
     all,
-    method: chooseMethod(all, own, last),
+    method: chooseMethod(all, own, set, last),
     choose: (method: string) => {
       setPicked({ id: item.id, method })
       setLast(method)
@@ -69,6 +71,7 @@ export function MainMergeButton({
       commit={item.branch?.head_sha ?? ''}
       base={item.branch?.base ?? ''}
       method={method}
+      provider={item.provider}
       why={action.blocked?.why}
       busy={!!busy}
       sending={busy?.action === action.action}
@@ -132,7 +135,7 @@ export function MergeMenu({
               <span>{isArmed ? sure : label}</span>
               {why || action === later ? (
                 <span className="text-xs text-ink-faint">
-                  {why ?? AUTO_MERGE_WAITS}
+                  {why ?? autoMergeWaits(item.provider)}
                 </span>
               ) : null}
             </span>
