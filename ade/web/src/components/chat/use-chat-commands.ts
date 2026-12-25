@@ -57,6 +57,10 @@ interface ChatCommandsHost {
   modelFixed: string | null
   /** On the models that `query` finds. */
   openModelPicker: (query: string) => void
+  /** Shows how much of this chat's plan is used; null where nobody knows. */
+  openUsageLimits: (() => void) | null
+  /** Nobody can say yet whether somebody does. */
+  usageLimitsPending: boolean
   /** Why no fresh session can start now. */
   clearFixed: string | null
   /** The next message starts a fresh session. */
@@ -80,12 +84,12 @@ interface ChatCommandsHost {
 
 /**
  * The `/` commands this page carries out itself: `/model` opens the picker, on
- * what is written after it,
- * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
- * `/clear` has the next message start a fresh session. `/goal` shows, pauses,
+ * what is written after it, `/side` (or `/btw`) asks in a new side chat while
+ * this one goes on, `/clear` has the next message start a fresh session, and
+ * `/usage-limits` shows how much of the plan is used. `/goal` shows, pauses,
  * resumes and clears the chat's goal; with other words it is the message that
- * sets one, and the harness reads it. A command that a worker
- * brings runs there, for the person, and only fills the composer.
+ * sets one, and the harness reads it. A command that a worker brings runs
+ * there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
@@ -94,11 +98,17 @@ export function useChatCommands(host: ChatCommandsHost): {
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const { openModelPicker, clearFixed, armFreshSession, goalFixed } = host
+  const { openUsageLimits, usageLimitsPending } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
       ? 'This page is still loading. Try again in a moment.'
       : undefined
+    const limitsNotYet =
+      notYet ??
+      (usageLimitsPending
+        ? 'Still asking which accounts there are. Try again in a moment.'
+        : undefined)
     const sideFixed = inSideChat
       ? 'This is already a side chat. Ask in it directly.'
       : !sideChats
@@ -134,6 +144,18 @@ export function useChatCommands(host: ChatCommandsHost): {
         alone: true,
         run: armFreshSession,
       },
+      ...(openUsageLimits || limitsNotYet
+        ? [
+            {
+              command: '/usage-limits',
+              description:
+                'Show how much of the plan is used, and when it is back',
+              disabled: limitsNotYet,
+              alone: true,
+              run: openUsageLimits ?? undefined,
+            },
+          ]
+        : []),
       ...(goalFixed === undefined
         ? []
         : [
@@ -156,6 +178,8 @@ export function useChatCommands(host: ChatCommandsHost): {
     openModelPicker,
     clearFixed,
     armFreshSession,
+    openUsageLimits,
+    usageLimitsPending,
     goalFixed,
   ])
 
