@@ -278,8 +278,24 @@ fn the_book_outlives_the_worker_and_belongs_to_one_at_a_time() {
         let mode = std::fs::metadata(store.path()).unwrap().permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
     }
+}
+
+#[test]
+fn a_book_that_cannot_be_read_is_kept_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::beside(dir.path().join("store").to_str().unwrap(), "github");
+    let opened = open(&store);
     std::fs::write(store.path(), "half a fi").unwrap();
-    assert_eq!(next.load().unwrap(), Book::default());
+    let book = opened.load().unwrap();
+    let aside = book.put_aside.clone().unwrap();
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), "half a fi");
+    assert!(book.places.is_empty() && !store.path().exists());
+    // It is still said after a restart, until somebody deletes that file.
+    opened.save(&book).unwrap();
+    let book = opened.load().unwrap();
+    assert!(book.loss().unwrap().contains(aside.to_str().unwrap()));
+    std::fs::remove_file(aside).unwrap();
+    assert_eq!(book.loss(), None);
 }
 
 #[test]

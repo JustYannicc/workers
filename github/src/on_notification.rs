@@ -399,7 +399,8 @@ fn say(book: &Book, login: Option<&str>) {
             Some(trouble) if trouble.refused => NotificationsStatus::Refused,
             Some(_) => NotificationsStatus::Retrying,
         };
-        h.problem = trouble.map(|trouble| trouble.problem.clone());
+        let trouble = trouble.map(|trouble| trouble.problem.clone());
+        h.problem = trouble.or_else(|| book.loss());
         h.last_look_at = book.answered_at;
         if let Some(place) = place {
             h.held = place.held.values().filter(|held| held.unheard()).count();

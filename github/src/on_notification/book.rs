@@ -44,9 +44,21 @@ pub(super) struct Book {
     pub last_look: Option<Look>,
     /// When GitHub last answered.
     pub answered_at: Option<DateTime<Utc>>,
+    /// Where the file before this one is, which could not be read.
+    pub put_aside: Option<PathBuf>,
 }
 
 impl Book {
+    /// What went with a file that could not be read, for as long as somebody
+    /// leaves that file there.
+    pub fn loss(&self) -> Option<String> {
+        let aside = self.put_aside.as_ref().filter(|at| at.exists())?;
+        Some(format!(
+            "The file that says how far the worker read the notifications could not be read. It is kept as {}. What nobody had heard by then is not told any more, so look at your notifications on GitHub once; the worker goes on from the moment it found the file. Delete that file to end this message.",
+            aside.display()
+        ))
+    }
+
     /// Another token is looked with at once. A time further away than any wait
     /// is from a clock that was wrong.
     pub fn due(&self, key: Option<&str>, now: DateTime<Utc>) -> bool {
@@ -158,10 +170,20 @@ impl Opened {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Book::default()),
             Err(e) => return Err(e),
         };
-        Ok(serde_json::from_slice(&text).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "the place of the GitHub notifications is unreadable; starting from now");
-            Book::default()
-        }))
+        serde_json::from_slice(&text).or_else(|e| self.begin_again(&e))
+    }
+
+    /// The next save would write over a file that cannot be read, and somebody
+    /// may still mend it. Without a place for it the worker does not go on.
+    fn begin_again(&self, e: &serde_json::Error) -> io::Result<Book> {
+        let now = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let aside = self.path.with_extension(format!("unreadable-{now}.json"));
+        fs::rename(&self.path, &aside)?;
+        tracing::warn!(error = %e, file = %self.path.display(), kept = %aside.display(), "the place of the GitHub notifications is unreadable; starting from now");
+        Ok(Book {
+            put_aside: Some(aside),
+            ..Book::default()
+        })
     }
 
     /// Whole or not at all, whenever the worker stops.

@@ -390,9 +390,11 @@ It has no title and does not say who did it: read that with `github::item`.
 - **Where it starts.** The first look raises nothing: observe first, then read
   `github::pending` once. How far the worker read is kept in a file beside
   `webhooks.storage_path`, one for each configuration
-  (`on-notification-github.json`), so a restart repeats nothing. Each account
-  has its own place in it: a new one starts from its present, and one that is
-  signed in again goes on where it was.
+  (`on-notification-github.json`), so a restart repeats nothing. One that
+  cannot be read is kept beside it, the worker goes on from now, and
+  `notifications.problem` in `github::info` says so until that file is deleted.
+  Each account has its own place in it: a new one starts from its present, and
+  one that is signed in again goes on where it was.
 - **One worker for each file.** When a second one is observed too, it hears
   nothing until the first one stops, and its `github::info` says so in `problem`.
   Give each its own `webhooks.storage_path` or configuration.
