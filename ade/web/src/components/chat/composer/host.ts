@@ -58,6 +58,8 @@ import type { WorktreePickerOptions } from '../DirectoryPicker'
  */
 export interface ComposerSubmitPayload {
   text: string
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
   attachments: Attachment[]
 }
 

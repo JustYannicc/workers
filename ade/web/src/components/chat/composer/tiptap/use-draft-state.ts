@@ -125,8 +125,10 @@ export function useDraftState(
     const text = written.trim()
     const lead = written.length - written.trimStart().length
     const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+    const skills = editorRef.current?.skills() ?? []
     return {
       text,
+      ...(skills.length > 0 ? { skills } : {}),
       attachments: filesRef.current.map((file) => {
         const at = places.get(file.id)
         return at === undefined || text === ''
@@ -375,7 +377,9 @@ export function useDraftState(
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
-      editorRef.current?.load(target.text, target.attachments)
+      // A message that waits was theirs when they sent it.
+      const own = target.id !== null
+      editorRef.current?.load(target.text, target.attachments, own)
       if (target.id !== null) {
         void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
           if (reserved || browseCount.current !== count) return

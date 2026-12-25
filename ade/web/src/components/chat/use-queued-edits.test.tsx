@@ -53,12 +53,15 @@ function setup(opts: {
   removeQueued: (cid: string, id: string) => Promise<boolean>
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
+  message?: UserMessage
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
   const warn = vi.fn()
   const hook = renderHook(() => {
-    const [drafts, setDrafts] = useState<UserMessage[]>([queued])
+    const [drafts, setDrafts] = useState<UserMessage[]>([
+      opts.message ?? queued,
+    ])
     const ref = { current: drafts }
     const edits = useQueuedEdits({
       conversationId: 'c1',
@@ -173,6 +176,22 @@ describe('useQueuedEdits', () => {
     expect(keepAsDraft).toHaveBeenCalledWith(
       'c1',
       { text: 'original ask', attachments: [] },
+      'original',
+    )
+  })
+
+  // Prevents: a look at a waiting message costs it the skill it asked for.
+  it('sends an untouched original back with its skills', async () => {
+    const { hook, send } = setup({
+      removeQueued: async () => true,
+      message: { ...queued, skills: ['babysit-pr'] },
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    await flush()
+    act(() => hook.result.current.edits.release('q1'))
+    await flush()
+    expect(send).toHaveBeenCalledWith(
+      { text: 'original ask', attachments: [], skills: ['babysit-pr'] },
       'original',
     )
   })

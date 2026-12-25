@@ -20,6 +20,12 @@
 
 ### Added
 
+- **Say it, and the skill comes along** (rich text composer). "babysit this PR" lights up when a
+  skill lists `babysit` as a phrase, and the message takes the skill with it, as if you had picked
+  it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
+  takes it back. A phrase of a kit's, a worker's or a project's skill is only offered, with a dotted
+  line, until you press Tab or click. Pasted text, quotes and code never light up. Settings › Chat
+  has the switch. Needs an iii-directory that answers `phrases`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -36,6 +36,7 @@ import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
+import { SkillPhraseCard } from './SkillPhraseCard'
 import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
 
@@ -219,6 +220,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
+        <SkillPhraseCard editor={editor} />
         <div
           ref={cardRef}
           className={cn(
