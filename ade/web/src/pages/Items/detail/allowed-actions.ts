@@ -4,7 +4,7 @@ import {
   mainButton,
   queueLabel,
 } from '@/lib/merge-button'
-import type { ItemAction, ItemAnswer } from '../types'
+import type { ItemAction, ItemAnswer, Need } from '../types'
 import { summarizeChecks } from './checks'
 
 export const findAction = (
@@ -146,7 +146,26 @@ const CHECKS = {
 
 /** The ways this repository lets it in. */
 export const methodsOf = (action: ItemAction | undefined): string[] =>
-  action?.needs?.find(({ field }) => field === 'method')?.values ?? []
+  action?.choices?.map(({ id }) => id) ??
+  action?.needs?.find(({ field }) => field === 'method')?.values ??
+  []
+
+/** What else a merge asks, such as whether its branch is deleted. */
+export const mergeSwitches = (action: ItemAction | undefined): Need[] =>
+  action?.needs?.filter(({ of }) => of === 'boolean') ?? []
+
+/** GitHub takes a method by its name, GitLab as fields of its own. */
+export const mergeInput = (
+  action: ItemAction,
+  method: string,
+  on: readonly string[],
+): Record<string, unknown> => ({
+  ...(action.choices?.find(({ id }) => id === method)?.input ?? { method }),
+  // Said either way: nothing is taken for a yes.
+  ...Object.fromEntries(
+    mergeSwitches(action).map(({ field }) => [field, on.includes(field)]),
+  ),
+})
 
 /** `waiting` alone is also said of one whose checks still run. */
 export const isQueued = ({ item, can }: ItemAnswer) =>

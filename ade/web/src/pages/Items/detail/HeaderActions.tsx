@@ -96,7 +96,7 @@ function PrimaryAction({ method }: { method: Method }) {
       <MainMergeButton
         does={primary.does}
         action={primary.action}
-        method={method.method}
+        method={method}
       />
     )
   const { action } = primary

@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { MergeButton } from '@/components/pull-request/MergeButton'
 import { useSecondClick } from '@/components/pull-request/use-second-click'
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -24,6 +25,8 @@ import type { ItemAction } from '../types'
 import {
   findAction,
   isQueued,
+  mergeInput,
+  mergeSwitches,
   methodsOf,
   primaryOf,
   wordsOf,
@@ -36,9 +39,11 @@ export function useMethod() {
   const { item, can } = answer
   const [picked, setPicked] = useState<{ id: string; method: string }>()
   const [last, setLast] = useState(readLastMethod)
-  const all = methodsOf(
-    findAction(can, 'merge') ?? findAction(can, 'auto_merge'),
-  )
+  const merge = findAction(can, 'merge') ?? findAction(can, 'auto_merge')
+  const all = methodsOf(merge)
+  // For this one only: a branch is never deleted out of habit.
+  const [ticked, setTicked] = useState<{ id: string; on: string[] }>()
+  const on = ticked?.id === item.id ? ticked.on : []
   const own = picked?.id === item.id ? picked.method : null
   // Auto-merge has its own already.
   const set = item.merge?.auto?.method
@@ -50,6 +55,13 @@ export function useMethod() {
       setLast(method)
       keepLastMethod(method)
     },
+    switches: mergeSwitches(merge),
+    on,
+    turn: (field: string, isOn: boolean) =>
+      setTicked({
+        id: item.id,
+        on: [...on.filter((one) => one !== field), ...(isOn ? [field] : [])],
+      }),
   }
 }
 export type Method = ReturnType<typeof useMethod>
@@ -62,7 +74,7 @@ export function MainMergeButton({
 }: {
   does: MergeStep
   action: ItemAction
-  method: string
+  method: Method
 }) {
   const { answer, busy, run } = useItemActions()
   const { item } = answer
@@ -72,13 +84,13 @@ export function MainMergeButton({
       name={`${item.label} in ${item.scope}`}
       commit={item.branch?.head_sha ?? ''}
       base={item.branch?.base ?? ''}
-      method={method}
+      method={method.method}
       provider={item.provider}
       why={action.blocked?.why}
       busy={!!busy}
       sending={busy?.action === action.action}
       onConfirm={async () => {
-        await run(action, { method })
+        await run(action, mergeInput(action, method.method, method.on))
         // Merged, the button is gone, and the focus with it.
         if (document.activeElement === document.body)
           document.querySelector<HTMLElement>('[data-item-more]')?.focus()
@@ -89,14 +101,16 @@ export function MainMergeButton({
 
 /** What of merging isn't the main button: now, later, not at all, and how. */
 export function MergeMenu({
-  method: { all, method, choose },
+  method: { all, method, choose, switches, on, turn },
 }: {
   method: Method
 }) {
   const { answer, busy, run, start } = useItemActions()
   const { item, can } = answer
   const second = useSecondClick(
-    [item.id, item.branch?.head_sha, item.branch?.base, method].join(' '),
+    [item.id, item.branch?.head_sha, item.branch?.base, method, ...on].join(
+      ' ',
+    ),
   )
   const primary = primaryOf(answer)
   const inQueue = isQueued(answer)
@@ -129,7 +143,7 @@ export function MergeMenu({
         ]
       : []),
   ]
-  const hasMethods = canGoIn && !!now && all.length > 1
+  const hasMethods = canGoIn && !!now && (all.length > 1 || switches.length > 0)
   if (twice.length === 0 && !off && !hasMethods) return null
   return (
     <>
@@ -143,7 +157,10 @@ export function MergeMenu({
             closeOnClick={isArmed}
             disabled={!!busy || !!why}
             data-agent-confirm={`${label} ${item.label} in ${item.scope}`}
-            {...second.props(action.action, () => void run(action, { method }))}
+            {...second.props(
+              action.action,
+              () => void run(action, mergeInput(action, method, on)),
+            )}
           >
             <GitMerge aria-hidden />
             <span className="flex max-w-64 min-w-0 flex-col">
@@ -181,6 +198,16 @@ export function MergeMenu({
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
+          {switches.map(({ field, name }) => (
+            <DropdownMenuCheckboxItem
+              key={field}
+              checked={on.includes(field)}
+              closeOnClick={false}
+              onCheckedChange={(isOn) => turn(field, isOn)}
+            >
+              {name}
+            </DropdownMenuCheckboxItem>
+          ))}
         </>
       ) : null}
     </>

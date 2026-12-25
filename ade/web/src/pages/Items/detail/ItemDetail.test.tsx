@@ -251,6 +251,37 @@ it('turns auto-merge on while something is missing, and off again', async () => 
   expect(calls.runAction.mock.lastCall?.[0]).toEqual(off)
 })
 
+it('sends a choice with its own fields, and says no to what nobody ticked', async () => {
+  const merge = act('merge', {
+    ...seenNow,
+    choices: [
+      { id: 'squash', name: 'Squash and merge', input: { squash: true } },
+      { id: 'fast-forward', name: 'Fast-forward', input: { squash: false } },
+    ],
+    needs: [
+      {
+        field: 'remove_source_branch',
+        name: 'Delete its branch',
+        required: true,
+        of: 'boolean',
+      },
+    ],
+  })
+  const ready = { merge: { state: 'ready' as const } }
+  await open(answerWith({ can: [merge] }, ready))
+  await press('Squash and merge')
+  await press('Merge aaaaaaa into main?')
+  const sent = () => calls.runAction.mock.lastCall?.[1]
+  expect(sent()).toEqual({ squash: true, remove_source_branch: false })
+  await press('More')
+  await settle(async () =>
+    document.querySelector<HTMLElement>('[role=menuitemcheckbox]')?.click(),
+  )
+  await press('Squash and merge')
+  await press('Merge aaaaaaa into main?')
+  expect(sent()).toEqual({ squash: true, remove_source_branch: true })
+})
+
 it('keeps the way it is merged for the next one', async () => {
   const merge = act('merge', { ...METHODS, ...seenNow })
   await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))

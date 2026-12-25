@@ -210,7 +210,16 @@ export interface ItemAction {
   /** The person is asked first, and only for what they saw. */
   asks: boolean
   blocked?: { why: string; name?: string | null } | null
-  choices?: { id: string; name: string; needs?: Need[] | null }[] | null
+  choices?:
+    | {
+        id: string
+        name: string
+        /** Its own part of the input; without it the `id` goes into the first
+         * of `needs`. */
+        input?: Record<string, unknown> | null
+        needs?: Need[] | null
+      }[]
+    | null
   needs?: Need[] | null
 }
 
