@@ -12,6 +12,7 @@ use super::failure::{Failure, Kind};
 use super::open::{News, Open};
 use super::turns::End;
 use crate::cli::accounts;
+use crate::cli::surface::PERMISSIONS_ON_CHANGED_ID;
 use crate::cli::worker::Worker;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -63,8 +64,11 @@ impl Worker {
 
     async fn on_news(self: &Arc<Self>, id: &str, open: &Open, news: Vec<News>) {
         for news in news {
-            self.read_all(id).await;
+            if !matches!(news, News::Mode(_)) {
+                self.read_all(id).await;
+            }
             match news {
+                News::Mode(mode) => self.tell_mode(id, &mode),
                 News::Ended(Some(turn), end) if self.turn_is(id, &turn) => {
                     self.on_answered(id, &turn, end).await;
                 }
@@ -102,6 +106,14 @@ impl Worker {
                         .await;
                 }
             }
+        }
+    }
+
+    /// Tells who watches which mode the conversation runs in.
+    pub(crate) fn tell_mode(&self, id: &str, mode: &str) {
+        if self.iii.is_observed(PERMISSIONS_ON_CHANGED_ID) {
+            let payload = json!({ "session_id": id, "mode": mode });
+            self.call_void(PERMISSIONS_ON_CHANGED_ID, payload);
         }
     }
 

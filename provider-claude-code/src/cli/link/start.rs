@@ -313,6 +313,9 @@ impl Worker {
         let events = running.events.take();
         let open = Arc::new(Open::new(running));
         self.links.set(id, open.clone());
+        if let Some(mode) = open.mode() {
+            self.tell_mode(id, &mode);
+        }
         if let Some(events) = events {
             tokio::spawn(self.clone().follow_link(id.to_string(), open, events));
         }

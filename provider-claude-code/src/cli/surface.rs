@@ -103,6 +103,13 @@ pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that app
      (peer_messages: other conversations' messages, held-messages §3) }. Also mode (the \
      conversation's Claude Code permission mode) and directories (its added folders).";
 
+pub const PERMISSIONS_ON_CHANGED_ID: &str = "claude-code::permissions::on-changed";
+pub const PERMISSIONS_ON_CHANGED_DESC: &str = "Internal: the permission mode a claude-code \
+     conversation runs in, as Claude Code itself says it: when it starts, and when it changes, \
+     also in the middle of a turn. Only for a conversation over the stream \
+     (harness.connection); of a background session claude-code::permissions::list works it out. \
+     Observers filter on input.session_id.";
+
 pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
 pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule that \
      claude-code::permissions::list named. A local rule leaves settings.local.json at once \
@@ -347,6 +354,13 @@ pub mod permissions_shape {
         /// default | acceptEdits | plan | auto | bypassPermissions
         pub mode: String,
         pub directories: Vec<String>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct ModeChanged {
+        pub session_id: String,
+        /// As in `claude-code::permissions::list`.
+        pub mode: String,
     }
 
     #[derive(JsonSchema)]
@@ -868,6 +882,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<PermissionsListRequest, permissions_shape::ListAnswer>(
             PERMISSIONS_LIST_ID,
             PERMISSIONS_LIST_DESC,
+        ),
+        spec::<permissions_shape::ModeChanged, permissions_shape::ModeChanged>(
+            PERMISSIONS_ON_CHANGED_ID,
+            PERMISSIONS_ON_CHANGED_DESC,
         ),
         spec::<PermissionsRemoveRequest, permissions_shape::RemoveAnswer>(
             PERMISSIONS_REMOVE_ID,

@@ -73,6 +73,8 @@ struct Sent {
 struct Course {
     turns: Turns,
     sent: HashMap<String, Sent>,
+    /// The permission mode Claude Code runs in, once it said so.
+    mode: Option<String>,
 }
 
 impl Course {
@@ -141,9 +143,15 @@ pub enum News {
     /// A turn of Claude Code's ended: the Chat's turn it answered, or none for
     /// one Claude Code began by itself.
     Ended(Option<String>, End),
+    /// Claude Code runs in this permission mode from here on.
+    Mode(String),
     /// Claude Code never read a message, sent twice: the one of this turn, or
     /// one sent into a turn.
     Lost(Option<String>),
+}
+
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_string)
 }
 
 #[derive(Debug)]
@@ -158,7 +166,10 @@ impl Open {
     pub fn new(running: Running) -> Self {
         Self {
             link: running.link.clone(),
-            course: Mutex::default(),
+            course: Mutex::new(Course {
+                mode: text(&running.about["current_permission_mode"]),
+                ..Course::default()
+            }),
             running: tokio::sync::Mutex::new(Some(running)),
             ending: AtomicBool::new(false),
         }
@@ -215,6 +226,11 @@ impl Open {
         async move { link.ask("interrupt", fields, STOP).await }
     }
 
+    /// The permission mode Claude Code runs in, as it said last.
+    pub fn mode(&self) -> Option<String> {
+        self.course().mode.clone()
+    }
+
     /// Whether Claude Code answers a message, or has one to answer.
     pub fn at_work(&self) -> bool {
         self.course().turns.running()
@@ -225,7 +241,12 @@ impl Open {
     pub fn read(&self, message: &Value) -> Vec<News> {
         let mut course = self.course();
         let steps = course.turns.read(message);
-        let (news, lines) = course.follow(steps);
+        let (mut news, lines) = course.follow(steps);
+        let mode = text(&message["permissionMode"]);
+        if mode.is_some() && mode != course.mode {
+            course.mode.clone_from(&mode);
+            news.extend(mode.map(News::Mode));
+        }
         for line in lines {
             let _ = self.link.write(line);
         }
@@ -387,6 +408,24 @@ mod tests {
         );
         assert!(claude.state(&steered, "cancelled").is_empty());
         assert_eq!(claude.heard().await.1, "with rye");
+    }
+
+    // Prevents: a composer that goes on showing the mode a card just changed.
+    #[tokio::test]
+    async fn a_change_of_the_mode_is_told_once() {
+        let claude = Claude::new();
+        assert_eq!(claude.open.mode(), None);
+        let says = |kind: &str, mode: &str| {
+            let news = json!({ "type": "system", "subtype": kind, "permissionMode": mode });
+            claude.open.read(&news)
+        };
+        assert_eq!(says("init", "default"), [News::Mode("default".into())]);
+        assert!(says("init", "default").is_empty());
+        assert_eq!(
+            says("status", "acceptEdits"),
+            [News::Mode("acceptEdits".into())]
+        );
+        assert_eq!(claude.open.mode().as_deref(), Some("acceptEdits"));
     }
 
     #[tokio::test]

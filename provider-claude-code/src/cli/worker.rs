@@ -1183,6 +1183,16 @@ fn register_background(worker: &Arc<Worker>) {
         .metadata(internal()),
     );
 
+    iii.register_function(
+        surface::PERMISSIONS_ON_CHANGED_ID,
+        typed(
+            RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)),
+            surface::PERMISSIONS_ON_CHANGED_ID,
+        )
+        .private()
+        .metadata(internal()),
+    );
+
     let w = worker.clone();
     iii.register_function(
         surface::BACKGROUND_LIST_ID,

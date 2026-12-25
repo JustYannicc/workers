@@ -1395,6 +1395,9 @@ impl Worker {
             mode
         };
         let mode = crate::cli::delegated::shown_mode(delegated, mode);
+        // Over the stream Claude Code says it itself.
+        let said = self.links.get(&owner).and_then(|open| open.mode());
+        let mode = said.unwrap_or(mode);
         let mut directories = self.added_dirs(&owner);
         for file in files.iter().flatten() {
             for dir in file["permissions"]["additionalDirectories"]
