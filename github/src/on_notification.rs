@@ -89,9 +89,20 @@ static HEALTH: Mutex<NotificationsHealth> = Mutex::new(NotificationsHealth {
     held: 0,
 });
 
+/// What went with a file that could not be read. Apart from the rest, so
+/// nothing else that is wrong hides it, and it goes when the file does.
+static LOSS: Mutex<Option<String>> = Mutex::new(None);
+
 /// For `github::info`. Asks nobody.
 pub fn health() -> NotificationsHealth {
-    HEALTH.lock().unwrap().clone()
+    let mut health = HEALTH.lock().unwrap().clone();
+    if let Some(loss) = LOSS.lock().unwrap().clone() {
+        health.problem = Some(match health.problem {
+            Some(problem) => format!("{problem}\n\n{loss}"),
+            None => loss,
+        });
+    }
+    health
 }
 
 fn report(change: impl FnOnce(&mut NotificationsHealth)) {
@@ -211,15 +222,15 @@ impl Listener {
     async fn run(self) {
         let mut session = None;
         loop {
+            self.note_loss();
             let wait = if self.connected() && self.iii.is_observed(ON_NOTIFICATION_FN) {
                 self.round(&mut session).await
             } else {
                 session = None;
-                let loss = self.store.loss();
                 report(|h| {
                     if h.status != NotificationsStatus::Refused {
                         h.status = NotificationsStatus::Unobserved;
-                        h.problem = loss;
+                        h.problem = None;
                     }
                 });
                 // An observer that was there before a lost connection comes
@@ -256,7 +267,7 @@ impl Listener {
         let cfg = self.cell.read().await.clone();
         self.attend(session, &cfg);
         if health().status == NotificationsStatus::Unobserved {
-            self.say(&session.book, None);
+            say(&session.book, None);
         }
         let login = self.look_if_due(&cfg, &mut session.book).await;
         let look = session.book.last_look.as_ref();
@@ -266,14 +277,14 @@ impl Listener {
         if let Err(e) = session.opened.save(&session.book) {
             return self.unwritable(&e);
         }
-        self.say(&session.book, login.as_deref());
+        say(&session.book, login.as_deref());
         let again = match &login {
             Some(login) => self.tell(session, login, next).await,
             None => Ok(false),
         };
         match again {
             Ok(again) => {
-                self.say(&session.book, login.as_deref());
+                say(&session.book, login.as_deref());
                 let next = (next - Utc::now()).to_std().unwrap_or_default();
                 let soon = if again { self.pace.retry } else { next };
                 next.min(soon).min(self.pace.least)
@@ -287,11 +298,17 @@ impl Listener {
         let Some(opened) = self.store.open()? else {
             return Ok(None);
         };
+        let book = opened.load()?;
+        self.note_loss();
         Ok(Some(Session {
-            book: opened.load()?,
+            book,
             opened,
             turns: HashMap::new(),
         }))
+    }
+
+    fn note_loss(&self) {
+        *LOSS.lock().unwrap() = self.store.loss();
     }
 
     /// Notes who observes and who has left.
@@ -323,7 +340,7 @@ impl Listener {
 
     /// Says it in the log once, and in `github::info` for as long as it lasts.
     fn stands_still(&self, problem: String) {
-        if health().problem.as_ref() != Some(&problem) {
+        if HEALTH.lock().unwrap().problem.as_ref() != Some(&problem) {
             tracing::warn!("github::on-notification hears nothing: {problem}");
         }
         report(|h| {
@@ -387,30 +404,25 @@ impl Listener {
         let wait = pause.max(failure.wait.unwrap_or_default());
         (wait.min(LONGEST_WAIT), trouble)
     }
+}
 
-    /// How the last look went, for `github::info`, and what went with a file
-    /// that could not be read.
-    fn say(&self, book: &Book, login: Option<&str>) {
-        let look = book.last_look.as_ref();
-        let trouble = look.and_then(|look| look.trouble.as_ref());
-        let place = login.and_then(|login| book.places.get(login));
-        let loss = self.store.loss();
-        report(|h| {
-            h.status = match trouble {
-                None => NotificationsStatus::Listening,
-                Some(trouble) if trouble.refused => NotificationsStatus::Refused,
-                Some(_) => NotificationsStatus::Retrying,
-            };
-            h.problem = match (trouble.map(|trouble| trouble.problem.clone()), loss) {
-                (Some(trouble), Some(loss)) => Some(format!("{trouble} {loss}")),
-                (trouble, loss) => trouble.or(loss),
-            };
-            h.last_look_at = book.answered_at;
-            if let Some(place) = place {
-                h.held = place.held.values().filter(|held| held.unheard()).count();
-            }
-        });
-    }
+/// How the last look went, for `github::info`.
+fn say(book: &Book, login: Option<&str>) {
+    let look = book.last_look.as_ref();
+    let trouble = look.and_then(|look| look.trouble.as_ref());
+    let place = login.and_then(|login| book.places.get(login));
+    report(|h| {
+        h.status = match trouble {
+            None => NotificationsStatus::Listening,
+            Some(trouble) if trouble.refused => NotificationsStatus::Refused,
+            Some(_) => NotificationsStatus::Retrying,
+        };
+        h.problem = trouble.map(|trouble| trouble.problem.clone());
+        h.last_look_at = book.answered_at;
+        if let Some(place) = place {
+            h.held = place.held.values().filter(|held| held.unheard()).count();
+        }
+    });
 }
 
 /// Asks GitHub what came since the last look and takes it in. How long GitHub

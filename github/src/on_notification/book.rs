@@ -158,7 +158,7 @@ impl Store {
         ))
     }
 
-    /// The files that were put aside, the oldest first.
+    /// The files that were put aside.
     fn kept(&self) -> Vec<PathBuf> {
         let Some(name) = self.0.file_stem().and_then(OsStr::to_str) else {
             return Vec::new();
@@ -216,11 +216,15 @@ impl Opened {
                 .path
                 .with_extension(format!("{UNREADABLE}{now}-{more}.json"));
         }
-        tracing::warn!(error = %e, file = %self.path.display(), kept = %aside.display(), "the place of the GitHub notifications is unreadable; putting it aside and starting from now");
-        fs::rename(&self.path, &aside).map_err(|e| {
-            let why = format!("what is in it cannot be read, and it cannot be put aside: {e}");
-            io::Error::new(e.kind(), why)
+        fs::rename(&self.path, &aside).map_err(|no| {
+            // Without the words of `e`, which can quote what is in the file.
+            let (line, column) = (e.line(), e.column());
+            let why = format!(
+                "it is damaged at line {line}, column {column}, and cannot be put aside: {no}"
+            );
+            io::Error::new(no.kind(), why)
         })?;
+        tracing::warn!(error = %e, file = %self.path.display(), kept = %aside.display(), "the place of the GitHub notifications is unreadable; starting from now");
         Ok(Book::default())
     }
 
