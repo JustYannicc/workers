@@ -3101,10 +3101,16 @@ async fn seed_or_merge(
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
-                    if changed || written_at.is_some() || send.is_some() {
+                    // A turn that waits for nothing goes on with this message,
+                    // however long it hung: written, it is no longer old.
+                    let stranded = r.is_stranded();
+                    if changed || written_at.is_some() || send.is_some() || stranded {
                         r.sends.extend(send);
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
+                    }
+                    if stranded {
+                        deps.kicks.turns.notify_one();
                     }
                     Ok(StartOutcome {
                         session_id: session_id.to_string(),

@@ -444,19 +444,20 @@ impl Stack {
         .unwrap()
     }
     async fn wait_for(&self, predicate: impl Fn(&Store) -> bool) {
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                let wake = self.changed.notified();
-                tokio::pin!(wake);
-                wake.as_mut().enable();
-                if predicate(&self.store.lock().unwrap()) {
-                    break;
-                }
-                wake.await;
+        tokio::time::timeout(Duration::from_secs(3), self.wait_for_ever(predicate))
+            .await
+            .unwrap();
+    }
+    async fn wait_for_ever(&self, predicate: impl Fn(&Store) -> bool) {
+        loop {
+            let wake = self.changed.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+            if predicate(&self.store.lock().unwrap()) {
+                break;
             }
-        })
-        .await
-        .unwrap();
+            wake.await;
+        }
     }
     /// Add an observer of `harness::on-session-tree-deletion` the way the
     /// engine does, and wait until the harness accepted it.
@@ -2507,6 +2508,143 @@ async fn orphan_redrive_reads_only_changed_turns_and_the_sweep_refreshes_its_vie
         turn_gets(&stack.store.lock().unwrap()),
         ["rd_done", "rd_parked", "rd_done", "rd_done"]
     );
+}
+
+/// The harness died while a released call ran: its turn is parked on a call
+/// nothing runs, so no step is owed and nothing is pending. The sweep closes
+/// the call as interrupted and the model goes on; the call never runs again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sweep_closes_a_released_call_the_harness_died_in() {
+    use harness::functions::sweep_pending::{self, SweepEvent};
+    let _view = TURN_VIEW_TESTS.lock().await;
+    let stack = Stack::new("completed").await;
+    harness::functions::register_all(&stack.deps.iii, &Arc::new(stack.deps.clone()));
+    {
+        let mut store = stack.store.lock().unwrap();
+        let mut turn = store.state("harness_turn", "child1");
+        turn["status"] = json!("awaiting_functions");
+        turn["updated_at"] = json!(harness::types::message::AgentMessage::now_ms());
+        turn["calls"] = json!({"released-1": {"state": "dispatched",
+            "function_id": "x::write", "held_by": "gone::gate", "held_arguments": {}}});
+        store.put("harness_turn", "child1", turn);
+    }
+    // The call of the harness's own function is served once it is registered.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while turn(&stack, "child1")["status"] != "running" {
+            sweep_pending::handle(&stack.deps, SweepEvent::default())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the turn goes on");
+    let row = turn(&stack, "child1");
+    assert_eq!(row["step"], 1, "{row}");
+    assert_eq!(row["calls"]["released-1"]["state"], "done", "{row}");
+    let store = stack.store.lock().unwrap();
+    let results = &store.messages["child1"];
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["entry_id"], "e_t_child1_released-1");
+    assert_eq!(results[0]["message"]["details"]["error"], "interrupted");
+    let ran = |function: &str| store.calls.iter().any(|(f, _)| f == function);
+    assert!(!ran("x::write"), "the call ran again");
+    assert!(ran("harness::turn"), "the next step is queued");
+}
+
+/// A session parked on a released call that has no result.
+fn park_on_a_release(stack: &Stack, id: &str) -> TurnRecord {
+    stack.session(id, None, "awaiting_functions");
+    let mut store = stack.store.lock().unwrap();
+    let mut turn = store.state("harness_turn", id);
+    turn["updated_at"] = json!(harness::types::message::AgentMessage::now_ms());
+    turn["calls"] = json!({"released-1": {"state": "dispatched",
+        "function_id": "x::write", "held_by": "gone::gate", "held_arguments": {}}});
+    store.put("harness_turn", id, turn.clone());
+    serde_json::from_value(turn).unwrap()
+}
+
+/// The recovery after a start is repeated by itself until it went through: no
+/// worker change and no sweep has to come along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_failed_is_tried_again() {
+    let _view = TURN_VIEW_TESTS.lock().await;
+    let stack = Stack::new("completed").await;
+    let deps = Arc::new(stack.deps.clone());
+    harness::functions::register_all(&stack.deps.iii, &deps);
+    park_on_a_release(&stack, "cut_again");
+    let failing = |function: &str| stack.store.lock().unwrap().fail.insert(function.into());
+    failing("state::list_keys");
+    failing("session::append");
+    let tried = |function: &'static str| {
+        move |store: &Store| store.calls.iter().any(|(f, _)| f == function)
+    };
+    let recovery = tokio::spawn(harness::inflight::serve(deps));
+    stack.deps.kicks.turns.notify_one();
+    // First the turns cannot be read, then the call cannot be closed.
+    stack.wait_for(tried("state::list_keys")).await;
+    stack.store.lock().unwrap().fail.remove("state::list_keys");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        stack.wait_for_ever(tried("session::append")),
+    )
+    .await
+    .expect("the turns are read again");
+    assert_eq!(turn(&stack, "cut_again")["status"], "awaiting_functions");
+    stack.store.lock().unwrap().fail.remove("session::append");
+    let done = |store: &Store| store.state("harness_turn", "cut_again")["status"] == "running";
+    tokio::time::timeout(Duration::from_secs(15), stack.wait_for_ever(done))
+        .await
+        .expect("the call is closed at last");
+    recovery.abort();
+}
+
+/// Beside the harness that runs the releases a second one is up, with locks of
+/// its own. It asks the first, and a call that still runs there stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_harness_does_not_close_a_call_the_first_one_runs() {
+    let stack = Stack::new("completed").await;
+    let first = &stack.deps;
+    harness::functions::register_all(&first.iii, &Arc::new(first.clone()));
+    let record = park_on_a_release(&stack, "cut_second");
+    let second = Deps::new(
+        first.iii.clone(),
+        first.config.clone(),
+        harness::discovery::new_cell(),
+        harness::skills::new_cell(),
+        first.events.clone(),
+        first.hooks.clone(),
+    );
+    // Until the first one's function is served, nobody answers.
+    let served = || async {
+        let nothing = iii_sdk::protocol::CallRequest {
+            function_id: "harness::function::resolve".into(),
+            payload: json!({"session_id": "child2", "turn_id": "none", "function_call_id": "none"}),
+            action: None,
+            timeout_ms: Some(1_000),
+        };
+        first.iii.call(nothing).await.is_ok()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !served().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let running = first.locks.guard("cut_second").await;
+    let records = [record];
+    let settled = harness::deferred::settle_interrupted(&second, &records).await;
+    assert_eq!((settled.resumed, settled.open), (0, 1));
+    let row = turn(&stack, "cut_second");
+    assert_eq!(row["calls"]["released-1"]["state"], "dispatched", "{row}");
+
+    drop(running);
+    let settled = harness::deferred::settle_interrupted(&second, &records).await;
+    assert_eq!((settled.resumed, settled.open), (1, 0));
+    let row = turn(&stack, "cut_second");
+    assert_eq!(row["calls"]["released-1"]["state"], "done", "{row}");
 }
 
 /// A finished turn's record keeps only what a finished turn is read for

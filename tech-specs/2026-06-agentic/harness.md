@@ -232,6 +232,19 @@ step must tolerate it. The rules:
   (`"interrupted: executed at most once, result unknown (restart during execution)"`) and lets the
   model decide whether to retry. Step delivery is at-least-once; function side effects are
   at-most-once.
+  A call **released** from a hold runs outside a step, while its turn is parked, so no redelivery
+  finds it. If the harness dies there, the call is closed the same way by the recovery pass after
+  the next start, by the pending sweep, or by the next `harness::function::resolve` in that turn,
+  whichever comes first, and the turn goes on once nothing is pending. The recovery pass also runs
+  on every change of the engine's workers, and repeats itself with growing delays (1 s to 10 min)
+  while the turns cannot be read or such a call is still open. The last open call becomes `done` in
+  the same write as the turn's next step; a parked turn found with every call `done` goes on too. By
+  itself the harness goes on only with a turn whose record moved within the last 24 hours. An older
+  one stays parked until a decision, a new message or a stop, so that no chat asks a model out of
+  the blue after days. A release holds the session's lock until its result is stored: a call found
+  `triggered` with that lock free runs no more. The pass asks `harness::function::resolve` itself,
+  because the harness that answers it is the one that runs the releases of its namespace. The holder
+  of the call is told (`approval::on-call-ended`) so that its card goes.
 - **Status writes** (`session::set-status`, turn record transitions) are naturally idempotent —
   re-setting the same value is a no-op and fires no event.
 
@@ -365,7 +378,9 @@ may therefore defer:
   existing entry id and are no-ops.
 - Every pending call carries a `pending_timeout_ms` (default 30 minutes). A periodic sweep resolves
   expired calls with `is_error: true` (`"pending call timed out"`), so a lost child or an abandoned
-  approval can never park a turn forever. A hold's owner typically settles expiry itself first with
+  approval can never park a turn forever. The same sweep closes released calls that a crash cut
+  short (see [Durability & idempotency](#durability--idempotency)).
+  A hold's owner typically settles expiry itself first with
   a richer denial (see [approval-gate.md](approval-gate.md#sweep-the-gc-backstop)); this sweep is
   the backstop when no owner is alive — double resolution is a no-op either way.
 - Steering still works while parked: user messages appended in the meantime sit after the

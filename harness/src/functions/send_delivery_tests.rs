@@ -3311,6 +3311,40 @@ async fn a_raise_changes_max_parallel_up_and_down() {
     assert!(zero.contains("max_parallel must be at least 1"), "{zero}");
 }
 
+/// A parked turn that waits for nothing, however long, goes on with the next
+/// message: it counts as recent then, and the recovery is told. One that waits
+/// for a person is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_ends_the_hang_of_a_turn_that_waits_for_nothing() {
+    let stack = Stack::new().await;
+    for (state, told) in [("dispatched", true), ("pending", false)] {
+        let session = format!("hung-{state}");
+        let ledger = tokens_ledger("wf:r1", 100);
+        let mut turn = ledger_turn(&stack, &session, None, &ledger).await;
+        turn.status = TurnStatus::AwaitingFunctions;
+        turn.updated_at = 1;
+        turn.calls = serde_json::from_value(json!({"call": {
+            "state": state, "function_id": "x::write", "held_by": "a::gate"}}))
+        .unwrap();
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
+        assert!(!turn.recovers_by_itself(crate::types::message::AgentMessage::now_ms()));
+
+        let sent = deliver_on_ledger(&stack, &session, "wf:r1").await.unwrap();
+        assert!(sent.merged, "{state}");
+        let kicked = stack.deps.kicks.turns.notified();
+        let kicked = tokio::time::timeout(std::time::Duration::from_millis(100), kicked).await;
+        assert_eq!(kicked.is_ok(), told, "{state}");
+        let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, &session, 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        let now = crate::types::message::AgentMessage::now_ms();
+        assert_eq!(turn.recovers_by_itself(now), told, "{state}");
+    }
+}
+
 /// The workflow worker's own delivery of a node message naming `id`.
 async fn deliver_on_ledger(
     stack: &Stack,
