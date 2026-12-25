@@ -98,6 +98,9 @@ pub struct FileRow {
     /// Why a patch that was asked for is not here: `none` (GitHub gives none:
     /// a picture, a file only moved, or a diff too large for it) or `too_big`.
     pub no_patch: Option<String>,
+    /// Where GitHub shows it.
+    #[serde(skip)]
+    pub url: Option<String>,
 }
 
 pub(crate) fn query(ask: Ask) -> String {
@@ -182,6 +185,7 @@ pub(crate) fn assess(pull: &Value, viewed: &[Value], rows: &[Value]) -> Whole {
                     .count() as u64,
                 patch: some(&f["patch"]),
                 no_patch: None,
+                url: some(&f["blob_url"]),
                 path,
             })
         })

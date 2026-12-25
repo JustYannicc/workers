@@ -1148,6 +1148,13 @@
               "null"
             ]
           },
+          "sha": {
+            "description": "The whole id of a commit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "who": {
             "anyOf": [
               {

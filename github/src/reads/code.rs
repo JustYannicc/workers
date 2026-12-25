@@ -305,6 +305,9 @@ pub struct ChangedFile {
     /// 600,000 bytes: ask for this one by its `path`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_patch: Option<String>,
+    /// Where GitHub shows it.
+    #[serde(skip)]
+    pub url: Option<String>,
 }
 
 fn assess_commit(said: &Value, page: u64, path: Option<&str>) -> CommitFilesResponse {
@@ -325,6 +328,7 @@ fn assess_commit(said: &Value, page: u64, path: Option<&str>) -> CommitFilesResp
                 deletions: count(&row["deletions"]),
                 patch,
                 no_patch,
+                url: some(&row["blob_url"]),
             }
         });
     let parents = said["parents"].as_array().into_iter().flatten();

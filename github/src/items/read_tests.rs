@@ -43,6 +43,10 @@ async fn a_pull_request_whole() {
             Commit, Review, Thread, Commit, Review, Commit, Comment, Review, Comment
         ]
     );
+    // A page never reads the commit out of the `id`.
+    let shas: Vec<_> = got.talk.iter().filter_map(|t| t.sha.as_ref()).collect();
+    let head = &got.item.branch.as_ref().unwrap().head_sha;
+    assert_eq!((shas.len(), shas[2]), (3, head));
     let ids: std::collections::BTreeSet<_> = got.talk.iter().map(|t| &t.id).collect();
     assert_eq!(ids.len(), got.talk.len());
     let thread = &got.talk[2];

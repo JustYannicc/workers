@@ -83,6 +83,8 @@ async fn the_files_have_marks_and_threads_and_no_patches() {
             "needs": [{ "field": "viewed", "name": "Viewed", "required": true, "of": "boolean" }]
         }])
     );
+    let there = format!("https://github.com/acme/shop/blob/{HEAD}/{SYNC}");
+    assert_eq!(sync.url.as_ref(), Some(&there));
     // A thread is the one that the item has, with what can be done with it.
     let item = opened(&day, PULL).await;
     let threads: Vec<_> = item.talk.iter().filter(|t| t.on.is_some()).collect();
@@ -269,6 +271,8 @@ async fn a_file_is_read_before_and_after_the_change() {
         let kind = wants.map_or(FileKind::Missing, |_| FileKind::Text);
         assert_eq!(got.kind, kind, "{path} {side}");
     }
+    let got = files(&day, json!({ "path": "removed.ts" })).await.unwrap();
+    assert_eq!(got.files[0].url, None, "it is not in that commit");
     // Where the branch began is asked once.
     let calls = day.state()["calls"].to_string();
     assert_eq!(calls.matches("/compare/").count(), 1);

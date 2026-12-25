@@ -119,6 +119,10 @@ pub struct Change {
     /// (ask for this one by its `path`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_patch: Option<String>,
+    /// The file on GitHub at `head_sha`. Not there for one that is removed: it
+    /// is no longer in that commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// The person marked it as viewed, and it did not change since. Not there
     /// for a commit, as the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,11 +325,18 @@ fn millis(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// What GitHub gives as the address of a file, when it is that of this commit.
+fn at(commit: &str, status: &str, url: Option<String>) -> Option<String> {
+    let there = format!("/blob/{commit}/");
+    url.filter(|url| status != "removed" && url.contains(&there))
+}
+
 fn of_row(file: FileRow, room: &Room) -> Change {
     let this = json!({ "repo": room.repo, "number": room.number, "path": file.path });
     let view = Action::new("view_file", VIEWED_ID).with(this);
     let view = view.takes("viewed", "Viewed", true, Of::Boolean);
     Change {
+        url: at(room.head_sha, &file.status, file.url),
         path: file.path,
         was: file.was,
         status: file.status,
@@ -340,8 +351,9 @@ fn of_row(file: FileRow, room: &Room) -> Change {
     }
 }
 
-fn of_changed(file: ChangedFile) -> Change {
+fn of_changed(file: ChangedFile, commit: &str) -> Change {
     Change {
+        url: at(commit, &file.status, file.url),
         path: file.path,
         was: file.was,
         status: file.status,
@@ -390,7 +402,7 @@ async fn of_commit(
         if path.is_none() && r.patches != Some(true) {
             (file.patch, file.no_patch) = (None, None);
         }
-        of_changed(file)
+        of_changed(file, &commit)
     });
     let files: Vec<Change> = files.collect();
     Ok(ChangesResponse {

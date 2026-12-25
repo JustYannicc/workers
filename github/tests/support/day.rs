@@ -35,8 +35,17 @@ impl Day {
         self.engine.call(function, data).await
     }
 
-    /// The code and the words of the error it ends with.
+    /// The code and the words of the error it ends with. A function that says
+    /// the code in its words too has them without it here.
     pub async fn refused(&self, function: &str, data: Value) -> (String, String) {
+        let (code, words) = self.error(function, data).await;
+        let plain = words.strip_prefix(&format!("{code}: "));
+        let plain = plain.unwrap_or(&words).to_string();
+        (code, plain)
+    }
+
+    /// The same as it comes over the bus.
+    pub async fn error(&self, function: &str, data: Value) -> (String, String) {
         let error = match self.engine.ask(function, data).await {
             Ok(answer) => panic!("{function} did it: {answer}"),
             Err(error) => error,

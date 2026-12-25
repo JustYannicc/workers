@@ -199,6 +199,13 @@
             "description": "`added`, `removed`, `modified`, `renamed`, `copied` or `changed`.",
             "type": "string"
           },
+          "url": {
+            "description": "The file on GitHub at `head_sha`. Not there for one that is removed: it is no longer in that commit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "viewed": {
             "description": "The person marked it as viewed, and it did not change since. Not there for a commit, as the rest.",
             "type": [
@@ -651,6 +658,13 @@
           "resolved": {
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "sha": {
+            "description": "The whole id of a commit.",
+            "type": [
+              "string",
               "null"
             ]
           },

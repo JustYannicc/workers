@@ -939,14 +939,14 @@
         ]
       },
       "problems": {
-        "description": "What could not be read.",
+        "description": "What could not be read. When that is everything, and nothing older is there, it is all that this says: the call fails only for a wrong question.",
         "items": {
           "$ref": "#/definitions/Problem"
         },
         "type": "array"
       },
       "read_at": {
-        "description": "When GitHub was read (RFC 3339).",
+        "description": "When GitHub was read (RFC 3339), or tried.",
         "type": "string"
       },
       "refresh_after_ms": {

@@ -178,6 +178,7 @@ impl Commits {
                 .map(|(_, headline)| headline.clone())
                 .unwrap_or_default(),
             at: String::new(),
+            whole: None,
         }
     }
 }

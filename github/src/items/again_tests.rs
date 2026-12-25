@@ -212,10 +212,9 @@ async fn with_a_clock_that_is_ahead_the_last_tenth_waits_too() {
     later(TWO_MINUTES).await;
     listed(&day, shop()).await.unwrap();
     let issues = || listed(&day, json!({ "kind": "issue", "places": ["acme/shop"] }));
-    let Err(Error::Remote { code, .. }) = issues().await else {
-        panic!("it went on");
-    };
-    assert_eq!(code, "rate_limited");
+    let got = issues().await.unwrap();
+    assert!(got.items.is_empty());
+    assert_eq!(got.problems[0].code, ProblemCode::RateLimited);
     later(MINUTE * 5).await;
     assert!(!issues().await.unwrap().items.is_empty());
 }

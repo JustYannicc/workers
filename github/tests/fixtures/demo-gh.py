@@ -1146,7 +1146,7 @@ def rest(state, graph, now, args, stdin):
     if what == 'files':
         size, page = (int(re.search(rf'[?&]{key}=(\d+)', plain[0])[1]) for key in ('per_page', 'page'))
         print(json.dumps([{'filename': p, 'status': s, 'additions': sum(x.startswith('+') for x in d.split('\n')), 'deletions': sum(x.startswith('-') for x in d.split('\n')),
-                           'patch': d, 'sha': item['sha'], **({'previous_filename': item['was'][p]} if p in item.get('was', {}) else {})} for p, s, d in item['files'][(page - 1) * size:page * size]]))
+                           'patch': d, 'sha': item['sha'], 'blob_url': f"https://github.com/acme/{item['repo']}/blob/{oid(item['sha'])}/{p}", **({'previous_filename': item['was'][p]} if p in item.get('was', {}) else {})} for p, s, d in item['files'][(page - 1) * size:page * size]]))
         if page == item.get('pushed_after'):
             # Somebody pushes while the rest is still being read.
             item['sha'] = 'eeeeeee'

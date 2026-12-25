@@ -48,6 +48,16 @@ an empty text or a zero.
 - `merge.state` is `unknown` while the service is still working it out, never
   `conflict`.
 
+## Sources
+
+`sources` takes nothing and answers one entry for each account and host:
+`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }] }`
+
+- `me` is the `id` that this account has as a person, as in `author`,
+  `assignees` and `who`. A page compares with it to find what is the person's
+  own. `account` can be another name, the one of the sign-in.
+- An account that cannot be read is there with its `problem`, never left out.
+
 ## List
 
 Request: `{ kind, sources?, places?, mine?, state?, filters?, search?, view?, sort?, cursor?, limit?, fresh? }`
@@ -66,7 +76,9 @@ Answer: `{ items, next?, total?, problems, unsupported?, read_at, late?, refresh
 |---|---|
 | Ask one question for all places where the service has one. | Twenty places must not cost twenty requests, every two minutes. |
 | Name what could not be read in `problems`, by source or place. | An empty list with a problem is not "nothing is open". |
-| Give the last answer with `late: { since, problem }` when the service gives no new one. Fail only when there is none. | The person keeps what they were looking at. |
+| Give the last answer with `late: { since, problem }` when the service gives no new one. | The person keeps what they were looking at. |
+| When there is none either, answer without items and with `problems`. Fail only for a wrong question, with `invalid`. `sources` and `choices` do the same. | An error has a code and a sentence: until when to wait and where to sign in would be lost. |
+| When a later page could not be read, its `next` is the same place again. Ask for it after `refresh_after_ms`, not at once. | A page would go round in a circle otherwise. |
 | Say in `problems` when the service ends a list before all of it came. | The last page looks like the end otherwise. |
 | Take a place by the name it had before too, where the service still knows that one. | A renamed place is an empty list otherwise. |
 | Name a filter that a source cannot apply in `unsupported`, and leave its rows out. | Rows that do not fit look like ones that do. |
@@ -81,6 +93,7 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 
 - `body` is `{ markup, value, base_url?, cut? }`. Say what markup it is and
   convert nothing. `cut` is true when this is only the start of a very long text.
+- An entry of the `kind` `commit` has the whole id in `sha`.
 - `talk` is the conversation, the oldest first and the newest page of it.
   `earlier`, sent back as `before`, gives the one before. An entry or an answer
   that was hidden at the service says why in `hidden`.
@@ -149,7 +162,7 @@ a pull request only.
 
 Answer: `{ head_sha, version?, files, total?, next?, threads, more_threads?, problems, read_at, late?, refresh_after_ms }`
 
-A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, viewed?, changed_since?, open_threads?, can? }`.
+A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, url?, viewed?, changed_since?, open_threads?, can? }`.
 `status` is `added`, `removed`, `modified`, `renamed`, `copied` or `changed`.
 
 - `head_sha` in the question is the commit on the screen. When it is no longer
@@ -163,6 +176,8 @@ A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, viewed
   list. `patches: true` gives every patch, as far as they fit.
 - `no_patch` says why one that was asked for is missing: `none` when the
   service gives none, `too_big` when it did not fit and is asked for by `path`.
+- `url` is the file at the service, at `head_sha`. One that is removed has it at
+  its old side, or has none: leave it out rather than guess.
 - `commit` gives what that one commit changes: no `viewed`, no `threads`, and
   nobody comments on its lines.
 - `can` of a file has `view_file` where the service has such a mark.
@@ -227,6 +242,10 @@ A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, viewed
 `rate_limited`, `unavailable`, `timeout`, `unsupported` or `invalid`. `message`
 is a sentence for a person, without a token or a text from an item.
 `rate_limited` has `retry_at` whenever the service says it.
+
+Where a call has to fail, as `read`, `files`, `file` and the writes, its message
+begins with the code and a colon: `head_moved: acme/shop#12 has a new commit`.
+Not every SDK passes the code of an error on.
 
 ## One reader
 

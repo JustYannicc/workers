@@ -379,3 +379,42 @@ async fn a_comment_goes_to_the_line_that_was_read() {
     assert_eq!(code, "head_moved", "{words}");
     assert_eq!(day.runs(reviews), 2);
 }
+
+/// The SDK that a page uses drops the code of an error and keeps its words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_words_of_an_error_begin_with_its_code() {
+    let day = Day::new().await;
+    let id = "pull_request:github.com/acme/shop#482";
+    let other = "a".repeat(40);
+    let review = |comment: Value| {
+        let more = json!({ "event": "approve", "commit_sha": other, "comments": [comment] });
+        on(482, more)
+    };
+    let line = json!({ "path": "inventory/src/sync.ts", "new_line": 1, "head_sha": other });
+    for (function, data, code) in [
+        ("github::items::read", json!({ "id": "x" }), "invalid"),
+        (
+            "github::items::files",
+            json!({ "id": id, "head_sha": other }),
+            "head_moved",
+        ),
+        ("github::pr::close", on(475, json!({})), "merged"),
+        (
+            "github::pr::review",
+            review(json!({ "on": line, "body": "?" })),
+            "head_moved",
+        ),
+    ] {
+        let (said, words) = day.error(function, data).await;
+        assert_eq!(said, code, "{function}");
+        assert!(words.starts_with(&format!("{code}: ")), "{words}");
+    }
+    // What was released answers as it did.
+    let by_number = json!({ "path": "inventory/src/sync.ts", "line": 1, "body": "?" });
+    let (code, words) = day.error("github::pr::review", review(by_number)).await;
+    assert_eq!(code, "head_moved");
+    assert!(
+        words.starts_with("acme/shop#482: the newest commit"),
+        "{words}"
+    );
+}

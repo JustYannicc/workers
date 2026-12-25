@@ -273,13 +273,17 @@ async fn at_the_limit_a_list_keeps_what_it_knew() {
     let at = format!("go on at {} UTC", &reset[11..16]);
     assert!(late.problem.message.contains(&at));
     assert!(got.refresh_after_ms > 30 * 60_000);
-    // One that was never read has nothing to show: it says why, and is no
-    // empty list.
-    let Err(Error::Remote { code, message, .. }) = ask("issue").await else {
-        panic!("an empty list");
+    // One that was never read has nothing to show: it says why and until when,
+    // and is no empty list.
+    let got = ask("issue").await.unwrap();
+    assert!(got.items.is_empty() && got.next.is_none() && got.late.is_none());
+    let [problem] = &got.problems[..] else {
+        panic!("{:?}", got.problems);
     };
-    assert_eq!(code, "rate_limited");
-    assert!(message.contains(&at));
+    assert_eq!(problem.code, ProblemCode::RateLimited);
+    assert_eq!(problem.retry_at.as_ref(), Some(&reset));
+    assert!(problem.message.contains(&at));
+    assert!(got.refresh_after_ms > 30 * 60_000);
     assert_eq!(spent(&day).0, requests, "GitHub was not asked again");
 }
 
@@ -331,6 +335,7 @@ async fn the_sources_say_what_they_take_and_what_is_wrong() {
         (source.host.as_str(), source.account.as_deref()),
         ("github.com", Some("ana"))
     );
+    assert_eq!(source.me.as_deref(), Some("ana"));
     assert!(source.problem.is_none());
     sources(&day.cfg).await.unwrap();
     assert_eq!(spent(&day), (1, 1), "who somebody is stays");
@@ -349,10 +354,16 @@ async fn the_sources_say_what_they_take_and_what_is_wrong() {
     let got = sources(&day.cfg).await.unwrap();
     let problem = got.sources[0].problem.as_ref().unwrap();
     assert_eq!(problem.code, ProblemCode::NotSignedIn);
-    assert_eq!(
-        problem.sign_in_url.as_deref(),
-        Some("https://github.com/settings/tokens")
-    );
+    let sign_in = Some("https://github.com/settings/tokens");
+    assert_eq!(problem.sign_in_url.as_deref(), sign_in);
+    assert_eq!(got.sources[0].me, None);
+    // A list says the same, and only a wrong question fails.
+    let got = listed(&day, json!({ "kind": "issue" })).await.unwrap();
+    assert!(got.items.is_empty());
+    assert_eq!(got.problems[0].code, ProblemCode::NotSignedIn);
+    assert_eq!(got.problems[0].sign_in_url.as_deref(), sign_in);
+    let wrong = json!({ "kind": "issue", "filters": { "author": "a b" } });
+    assert!(listed(&day, wrong).await.is_err());
 }
 
 #[tokio::test]

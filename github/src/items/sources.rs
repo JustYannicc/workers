@@ -50,6 +50,10 @@ pub struct Source {
     /// The login; missing while it is not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The `id` of this account where it is somebody: in `author`, `assignees`
+    /// and `who`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub me: Option<String>,
     pub kinds: Vec<Kind>,
     /// What `state` can be. `merged` is only for pull requests.
     pub states: Vec<String>,
@@ -80,6 +84,7 @@ pub(crate) async fn sources(cfg: &Config) -> Result<SourcesResponse, Error> {
             },
             host: asked.name.clone(),
             account: asked.account.clone(),
+            me: asked.account.clone(),
             kinds: vec![Kind::PullRequest, Kind::Issue],
             states: names(["open", "closed", "merged", "all"]),
             filters: names(FILTERS),

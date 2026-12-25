@@ -66,6 +66,24 @@ pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
     GhError::new(code, message).into()
 }
 
+/// The same error, with its code at the beginning of its words. The SDK that
+/// pages use passes the words on and not the code. Functions that were released
+/// without it keep the words they have.
+pub(crate) fn coded(error: Error) -> Error {
+    match error {
+        Error::Remote {
+            code,
+            message,
+            stacktrace,
+        } => Error::Remote {
+            message: format!("{code}: {message}"),
+            code,
+            stacktrace,
+        },
+        other => other,
+    }
+}
+
 /// Something GitHub kept from an answer that still came.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Problem {

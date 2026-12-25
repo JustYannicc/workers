@@ -11,6 +11,7 @@ use super::{About, FunctionSpec, TextResponse, register_text, register_write, sp
 use crate::configuration::ConfigCell;
 use crate::events::{CalledEmitter, summarize_args};
 use crate::items::format::Kind;
+use crate::reads::gh::coded;
 use crate::repo::Repo;
 
 /// What was done to a pull request.
@@ -50,7 +51,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (pulls::CLOSE_ID, pulls::CLOSE_DESC),
         |r: &TurnRequest| on_pull(r.number, "close", &r.repo),
-        |cfg, r| async move { pulls::turn(&cfg, &r, false).await },
+        |cfg, r| async move { pulls::turn(&cfg, &r, false).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -58,7 +59,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (pulls::REOPEN_ID, pulls::REOPEN_DESC),
         |r: &TurnRequest| on_pull(r.number, "reopen", &r.repo),
-        |cfg, r| async move { pulls::turn(&cfg, &r, true).await },
+        |cfg, r| async move { pulls::turn(&cfg, &r, true).await.map_err(coded) },
     );
     register_text(
         iii,
@@ -82,7 +83,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (pulls::UPDATE_ID, pulls::UPDATE_DESC),
         |r: &UpdateRequest| on_pull(r.number, "update branch", &r.repo),
-        |cfg, r| async move { pulls::update(&cfg, &r).await },
+        |cfg, r| async move { pulls::update(&cfg, &r).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -90,7 +91,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (people::REVIEWERS_ID, people::REVIEWERS_DESC),
         |r: &ReviewersRequest| on_pull(r.number, "reviewers", &r.repo),
-        |cfg, r| async move { people::reviewers(&cfg, &r).await },
+        |cfg, r| async move { people::reviewers(&cfg, &r).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -98,7 +99,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (pulls::LEAVE_ID, pulls::LEAVE_DESC),
         |r: &PullRequest| on_pull(r.number, "leave the queue", &r.repo),
-        |cfg, r| async move { pulls::leave(&cfg, &r).await },
+        |cfg, r| async move { pulls::leave(&cfg, &r).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -109,7 +110,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
             let what = if r.resolved { "resolve" } else { "unresolve" };
             on_pull(r.number, what, &r.repo)
         },
-        |cfg, r| async move { pulls::resolve(&cfg, &r).await },
+        |cfg, r| async move { pulls::resolve(&cfg, &r).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -117,7 +118,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (comments::EDIT_ID, comments::EDIT_DESC),
         |r: &comments::EditRequest| on_either(r.number, "edit a comment", &r.repo),
-        |cfg, r| async move { comments::edit(&cfg, &r).await },
+        |cfg, r| async move { comments::edit(&cfg, &r).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -125,7 +126,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (comments::DELETE_ID, comments::DELETE_DESC),
         |r: &DeleteRequest| on_either(r.number, "delete a comment", &r.repo),
-        |cfg, r| async move { comments::delete(&cfg, &r).await },
+        |cfg, r| async move { comments::delete(&cfg, &r).await.map_err(coded) },
     );
     register_write(
         iii,
@@ -133,7 +134,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         emitter,
         (comments::REACT_ID, comments::REACT_DESC),
         |r: &ReactRequest| on_either(r.number, "react", &r.repo),
-        |cfg, r| async move { comments::react(&cfg, &r).await },
+        |cfg, r| async move { comments::react(&cfg, &r).await.map_err(coded) },
     );
 }
 

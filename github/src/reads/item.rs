@@ -279,6 +279,9 @@ pub struct CommitRef {
     /// has the time of the last one.
     #[serde(skip)]
     pub at: String,
+    /// The whole id, where the conversation has it.
+    #[serde(skip)]
+    pub whole: Option<String>,
 }
 
 /// A thread on the code.
@@ -373,7 +376,7 @@ const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
 
 const PULL_TALK: &str = "
       ... on PullRequestReview { id fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason viewerDidAuthor viewerCanUpdate }
-      ... on PullRequestCommit { commit { abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
+      ... on PullRequestCommit { commit { oid abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
       ... on HeadRefForcePushedEvent { createdAt actor { ...Who } afterCommit { abbreviatedOid messageHeadline } }
       ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { __typename login name } ... on Bot { __typename login } ... on Team { __typename team: name } } }
       ... on MergedEvent { createdAt actor { ...Who } into: commit { abbreviatedOid } }
@@ -608,6 +611,7 @@ fn entry(node: &Value) -> Option<Entry> {
         sha: text(&c["abbreviatedOid"]),
         headline: text(&c["messageHeadline"]),
         at: text(&c["committedDate"]),
+        whole: some(&c["oid"]),
     };
     e.kind = match node["__typename"].as_str()? {
         "IssueComment" => {

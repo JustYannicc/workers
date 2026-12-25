@@ -130,6 +130,13 @@
             },
             "type": "array"
           },
+          "me": {
+            "description": "The `id` of this account where it is somebody: in `author`, `assignees` and `who`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "description": "What people call it.",
             "type": "string"

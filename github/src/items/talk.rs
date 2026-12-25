@@ -64,6 +64,9 @@ pub struct Talk {
     pub body: Option<Text>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The whole id of a commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
     /// Why GitHub folds it: `outdated`, `resolved`, `off-topic`, `spam`…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<String>,
@@ -142,6 +145,7 @@ fn plain(id: String, kind: TalkKind, e: &Entry) -> Talk {
         kind,
         body,
         name: None,
+        sha: None,
         hidden: e.hidden.clone(),
         on: None,
         resolved: None,
@@ -221,6 +225,7 @@ pub(super) fn thread(t: &Thread, room: &Room) -> Option<Talk> {
         kind: TalkKind::Thread,
         body: Some(Text::new(&first.body, first.cut)),
         name: None,
+        sha: None,
         hidden: {
             let outdated = t.outdated.then(|| "outdated".into());
             first.hidden.clone().or(outdated)
@@ -266,6 +271,7 @@ pub(super) fn talk(e: &Entry, room: &Room) -> Vec<Talk> {
         EntryKind::Commits => {
             let commits = e.commits.iter().map(|c| Talk {
                 name: Some(c.headline.clone()),
+                sha: c.whole.clone(),
                 at: c.at.clone(),
                 ..plain(format!("commit:{}", c.sha), TalkKind::Commit, e)
             });

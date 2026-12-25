@@ -3,6 +3,7 @@
 use iii_sdk::IIIClient;
 
 use super::code::{self, CommitFilesRequest, CommitFilesResponse, FileRequest, FileResponse};
+use super::gh::coded;
 use super::reactions::{self, ReactionsRequest, ReactionsResponse};
 use super::register;
 use super::templates::{self, TemplatesRequest, TemplatesResponse};
@@ -17,35 +18,35 @@ pub(super) fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         cell,
         comments::READ_ID,
         comments::READ_DESC,
-        |c, r| async move { comments::read(&c, &r).await },
+        |c, r| async move { comments::read(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         reactions::REACTIONS_ID,
         reactions::REACTIONS_DESC,
-        |c, r| async move { reactions::reactions(&c, &r).await },
+        |c, r| async move { reactions::reactions(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         templates::TEMPLATES_ID,
         templates::TEMPLATES_DESC,
-        |c, r| async move { templates::templates(&c, &r).await },
+        |c, r| async move { templates::templates(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         code::FILE_ID,
         code::FILE_DESC,
-        |c, r| async move { code::file(&c, &r).await },
+        |c, r| async move { code::file(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         code::COMMIT_ID,
         code::COMMIT_DESC,
-        |c, r| async move { code::commit_files(&c, &r).await },
+        |c, r| async move { code::commit_files(&c, &r).await.map_err(coded) },
     );
 }
 

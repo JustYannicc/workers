@@ -21,7 +21,7 @@ use super::known;
 use super::me::Me;
 use super::merge::{MOST, Picked, Run, pick};
 use super::parts::{Parts, parts};
-use super::problems::{Asked, moment};
+use super::problems::{Asked, moment, unless_wrong};
 use super::rows::row;
 use super::search::{Cursor, ListRequest, Place, Search};
 use super::sources::chosen;
@@ -44,13 +44,14 @@ pub struct ListResponse {
     /// searches can find the same one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
-    /// What could not be read.
+    /// What could not be read. When that is everything, and nothing older is
+    /// there, it is all that this says: the call fails only for a wrong question.
     pub problems: Vec<Problem>,
     /// What was asked for and does not exist here. Then there are no items,
     /// rather than ones that do not fit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unsupported: Vec<String>,
-    /// When GitHub was read (RFC 3339).
+    /// When GitHub was read (RFC 3339), or tried.
     pub read_at: String,
     /// Set when GitHub gives no new answer now, and this is an older one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,11 +221,21 @@ async fn assemble(
         let this = oldest.map_or(got.read_at, |at| at.min(got.read_at));
         read_at = Some(read_at.map_or(this, |at: DateTime<Utc>| at.min(this)));
     }
+    let wait = wait
+        .unwrap_or_else(|| limit::pause(cfg, None))
+        .max(Duration::from_secs(1));
+    let refresh_after_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
     // There is nothing older to show either.
-    if read_at.is_none()
-        && let Some(problem) = problems.pop()
-    {
-        return Err(problem.into_error());
+    if read_at.is_none() {
+        unless_wrong(&problems)?;
+        return Ok(ListResponse {
+            // The same part once more, when it was not the first.
+            next: r.cursor.clone(),
+            problems,
+            read_at: moment(Utc::now()),
+            refresh_after_ms,
+            ..ListResponse::default()
+        });
     }
     items.sort_by_key(|(n, _)| *n);
     let mut places: Vec<Vec<Place>> = Vec::new();
@@ -240,9 +251,6 @@ async fn assemble(
         .iter()
         .all(|a| a.ask.searches.len() == 1 && a.read.is_ok());
     let total: u64 = runs.iter().map(|run| run.stream.total).sum();
-    let wait = wait
-        .unwrap_or_else(|| limit::pause(cfg, None))
-        .max(Duration::from_secs(1));
     Ok(ListResponse {
         items: items.into_iter().map(|(_, item)| item).collect(),
         next: Cursor::next(question, places),
@@ -251,6 +259,6 @@ async fn assemble(
         unsupported: Vec::new(),
         read_at: moment(read_at.unwrap_or_else(Utc::now)),
         late,
-        refresh_after_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+        refresh_after_ms,
     })
 }

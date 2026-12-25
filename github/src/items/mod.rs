@@ -53,6 +53,7 @@ use iii_sdk::IIIClient;
 
 use crate::configuration::ConfigCell;
 use crate::functions::{FunctionSpec, spec};
+use crate::reads::gh::coded;
 use crate::reads::kept::Order;
 use crate::reads::register;
 pub(crate) use change::{wrote, wrote_in};
@@ -79,42 +80,42 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         cell,
         sources::SOURCES_ID,
         sources::SOURCES_DESC,
-        |c, _: sources::SourcesRequest| async move { sources::sources(&c).await },
+        |c, _: sources::SourcesRequest| async move { sources::sources(&c).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         list::LIST_ID,
         list::LIST_DESC,
-        |c, r| async move { list::list(&c, &r).await },
+        |c, r| async move { list::list(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         read::READ_ID,
         read::READ_DESC,
-        |c, r| async move { read::read(&c, &r).await },
+        |c, r| async move { read::read(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         changes::FILES_ID,
         changes::FILES_DESC,
-        |c, r| async move { changes::changes(&c, &r).await },
+        |c, r| async move { changes::changes(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         whole_file::FILE_ID,
         whole_file::FILE_DESC,
-        |c, r| async move { whole_file::whole_file(&c, &r).await },
+        |c, r| async move { whole_file::whole_file(&c, &r).await.map_err(coded) },
     );
     register(
         iii,
         cell,
         choices::CHOICES_ID,
         choices::CHOICES_DESC,
-        |c, r| async move { choices::choices(&c, &r).await },
+        |c, r| async move { choices::choices(&c, &r).await.map_err(coded) },
     );
 }
 

@@ -875,15 +875,16 @@ nothing is sent; an approval is tied to that commit on GitHub too. A review
 that only comments goes to the commit it names. A comment on a line can have
 `on` in place of `path` and `line`: the line as `github::items::files` or
 `github::items::read` gave it, with the commit it was read at. Then every
-review is refused with `head_moved` once there is a newer one. Both take the
-whole id of a
-commit, 40 or 64 hexadecimal characters: anything else is refused with
-`invalid_commit`. `github::pr::merge` takes `base` as well, the branch that was
-read. GitHub has nothing that ties a merge to it, so the worker looks right
-before, and refuses with `base_moved` when the pull request goes into another
-one by then. A merge that waits for its
-checks (`auto`) holds only for the moment it is asked: what people with write
-access push later goes in too, once it passes. GitHub itself turns it off when
+review is refused with `head_moved` once there is a newer one. Its `version`
+goes back too: when the pull request goes into another branch by then, the
+review is refused with `base_moved`, since an old line is another one there.
+Both take the whole id of a commit, 40 or 64 hexadecimal characters: anything
+else is refused with `invalid_commit`. `github::pr::merge` takes `base` as
+well, the branch that was read. GitHub has nothing that ties a merge to it, so
+the worker looks right before, and refuses with `base_moved` when the pull
+request goes into another one by then. A merge that waits for its checks
+(`auto`) holds only for the moment it is asked: what people with write access
+push later goes in too, once it passes. GitHub itself turns it off when
 somebody without write access pushes.
 
 gh ends well, with a warning, when there was nothing to do: a pull request
@@ -1019,12 +1020,18 @@ four minutes, for what was closed.
 
 **At the limit.** The last tenth of the points is left to what a person does. A
 list then answers what it last knew, with `late` saying since when and, in
-`problem.retry_at`, until when. A list that was never read fails with
-`rate_limited`. It is never an empty one. GitHub's secondary limit, for too much
-at once, brings a pause of a minute and is named as what it is. Opening an item
-goes on to the last point, as every write does; only bringing one that is open
-up to date stops. An item that was read in the last quarter of an hour counts as
-open.
+`problem.retry_at`, until when. A list that was never read has no items and says
+the same in `problems`: it is never just an empty one. GitHub's secondary limit,
+for too much at once, brings a pause of a minute and is named as what it is.
+Opening an item goes on to the last point, as every write does; only bringing
+one that is open up to date stops. An item that was read in the last quarter of
+an hour counts as open.
+
+**When something fails.** `sources`, `list` and `choices` answer also when
+nothing could be read: `problems` then says until when to wait, or where to sign
+in. They fail only for a wrong question. `read`, `files`, `file` and the newer
+writes do fail, and the message begins with the code: `head_moved: …`. The older
+functions, such as `github::pr::merge`, have the code beside the message only.
 
 **When a host is silent.** No list waits for a server that it is not over. One
 over several hosts answers when the slowest has, or has failed. `on-change` tells
