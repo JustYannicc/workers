@@ -12,6 +12,14 @@
         "description": "The function id to evaluate.",
         "type": "string"
       },
+      "harness": {
+        "default": null,
+        "description": "The harness whose agent wants the call, when it is not iii's own, as in the gate's hook input.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "implicit_namespace": {
         "default": null,
         "description": "Where a call to `function_id` without `namespace` runs.",

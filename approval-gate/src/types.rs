@@ -50,7 +50,10 @@ pub fn validate_id(label: &str, value: &str) -> Result<(), ApprovalError> {
 // Permission model
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+// From strict to loose: the smaller of two is the stricter one.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionMode {
     #[default]
@@ -210,8 +213,8 @@ pub struct PendingApprovalRecord {
     #[serde(default)]
     pub depth: i64,
     /// The harness whose agent makes the call, when it is not iii's own. The
-    /// chat's mode and its "approve always" do not apply to such a call, so a
-    /// surface offers allow and deny only.
+    /// chat's "approve always" does not apply to such a call, so a surface
+    /// offers allow and deny only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 
@@ -376,10 +379,14 @@ pub struct HookInput {
 }
 
 impl HookInput {
-    /// The harness whose agent makes the call, when it is not iii's own.
     pub fn another_harness(&self) -> Option<&str> {
-        self.harness.as_deref().filter(|harness| *harness != "iii")
+        another_harness(self.harness.as_deref())
     }
+}
+
+/// The harness whose agent makes a call, when it is not iii's own.
+pub fn another_harness(harness: Option<&str>) -> Option<&str> {
+    harness.filter(|harness| *harness != "iii")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -553,6 +560,10 @@ pub struct EvaluateRequest {
     /// constraints. Defaults to `{}`.
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
+    /// The harness whose agent wants the call, when it is not iii's own, as
+    /// in the gate's hook input.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 /// What [`crate::functions::gate`] WOULD answer for this call.

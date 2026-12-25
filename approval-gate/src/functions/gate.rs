@@ -136,12 +136,13 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         }
     }
 
-    let effective = if input.another_harness().is_some() {
-        settings::for_another_harness()
-    } else {
-        let stored = settings::read_tolerant(deps.iii.as_ref(), &input.session_id).await;
-        settings::effective(stored, &cfg).0
-    };
+    let effective = settings::for_call(
+        deps.iii.as_ref(),
+        &input.session_id,
+        input.another_harness(),
+        &cfg,
+    )
+    .await;
 
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
@@ -819,6 +820,42 @@ mod tests {
             })
             .await;
         }
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            use PermissionMode::{Auto, Full, Manual};
+            for (n, (default_mode, chats, output)) in [
+                (Full, None, HookOutput::Continue),
+                (Full, Some(json!({ "mode": "full" })), HookOutput::Continue),
+                (Full, Some(json!({ "mode": "auto" })), HookOutput::Hold),
+                (Full, Some(json!({ "mode": "manual" })), HookOutput::Hold),
+                (Full, Some(json!({ "mode": "unknown" })), HookOutput::Hold),
+                (Auto, Some(json!({ "mode": "full" })), HookOutput::Hold),
+                (Manual, None, HookOutput::Hold),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    default_mode,
+                    ..crate::config::WorkerConfig::default()
+                });
+                let chat = format!("s_{n}");
+                if let Some(chats) = &chats {
+                    crate::state::set(&stack.iii, SETTINGS_SCOPE, &chat, chats.clone())
+                        .await
+                        .unwrap();
+                }
+                let mut v = test_hook_input(&chat, "c_1", "mail::send");
+                v["harness"] = json!("claude-code");
+                assert_eq!(
+                    handle(&stack.deps, serde_json::from_value(v).unwrap())
+                        .await
+                        .unwrap(),
+                    output,
+                    "default {default_mode:?}, the chat's {chats:?}"
+                );
+            }
+        })
+        .await;
         with_stack(BootOpts::allow_function("mail::list"), |stack| async move {
             assert_eq!(
                 handle(&stack.deps, step("c_1", "mail::list", Some("claude-code")))

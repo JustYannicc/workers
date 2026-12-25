@@ -56,13 +56,31 @@ pub fn seeded_from(cfg: &WorkerConfig, granted_at: i64) -> ApprovalSettings {
     }
 }
 
-/// The settings that decide about a call of an agent that runs in another
-/// harness. It has its own permission mode there, so the chat's mode, its
-/// trust list and its "approve always" are not applied: the deployment's
-/// floor, rules and policy decide, and what they leave open asks the person.
-pub fn for_another_harness() -> ApprovalSettings {
+/// The settings that decide about a call. For an agent of iii's own harness
+/// they are the chat's. An agent in `another_harness` has its own permission
+/// mode there, so the deployment's default mode applies to it, the chat's own
+/// one only where it is stricter, and no trust list or "approve always" of
+/// the chat does.
+pub async fn for_call(
+    iii: &IIIClient,
+    session_id: &str,
+    another_harness: Option<&str>,
+    cfg: &WorkerConfig,
+) -> ApprovalSettings {
+    if another_harness.is_none() {
+        return effective(read_tolerant(iii, session_id).await, cfg).0;
+    }
+    let chats = match state::get(iii, SETTINGS_SCOPE, session_id).await {
+        Ok(Value::Null) => cfg.default_mode,
+        // A mode that cannot be read may be the stricter one.
+        Ok(value) => parse_settings(&value).map_or(PermissionMode::Manual, |s| s.mode),
+        Err(e) => {
+            tracing::warn!(session_id, error = %e, "settings read failed; using mode manual");
+            PermissionMode::Manual
+        }
+    };
     ApprovalSettings {
-        mode: PermissionMode::Manual,
+        mode: cfg.default_mode.min(chats),
         ..ApprovalSettings::default()
     }
 }

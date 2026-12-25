@@ -27,7 +27,9 @@ use crate::decision;
 use crate::error::ApprovalError;
 use crate::ladder::{self, Asker, CallView, Denial, HoldCause, Outcome};
 use crate::settings;
-use crate::types::{EvaluateRequest, EvaluateResponse, EvaluateVerdict, validate_id};
+use crate::types::{
+    EvaluateRequest, EvaluateResponse, EvaluateVerdict, another_harness, validate_id,
+};
 
 pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateResponse, ApprovalError> {
     validate_id("session_id", &req.session_id)?;
@@ -50,10 +52,13 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
     }
 
     let cfg = deps.config().await;
-    // Tolerant read like the gate's: a state outage degrades to configuration
-    // defaults rather than failing the probe open.
-    let stored = settings::read_tolerant(deps.iii.as_ref(), &req.session_id).await;
-    let (effective, _) = settings::effective(stored, &cfg);
+    let effective = settings::for_call(
+        deps.iii.as_ref(),
+        &req.session_id,
+        another_harness(req.harness.as_deref()),
+        &cfg,
+    )
+    .await;
 
     let arguments = req
         .arguments
@@ -256,6 +261,7 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: None,
+            harness: None,
         }
     }
 
@@ -335,6 +341,38 @@ mod tests {
         .await;
     }
 
+    // Prevents: the probe letting an agent of another harness bind what the
+    // gate would hold for it, because the chat is in mode full.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chats_mode_full_does_not_apply_to_an_agent_of_another_harness() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            set_mode::handle(
+                &stack.deps,
+                SetModeRequest {
+                    session_id: "s_1".into(),
+                    mode: PermissionMode::Full,
+                },
+            )
+            .await
+            .unwrap();
+            for (harness, verdict) in [
+                (None, EvaluateVerdict::Allow),
+                (Some("claude-code"), EvaluateVerdict::NeedsApproval),
+            ] {
+                let probe = EvaluateRequest {
+                    harness: harness.map(str::to_string),
+                    ..req("mail::send")
+                };
+                assert_eq!(
+                    handle(&stack.deps, probe).await.unwrap().verdict,
+                    verdict,
+                    "{harness:?}"
+                );
+            }
+        })
+        .await;
+    }
+
     // Prevents: the probe reporting `allow` for a sub-agent in another
     // harness that the gate itself would hold for the person.
     #[tokio::test(flavor = "multi_thread")]
@@ -378,6 +416,7 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments: None,
+                harness: None,
             };
             assert!(handle(&stack.deps, bad_session).await.is_err());
         })

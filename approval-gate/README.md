@@ -306,11 +306,13 @@ this deployment decides, and no value says that a call needs no person.
 
 A call can come from an agent that runs in another harness, such as Claude
 Code, through iii's harness. The hook input names it (`harness`). Such an
-agent has its own permission mode there, so the chat's mode, trust list and
-"approve always" are not applied to its calls of iii's functions: this
-deployment's floor, `rules` and `policy` decide, and what they leave open
-**holds**. The pending record carries `harness`; a surface offers allow and
-deny there, and no "approve always".
+agent has its own permission mode there, so for its calls of iii's functions
+this deployment's `default_mode` applies. The chat's own mode counts only
+where it is stricter (or cannot be read: then as `manual`), and the chat's
+trust list and "approve always" do not count at all. The floor, `rules`,
+`policy` and a worker's mark decide as for any call. `approval::evaluate`
+takes the same `harness`. The pending record carries it; a surface offers
+allow and deny there, and no "approve always".
 
 ### Functions that need a person
 
