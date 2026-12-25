@@ -34,10 +34,9 @@ export function MergeWhenReadyItem({
     if (pr.state === 'draft') return 'draft'
     if (pr.autoMerge) return null
     if (!pr.merge) return 'not read yet'
-    // GitHub would not wait: it is no "when ready" any more.
-    if (nothingMissing(pr.merge))
-      return canMerge ? 'ready: use Merge' : 'would merge now'
-    return null
+    // GitHub would not wait any more. The row's button is for that; where it is
+    // another one, as with a failing check nobody requires, this merges now.
+    return canMerge && nothingMissing(pr.merge) ? 'ready: use Merge' : null
   }
   const reason = whyNot()
   const asks = pr.merge && !pr.autoMerge ? mergeQuestion(pr, pr.merge) : null

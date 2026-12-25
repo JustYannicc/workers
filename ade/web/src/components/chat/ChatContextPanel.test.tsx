@@ -910,11 +910,16 @@ describe('ChatContextPanel', () => {
       },
     )
 
-    it('names no button that is not there', async () => {
+    it('merges now itself where the row has no Merge', async () => {
       github({ listed: { mergeStateStatus: 'UNSTABLE' }, checks: 'pending' })
       await open()
-      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
-      expect(mergeItem()?.textContent).toContain('would merge now')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(label()).toBe(sureLabel('merge', 'c0ffee1', 'main', 'github'))
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
     })
 
     it('can be turned off when nothing is missing any more', async () => {

@@ -9,6 +9,8 @@ import { getIiiClient } from '@/lib/iii-client'
 import {
   type AskedMerge,
   changedSince,
+  type MergeFacts,
+  nothingMissing,
   whyNoMerge,
 } from '@/lib/pull-request-button'
 import {
@@ -20,6 +22,8 @@ import {
 import {
   autoMergeLabel,
   autoMergeWaits,
+  type MergeStep,
+  methodLabel,
   refusal,
   sureLabel,
 } from './merge-button'
@@ -229,17 +233,28 @@ export async function mergeNow(
   ])
 }
 
+/** With nothing missing GitHub doesn't wait: then it is a merge now. */
+const stepOf = (facts: MergeFacts): MergeStep =>
+  nothingMissing(facts) ? 'merge' : 'turn-on-auto-merge'
+
 /** What is said before "Merge when ready" is turned on. ponytail: it
  * squashes, as these repositories do; one that forbids it says so. */
-export function mergeQuestion(pr: PullRequestRef, { head, base }: AskedMerge) {
+export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
+  const { head, base } = facts
+  const does = stepOf(facts)
+  const now = does === 'merge'
   const commit = head.slice(0, 7)
+  const how = now ? methodLabel('squash') : autoMergeLabel('squash')
+  const what = `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}.`
   return {
     /** What the second click does. */
-    question: sureLabel('turn-on-auto-merge', head, base, 'github'),
+    question: sureLabel(does, head, base, 'github'),
     /** What the question leaves out. */
-    note: `Now at ${commit}, squashed.`,
+    note: now
+      ? 'It is squashed and merged now.'
+      : `Now at ${commit}, squashed.`,
     /** All of it, before the first click too. */
-    what: `${autoMergeLabel('squash')}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}. ${autoMergeWaits('github')}`,
+    what: now ? what : `${what} ${autoMergeWaits('github')}`,
   }
 }
 
@@ -250,20 +265,23 @@ export function mergeQuestion(pr: PullRequestRef, { head, base }: AskedMerge) {
 export async function mergeWhenReady(
   gh: GhRunner,
   pr: PullRequestRef,
-  asked: AskedMerge,
+  asked: MergeFacts,
 ): Promise<string | null> {
   const now = await readAgain(gh, pr, asked)
   if ('problem' in now) return now.problem
+  const does = stepOf(asked)
   const error = await runGh(gh, [
     'pr',
     'merge',
     String(pr.number),
     '-R',
     pr.repo,
-    '--auto',
+    // Whoever was asked about a merge now didn't agree to one later, with
+    // whatever is pushed until then: GitHub refuses that one instead.
+    ...(does === 'merge' ? [] : ['--auto']),
     '--squash',
     '--match-head-commit',
     asked.head,
   ])
-  return error && refusal('turn-on-auto-merge', error)
+  return error && refusal(does, error)
 }

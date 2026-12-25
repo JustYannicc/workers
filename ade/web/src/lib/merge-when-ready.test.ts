@@ -19,7 +19,13 @@ const open = {
   headRefOid: 'abcdef0123456789',
   baseRefName: 'main',
 }
-const asked = { head: open.headRefOid, base: open.baseRefName }
+const asked = {
+  mergeable: 'MERGEABLE',
+  status: 'BLOCKED',
+  review: '',
+  head: open.headRefOid,
+  base: open.baseRefName,
+}
 const NONE = "no checks reported on the 'fix/till' branch"
 const answering =
   (now: object | null, checks?: { bucket: string }[] | string) =>
