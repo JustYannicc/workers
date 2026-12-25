@@ -9,6 +9,7 @@ import {
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import { choose, onScreen } from '@/lib/theme/chosen'
 import { flatten, parseColor, toHex } from '@/lib/theme/color'
 import {
   type Draft,
@@ -19,20 +20,10 @@ import {
   withSide,
 } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
-import {
-  deleteTheme,
-  findTheme,
-  MOST_THEMES,
-  type NotKept,
-  saveTheme,
-} from '@/lib/theme/library'
+import { deleteTheme, saveTheme } from '@/lib/theme/installation'
+import { findTheme } from '@/lib/theme/library'
 import type { Mode, Role } from '@/lib/theme/palette'
-
-/** Why a theme wasn't kept, in words. */
-export const WHY: Record<NotKept, string> = {
-  'no room': 'The browser has no room for it.',
-  'too many': `${MOST_THEMES} themes is the most.`,
-}
+import { WHY } from '@/lib/theme/why'
 
 /** A colour in words. Some words stand for several of the palette's roles, the
  *  first is the one that is shown. */
@@ -89,7 +80,10 @@ function hexOn(page: string, value: string): string {
 
 /** Save the draft, and choose it: it is what the page shows already. Gives
  *  back what is wrong, and has changed nothing then. */
-function save(draft: Draft, mode: Mode): { name: string } | { wrong: string } {
+async function save(
+  draft: Draft,
+  mode: Mode,
+): Promise<{ name: string } | { wrong: string }> {
   const done = finished(draft)
   if ('wrong' in done) {
     return {
@@ -102,20 +96,20 @@ function save(draft: Draft, mode: Mode): { name: string } | { wrong: string } {
   const { theme } = done
   const { from } = draft
   const before = from ? findTheme(from) : undefined
-  const failed = saveTheme(theme, from ?? undefined)
+  const failed = await saveTheme(theme, from ?? undefined)
   if (failed) return { wrong: `The theme wasn’t saved. ${WHY[failed]}` }
-  const { lightTheme, darkTheme } = readAppearance()
-  const chosen = (one: Mode, now: string) =>
-    theme[one] && (one === mode || now === from) ? theme.id : now
-  writeAppearance({
-    lightTheme: chosen('light', lightTheme),
-    darkTheme: chosen('dark', darkTheme),
-  })
+  const prefs = readAppearance()
+  const { lightTheme, darkTheme, agentLook } = prefs
+  const chosen = (one: Mode) =>
+    theme[one] && (one === mode || onScreen(one, prefs).id === from)
+      ? theme.id
+      : undefined
+  choose({ light: chosen('light'), dark: chosen('dark') })
   if (!appearanceIsKept()) {
     // Saved but not chosen for the next opening is neither: all back.
-    if (before) saveTheme(before, theme.id)
-    else deleteTheme(theme.id)
-    writeAppearance({ lightTheme, darkTheme })
+    if (before) await saveTheme(before, theme.id)
+    else await deleteTheme(theme.id)
+    writeAppearance({ lightTheme, darkTheme, agentLook })
     return { wrong: `The theme wasn’t saved. ${WHY['no room']}` }
   }
   return { name: theme.name }
@@ -139,6 +133,7 @@ export function ThemeEditor({
   const [mode] = useTheme()
   const [all, setAll] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const nameId = useId()
   const name = useRef<HTMLInputElement>(null)
   const editor = useRef<HTMLElement>(null)
@@ -288,8 +283,11 @@ export function ThemeEditor({
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
-          onClick={() => {
-            const done = save(draft, mode)
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true)
+            const done = await save(draft, mode)
+            setSaving(false)
             if ('wrong' in done) setProblem(done.wrong)
             else onClose(done.name)
           }}

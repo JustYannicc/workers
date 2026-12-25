@@ -5,6 +5,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { AgentLook } from '@/components/AgentLookNotice'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { showTheme, useTheme } from '@/hooks/use-theme'
@@ -12,11 +13,16 @@ import {
   drawnContrast,
   MORE_CONTRAST_QUERY,
   useAppearance,
-  writeAppearance,
 } from '@/lib/appearance-prefs'
+import { choose as chooseTheme, keepTheme, onScreen } from '@/lib/theme/chosen'
 import type { Draft } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
-import { isBuiltIn, themesFor, useAddedThemes } from '@/lib/theme/library'
+import {
+  type AddedTheme,
+  isBuiltIn,
+  themesFor,
+  useAddedThemes,
+} from '@/lib/theme/library'
 import { type Mode, OWN_LOOK_COLORS } from '@/lib/theme/palette'
 import { OWN_LOOK, type Theme } from '@/lib/theme/themes'
 import { cn } from '@/lib/utils'
@@ -24,8 +30,7 @@ import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AddedThemesRow } from './AddedThemesRow'
 
-const FIELD = { light: 'lightTheme', dark: 'darkTheme' } as const
-const OWN: Record<Mode, Theme> = {
+const OWN: Record<Mode, AddedTheme> = {
   light: { id: OWN_LOOK, name: 'iii' },
   dark: { id: OWN_LOOK, name: 'iii' },
 }
@@ -101,14 +106,15 @@ function ThemeChoice({
     if (points) return () => showTheme(null)
   }, [points])
   const themes = [OWN[mode], ...themesFor(mode, useAddedThemes())]
-  const chosen = prefs[FIELD[mode]]
-  // A theme that is gone shows as iii's own look, which is what is painted.
-  const at = Math.max(
-    0,
-    themes.findIndex((theme) => theme.id === chosen),
-  )
-  const choose = (theme: Theme) => {
-    writeAppearance({ [FIELD[mode]]: theme.id })
+  const chosen = onScreen(mode, prefs)
+  const found = themes.findIndex((theme) => theme.id === chosen.id)
+  // A theme that is gone shows as iii's own look, which is what is painted. An
+  // agent's look is painted all the same: then none of these is chosen.
+  const at = found < 0 && !chosen.byAgent ? 0 : found
+  const choose = (theme: AddedTheme) => {
+    chooseTheme({ [mode]: theme.id })
+    // What a person uses, no agent changes any more.
+    void keepTheme(theme)
     // Chosen is chosen, wherever the mouse is.
     showTheme(null)
   }
@@ -120,7 +126,8 @@ function ThemeChoice({
     if (event.altKey || event.ctrlKey || event.metaKey) return
     if (!forward && !back) return
     event.preventDefault()
-    const next = (at + (forward ? 1 : -1) + themes.length) % themes.length
+    const from = Math.max(0, at)
+    const next = (from + (forward ? 1 : -1) + themes.length) % themes.length
     choose(themes[next])
     event.currentTarget
       .querySelectorAll<HTMLElement>('[role="radio"]')
@@ -140,7 +147,7 @@ function ThemeChoice({
           key={theme.id}
           role="radio"
           aria-checked={index === at}
-          tabIndex={index === at ? 0 : -1}
+          tabIndex={index === Math.max(0, at) ? 0 : -1}
           onClick={() => choose(theme)}
           onPointerEnter={(event) => {
             if (points && event.pointerType === 'mouse') {
@@ -162,7 +169,7 @@ function ThemeChoice({
             {/* A name can look like one of iii's; this can't. */}
             {isBuiltIn(theme.id) ? null : (
               <span className="ml-auto shrink-0 text-xs text-ink-ghost">
-                yours
+                {theme.by_agent ? 'by an agent' : 'yours'}
               </span>
             )}
           </span>
@@ -176,8 +183,14 @@ function ThemeChoice({
 export function ThemeRows() {
   const [draft, setDraft] = useState<Draft | null>(null)
   const still = draft !== null
+  const [{ agentLook }] = useAppearance()
   return (
     <>
+      {agentLook ? (
+        <li className="flex py-4 text-sm text-ink">
+          <AgentLook />
+        </li>
+      ) : null}
       <SettingsRow
         id={GENERAL_ANCHOR.lightTheme}
         label="Light theme"

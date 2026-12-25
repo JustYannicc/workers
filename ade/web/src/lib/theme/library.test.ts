@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { APPEARANCE_KEY } from '../appearance-prefs'
 import { SHARED_STORAGE_KEYS } from '../engine-storage'
 import {
   addedThemes,
   asCopy,
-  deleteTheme,
+  deleteHere,
   findTheme,
   MOST_THEMES,
-  saveTheme,
+  saveHere,
   THEMES_KEY,
   themesFor,
 } from './library'
@@ -22,29 +23,29 @@ const theme = (id: string, name = id): Theme => ({
 
 afterEach(() => {
   vi.restoreAllMocks()
-  for (const { id } of addedThemes()) deleteTheme(id)
+  for (const { id } of addedThemes()) deleteHere(id)
   localStorage.clear()
 })
 
 describe('the themes somebody added', () => {
   it('stand beside the built-in ones, for the modes they have', () => {
-    expect(saveTheme(theme('nord'))).toBeNull()
+    expect(saveHere(theme('nord'))).toBeNull()
     expect(findTheme('nord')?.name).toBe('nord')
     const ids = (mode: 'light' | 'dark') =>
       themesFor(mode, addedThemes()).map(({ id }) => id)
     expect(ids('dark')).toContain('nord')
     expect(ids('light')).not.toContain('nord')
-    deleteTheme('nord')
+    deleteHere('nord')
     expect(findTheme('nord')).toBeUndefined()
   })
 
   it('are replaced in their place, or kept under the next free name', () => {
-    saveTheme(theme('nord'))
-    saveTheme(theme('sky'))
-    saveTheme(theme('nord', 'Nord'))
+    saveHere(theme('nord'))
+    saveHere(theme('sky'))
+    saveHere(theme('nord', 'Nord'))
     expect(addedThemes().map(({ name }) => name)).toEqual(['Nord', 'sky'])
     // A new name, the same place.
-    saveTheme(theme('north', 'North'), 'nord')
+    saveHere(theme('north', 'North'), 'nord')
     expect(addedThemes().map(({ name }) => name)).toEqual(['North', 'sky'])
   })
 
@@ -56,7 +57,7 @@ describe('the themes somebody added', () => {
       expect(copy.name).toMatch(/ 2$/)
       // What makes the id out of the name anywhere else comes to the same.
       expect(copy.id).toBe(themeIdFrom(themeName(copy.name, '')))
-      saveTheme(copy)
+      saveHere(copy)
       expect(asCopy(first).name).toMatch(/ 3$/)
     }
   })
@@ -88,32 +89,33 @@ describe('the themes somebody added', () => {
   })
 
   it('are kept, or everything stays as it was', () => {
-    saveTheme(theme('nord', 'Nord'))
+    saveHere(theme('nord', 'Nord'))
     const before = addedThemes()
     const full = vi
       .spyOn(Storage.prototype, 'setItem')
       .mockImplementation(() => {
         throw new Error('full')
       })
-    expect(saveTheme(theme('sky'))).toBe('no room')
-    expect(saveTheme(theme('nord', 'NORD'))).toBe('no room')
+    expect(saveHere(theme('sky'))).toBe('no room')
+    expect(saveHere(theme('nord', 'NORD'))).toBe('no room')
     expect(addedThemes()).toEqual(before)
     full.mockRestore()
     // One the storage would give back as nothing is no theme to keep.
     const empty = { id: 'empty', name: 'Empty', dark: { colors: {} } }
-    expect(saveTheme(empty)).toBe('no room')
+    expect(saveHere(empty)).toBe('no room')
     expect(addedThemes()).toEqual(before)
   })
 
   it('end at a number, and can be renamed there', () => {
-    for (let n = 0; n < MOST_THEMES; n += 1) saveTheme(theme(`t${n}`))
-    expect(saveTheme(theme('one-more'))).toBe('too many')
+    for (let n = 0; n < MOST_THEMES; n += 1) saveHere(theme(`t${n}`))
+    expect(saveHere(theme('one-more'))).toBe('too many')
     expect(findTheme('one-more')).toBeUndefined()
-    expect(saveTheme(theme('renamed'), 't5')).toBeNull()
+    expect(saveHere(theme('renamed'), 't5')).toBeNull()
     expect(addedThemes()[5].id).toBe('renamed')
   })
 
-  it('are the same on every engine, like the choice', () => {
-    expect(SHARED_STORAGE_KEYS).toContain(THEMES_KEY)
+  it("are each engine's own, while the choice is the device's", () => {
+    expect(SHARED_STORAGE_KEYS).not.toContain(THEMES_KEY)
+    expect(SHARED_STORAGE_KEYS).toContain(APPEARANCE_KEY)
   })
 })

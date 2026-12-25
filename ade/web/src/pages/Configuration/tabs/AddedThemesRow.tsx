@@ -5,15 +5,16 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { showTheme, useTheme } from '@/hooks/use-theme'
 import { readAppearance } from '@/lib/appearance-prefs'
+import { onScreen, undoAgentLook } from '@/lib/theme/chosen'
 import { type Draft, editDraft, newDraft } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
+import { deleteTheme, saveTheme } from '@/lib/theme/installation'
 import {
   asCopy,
-  deleteTheme,
   findTheme,
   isBuiltIn,
-  saveTheme,
   useAddedThemes,
+  useAreInstalled,
 } from '@/lib/theme/library'
 import type { Mode } from '@/lib/theme/palette'
 import {
@@ -25,10 +26,11 @@ import {
 } from '@/lib/theme/theme-file'
 import { themeName } from '@/lib/theme/theme-name'
 import type { Theme } from '@/lib/theme/themes'
+import { WHY } from '@/lib/theme/why'
 import { cn } from '@/lib/utils'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
-import { ThemeEditor, WHY } from './ThemeEditor'
+import { ThemeEditor } from './ThemeEditor'
 
 /** More files at once are a mistake, such as a whole folder. */
 const MOST_FILES = 20
@@ -47,8 +49,8 @@ const other = (mode: Mode): Mode => (mode === 'dark' ? 'light' : 'dark')
 const count = (number: number, one: string) =>
   `${number} ${one}${number === 1 ? '' : 's'}`
 
-function add({ theme, left }: ReadTheme): Said {
-  const failed = saveTheme(theme)
+async function add({ theme, left }: ReadTheme): Promise<Said> {
+  const failed = await saveTheme(theme)
   if (failed) {
     return {
       text: `“${theme.name}” wasn’t added. ${WHY[failed]}`,
@@ -83,9 +85,10 @@ async function read(file: File): Promise<Said> {
     const found = readThemeFile(await file.text(), file.name)
     const { id } = found.theme
     // Nobody else's theme goes by the name of one of iii's.
-    if (isBuiltIn(id)) return add({ ...found, theme: asCopy(found.theme) })
+    if (isBuiltIn(id))
+      return await add({ ...found, theme: asCopy(found.theme) })
     const there = findTheme(id)
-    if (!there) return add(found)
+    if (!there) return await add(found)
     return {
       text: `You already have a theme called “${there.name}”.`,
       waiting: found,
@@ -125,6 +128,7 @@ export function AddedThemesRow({
   onDraft: (draft: Draft | null) => void
 }) {
   const themes = useAddedThemes()
+  const installed = useAreInstalled()
   const [mode] = useTheme()
   const [outcomes, setOutcomes] = useState<Outcome[]>([])
   const input = useRef<HTMLInputElement>(null)
@@ -169,8 +173,8 @@ export function AddedThemesRow({
     say(said)
   }
 
-  const answer = (outcome: Outcome, found: ReadTheme) => {
-    const said = add(found)
+  const answer = async (outcome: Outcome, found: ReadTheme) => {
+    const said = await add(found)
     setOutcomes((all) =>
       all.map((one) =>
         one.key === outcome.key ? { ...said, key: one.key } : one,
@@ -189,7 +193,13 @@ export function AddedThemesRow({
       returnFocus: 'cancel',
     })
     if (!sure) return
-    deleteTheme(theme.id)
+    const failed = await deleteTheme(theme.id)
+    if (failed) {
+      const text = `“${theme.name}” wasn’t deleted. ${WHY[failed]}`
+      say([{ text, failed: true }])
+      return
+    }
+    if (readAppearance().agentLook?.id === theme.id) undoAgentLook()
     say([{ text: `“${theme.name}” is deleted.` }])
     focusOn()
   }
@@ -198,7 +208,11 @@ export function AddedThemesRow({
     <SettingsRow
       id={GENERAL_ANCHOR.addedThemes}
       label="Your themes"
-      description="Make one, or add a theme file from iii, VS Code or T3 Code. Only its colours are used."
+      description={`Make one, or add a theme file from iii, VS Code or T3 Code. Only its colours are used. ${
+        installed
+          ? 'Every browser that uses this server has them; which one is used is up to each.'
+          : 'They are kept in this browser.'
+      }`}
       layout="stacked"
       control={
         <div className="flex w-full flex-col items-start gap-3">
@@ -215,6 +229,7 @@ export function AddedThemesRow({
                       : theme.light
                         ? 'Light only'
                         : 'Dark only'}
+                    {theme.by_agent ? ', by an agent' : null}
                   </span>
                   <IconButton
                     label={`Edit ${theme.name}`}
@@ -257,9 +272,7 @@ export function AddedThemesRow({
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  const { lightTheme, darkTheme } = readAppearance()
-                  const chosen = mode === 'dark' ? darkTheme : lightTheme
-                  open(newDraft(findTheme(chosen), mode))
+                  open(newDraft(onScreen(mode, readAppearance()).theme, mode))
                 }}
               >
                 Make a theme
@@ -297,7 +310,7 @@ export function AddedThemesRow({
                   <Question
                     outcome={outcome}
                     disabled={draft !== null}
-                    onAnswer={answer}
+                    onAnswer={(one, found) => void answer(one, found)}
                   />
                 </li>
               ))}

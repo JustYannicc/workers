@@ -14,7 +14,7 @@ import {
   startAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
-import { addedThemes, deleteTheme } from '@/lib/theme/library'
+import { addedThemes, deleteHere } from '@/lib/theme/library'
 import { PAINT_KEY } from '@/lib/theme/paint'
 import { ThemeRows } from './ThemeRows'
 ;(
@@ -47,7 +47,7 @@ afterEach(() => {
   act(() => {
     root.unmount()
     writeAppearance(DEFAULT_APPEARANCE)
-    for (const { id } of addedThemes()) deleteTheme(id)
+    for (const { id } of addedThemes()) deleteHere(id)
   })
   stop()
   host.remove()
@@ -55,7 +55,7 @@ afterEach(() => {
 })
 
 const press = (label: string) =>
-  act(() => {
+  act(async () => {
     const button = [...host.querySelectorAll('button')].find(
       (one) =>
         one.textContent === label || one.getAttribute('aria-label') === label,
@@ -77,8 +77,8 @@ function type(label: string, value: string) {
   })
 }
 
-it('shows a new theme on the page at once, and chooses it when saved', () => {
-  press('Make a theme')
+it('shows a new theme on the page at once, and chooses it when saved', async () => {
+  await press('Make a theme')
   type('Page', '#102030')
   const shown = background()
   expect(shown).toMatch(/^oklch/)
@@ -87,7 +87,7 @@ it('shows a new theme on the page at once, and chooses it when saved', () => {
   expect(localStorage.getItem(PAINT_KEY)).toBeNull()
 
   type('Name', 'Deep Sea')
-  press('Save theme')
+  await press('Save theme')
   expect(addedThemes().map(({ name }) => name)).toEqual(['Deep Sea'])
   expect(readAppearance()).toMatchObject({
     darkTheme: 'deep-sea',
@@ -97,55 +97,55 @@ it('shows a new theme on the page at once, and chooses it when saved', () => {
   expect(localStorage.getItem(PAINT_KEY)).toContain('deep-sea')
 })
 
-it('puts everything back when it is left', () => {
+it('puts everything back when it is left', async () => {
   act(() => void writeAppearance({ darkTheme: 'grove' }))
   const before = background()
-  press('Make a theme')
+  await press('Make a theme')
   type('Page', '#400000')
   expect(background()).not.toBe(before)
-  press('Cancel')
+  await press('Cancel')
   expect(background()).toBe(before)
   expect(addedThemes()).toEqual([])
 
-  press('Make a theme')
-  press('Light')
+  await press('Make a theme')
+  await press('Light')
   expect(page.dataset.theme).toBe('light')
   act(() => root.render(null))
   expect(page.dataset.theme).toBe('dark')
   expect(background()).toBe(before)
 })
 
-it('goes a step back', () => {
-  press('Make a theme')
+it('goes a step back', async () => {
+  await press('Make a theme')
   const start = background()
   type('Page', '#103010')
-  press('Undo')
+  await press('Undo')
   expect(background()).toBe(start)
 })
 
-it('takes no name another theme has', () => {
-  press('Make a theme')
-  press('Save theme')
-  press('Make a theme')
+it('takes no name another theme has', async () => {
+  await press('Make a theme')
+  await press('Save theme')
+  await press('Make a theme')
   type('Name', 'My theme')
-  press('Save theme')
+  await press('Save theme')
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(
     'There is a theme called “My theme” already.',
   )
   expect(addedThemes()).toHaveLength(1)
 })
 
-it('stays chosen under a new name', () => {
-  press('Make a theme')
-  press('Save theme')
-  press('Edit My theme')
+it('stays chosen under a new name', async () => {
+  await press('Make a theme')
+  await press('Save theme')
+  await press('Edit My theme')
   type('Name', 'Better')
-  press('Save theme')
+  await press('Save theme')
   expect(addedThemes().map(({ id }) => id)).toEqual(['better'])
   expect(readAppearance().darkTheme).toBe('better')
 })
 
-it('shows a theme the mouse points at, and only as long as it does', () => {
+it('shows a theme the mouse points at, and only as long as it does', async () => {
   const group = host.querySelector('[aria-label="Dark theme"]')
   const card = [...(group?.querySelectorAll('button') ?? [])].find(
     (one) => one.textContent === 'Iris',
@@ -170,7 +170,7 @@ const nextFrame = () =>
   })
 
 it('follows the switch between light and dark in the header', async () => {
-  press('Make a theme')
+  await press('Make a theme')
   const pressed = () =>
     host.querySelector('section [aria-pressed="true"]')?.textContent
   expect(pressed()).toBe('Dark')
@@ -180,9 +180,9 @@ it('follows the switch between light and dark in the header', async () => {
   expect(page.dataset.theme).toBe('light')
 })
 
-it('changes every kind of text with one colour', () => {
-  press('Make a theme')
-  press('All colours')
+it('changes every kind of text with one colour', async () => {
+  await press('Make a theme')
+  await press('All colours')
   type('Text', '#ffcc00')
   const text = (role: string) => page.style.getPropertyValue(`--${role}`)
   for (const role of ['card', 'popover', 'secondary', 'accent']) {
@@ -190,19 +190,19 @@ it('changes every kind of text with one colour', () => {
   }
 })
 
-it('shows a line as it looks on the page, not as solid white', () => {
-  press('Make a theme')
-  press('All colours')
+it('shows a line as it looks on the page, not as solid white', async () => {
+  await press('Make a theme')
+  await press('All colours')
   const lines = host.querySelector<HTMLInputElement>('[aria-label="Lines"]')
   expect(lines?.value).toMatch(/^#([0-3][0-9a-f])\1\1$/)
 })
 
 it('takes the focus with it', async () => {
-  press('Make a theme')
+  await press('Make a theme')
   expect(document.activeElement).toBe(
     host.querySelector('section input:not([type="color"])'),
   )
-  press('Save theme')
+  await press('Save theme')
   await nextFrame()
   expect(document.activeElement?.textContent).toBe('Make a theme')
   expect(host.querySelector('[aria-live]')?.textContent).toBe(
@@ -210,7 +210,7 @@ it('takes the focus with it', async () => {
   )
 })
 
-it('shows what was clicked, wherever the mouse stays', () => {
+it('shows what was clicked, wherever the mouse stays', async () => {
   const group = host.querySelector('[aria-label="Dark theme"]')
   const card = (name: string) =>
     [...(group?.querySelectorAll('button') ?? [])].find(
@@ -232,37 +232,37 @@ it('shows what was clicked, wherever the mouse stays', () => {
   expect(page.dataset.themeId).toBe('ocean')
 })
 
-it('puts everything back when the browser has no room', () => {
-  press('Make a theme')
+it('puts everything back when the browser has no room', async () => {
+  await press('Make a theme')
   const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new Error('full')
   })
-  press('Save theme')
+  await press('Save theme')
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(
     'The theme wasn’t saved. The browser has no room for it.',
   )
-  press('Cancel')
+  await press('Cancel')
   full.mockRestore()
   expect(addedThemes()).toEqual([])
   expect(background()).toBe('')
 })
 
 it('keeps the focus in the editor when a button goes away', async () => {
-  press('Make a theme')
-  press('Light')
+  await press('Make a theme')
+  await press('Light')
   await nextFrame()
-  press('Add light colours')
+  await press('Add light colours')
   await nextFrame()
   expect(document.activeElement?.getAttribute('aria-label')).toBe('Page')
-  press('Work out buttons again')
+  await press('Work out buttons again')
   await nextFrame()
   expect(document.activeElement?.getAttribute('aria-label')).toBe('Buttons')
 })
 
-it('saves nothing when the choice can not be kept', () => {
-  press('Make a theme')
-  press('Save theme')
-  press('Edit My theme')
+it('saves nothing when the choice can not be kept', async () => {
+  await press('Make a theme')
+  await press('Save theme')
+  await press('Edit My theme')
   type('Name', 'Better')
   const set = Storage.prototype.setItem
   const full = vi
@@ -271,16 +271,16 @@ it('saves nothing when the choice can not be kept', () => {
       if (key === 'iii-appearance') throw new Error('full')
       set.call(this, key, value)
     })
-  press('Save theme')
+  await press('Save theme')
   full.mockRestore()
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('no room')
   expect(addedThemes().map(({ id }) => id)).toEqual(['my-theme'])
   expect(readAppearance().darkTheme).toBe('my-theme')
 })
 
-it("marks a theme that isn't one of iii's", () => {
-  press('Make a theme')
-  press('Save theme')
+it("marks a theme that isn't one of iii's", async () => {
+  await press('Make a theme')
+  await press('Save theme')
   const cards = host.querySelectorAll('[aria-label="Dark theme"] button')
   expect(
     [...cards].filter((one) => one.textContent?.includes('yours')),

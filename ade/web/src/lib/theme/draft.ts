@@ -115,5 +115,9 @@ export function finished(
   if (id !== draft.from && isTaken(id)) {
     return { wrong: 'taken', by: findTheme(id)?.name ?? name }
   }
-  return { theme: { ...draft.theme, name, id } }
+  // Only the theme: whoever changes an agent's has made one of their own.
+  const { light, dark } = draft.theme
+  return {
+    theme: { id, name, ...(light && { light }), ...(dark && { dark }) },
+  }
 }

@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { addedThemes, deleteTheme } from '@/lib/theme/library'
+import { addedThemes, deleteHere } from '@/lib/theme/library'
 import { AddedThemesRow } from './AddedThemesRow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -28,7 +28,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => {
     root.unmount()
-    for (const { id } of addedThemes()) deleteTheme(id)
+    for (const { id } of addedThemes()) deleteHere(id)
   })
   host.remove()
   localStorage.clear()
@@ -53,7 +53,7 @@ async function choose(files: Record<string, string>) {
   })
 }
 const press = (label: string) =>
-  act(() =>
+  act(async () =>
     [...host.querySelectorAll('button')]
       .find((button) => button.getAttribute('aria-label') === label)
       ?.click(),
@@ -77,10 +77,10 @@ it('asks before it replaces one, and changes nothing until then', async () => {
   expect(said()).toContain('You already have a theme called “Nord”.')
   expect(addedThemes()).toEqual(before)
 
-  press('Keep both Nord')
+  await press('Keep both Nord')
   expect(addedThemes().map(({ name }) => name)).toEqual(['Nord', 'Nord 2'])
   await choose({ 'nord.json': nord('#101010') })
-  press('Replace Nord')
+  await press('Replace Nord')
   expect(addedThemes()).toHaveLength(2)
   expect(addedThemes()[0].dark).toEqual(addedThemes()[1].dark)
 })

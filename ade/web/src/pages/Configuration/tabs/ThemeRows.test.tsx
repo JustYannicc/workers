@@ -7,6 +7,7 @@ import {
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import { addedThemes, deleteHere, saveHere } from '@/lib/theme/library'
 import { ThemeRows } from './ThemeRows'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -26,6 +27,7 @@ afterEach(() => {
   act(() => {
     root.unmount()
     writeAppearance(DEFAULT_APPEARANCE)
+    for (const { id } of addedThemes()) deleteHere(id)
   })
   host.remove()
   localStorage.clear()
@@ -71,4 +73,40 @@ it('moves with the arrow keys, round at the ends, and keeps the focus', () => {
 it("shows iii's own look for a theme that is gone", () => {
   act(() => void writeAppearance({ darkTheme: 'deleted-one' }))
   expect(chosen('Dark theme')).toBe('iii')
+})
+
+it("shows an agent's look as what is painted, and a choice ends it", async () => {
+  const theme = {
+    id: 'agent-1',
+    name: 'Forest',
+    dark: { colors: { background: 'oklch(0.2 0 0)' } },
+    by_agent: true as const,
+    offered: true as const,
+  }
+  act(() => {
+    saveHere(theme)
+    writeAppearance({ darkTheme: 'ocean', agentLook: { id: theme.id, theme } })
+  })
+  expect(chosen('Dark theme')).toBe('Forestby an agent')
+  expect(chosen('Light theme')).toBe('iii')
+  expect(host.textContent).toContain('Look changed by an agent')
+  await act(async () =>
+    [...(group('Dark theme')?.querySelectorAll('button') ?? [])]
+      .find((card) => card.textContent?.startsWith('Forest'))
+      ?.click(),
+  )
+  // Used by the person: no agent changes it any more.
+  expect(readAppearance()).toMatchObject({
+    darkTheme: 'agent-1',
+    agentLook: null,
+  })
+  expect(addedThemes()).toEqual([{ ...theme, offered: undefined }])
+  expect(host.textContent).not.toContain('Look changed by an agent')
+
+  // Deleted elsewhere while it is on the screen: none of the others is chosen.
+  act(() => {
+    deleteHere(theme.id)
+    writeAppearance({ agentLook: { id: theme.id, theme } })
+  })
+  expect(chosen('Dark theme')).toBeUndefined()
 })

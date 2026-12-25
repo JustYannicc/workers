@@ -173,6 +173,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { useOpenChat } from '@/lib/open-chats'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -545,6 +546,7 @@ export function ChatView({
   side,
   asideSide = 'right',
 }: ChatViewProps) {
+  useOpenChat(conversation.id)
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
   const headerAside = readOnly

@@ -50,6 +50,11 @@ stack; traces need the engine's OpenTelemetry export.
   continue there: `ade::working-directory::propose` (never just to inspect
   a file).
 - You need to know what the operator currently sees: `ade::workspace::list`.
+- The user asks for another look of the console ("make it look like a forest",
+  "switch to Ocean"): `ade::themes::list` for the colour names and the themes
+  that are there, then `ade::themes::set`. Only when they ask. Give `light`
+  and `dark` unless they want one of them, `background` and `primary` at
+  least, and tell them what `note` says.
 
 ## Chat-owned Context tracking
 

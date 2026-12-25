@@ -9,10 +9,10 @@ import {
   withName,
   withSide,
 } from './draft'
-import { addedThemes, deleteTheme, findTheme, saveTheme } from './library'
+import { addedThemes, deleteHere, findTheme, saveHere } from './library'
 
 afterEach(() => {
-  for (const { id } of addedThemes()) deleteTheme(id)
+  for (const { id } of addedThemes()) deleteHere(id)
   localStorage.clear()
 })
 
@@ -29,13 +29,13 @@ describe('making a theme', () => {
       id: 'my-theme',
       name: 'My theme',
     })
-    saveTheme({ ...newDraft(grove, 'dark').theme })
+    saveHere({ ...newDraft(grove, 'dark').theme })
     expect(newDraft(grove, 'dark').theme.name).toBe('My theme 2')
   })
 
   it('can be kept as it starts, in both modes', () => {
     const { theme } = withSide(newDraft(undefined, 'dark'), 'light', 0)
-    expect(saveTheme(theme)).toBeNull()
+    expect(saveHere(theme)).toBeNull()
     expect(findTheme(theme.id)).toEqual(theme)
   })
 
@@ -76,7 +76,7 @@ describe('saving it', () => {
       theme: { id: 'night-sky', name: 'Night Sky' },
     })
     expect(finished(withName(draft, '   ', 0))).toEqual({ wrong: 'no name' })
-    saveTheme({ ...draft.theme, id: 'nord', name: 'Nord' })
+    saveHere({ ...draft.theme, id: 'nord', name: 'Nord' })
     expect(finished(withName(draft, 'NORD', 0))).toEqual({
       wrong: 'taken',
       by: 'Nord',
@@ -91,7 +91,7 @@ describe('saving it', () => {
 
   it('may keep its own name', () => {
     const { theme } = newDraft(undefined, 'dark')
-    saveTheme(theme)
+    saveHere(theme)
     expect(finished(editDraft(theme))).toEqual({ theme })
   })
 

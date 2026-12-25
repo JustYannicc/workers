@@ -30,7 +30,13 @@
   Pointing at a theme shows it, too.
 - **Your own themes from a file.** Settings, Appearance, Your themes takes theme files from iii, VS
   Code and T3 Code, and exports them. Only colours are read; own CSS is left out and no address in a
-  file is opened. A broken or too big file says so and changes nothing. They are kept in this browser.
+  file is opened. A broken or too big file says so and changes nothing. The ADE worker keeps them in its
+  data directory, so every browser that uses this server has them; which one is used stays up to each.
+- **Ask an agent for a look.** "Make iii look like a forest": the agent makes a theme and it shows in
+  the windows that have that chat open, with Undo and Keep. Undo is back at what you had, also after
+  several changes and a reload. An agent sets colours and nothing else, through the same checks as a theme
+  from a file, never changes a theme of yours, and at most four times a minute
+  (`ade::themes::list`, `ade::themes::set`).
 - **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
   theme's page, in the theme's own code colours where it brings some and in iii's otherwise, made
   readable there.

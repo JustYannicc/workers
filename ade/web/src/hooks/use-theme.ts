@@ -4,7 +4,7 @@ import {
   drawnContrast,
   readAppearance,
 } from '@/lib/appearance-prefs'
-import { findTheme } from '@/lib/theme/library'
+import { onScreen } from '@/lib/theme/chosen'
 import {
   paintTheme as paintPalette,
   showTheme as showPalette,
@@ -60,12 +60,14 @@ export function readThemePreference(): ThemePreference {
 let painted = ''
 
 function whatToPaint() {
-  const { lightTheme, darkTheme, contrast } = readAppearance()
+  const prefs = readAppearance()
   return {
-    choice: { light: lightTheme, dark: darkTheme },
-    // One of them may be replaced under the same name.
-    themes: [findTheme(lightTheme), findTheme(darkTheme)],
-    contrast: drawnContrast(contrast, deviceWantsMoreContrast()),
+    // The themes themselves: one may be replaced under the same name.
+    choice: {
+      light: onScreen('light', prefs).theme,
+      dark: onScreen('dark', prefs).theme,
+    },
+    contrast: drawnContrast(prefs.contrast, deviceWantsMoreContrast()),
   }
 }
 

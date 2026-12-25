@@ -1,5 +1,5 @@
 import { CODE_TONE_NAMES, type CodeTone } from './code'
-import { CANONICAL_COLOR, contrast, formatColor, parseColor } from './color'
+import { contrast, parseColor, plainColor } from './color'
 import { parseJsonc } from './jsonc'
 import { BLACK, isRole, type Mode, type Role, WHITE } from './palette'
 import { themeIdFrom, themeName } from './theme-name'
@@ -35,13 +35,6 @@ const isData = (value: unknown): value is Data =>
 const own = (data: Data, key: string): unknown =>
   Object.hasOwn(data, key) ? data[key] : undefined
 
-const plain = (value: unknown): string | null => {
-  // Written once more, its last digit could be another one.
-  if (typeof value === 'string' && CANONICAL_COLOR.test(value)) return value
-  const color = parseColor(value)
-  return color && formatColor(color)
-}
-
 export function readThemeFile(text: string, fileName: string): ReadTheme {
   if (text.length > MAX_THEME_BYTES) {
     throw new ThemeFileError('This file is too big for a theme.')
@@ -73,7 +66,7 @@ type Sides = Pick<Theme, Mode> & { left: string[] }
 function side(entries: Iterable<[string, unknown]>): ThemeSide | undefined {
   const colors: Partial<Record<Role, string>> = {}
   for (const [role, value] of entries) {
-    const color = isRole(role) ? plain(value) : null
+    const color = isRole(role) ? plainColor(value) : null
     if (color && isRole(role)) colors[role] = color
   }
   return Object.keys(colors).length > 0 ? { colors } : undefined
@@ -86,7 +79,7 @@ function withCode(
   if (!found) return undefined
   const code: Partial<Record<CodeTone, string>> = {}
   for (const [tone, value] of entries) {
-    const color = plain(value)
+    const color = plainColor(value)
     const known = CODE_TONE_NAMES.find((name) => name === tone)
     if (known && color) code[known] = color
   }
@@ -260,7 +253,7 @@ function readVsCode(data: Data): Sides {
   const found = side(
     Object.entries(FROM_VS_CODE).map(([role, names]): [string, unknown] => [
       role,
-      names.map((name) => plain(own(colors, name))).find(Boolean),
+      names.map((name) => plainColor(own(colors, name))).find(Boolean),
     ]),
   )
   const background = parseColor(found?.colors.background)
@@ -306,7 +299,8 @@ function scopeRules(rules: unknown): ScopeRule[] {
       .filter((one) =>
         SCOPES.some((ours) => ours === one || ours.startsWith(`${one}.`)),
       )
-    const color = selectors.length > 0 && plain(own(settings, 'foreground'))
+    const color =
+      selectors.length > 0 && plainColor(own(settings, 'foreground'))
     return color ? [{ selectors, color }] : []
   })
 }

@@ -154,6 +154,15 @@ export function formatColor(color: Color): string {
 export const CANONICAL_COLOR =
   /^oklch\([01](?:\.\d{1,4})? 0(?:\.\d{1,4})? \d{1,3}(?:\.\d{1,2})?(?: \/ [01](?:\.\d{1,3})?)?\)$/
 
+/** A colour out of a file or from a server, the way `formatColor` writes it;
+ *  `null` if it is none. */
+export function plainColor(value: unknown): string | null {
+  // Written once more, its last digit could be another one.
+  if (typeof value === 'string' && CANONICAL_COLOR.test(value)) return value
+  const color = parseColor(value)
+  return color && formatColor(color)
+}
+
 /** A see-through colour as it looks on `below`. */
 export function flatten(color: Color, below: Color): Color {
   if (color.alpha >= 1) return color

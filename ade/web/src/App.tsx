@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { AgentLookNotice } from '@/components/AgentLookNotice'
 import { ConnectionNotice } from '@/components/ConnectionNotice'
 import { ChatPanel } from '@/components/chat/ChatPanel'
 import { DecisionSideChat } from '@/components/chat/decision/DecisionSideChat'
@@ -22,6 +23,7 @@ import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
+import { InstalledThemes } from '@/components/InstalledThemes'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
@@ -669,6 +671,8 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
+        <AgentLookNotice />
+        <InstalledThemes />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />

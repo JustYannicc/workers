@@ -1,15 +1,14 @@
 import { CODE_TONE_NAMES, codeTones } from './code'
 import { CANONICAL_COLOR } from './color'
 import { guardPalette } from './guard'
-import { findTheme } from './library'
 import { type Contrast, type Mode, type Palette, ROLES } from './palette'
 import type { Theme, ThemeSide } from './themes'
 
 /** What `index.html` paints before the console's script arrives. */
 export const PAINT_KEY = 'iii-theme-paint'
 
-/** The theme chosen for light and the one for dark, by id. */
-export type ThemeChoice = Record<Mode, string>
+/** The theme for light and the one for dark; none is iii's own look. */
+export type ThemeChoice = Record<Mode, Theme | undefined>
 
 /** One mode of a theme, ready to be put on the page. */
 interface Paint {
@@ -71,8 +70,8 @@ export function paintTheme(
   contrast: Contrast,
 ): Palette | null {
   const paints = {
-    light: paintOf('light', findTheme(choice.light), contrast),
-    dark: paintOf('dark', findTheme(choice.dark), contrast),
+    light: paintOf('light', choice.light, contrast),
+    dark: paintOf('dark', choice.dark, contrast),
   }
   remember(paints)
   return put(mode, paints[mode])

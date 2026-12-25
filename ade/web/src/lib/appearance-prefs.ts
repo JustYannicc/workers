@@ -1,4 +1,5 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { type AddedTheme, isBuiltIn, parseTheme } from './theme/library'
 import { isThemeId, OWN_LOOK } from './theme/themes'
 
 /**
@@ -26,6 +27,19 @@ export interface AppearancePrefs {
   /** The theme for light and the one for dark, by id. */
   lightTheme: string
   darkTheme: string
+  /**
+   * What an agent shows, over the two above, until the person undoes it, keeps
+   * it or chooses something. What they had is never touched, so undoing is
+   * taking this away, however often the agent changed it.
+   */
+  agentLook: AgentLook | null
+}
+
+export interface AgentLook {
+  id: string
+  /** The theme as it was shown: the agent may change it for another window.
+   *  Only iii's own go by their id. */
+  theme?: AddedTheme
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
@@ -34,6 +48,7 @@ export const DEFAULT_APPEARANCE: AppearancePrefs = {
   panelMs: 220,
   lightTheme: OWN_LOOK,
   darkTheme: OWN_LOOK,
+  agentLook: null,
 }
 
 export const MAX_PANEL_MS = 400
@@ -52,6 +67,15 @@ function parsePanelMs(value: unknown): number {
   return Math.min(MAX_PANEL_MS, Math.max(0, Math.round(value)))
 }
 
+function parseAgentLook(value: unknown): AgentLook | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { id, theme: stored } = value as Partial<Record<string, unknown>>
+  if (!isThemeId(id)) return null
+  if (isBuiltIn(id)) return { id }
+  const theme = parseTheme(stored)
+  return theme?.id === id ? { id, theme } : null
+}
+
 const store = createPrefStore<AppearancePrefs>({
   key: APPEARANCE_KEY,
   event: 'iii:appearance',
@@ -67,6 +91,7 @@ const store = createPrefStore<AppearancePrefs>({
     // One this browser doesn't know stays chosen: it may come back.
     lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
     darkTheme: isThemeId(value.darkTheme) ? value.darkTheme : OWN_LOOK,
+    agentLook: parseAgentLook(value.agentLook),
   }),
 })
 
