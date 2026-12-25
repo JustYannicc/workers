@@ -389,8 +389,11 @@ fn sample(schema: &Value, root: &Value, all: bool) -> Value {
     if let Some(to) = schema["$ref"].as_str() {
         return sample(root.pointer(to.trim_start_matches('#')).unwrap(), root, all);
     }
-    if let Some(one) = schema["allOf"].as_array().or(schema["anyOf"].as_array()) {
-        return sample(&one[0], root, all);
+    // `oneOf` is one of a few words, each with what it means.
+    for several in ["allOf", "anyOf", "oneOf"] {
+        if let Some(one) = schema[several].as_array() {
+            return sample(&one[0], root, all);
+        }
     }
     if let Some(one) = schema["enum"].as_array() {
         return one[0].clone();
