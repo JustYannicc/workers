@@ -4,6 +4,7 @@ import { describeSideChatError, openSideChat } from '@/lib/backend/side-chats'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { errText } from '@/lib/errors'
 import { type GoalWord, goalWord } from '@/lib/goal'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   type OwnCommand,
   parseOwnCommand,
@@ -101,6 +102,9 @@ export function useChatCommands(host: ChatCommandsHost): {
   run: (typed: Typed) => Promise<boolean> | null
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
+  const otherAgent = Boolean(
+    host.harness && host.harness !== DEFAULT_HARNESS_ID,
+  )
   const { openModelPicker, clearFixed, armFreshSession, goalFixed } = host
   const { openUsageLimits, usageLimitsPending } = host
   const commands = useMemo((): SlashCommand[] => {
@@ -117,9 +121,11 @@ export function useChatCommands(host: ChatCommandsHost): {
       ? 'This is already a side chat. Ask in it directly.'
       : !sideChats
         ? 'Needs a newer harness worker.'
-        : hasReply
-          ? undefined
-          : 'A side chat starts from a reply, and this chat has none yet.'
+        : otherAgent
+          ? 'So far only a chat that iii runs itself can have side chats.'
+          : hasReply
+            ? undefined
+            : 'A side chat starts from a reply, and this chat has none yet.'
     return [
       {
         command: '/model',
@@ -176,6 +182,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     enabled,
     loading,
     inSideChat,
+    otherAgent,
     sideChats,
     hasReply,
     modelFixed,
