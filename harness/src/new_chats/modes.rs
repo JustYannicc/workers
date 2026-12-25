@@ -11,32 +11,25 @@ use serde_json::json;
 use super::setting::Selection;
 use crate::deps::Deps;
 use crate::functions::harnesses::OPTIONS_SET_SUFFIX;
-use crate::functions::model_options::{EFFORT, ModelOptionPick, PickValue};
-
-/// The effort at which Codex works on by itself for hours or days.
-const PERSISTENT: &str = "persistent";
+use crate::functions::model_options::{ModelOptionPick, PickValue};
 
 /// How long an agent's worker may take to store one pick.
 const SET_TIMEOUT_MS: u64 = 5_000;
 
-/// Takes the modes out of the default's options, by their `ids`.
+/// Takes the `modes` out of the default's options, by their ids.
 ///
-/// Where nobody writes (`person` false), none is left, nor is `persistent`: a
+/// Where nobody writes (`person` false), what is `person_only` is dropped: a
 /// schedule or an agent that starts a chat would else choose what is asked
-/// before the agent acts, or run for days with nobody watching.
+/// before the agent acts, or have it go on for days with nobody watching.
 pub(super) fn take_modes(
     selection: &mut Selection,
-    ids: &[String],
+    modes: &[String],
+    person_only: &[String],
     person: bool,
 ) -> Vec<ModelOptionPick> {
-    let all = std::mem::take(&mut selection.options);
-    let (mut modes, mut options): (Vec<_>, Vec<_>) =
-        all.into_iter().partition(|pick| ids.contains(&pick.id));
-    if !person {
-        modes.clear();
-        let persistent = PickValue::Choice(PERSISTENT.to_string());
-        options.retain(|pick| pick.id != EFFORT || pick.value != persistent);
-    }
+    let mut all = std::mem::take(&mut selection.options);
+    all.retain(|pick| person || !person_only.contains(&pick.id));
+    let (modes, options) = all.into_iter().partition(|pick| modes.contains(&pick.id));
     selection.options = options;
     modes
 }

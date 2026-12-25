@@ -31,10 +31,11 @@ use setting::{NewChats, Selection, own_default};
 
 pub const READ_ID: &str = "harness::new-chat-model";
 pub const READ_DESC: &str = "Internal control-plane: the model a new chat starts with, { project_id?, root?, harness? } -> \
-     { selection, source, out_of_usage?, skipped }. `selection` ({ harness, model: \"<provider>::<id>\", \
+     { selection, source, out_of_usage?, person_only, skipped }. `selection` ({ harness, model: \"<provider>::<id>\", \
      options: [{ id, value }] }, null when none is set or none can run) is what harness::send uses when \
      a send names no model: the project's default, else the global one, without the options the model \
-     does not have. `source` is project, global or fallback. `skipped` lists the defaults passed over, \
+     does not have. `source` is project, global or fallback. `person_only` names its options that a chat \
+     started by a schedule or an agent does not get. `skipped` lists the defaults passed over, \
      each with why: no_model, signed_out, no_harness, or other_harness when `harness` named another.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -96,6 +97,11 @@ pub struct NewChatModelResponse {
     /// The fallback was taken, because this default's provider is out of usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_usage: Option<OutOfUsage>,
+    /// The ids of the selection's options that count only in a chat a person
+    /// writes in: what an agent asks before it acts, and a level at which it
+    /// goes on by itself (`keeps_going` in its row). A chat a schedule or an
+    /// agent starts has the model's own there.
+    pub person_only: Vec<String>,
     pub skipped: Vec<Skipped>,
 }
 
@@ -112,20 +118,26 @@ fn project_of<'a>(
     }
 }
 
-/// A default that can run: what its model has of it, and which of its options
-/// are modes, which decide what an agent asks before it acts.
+/// A default that can run: what its model has of it.
 #[derive(Debug, PartialEq)]
 struct Fitted {
     selection: Selection,
+    /// The ids of its modes, which decide what an agent asks before it acts.
     modes: Vec<String>,
+    /// [`NewChatModelResponse::person_only`].
+    person_only: Vec<String>,
 }
 
 impl Fitted {
-    /// As it was picked, where nothing says what the model has.
+    /// As it was picked, where nothing says what the model has. An option of
+    /// another harness can then be anything, so none counts unwatched.
     fn unread(selection: &Selection) -> Self {
+        let options = selection.options.iter();
+        let foreign = options.filter(|_| selection.harness != III);
         Self {
             selection: selection.clone(),
             modes: Vec::new(),
+            person_only: foreign.map(|pick| pick.id.clone()).collect(),
         }
     }
 }
@@ -148,23 +160,28 @@ fn fit(selection: &Selection, list: &HarnessModelsResponse) -> Result<Fitted, Wh
     let row = rows
         .find(|row| row.provider == provider && row.id == id)
         .ok_or(Why::NoModel)?;
-    let mut fitted = Fitted::unread(selection);
     // An older router describes nothing: then the model's provider judges.
-    if let Some(described) = row
-        .extra
-        .get("option_descriptors")
-        .and_then(Value::as_array)
-    {
-        let modes = described.iter().filter(|option| option["role"] == "mode");
-        fitted.modes = modes
-            .filter_map(|option| option["id"].as_str().map(str::to_string))
-            .collect();
-        fitted.selection.options.retain(|pick| {
-            let mut options = described.iter();
-            let option = options.find(|option| option["id"] == pick.id.as_str());
-            option.is_some_and(|option| has(option, &pick.value))
-        });
-    }
+    let described = row.extra.get("option_descriptors");
+    let Some(described) = described.and_then(Value::as_array) else {
+        return Ok(Fitted::unread(selection));
+    };
+    let mut fitted = Fitted::unread(selection);
+    fitted.person_only.clear();
+    fitted.selection.options.retain(|pick| {
+        let mut options = described.iter();
+        let option = options.find(|option| option["id"] == pick.id.as_str());
+        let Some(option) = option.filter(|option| has(option, &pick.value)) else {
+            return false;
+        };
+        let mode = option["role"] == "mode";
+        if mode {
+            fitted.modes.push(pick.id.clone());
+        }
+        if mode || keeps_going(option, &pick.value) {
+            fitted.person_only.push(pick.id.clone());
+        }
+        true
+    });
     Ok(fitted)
 }
 
@@ -172,11 +189,22 @@ fn fit(selection: &Selection, list: &HarnessModelsResponse) -> Result<Fitted, Wh
 fn has(option: &Value, value: &PickValue) -> bool {
     match value {
         PickValue::Switch(_) => option["type"] == "boolean",
-        PickValue::Choice(choice) => {
-            let mut choices = option["options"].as_array().into_iter().flatten();
-            choices.any(|own| own["id"] == choice.as_str())
-        }
+        PickValue::Choice(choice) => chosen(option, choice).is_some(),
     }
+}
+
+/// The row of `choice` in the described `option`.
+fn chosen<'a>(option: &'a Value, choice: &str) -> Option<&'a Value> {
+    let mut choices = option["options"].as_array()?.iter();
+    choices.find(|own| own["id"] == choice)
+}
+
+/// Whether the model goes on by itself at `value`, as its harness says.
+fn keeps_going(option: &Value, value: &PickValue) -> bool {
+    let PickValue::Choice(choice) = value else {
+        return false;
+    };
+    chosen(option, choice).is_some_and(|own| own["keeps_going"] == true)
 }
 
 /// [`fit`], with what the engine says now. What cannot be read is no reason to
@@ -231,6 +259,7 @@ async fn choose(
                 let answer = NewChatModelResponse {
                     selection: Some(fitted.selection),
                     source: Some(source),
+                    person_only: fitted.person_only,
                     skipped,
                     ..Default::default()
                 };
@@ -435,7 +464,7 @@ pub(crate) async fn fill(
     let project = project_of_send(req, metadata.as_ref(), home.as_deref(), &projects);
     let (answer, modes) = choose(deps, project, &global, only.as_deref()).await;
     if let Some(mut selection) = answer.selection {
-        let modes = take_modes(&mut selection, &modes, person);
+        let modes = take_modes(&mut selection, &modes, &answer.person_only, person);
         write(req, selection);
         return Ok(modes);
     }

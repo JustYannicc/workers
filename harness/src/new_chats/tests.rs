@@ -1,4 +1,5 @@
-//! `warp` is a level nobody knows: what a model lists decides, no list here.
+//! `warp` and `forever` are levels nobody knows: what a model lists decides,
+//! no name does here.
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, request};
 use crate::functions::send::{handle, handle_call};
@@ -23,7 +24,7 @@ fn models() -> Value {
         "providers": [{ "id": "fake", "name": "Fake", "configured": true }],
         "models": [{ "id": "m", "provider": "fake", "display_name": "M", "option_descriptors": [
             { "id": "effort", "type": "select", "role": "reasoning",
-              "options": [{ "id": "warp" }, { "id": "persistent" }] },
+              "options": [{ "id": "warp" }, { "id": "forever", "keeps_going": true }] },
             { "id": "fastMode", "type": "boolean" },
             { "id": "mode", "type": "select", "role": "mode",
               "options": [{ "id": "plan" }, { "id": "all" }] },
@@ -150,16 +151,28 @@ fn a_default_that_cannot_run_says_why() {
 }
 
 #[test]
-fn modes_and_persistent_count_only_where_a_person_writes() {
-    let all = json!([{ "id": "effort", "value": "persistent" }, { "id": "mode", "value": "all" }]);
+fn what_nobody_should_find_running_counts_only_where_a_person_writes() {
+    let all = json!([
+        { "id": "effort", "value": "forever" }, { "id": "fastMode", "value": true },
+        { "id": "mode", "value": "all" },
+    ]);
     let own = selection(picked("acp-fake", "fake::m", all));
-    let ids = ["mode".to_string()];
-    let mut attended = own.clone();
-    let modes = take_modes(&mut attended, &ids, true);
-    assert_eq!((modes.len(), attended.options.len()), (1, 1));
-    let mut alone = own;
-    assert!(take_modes(&mut alone, &ids, false).is_empty());
-    assert!(alone.options.is_empty());
+    let left = |fitted: &Fitted, person: bool| {
+        let mut own = fitted.selection.clone();
+        let modes = take_modes(&mut own, &fitted.modes, &fitted.person_only, person);
+        (modes.len(), own.options.len())
+    };
+    let fitted = fit(&own, &list()).unwrap();
+    assert_eq!(fitted.person_only, ["effort", "mode"]);
+    assert_eq!(left(&fitted, true), (1, 2));
+    assert_eq!(left(&fitted, false), (0, 1), "Fast stays");
+
+    let other = selection(picked("acp-fake", "fake::m", effort("warp")));
+    assert!(fit(&other, &list()).unwrap().person_only.is_empty());
+
+    // An agent whose list cannot be read: any of its options can be a mode.
+    assert_eq!(left(&Fitted::unread(&own), true), (0, 3));
+    assert_eq!(left(&Fitted::unread(&own), false), (0, 0));
 }
 
 #[test]
@@ -269,12 +282,34 @@ async fn a_send_without_a_model_starts_on_the_default() {
 // picked for their own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_nobody_wrote_in_gets_no_mode() {
-    let all = json!([{ "id": "effort", "value": "persistent" }, { "id": "mode", "value": "all" }]);
+    let all = json!([{ "id": "effort", "value": "forever" }, { "id": "mode", "value": "all" }]);
     let (stack, _dir) = stack(json!({ "default": picked("acp-fake", "fake::m", all) })).await;
+    let shown = read(&stack.deps, Default::default()).await.unwrap();
+    assert_eq!(shown.person_only, ["effort", "mode"], "Settings can say so");
     let answer = handle(&stack.deps, request(json!({ "message": "hello" }))).await;
     assert!(answer.unwrap().refused_options.is_none());
     assert!(stack.calls(SET).is_empty());
     assert!(stack.calls(TURN)[0]["model_options"].is_null());
+}
+
+// Prevents: a schedule that loses the level its person set in it, as only the
+// default's is held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_level_a_schedule_names_itself_stays() {
+    let global = json!({ "default": picked("acp-fake", "fake::m", effort("forever")) });
+    let (stack, _dir) = stack(global).await;
+    let options = json!({ "model_options": effort("forever") });
+    let whole = json!({ "message": "hello", "harness": "acp-fake", "model": "m",
+        "provider": "fake", "options": options });
+    handle(&stack.deps, request(whole)).await.unwrap();
+    // It names the level and leaves the model to the default.
+    let level = json!({ "message": "hello", "options": options });
+    let mut level = request(level);
+    fill(&stack.deps, &mut level, false).await.unwrap();
+    assert_eq!(level.model.as_deref(), Some("m"));
+    let picks = level.options.unwrap().model_options.unwrap();
+    assert_eq!(json!(picks), effort("forever"));
+    assert_eq!(stack.calls(TURN)[0]["model_options"], effort("forever"));
 }
 
 // Prevents: a default that changes the model of a chat that has one, of a

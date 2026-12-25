@@ -1634,14 +1634,19 @@ default it fails as before.
 
 An agent's mode decides what it asks before it acts, so it is set through the
 agent's own `options::set` before the first turn; one it refuses is in the
-answer's `refused_options` and in a notice, and the turn runs. A mode and the
-effort `persistent` count only in a chat a person writes in, not in one a
-schedule or an agent starts.
+answer's `refused_options` and in a notice, and the turn runs. A mode of the
+default, and a level at which the agent goes on by itself until somebody stops
+it (`keeps_going: true` in the row of its harness, such as Codex's
+`persistent`), count only in a chat a person writes in. One a schedule or an
+agent starts gets the model's own there, unless its send names the level
+itself. The options of an agent whose list cannot be read are held back the
+same way.
 
 `harness::new-chat-model { project_id?, root?, harness? }` (internal) answers
-what that rule says now: `{ selection, source, skipped }`, `source` being
-`project`, `global` or `null`, and `skipped` each default passed over with
-`why`: `no_model`, `signed_out`, `no_harness` or `other_harness`.
+what that rule says now: `{ selection, source, person_only, skipped }`,
+`source` being `project`, `global` or `null`, `person_only` the ids of the
+options that only a person's chats get, and `skipped` each default passed over
+with `why`: `no_model`, `signed_out`, `no_harness` or `other_harness`.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

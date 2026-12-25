@@ -183,6 +183,13 @@
         ],
         "description": "The fallback was taken, because this default's provider is out of usage."
       },
+      "person_only": {
+        "description": "The ids of the selection's options that count only in a chat a person writes in: what an agent asks before it acts, and a level at which it goes on by itself (`keeps_going` in its row). A chat a schedule or an agent starts has the model's own there.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "selection": {
         "anyOf": [
           {
@@ -211,6 +218,7 @@
       }
     },
     "required": [
+      "person_only",
       "skipped"
     ],
     "title": "NewChatModelResponse",
