@@ -14,16 +14,28 @@ export async function findItemWorkers(): Promise<string[]> {
     .sort()
 }
 
+/** The lists of each answer: a worker may leave out one that is empty. */
+const LISTS = {
+  sources: ['sources'],
+  list: ['items', 'problems'],
+  read: ['talk', 'can', 'unread', 'problems'],
+  files: ['files', 'threads', 'problems'],
+  file: [],
+  choices: ['choices', 'problems'],
+}
+
 export async function callWorker<Answer>(
   worker: string,
-  name: 'sources' | 'list' | 'read' | 'files' | 'file' | 'choices',
+  name: keyof typeof LISTS,
   input: object = {},
 ): Promise<Answer> {
   const client = await getIiiClient()
-  return client.call<Answer>(
+  const answer = await client.call<Answer>(
     `${worker}::items::${name}`,
     input as Record<string, unknown>,
   )
+  const empty = Object.fromEntries(LISTS[name].map((list) => [list, []]))
+  return { ...empty, ...answer }
 }
 
 const CODES: readonly ProblemCode[] = [

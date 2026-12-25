@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import {
   createContext,
   type ReactNode,
@@ -7,7 +8,8 @@ import {
   useState,
 } from 'react'
 import { problemOf, runAction } from '../api/calls'
-import type { ItemAction, ItemAnswer } from '../types'
+import { threadsKey, useReadThreads } from '../api/queries'
+import type { FilesAnswer, ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
 import { opensDialog, wordsOf } from './allowed-actions'
 import { dropSent, keepWords } from './drafts'
@@ -20,7 +22,9 @@ import {
   type OpenWrite,
   useOpen,
 } from './open-writes'
-import { beforeOf, isThere, type Outcome, outcomeOf } from './outcome'
+import { isThere, type Outcome, outcomeOf } from './outcome'
+import { readingAfter, withThreads } from './reading-after'
+import { beforeOf } from './said-since'
 import { alone, setLast, useWrites } from './writes'
 
 export type Extra = Record<string, unknown>
@@ -102,6 +106,10 @@ export function ItemActionsProvider({
 }) {
   const key = draftsKey(worker, answer.item.id)
   const { busy, last } = useWrites(key)
+  const queries = useQueryClient()
+  // The code tab reads threads that are too old for the conversation.
+  const { id: itemId, branch } = answer.item
+  const code = useReadThreads(worker, itemId, branch?.head_sha)
   const open = useOpen(key)
   // The newest reading, also between the steps of one review.
   const newest = useRef(latest)
@@ -134,12 +142,14 @@ export function ItemActionsProvider({
         return
       }
       const id = crypto.randomUUID()
-      const before = beforeOf(newest.current)
-      const facts = { action, extra, about, before }
+      const seen = queries.getQueryData<FilesAnswer>(
+        threadsKey(worker, itemId, branch?.head_sha),
+      )
+      const before = beforeOf(withThreads(newest.current, seen))
+      const facts = { action, extra, about, before, at: Date.now() }
       addOpen(key, {
         ...facts,
         id,
-        at: Date.now(),
         since: before.read_at,
         from: { filled: from?.filled, comments: from?.comments?.() },
       })
@@ -185,11 +195,9 @@ export function ItemActionsProvider({
       if (left.length === 0) return
       for (const one of left) {
         keepWords(key, one)
-        // What is on the screen may have been read before it was sent.
-        const { read_at } = newest.current
         failOpen(key, one.id, {
           failure: { code: 'timeout', message: 'The page was closed.' },
-          since: read_at > one.since ? read_at : one.since,
+          since: one.since,
           text: `“${wordsOf(one.action).label}” may have been done: the page was closed before an answer came. Look before you repeat it.`,
         })
       }
@@ -201,17 +209,19 @@ export function ItemActionsProvider({
   }, [isElsewhere, key])
 
   const unknown = open.filter(({ failure }) => failure)
-  const textOf = (one: OpenWrite) =>
-    latest.read_at > one.since
-      ? outcomeOf({ ...one, failure: one.failure, after: latest, me }).text
+  const textOf = (one: OpenWrite) => {
+    const after = readingAfter(one, latest, code)
+    return after
+      ? outcomeOf({ ...one, failure: one.failure, after, me }).text
       : (one.text ?? '')
+  }
   // A later reading can still show what no answer came for.
   useEffect(() => {
     for (const one of open) {
       const { failure } = one
-      // An older reading, such as another window has, says nothing about it.
-      if (!failure || latest.read_at <= one.since) continue
-      const outcome = outcomeOf({ ...one, failure, after: latest, me })
+      const after = readingAfter(one, latest, code)
+      if (!failure || !after) continue
+      const outcome = outcomeOf({ ...one, failure, after, me })
       if (outcome.became === 'unsure') continue
       if (isThere(outcome)) dropSent(key, one)
       dropOpen(key, one.id)
@@ -223,7 +233,7 @@ export function ItemActionsProvider({
           : now,
       )
     }
-  }, [open, key, latest, me])
+  }, [open, key, latest, code, me])
 
   const ask = (next: Question) => {
     setLast(key, null)

@@ -8,7 +8,7 @@ import { COMMENT, clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
 import { readDrafts } from './files/review-drafts'
 import { type Extra, useItemActions } from './item-actions'
-import { NOTE } from './outcome'
+import { NOTE } from './said-since'
 
 /** Says something, or closes and reopens with a word on it. */
 export function CommentForm({

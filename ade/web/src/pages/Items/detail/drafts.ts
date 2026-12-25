@@ -6,7 +6,7 @@ import {
   useDrafts,
 } from './files/review-drafts'
 import type { From } from './open-writes'
-import { saidWith } from './outcome'
+import { saidWith } from './said-since'
 
 /** Comments, reviews and answers that were begun, one store with the code's. */
 export const COMMENT = ':comment'
@@ -52,9 +52,13 @@ export function dropSent(key: string, sent: Sent): void {
     // By their ids: one may have been moved to another line since.
     comments = comments.filter(({ id }) => !sent.from?.comments?.includes(id))
     const own = ownWords(sent)
-    if (own && answers[name]?.trim() === own) {
+    const there = answers[name]?.trim() ?? ''
+    if (own && there === own) {
       const { [name]: _, ...rest } = answers
       answers = rest
+      // Put below something else that was begun (`keepWords`).
+    } else if (own && there.endsWith(`\n\n${own}`)) {
+      answers = { ...answers, [name]: there.slice(0, -own.length).trimEnd() }
     }
     return { ...drafts, answers, comments }
   })
@@ -65,8 +69,10 @@ export function dropSent(key: string, sent: Sent): void {
  * goes or once nobody waits for them. What it began with came from there.
  */
 export function keepWords(key: string, sent: Sent): void {
+  // Not from a dialog: then they are in their box.
+  if (!sent.from?.filled) return
   const body = ownWords(sent)
-  const began = ownWords({ ...sent, extra: sent.from?.filled ?? {} })
+  const began = ownWords({ ...sent, extra: sent.from.filled })
   // Unchanged, it is still in its box, or has been sent from there.
   if (!body || body === began) return
   const name = draftOf(sent)

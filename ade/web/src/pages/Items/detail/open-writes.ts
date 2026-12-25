@@ -1,6 +1,6 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
 import type { ItemAction } from '../types'
-import type { Before } from './outcome'
+import type { Before } from './said-since'
 
 /**
  * A write whose end isn't known: it is on its way, or no answer came. Kept
@@ -46,6 +46,7 @@ const isWrite = (value: unknown): value is OpenWrite => {
     typeof one.extra === 'object' &&
     one.extra !== null &&
     Array.isArray(one.before?.said) &&
+    Array.isArray(one.before.missing) &&
     typeof one.from === 'object' &&
     typeof one.since === 'string'
   )
