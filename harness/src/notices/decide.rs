@@ -170,6 +170,8 @@ pub(super) struct Ended {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct State {
+    /// The time of the last step, to notice a clock that was set back.
+    pub(super) clock: i64,
     /// Of the last change. Always rises, also when the state on disk was lost:
     /// at least the time in milliseconds.
     pub revision: u64,
@@ -200,17 +202,21 @@ pub(crate) struct State {
 /// in this order. Whatever was due by then happens too.
 pub(crate) fn decide(mut state: State, event: Event, now: i64) -> (State, Vec<Action>) {
     let mut actions = Vec::new();
+    if now < state.clock {
+        state.set_back(state.clock - now);
+    }
+    state.clock = now;
     state.hear(event, now, &mut actions);
     state.what_is_due(now, &mut actions);
     state.forget(now);
     (state, actions)
 }
 
-/// An item as `told` remembers it. An answer the agent did not take is news,
-/// though it has the card's id.
+/// An item as `told` remembers it. An answer the agent did not take has the
+/// card's id and is news each time.
 pub(super) fn told_as(id: &str, waiting: &Waiting) -> String {
     match waiting.kind {
-        ItemKind::RelayFailed => format!("{id}!"),
+        ItemKind::RelayFailed => format!("{id}!{}", waiting.raised_at),
         _ => id.to_owned(),
     }
 }
@@ -264,10 +270,43 @@ impl State {
         self.patience
             .values()
             .copied()
-            .chain(self.ended.values().map(|ended| ended.due))
+            .chain(
+                self.ended
+                    .iter()
+                    .filter(|(chat, ended)| !self.is_held(chat, ended))
+                    .map(|(_, ended)| ended.due),
+            )
             .chain(of_open.flatten())
             .chain(self.phone.values().filter_map(Line::due_at))
             .min()
+    }
+
+    /// Something waits in the conversation of a turn that failed: that it needs
+    /// the person is told already, and the failure when that is settled.
+    pub(super) fn is_held(&self, chat: &str, ended: &Ended) -> bool {
+        ended.kind != Kind::Done && self.waits.contains_key(chat)
+    }
+
+    /// The clock was set back by `by`. What waits for a time waits no longer for
+    /// that, and nobody can say any more when a device was used.
+    fn set_back(&mut self, by: i64) {
+        self.devices.clear();
+        let times = self.told.values_mut().chain(self.patience.values_mut());
+        let times = times.chain(self.started.values_mut());
+        let times = times.chain(self.runs.values_mut().map(|(_, at)| at));
+        for at in times {
+            *at -= by;
+        }
+        for ended in self.ended.values_mut() {
+            ended.at -= by;
+            ended.due -= by;
+        }
+        for open in &mut self.open {
+            open.set_back(by);
+        }
+        for line in self.phone.values_mut() {
+            line.set_back(by);
+        }
     }
 
     pub(super) fn bump(&mut self, now: i64) -> u64 {
@@ -327,10 +366,24 @@ impl State {
 
     fn waits_now(&mut self, chat: String, items: Items, now: i64, actions: &mut Vec<Action>) {
         if items.is_empty() {
-            self.waits.remove(&chat);
+            let Some(before) = self.waits.remove(&chat) else {
+                return;
+            };
             self.patience.remove(&chat);
             if let Some(at) = self.needs_you(&chat) {
+                if self.nobody_heard(at) {
+                    // Should it come back, it is as new as it was.
+                    for (id, waiting) in &before {
+                        self.told.remove(&told_as(id, waiting));
+                    }
+                }
                 self.close(at, now, actions);
+            }
+            // A failure was held until now. The answer may start a turn.
+            if let Some(ended) = self.ended.get_mut(&chat)
+                && ended.kind != Kind::Done
+            {
+                ended.due = ended.due.max(now + PATIENCE_MS);
             }
             return;
         }
@@ -423,6 +476,7 @@ impl State {
             .collect();
         self.told
             .retain(|item, at| fresh(at) || waiting.contains(item));
+        self.ended.retain(|_, ended| fresh(&ended.at));
         self.runs.retain(|_, (_, at)| fresh(at));
         self.started.retain(|_, at| fresh(at));
         self.devices.retain(|_, device| fresh(&device.heard_at));

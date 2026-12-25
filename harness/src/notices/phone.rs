@@ -10,6 +10,8 @@ use iii_sdk::protocol::CallRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::decide::{Action, DAY_MS, State};
+use super::open::Open;
 use super::{Kind, PhoneChoice};
 use crate::deps::Deps;
 use crate::needs_you::ItemKind;
@@ -21,8 +23,9 @@ pub(crate) const ANSWER_MS: u64 = 15_000;
 const PAUSE_MS: i64 = 20_000;
 const EAGER_MS: i64 = 120_000;
 const LONGEST_PAUSE_MS: i64 = 600_000;
-/// How long a take-back that was refused is tried again.
-const TAKE_BACK_WORTH_MS: i64 = 24 * 3_600_000;
+/// How long "done" is worth sending. Everything else, a take-back too, is for a
+/// day.
+const DONE_WORTH_MS: i64 = 600_000;
 
 /// What the person wants of the phone, and whether there is one, at the moment
 /// something happens.
@@ -68,6 +71,8 @@ pub(crate) enum Answer {
 /// whether another way has rung for it: the index's own id, kind and time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Behind {
+    /// Only to compare. A provider's own call id is part of it, and that may
+    /// name a function: whoever gets it neither shows nor logs it.
     pub id: String,
     pub kind: ItemKind,
     /// The index's `since_ms`, unchanged.
@@ -162,7 +167,7 @@ impl Line {
 
     /// Settled: what the phone may show has to go, also what is on its way.
     pub(crate) fn take_back(&mut self, revision: u64, now: i64) {
-        self.want(Want::TakeBack, revision, now, now + TAKE_BACK_WORTH_MS);
+        self.want(Want::TakeBack, revision, now, now + DAY_MS);
     }
 
     /// The person has seen it: what was not sent yet isn't needed any more.
@@ -181,6 +186,10 @@ impl Line {
             Want::TakeBack => Op::TakeBack,
             _ => Op::Send,
         };
+        if op == Op::TakeBack && now >= self.until {
+            // Given up: nothing is left to do for it.
+            self.there = false;
+        }
         let nothing_to_take = op == Op::TakeBack && !self.there;
         let unwanted = op == Op::Send && !rules.takes(self.kind);
         if nothing_to_take || unwanted || now >= self.until {
@@ -230,6 +239,13 @@ impl Line {
         self.due = now + self.pause;
     }
 
+    /// The clock was set back by `by`.
+    pub(crate) fn set_back(&mut self, by: i64) {
+        self.due -= by;
+        self.until -= by;
+        self.since = self.since.map(|at| at - by);
+    }
+
     /// The call a restart cut off.
     pub(crate) fn on_its_way(&self) -> Option<(Op, u64)> {
         self.busy
@@ -242,6 +258,111 @@ impl Line {
     /// Nothing is wanted, on its way, or on the phone.
     pub(crate) fn is_over(&self) -> bool {
         self.busy.is_none() && self.want == Want::Nothing && !self.there
+    }
+}
+
+/// The phone's side of the notices.
+impl State {
+    /// It was asked for this revision, and it is not sure to have it.
+    pub(super) fn phone_failed(&self, open: &Open) -> bool {
+        open.phoned
+            && self
+                .phone
+                .get(&open.notice.id)
+                .is_none_or(|line| line.failed)
+    }
+
+    pub(super) fn to_phone(&mut self, open: usize, now: i64) {
+        let open = &mut self.open[open];
+        open.phoned = true;
+        open.phone_at = None;
+        let notice = &open.notice;
+        let worth = match notice.kind {
+            Kind::Done => DONE_WORTH_MS,
+            _ => DAY_MS,
+        };
+        self.phone
+            .entry(notice.id.clone())
+            .or_insert_with(|| Line::new(notice.kind, &notice.session_id))
+            .send(
+                notice.kind,
+                &notice.session_id,
+                notice.revision,
+                now,
+                notice.at_ms + worth,
+            );
+    }
+
+    /// Make the calls to the phone that are due, each with what is so now.
+    pub(super) fn call_phone(&mut self, now: i64, actions: &mut Vec<Action>) {
+        let ids: Vec<String> = self.phone.keys().cloned().collect();
+        for id in ids {
+            let rules = self.rules;
+            let Some(line) = self.phone.get_mut(&id) else {
+                continue;
+            };
+            let Some((op, revision)) = line.next(now, &rules) else {
+                continue;
+            };
+            let (kind, session_id) = (line.kind, line.session_id.clone());
+            let notice = self
+                .open
+                .iter()
+                .map(|open| &open.notice)
+                .find(|notice| op == Op::Send && notice.id == id);
+            let count = notice.map(|notice| notice.members().len());
+            let items = notice
+                .filter(|notice| notice.kind == Kind::NeedsYou)
+                .and_then(|notice| self.waits_in(&notice.session_id))
+                .map(|items| {
+                    let behind = items.iter().map(|(id, waiting)| Behind {
+                        id: id.clone(),
+                        kind: waiting.kind,
+                        raised_at: waiting.raised_at,
+                    });
+                    behind.collect()
+                });
+            actions.push(Action::Phone(Call {
+                op,
+                id,
+                revision,
+                kind,
+                session_id,
+                count: count.filter(|count| *count > 1),
+                items,
+            }));
+        }
+    }
+
+    pub(super) fn phone_said(
+        &mut self,
+        id: &str,
+        call: (Op, u64),
+        answer: Answer,
+        now: i64,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(line) = self.phone.get_mut(id) else {
+            return;
+        };
+        // The consoles were told when it failed first.
+        let known = line.failed;
+        if !line.answered(call, answer, now) || answer == Answer::Sent || known {
+            return;
+        }
+        // What needs the person must not end in silence with a console open.
+        let open = self.open.iter().position(|open| {
+            open.notice.id == id && open.phoned && open.notice.kind.needs_person() && !open.noticed
+        });
+        if let Some(open) = open
+            && self.phone_failed(&self.open[open])
+        {
+            if self.open[open].rang {
+                self.show_everywhere(open, actions);
+            } else {
+                self.ring(open, now, actions);
+            }
+        }
     }
 }
 

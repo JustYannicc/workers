@@ -9,6 +9,8 @@ use crate::needs_you::ItemKind;
 
 mod phone_cases;
 mod restarts;
+mod sequences;
+mod silences;
 mod what;
 mod who;
 
@@ -23,7 +25,7 @@ struct World {
     now: i64,
     rules: PhoneRules,
     /// Which devices are awake: they say `shown` at once when they are asked
-    /// to ring, or to show it with every other.
+    /// to ring, and to whatever every console has to show.
     awake: Vec<&'static str>,
     log: Vec<(i64, Action)>,
 }
@@ -53,21 +55,27 @@ fn with_phone(wants: PhoneChoice) -> World {
 impl World {
     fn hear(&mut self, event: Event) -> &mut Self {
         let mut events = vec![event];
-        while !events.is_empty() {
-            let mut answers = Vec::new();
-            for event in events {
-                let mut state = std::mem::take(&mut self.state);
-                state.rules = self.rules;
-                let (state, actions) = decide(state, event, T0 + self.now);
-                self.state = state;
-                for action in actions {
-                    answers.extend(self.shown_by(&action));
-                    self.log.push((self.now, action));
-                }
+        let mut heard = 0;
+        while let Some(event) = events.get(heard).cloned() {
+            heard += 1;
+            assert!(heard < 200, "answers without end: {:?}", self.log.last());
+            let mut state = std::mem::take(&mut self.state);
+            state.rules = self.rules;
+            let (state, actions) = decide(state, event, T0 + self.now);
+            self.state = state;
+            for action in actions {
+                events.extend(self.shown_by(&action));
+                self.log.push((self.now, action));
             }
-            events = answers;
         }
         self
+    }
+
+    /// The clock is set back. The timer that runs notices it when it fires.
+    fn set_back(&mut self, by: i64) -> &mut Self {
+        self.hear(Event::Tick);
+        self.now -= by;
+        self.hear(Event::Tick)
     }
 
     fn shown_by(&self, action: &Action) -> Vec<Event> {

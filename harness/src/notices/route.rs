@@ -6,15 +6,16 @@
 
 use super::Kind;
 use super::decide::{Action, DAY_MS, Device, IN_USE_MS, MARGIN_MS, Presence, State, THERE_MS};
-use super::open::{Asked, Open};
-use super::phone::{self, Answer, Behind, Line, Op};
+use super::open::Asked;
+use super::phone::{Answer, Op};
 
 /// How long a console has to say that it showed a notice.
 pub(crate) const SHOWN_MS: i64 = 10_000;
 /// The phone gets what nobody reacted to for this long.
 pub(crate) const REACTION_MS: i64 = 120_000;
-/// How long "done" is worth sending to the phone. The rest is for a day.
-pub(crate) const DONE_WORTH_MS: i64 = 600_000;
+/// How often one device is asked for the same thing without ever saying that it
+/// showed it: one that never says so must not ring for ever.
+pub(crate) const MOST_ASKS: u32 = 3;
 
 enum Way {
     Device(String),
@@ -72,6 +73,7 @@ impl State {
     fn was_noticed(&mut self, open: usize, now: i64, actions: &mut Vec<Action>) {
         let notice = &mut self.open[open];
         notice.noticed = true;
+        notice.asked = None;
         notice.phone_at = None;
         let looked_at = notice.look_at.take().is_some() || !notice.out;
         if let Some(line) = self.phone.get_mut(&notice.notice.id) {
@@ -89,13 +91,15 @@ impl State {
         self.rules.there && self.rules.takes(open.notice.kind) && !self.phone_failed(open)
     }
 
-    /// It was asked for this revision, and it is not sure to have it.
-    fn phone_failed(&self, open: &Open) -> bool {
-        open.phoned
-            && self
-                .phone
-                .get(&open.notice.id)
-                .is_none_or(|line| line.failed)
+    /// The phone has this revision, or is just being asked.
+    fn phone_has(&self, open: usize) -> bool {
+        self.open[open].phoned && !self.phone_failed(&self.open[open])
+    }
+
+    /// Nobody made a sound for it, and nobody saw it.
+    pub(super) fn nobody_heard(&self, open: usize) -> bool {
+        let notice = &self.open[open];
+        !notice.rang && !notice.noticed && !self.phone_has(open)
     }
 
     fn way(&self, open: usize, now: i64) -> Way {
@@ -115,6 +119,10 @@ impl State {
         if let Some(device) = last_used(true) {
             return Way::Device(device);
         }
+        if kind == Kind::Done && self.rules.quiet {
+            // It is there in the morning.
+            return Way::Nobody;
+        }
         if !notice.phoned && self.phone_is_a_way(open) {
             return Way::Phone;
         }
@@ -127,6 +135,29 @@ impl State {
                 notice.shown.keys().find(unknown).cloned()
             })
             .map_or(Way::Nobody, Way::Device)
+    }
+
+    /// `device` has to say that it shows it.
+    fn ask(&mut self, open: usize, device: String, now: i64) {
+        let notice = &mut self.open[open];
+        *notice.asks.entry(device.clone()).or_default() += 1;
+        notice.rang = true;
+        notice.asked = Some(Asked {
+            device,
+            until: now + SHOWN_MS,
+        });
+        if notice.notice.kind.needs_person() && !notice.phoned {
+            notice.phone_at.get_or_insert(now + REACTION_MS);
+        }
+    }
+
+    /// Every open console shows it, without a sound.
+    pub(super) fn show_everywhere(&self, open: usize, actions: &mut Vec<Action>) {
+        actions.push(Action::Show {
+            notice: self.open[open].notice.clone(),
+            ring: None,
+            all: true,
+        });
     }
 
     /// Have one of them make the sound: the device in use, else the phone, else
@@ -146,54 +177,26 @@ impl State {
             && !self.rules.there
             && !self.open[open].phoned
             && !at_hand;
-        let notice = &mut self.open[open];
-        notice.out = true;
+        self.open[open].out = true;
+        self.open[open].look_at = None;
         let ring = match way {
             Way::Device(device) => {
-                notice.rang = true;
-                notice.asked = Some(Asked {
-                    device: device.clone(),
-                    until: now + SHOWN_MS,
-                });
-                if kind.needs_person() && !notice.phoned {
-                    notice.phone_at.get_or_insert(now + REACTION_MS);
-                }
+                self.ask(open, device.clone(), now);
                 Some(device)
             }
             Way::Phone | Way::Nobody => {
-                notice.rang = false;
+                self.open[open].rang = false;
                 None
             }
         };
         actions.push(Action::Show {
-            notice: notice.notice.clone(),
+            notice: self.open[open].notice.clone(),
             ring,
             all,
         });
         if is_phone || phone_away {
             self.to_phone(open, now);
         }
-    }
-
-    fn to_phone(&mut self, open: usize, now: i64) {
-        let open = &mut self.open[open];
-        open.phoned = true;
-        open.phone_at = None;
-        let notice = &open.notice;
-        let worth = match notice.kind {
-            Kind::Done => DONE_WORTH_MS,
-            _ => DAY_MS,
-        };
-        self.phone
-            .entry(notice.id.clone())
-            .or_insert_with(|| Line::new(notice.kind, &notice.session_id))
-            .send(
-                notice.kind,
-                &notice.session_id,
-                notice.revision,
-                now,
-                notice.at_ms + worth,
-            );
     }
 
     /// The waits of the open notices.
@@ -209,6 +212,9 @@ impl State {
             if due(notice.asked.as_ref().map(|asked| asked.until))
                 && let Some(asked) = notice.asked.take()
             {
+                // It isn't there, whatever it said last: the next word of it is
+                // that it is back.
+                self.devices.remove(&asked.device);
                 notice.tried.insert(asked.device);
                 self.ring(open, now, actions);
             }
@@ -226,90 +232,32 @@ impl State {
             }
             if due(self.open[open].phone_at) {
                 self.open[open].phone_at = None;
-                if self.rules.takes(kind) {
-                    self.to_phone(open, now);
-                    let notice = &mut self.open[open];
-                    if !std::mem::replace(&mut notice.out, true) {
-                        actions.push(Action::Show {
-                            notice: notice.notice.clone(),
-                            ring: None,
-                            all: false,
-                        });
-                    }
-                }
+                self.nobody_reacted(open, now, actions);
             }
         }
     }
 
-    /// Make the calls to the phone that are due, each with what is so now.
-    pub(super) fn call_phone(&mut self, now: i64, actions: &mut Vec<Action>) {
-        let ids: Vec<String> = self.phone.keys().cloned().collect();
-        for id in ids {
-            let rules = self.rules;
-            let Some(line) = self.phone.get_mut(&id) else {
-                continue;
-            };
-            let Some((op, revision)) = line.next(now, &rules) else {
-                continue;
-            };
-            let (kind, session_id) = (line.kind, line.session_id.clone());
-            let notice = self
-                .open
-                .iter()
-                .map(|open| &open.notice)
-                .find(|notice| op == Op::Send && notice.id == id);
-            let count = notice.map(|notice| notice.members().len());
-            let items = notice
-                .filter(|notice| notice.kind == Kind::NeedsYou)
-                .and_then(|notice| self.waits_in(&notice.session_id))
-                .map(|items| {
-                    let behind = items.iter().map(|(id, waiting)| Behind {
-                        id: id.clone(),
-                        kind: waiting.kind,
-                        raised_at: waiting.raised_at,
-                    });
-                    behind.collect()
-                });
-            actions.push(Action::Phone(phone::Call {
-                op,
-                id,
-                revision,
-                kind,
-                session_id,
-                count: count.filter(|count| *count > 1),
-                items,
-            }));
+    /// The phone's turn. It may have been switched off since, or be away.
+    fn nobody_reacted(&mut self, open: usize, now: i64, actions: &mut Vec<Action>) {
+        let is_a_way = self.phone_is_a_way(open);
+        if !is_a_way && !self.open[open].rang {
+            return self.ring(open, now, actions);
         }
-    }
-
-    pub(super) fn phone_said(
-        &mut self,
-        id: &str,
-        call: (Op, u64),
-        answer: Answer,
-        now: i64,
-        actions: &mut Vec<Action>,
-    ) {
-        let Some(line) = self.phone.get_mut(id) else {
-            return;
-        };
-        // The consoles were told when it failed first.
-        let known = line.failed;
-        if !line.answered(call, answer, now) || answer == Answer::Sent || known {
+        let notice = &self.open[open];
+        if notice.phoned || !self.rules.takes(notice.notice.kind) {
             return;
         }
-        // What needs the person must not end in silence with a console open.
-        let open = self.open.iter().position(|open| {
-            open.notice.id == id
-                && open.phoned
-                && open.notice.kind.needs_person()
-                && !open.noticed
-                && !open.rang
-        });
-        if let Some(open) = open
-            && self.phone_failed(&self.open[open])
-        {
-            self.ring(open, now, actions);
+        self.to_phone(open, now);
+        if !is_a_way {
+            return self.show_everywhere(open, actions);
+        }
+        let notice = &mut self.open[open];
+        if !std::mem::replace(&mut notice.out, true) {
+            actions.push(Action::Show {
+                notice: notice.notice.clone(),
+                ring: None,
+                all: false,
+            });
         }
     }
 
@@ -330,6 +278,9 @@ impl State {
         };
         let open = &mut self.open[at];
         open.shown.insert(device.clone(), now);
+        // It is there after all.
+        open.tried.remove(&device);
+        open.asks.remove(&device);
         if open
             .asked
             .as_ref()
@@ -338,10 +289,11 @@ impl State {
             open.asked = None;
         }
         // It is on a console nobody knew was there, and nobody made a sound:
-        // after a restart, say.
-        let on_the_phone = open.phoned && !self.phone_failed(&self.open[at]);
-        let open = &self.open[at];
-        if !open.rang && !on_the_phone && open.notice.kind.needs_person() && !open.noticed {
+        // after a restart, say. With nobody to make one, it stays as it is.
+        if self.open[at].notice.kind.needs_person()
+            && self.nobody_heard(at)
+            && !matches!(self.way(at, now), Way::Nobody)
+        {
             self.ring(at, now, actions);
         }
     }
@@ -361,7 +313,8 @@ impl State {
             return;
         }
         let before = self.devices.get(&id);
-        let arrived = before.is_none_or(|device| now - device.heard_at > THERE_MS);
+        let away = before.is_none_or(|device| now - device.heard_at > THERE_MS);
+        let idle = before.is_none_or(|device| !device.in_use(now));
         let used_at = said
             .used_ago
             .map(|ago| now - ago)
@@ -385,11 +338,17 @@ impl State {
             }
         }
         if let Some(used_at) = device.used_at.filter(|_| device.in_use(now)) {
+            let at = used_at - MARGIN_MS - 1;
             for chat in &device.chats {
-                self.seen(chat, used_at - MARGIN_MS - 1, now, actions);
+                self.seen(chat, at, now, actions);
+                // A failure that is held is seen with the rest.
+                let ended = self.ended.get(chat);
+                if ended.is_some_and(|ended| ended.at <= at && self.is_held(chat, ended)) {
+                    self.ended.remove(chat);
+                }
             }
         }
-        if arrived {
+        if away || (idle && device.in_use(now)) {
             self.catch_up(&id, &device, now, actions);
         }
     }
@@ -397,25 +356,29 @@ impl State {
     /// A device is there again: what nobody could be told rings now, with one
     /// sound for all of it.
     fn catch_up(&mut self, id: &str, device: &Device, now: i64, actions: &mut Vec<Action>) {
-        let mut rang = false;
+        let mut rings: Option<String> = None;
         for open in 0..self.open.len() {
-            let on_the_phone = self.open[open].phoned && !self.phone_failed(&self.open[open]);
+            let nobody_heard = self.nobody_heard(open);
             let notice = &mut self.open[open];
-            let untold = notice.out && !notice.rang && !notice.noticed && !on_the_phone;
-            if !untold || !device.shows.any(notice.notice.kind) {
+            let asks = notice.asks.get(id).copied().unwrap_or_default();
+            if !notice.out || !nobody_heard || !device.shows.any(notice.notice.kind) {
+                continue;
+            }
+            if asks >= MOST_ASKS {
+                // Once it says that it shows it, it rings ([`Self::shown`]).
+                self.show_everywhere(open, actions);
                 continue;
             }
             notice.tried.remove(id);
-            if rang {
-                notice.rang = true;
-                actions.push(Action::Show {
-                    notice: notice.notice.clone(),
-                    ring: None,
-                    all: true,
-                });
+            if let Some(rings) = &rings {
+                self.ask(open, rings.clone(), now);
+                self.show_everywhere(open, actions);
             } else {
                 self.ring(open, now, actions);
-                rang = self.open[open].rang;
+                rings = self.open[open]
+                    .asked
+                    .as_ref()
+                    .map(|asked| asked.device.clone());
             }
         }
     }

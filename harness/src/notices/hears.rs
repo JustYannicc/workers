@@ -58,8 +58,9 @@ fn kind_of(status: TurnStatus, failure: Option<&TurnFailure>) -> Option<Kind> {
     }
 }
 
-/// A turn of iii's own agent ended, and nothing follows it. Called where a turn
-/// ends, as [`crate::snooze::turn_failed`] is.
+/// A turn of iii's own agent ended, and nothing follows it right away. Called
+/// where a turn ends: a failure whatever may start another turn later, a turn
+/// that is done only when nothing will.
 pub(crate) fn turn_ended(deps: &Deps, record: &TurnRecord) {
     let sub_agent = record.parent.is_some() || record.display_parent_session_id.is_some();
     if let Some(kind) = kind_of(record.status, record.failure.as_ref()).filter(|_| !sub_agent) {
@@ -165,7 +166,11 @@ pub(super) async fn look_up(deps: &Deps, ending: Ending) -> Option<Event> {
 
 /// `cron::on-run`'s event: the run began or ended. A fire that was skipped or
 /// missed says nothing of the run that may be going on.
-fn run_of(event: &Value) -> Option<(String, Run)> {
+fn run_of(function_id: &str, event: &Value) -> Option<(String, Run)> {
+    if function_id != RUN_FN {
+        // Somebody pointed another function's observer here.
+        return None;
+    }
     let schedule = event["schedule_id"].as_str()?.to_owned();
     let run = &event["run"];
     let run = match run["status"].as_str()? {
@@ -190,10 +195,11 @@ pub(super) fn register(deps: &Arc<Deps>) {
             async move {
                 // Only the engine's delivery: a direct call could say that a
                 // run was quiet.
+                let function_id = delivered.function_id.clone();
                 let run = crate::needs_you::approvals::is_activation()
                     .then(|| delivered_event(delivered))
                     .flatten()
-                    .and_then(|event| run_of(&event));
+                    .and_then(|event| run_of(&function_id, &event));
                 let heard = run.is_some();
                 if let Some((schedule, run)) = run {
                     super::hear(&deps, Heard::Event(Event::Run { schedule, run }));
@@ -245,7 +251,7 @@ mod tests {
 
     #[test]
     fn n4_what_cron_says_of_a_run() {
-        let said = |run: Value| run_of(&json!({ "schedule_id": "s", "run": run }));
+        let said = |run: Value| run_of(RUN_FN, &json!({ "schedule_id": "s", "run": run }));
         let over = |quiet| Some(("s".to_owned(), Run::Over { quiet }));
         assert_eq!(
             said(json!({ "status": "running" })),
@@ -263,6 +269,9 @@ mod tests {
         for status in ["skipped", "missed", "something new"] {
             assert_eq!(said(json!({ "status": status })), None);
         }
-        assert_eq!(run_of(&json!({})), None);
+        assert_eq!(run_of(RUN_FN, &json!({})), None);
+        // Another function's event, whatever stands in it.
+        let quiet = json!({ "schedule_id": "s", "run": { "status": "ok", "quiet": true } });
+        assert_eq!(run_of("anything::else", &quiet), None);
     }
 }

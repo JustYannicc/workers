@@ -3854,7 +3854,7 @@ async fn settle_unreseeded(
     if failed {
         crate::snooze::turn_failed(deps, &record.session_id);
     }
-    if terminal {
+    if failed || terminal {
         crate::notices::turn_ended(deps, record);
     }
     let error = record.result_error.as_deref().filter(|_| failed);
@@ -4587,6 +4587,10 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     if !drained_message {
         crate::snooze::turn_failed(deps, &record.session_id);
+    }
+    // An observer that may still fire is no reason to keep a failure back; a
+    // message that starts the next turn is.
+    if !drained_message {
         crate::notices::turn_ended(deps, record);
     }
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.

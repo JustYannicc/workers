@@ -142,8 +142,8 @@ async fn take_in(deps: &Deps, heard: Heard) {
     step(deps, heard).await;
 }
 
-/// What waits in `chat`, its sub-agents and its side chats by the Needs-you index; while approval-gate is away,
-/// with the calls it held before.
+/// What waits in `chat`, its sub-agents and its side chats by the Needs-you
+/// index; while approval-gate is away, with the calls it held before.
 fn waiting(deps: &Deps, state: &State, chat: &str, now: i64) -> Items {
     let mut items: Items = deps
         .needs_you
@@ -208,9 +208,18 @@ fn events(deps: &Deps, state: &State, heard: Heard, now: i64) -> Vec<Event> {
 async fn step(deps: &Deps, heard: Heard) -> Option<(Vec<Notice>, u64)> {
     let rules = phone_rules(deps).await;
     let mut inner = deps.notices.inner.lock().await;
+    step_locked(deps, &mut inner, rules, heard).await
+}
+
+async fn step_locked(
+    deps: &Deps,
+    inner: &mut Inner,
+    rules: PhoneRules,
+    heard: Heard,
+) -> Option<(Vec<Notice>, u64)> {
     let before = inner.state.clone()?;
     let now = AgentMessage::now_ms();
-    let was = kept(&before);
+    let mut was = kept(&before);
     let mut state = before;
     state.rules = rules;
     let mut actions = Vec::new();
@@ -220,6 +229,8 @@ async fn step(deps: &Deps, heard: Heard) -> Option<(Vec<Notice>, u64)> {
         actions.extend(more);
     }
     let is = kept(&state);
+    // That time went by is nothing to write down.
+    was["clock"] = is["clock"].clone();
     if inner.unsaved || is != was {
         inner.unsaved = !save(deps, is).await;
     }
@@ -323,6 +334,7 @@ pub async fn start(deps: Deps) {
         }
     };
     let read = (!stored.is_null()).then(|| serde_json::from_value::<State>(stored));
+    let rules = phone_rules(&deps).await;
     let early = {
         let mut inner = deps.notices.inner.lock().await;
         let state = match read {
@@ -335,9 +347,10 @@ pub async fn start(deps: Deps) {
             }
         };
         inner.state = Some(state);
+        // Under the same lock: whoever waits for it finds the comparison made.
+        step_locked(&deps, &mut inner, rules, Heard::Restarted).await;
         std::mem::take(&mut inner.early)
     };
-    step(&deps, Heard::Restarted).await;
     for heard in early {
         take_in(&deps, heard).await;
     }

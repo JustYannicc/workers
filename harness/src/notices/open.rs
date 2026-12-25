@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::decide::{Action, Ended, PATIENCE_MS, State, told_as};
+use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State, told_as};
 use super::route::REACTION_MS;
 use super::{Kind, Notice};
 
@@ -28,6 +28,8 @@ pub(super) struct Open {
     pub asked: Option<Asked>,
     /// The devices that were asked and never said that they showed it.
     pub tried: BTreeSet<String>,
+    /// How often each was asked in vain, or is asked now.
+    pub asks: BTreeMap<String, u32>,
     /// Where it was before somebody's eyes, and since when.
     pub shown: BTreeMap<String, i64>,
     /// One of those was used after that: the person knows.
@@ -48,11 +50,22 @@ impl Open {
             rang: false,
             asked: None,
             tried: BTreeSet::new(),
+            asks: BTreeMap::new(),
             shown: BTreeMap::new(),
             noticed: false,
             phoned: false,
             phone_at: None,
             look_at: None,
+        }
+    }
+
+    /// The clock was set back by `by`.
+    pub(super) fn set_back(&mut self, by: i64) {
+        let asked = self.asked.as_mut().map(|asked| &mut asked.until);
+        let waits = [asked, self.phone_at.as_mut(), self.look_at.as_mut()];
+        self.notice.at_ms -= by;
+        for at in waits.into_iter().flatten().chain(self.shown.values_mut()) {
+            *at -= by;
         }
     }
 }
@@ -87,18 +100,20 @@ impl State {
         }
     }
 
-    /// The turns that failed or stand at a limit, each by itself.
+    /// The turns that failed or stand at a limit, each by itself. Where something
+    /// waits, not before that is settled.
     fn tell_ended(&mut self, now: i64, actions: &mut Vec<Action>) {
         let due: Vec<(String, Ended)> = self
             .ended
             .iter()
             .filter(|(_, ended)| ended.kind != Kind::Done && ended.due <= now)
+            .filter(|(chat, ended)| !self.is_held(chat, ended))
             .map(|(chat, ended)| (chat.clone(), ended.clone()))
             .collect();
         for (chat, ended) in due {
             self.ended.remove(&chat);
-            // Something waits there: that it needs the person is told already.
-            if !self.waits.contains_key(&chat) {
+            // After a day it is no news any more.
+            if ended.at + DAY_MS > now {
                 let open = self.open_for(&chat, ended.kind, ended.at, now, actions);
                 self.tell(open, now, actions);
             }
