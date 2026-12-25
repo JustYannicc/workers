@@ -284,6 +284,8 @@ interface ComposerProps {
   permissionMode: PermissionMode
   /** Why this console may not change it, when it may not. */
   permissionModeLocked?: string | null
+  /** Its reason is being read: ask whether it still holds. */
+  onReadPermissionMode?: () => void
   permissionModeLoading?: boolean
   /**
    * Whether to render the manual/auto/full permission-mode picker. Hidden when
@@ -627,6 +629,7 @@ export function Composer({
   lockedModel,
   permissionMode,
   permissionModeLocked,
+  onReadPermissionMode,
   permissionModeLoading,
   showPermissionMode = true,
   permissionNote,
@@ -2090,6 +2093,7 @@ export function Composer({
                     value={permissionMode}
                     onChange={onPermissionModeChange}
                     lockedReason={permissionModeLocked}
+                    onReadAgain={onReadPermissionMode}
                     disabled={optionsDisabled}
                     loading={permissionModeLoading}
                   />
@@ -2135,6 +2139,7 @@ export function Composer({
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLocked={permissionModeLocked}
+        onReadPermissionMode={onReadPermissionMode}
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
         permissionNote={permissionNote}

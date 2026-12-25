@@ -79,11 +79,14 @@ export interface ApprovalSettingsRead {
 
 export async function getApprovalSettings(
   sessionId: string,
+  options?: { timeoutMs: number },
 ): Promise<ApprovalSettingsRead> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::get-settings', {
-    session_id: sessionId,
-  })
+  const raw = await client.call(
+    'approval::get-settings',
+    { session_id: sessionId },
+    options,
+  )
   const reason = (raw as { not_a_decider?: unknown } | null)?.not_a_decider
   return {
     settings: coerceSettings(raw),

@@ -113,6 +113,7 @@ export function RichComposerFromProps({
         mode: props.permissionMode,
         loading: props.permissionModeLoading ?? false,
         lockedReason: props.permissionModeLocked,
+        readAgain: props.onReadPermissionMode,
         note: props.permissionNote,
         onChange: props.onPermissionModeChange,
       },

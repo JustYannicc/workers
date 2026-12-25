@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import {
   type ApprovalSettings,
+  type ApprovalSettingsRead,
   getApprovalSettings,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
@@ -93,9 +94,8 @@ describe('a refused change of the mode', () => {
       .mockRejectedValueOnce(new Error('first'))
       .mockRejectedValueOnce(new Error('second'))
     const narrowed = { settings: base, lockedReason: 'Not in the list.' }
-    vi.mocked(getApprovalSettings)
-      .mockResolvedValueOnce(narrowed)
-      .mockResolvedValueOnce(narrowed)
+    // Asked once, for the last of them.
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce(narrowed)
     await act(async () => {
       const first = get().setMode('full')
       await Promise.all([first, get().setMode('auto')])
@@ -124,6 +124,53 @@ describe('a refused change of the mode', () => {
     quiet.mockRestore()
   })
 
+  it('shows the mode that holds at once, however long the gate takes to say so', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+      settings: { ...base, mode: 'full' },
+      lockedReason: null,
+    })
+    const get = await mount()
+    vi.mocked(setApprovalMode).mockRejectedValueOnce(new Error('refused'))
+    vi.mocked(getApprovalSettings).mockReturnValueOnce(new Promise(() => {}))
+    await act(async () => void get().setMode('manual'))
+    expect(get().settings.mode).toBe('full')
+    expect(get().modeError).toBe('refused')
+    quiet.mockRestore()
+  })
+
+  it.each([
+    ['made', 'auto', null],
+    ['not made', 'manual', 'no answer'],
+  ] as const)(
+    'a change without an answer that was %s',
+    async (_, held, error) => {
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const get = await mount()
+      vi.mocked(setApprovalMode).mockRejectedValueOnce({
+        code: 'TIMEOUT',
+        message: 'no answer',
+      })
+      let answer: (read: ApprovalSettingsRead) => void = () => {}
+      vi.mocked(getApprovalSettings).mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+      )
+      await act(async () => void get().setMode('auto'))
+      // Nobody knows yet: the mode of before, and no word that it failed.
+      expect(get().settings.mode).toBe('manual')
+      expect(get().modeError).toBeNull()
+      await act(async () =>
+        answer({ settings: { ...base, mode: held }, lockedReason: null }),
+      )
+      expect(get().settings.mode).toBe(held)
+      if (error) expect(get().modeError).toContain(error)
+      else expect(get().modeError).toBeNull()
+      quiet.mockRestore()
+    },
+  )
+
   it('says nothing of a refused change once a later one was made', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const get = await mount()
@@ -141,6 +188,26 @@ describe('a refused change of the mode', () => {
 })
 
 describe('a console that may not change the mode', () => {
+  it('may again once the gate says so, without opening the chat anew', async () => {
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+      settings: base,
+      lockedReason: 'Not in the list.',
+    })
+    const get = await mount()
+    expect(get().lockedReason).toBe('Not in the list.')
+    // A read that fails changes nothing.
+    vi.mocked(getApprovalSettings).mockRejectedValueOnce(new Error('away'))
+    await act(async () => get().readAgain())
+    expect(get().lockedReason).toBe('Not in the list.')
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+      settings: { ...base, mode: 'auto' },
+      lockedReason: null,
+    })
+    await act(async () => get().readAgain())
+    expect(get().lockedReason).toBeNull()
+    expect(get().settings.mode).toBe('auto')
+  })
+
   it('says why, and seeds no defaults it would be refused', async () => {
     vi.mocked(getApprovalSettings).mockResolvedValueOnce({
       settings: { ...base, mode: 'full', mode_set_at: 0 },

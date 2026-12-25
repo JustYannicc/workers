@@ -5875,6 +5875,7 @@ export function ChatView({
         mode: approvalSettings.settings.mode,
         loading: !approvalSettings.loaded,
         lockedReason: approvalSettings.lockedReason,
+        readAgain: () => void approvalSettings.readAgain(),
         note: permissionNote,
         onChange: (next) => void approvalSettings.setMode(next),
       },

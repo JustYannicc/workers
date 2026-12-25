@@ -317,6 +317,8 @@ export interface ComposerOptionsHost {
     loading: boolean
     /** Why this console may not change the mode, when it may not. */
     lockedReason?: string | null
+    /** The reason is being read: ask whether it still holds. */
+    readAgain?: () => void
     /**
      * What holds in a chat the mode does not decide, shown in its place:
      * Claude Code's own mode, or that nothing asks.

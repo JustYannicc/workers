@@ -121,6 +121,8 @@ interface ChatSettingsSheetProps {
   permissionMode: PermissionMode
   /** Why this console may not change it, when it may not. */
   permissionModeLocked?: string | null
+  /** Its reason is being read: ask whether it still holds. */
+  onReadPermissionMode?: () => void
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
   /** Shown in place of the mode in a chat it does not decide. */
@@ -242,6 +244,7 @@ export function ChatSettingsSheet({
   catalogLoading,
   permissionMode,
   permissionModeLocked,
+  onReadPermissionMode,
   permissionModeLoading,
   showPermissionMode = true,
   permissionNote,
@@ -282,7 +285,18 @@ export function ChatSettingsSheet({
   agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
-  const { push, reset } = navigation
+  const { push, reset, back } = navigation
+  const locked = Boolean(permissionModeLocked)
+  const readsPermissions = open && navigation.page === 'permissions'
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once each time the page opens
+  useEffect(() => {
+    if (readsPermissions && locked) onReadPermissionMode?.()
+  }, [readsPermissions])
+  // Nothing to confirm any more: back to the page that says why.
+  const confirms = navigation.page === 'full-permissions'
+  useLayoutEffect(() => {
+    if (confirms && locked) back()
+  }, [confirms, locked, back])
   useLayoutEffect(() => {
     if (open && (openAt === 'permissions' || openAt === 'directory'))
       push(openAt)
