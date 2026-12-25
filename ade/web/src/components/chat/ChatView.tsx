@@ -3909,12 +3909,16 @@ export function ChatView({
   // A side chat's pending quote goes out ahead of the question, in the
   // blockquote its transcript later shows as a card.
   const sideQuote = side?.quote ?? null
+  // What a command was asked for may take a moment: then the chat is sent to
+  // as it is by then.
+  const submitRef = useRef(submit)
+  submitRef.current = submit
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload, mayStart = true) => {
       const command = runChatCommandRef.current(payload)
       if (command && (await command)) return
-      if (!sideQuote) return submit(payload, mayStart)
+      if (!sideQuote) return submitRef.current(payload, mayStart)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
@@ -3922,7 +3926,7 @@ export function ChatView({
       }
       try {
         // The chips' places were measured in the question alone.
-        await submit(
+        await submitRef.current(
           {
             ...payload,
             text: prefix + payload.text,
@@ -3935,7 +3939,7 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent],
+    [sideQuote, onQuoteSent],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),
