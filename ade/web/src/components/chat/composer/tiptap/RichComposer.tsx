@@ -33,6 +33,12 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import {
+  suggestionPlaceholder,
+  UseSuggestion,
+} from '../next-prompt/NextPromptHint'
+import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
+import { useSendLock } from '../send-lock/use-send-lock'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -75,7 +81,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
-  const state = useDraftState(host, editorRef)
+  const lock = useSendLock(chat.sessionId)
+  const sendLocked = lock?.on === true
+  const state = useDraftState(host, editorRef, sendLocked)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
@@ -96,8 +104,20 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
+  // With harnesses to look at, the picker opens during a turn too, and says why
+  // nothing in it can be changed.
+  const modelPaused =
+    send.streaming && !chat.blocked && models.harnesses
+      ? 'Wait for the current turn to finish.'
+      : null
   useModelChords(shellRef, models, {
-    enabled: !(locked || models.locked || models.fixed),
+    enabled: !(
+      locked ||
+      models.locked ||
+      models.switching ||
+      models.fixed ||
+      models.lockedReason
+    ),
     effort: capabilities.model && capabilities.effort,
   })
   const dragging = useFileDrop({
@@ -121,6 +141,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         : 'Generating a response…'
       : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
+  const { suggestion } = chat
+  const acceptSuggestion = (text: string) => {
+    editorRef.current?.insertText(text)
+    editorRef.current?.focus()
+  }
+  useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
+
   const { folder } = files
   const tray = folder.shown || folder.pending
   const oneRow = phone && chat.compact === true
@@ -133,12 +160,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       initialText={host.draft.initialText ?? ''}
       initialChips={host.draft.initialAttachments ?? []}
       placeholder={placeholder}
+      {...(suggestion && suggestionPlaceholder(suggestion, acceptSuggestion))}
       ariaLabel={chat.inputLabel ?? 'message composer'}
       disabled={state.blocked}
       autoFocus={chat.autoFocus && !state.blocked}
       chips={chips}
       keys={{
         sendKey,
+        sendLocked,
         submit,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
@@ -155,6 +184,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       hasContent={state.hasContent}
       queues={send.queueWhileStreaming}
       disabled={!state.canSend}
+      lock={lock}
       onSend={submit}
       onStop={send.stop}
     />
@@ -173,8 +203,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const modelPicker = (
     <ComposerModelPicker
       {...models}
+      harness={chat.harness}
       capabilities={capabilities}
-      disabled={locked}
+      disabled={locked && !modelPaused}
+      pausedReason={modelPaused}
       layout={phone ? 'narrow' : 'wide'}
     />
   )
@@ -208,7 +240,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             />
             {workers.projectControls}
           </div>
-          {models.harnessPicker}
         </div>
       ) : null}
       <div className="relative">
@@ -266,9 +297,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               className={cn('composer-editor-slot', oneRow && 'min-w-0 flex-1')}
             >
               {draftEditor}
+              <UseSuggestion
+                suggestion={suggestion}
+                shown={!state.hasContent}
+                accept={acceptSuggestion}
+              />
             </div>
             {oneRow ? (
-              <span className="flex" onPointerDown={keepCaret}>
+              // Room for the send lock's shackle: the card cuts off what
+              // stands out of it.
+              <span className="flex pt-1.5" onPointerDown={keepCaret}>
                 {sendButton}
               </span>
             ) : (
@@ -290,7 +328,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {tray ? null : models.harnessPicker}
                 {modelPicker}
                 {!phone && workers.controls ? (
                   <Fold name="controls">{workers.controls}</Fold>
@@ -360,6 +397,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           onOpenChange={setSettingsOpen}
           model={models.selected}
           modelOptions={models.options}
+          harness={chat.harness}
+          harnessChoice={models.harnesses}
+          modelLockedReason={models.lockedReason ?? modelPaused}
+          modelSwitching={models.switching}
+          modelProviders={models.providers}
+          showReasoningEffort={capabilities.effort}
           catalogLoading={models.loading}
           permissionMode={options.permissions.mode}
           permissionModeLoading={options.permissions.loading}
@@ -367,6 +410,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           thinkingLevel={models.thinkingLevel}
           speed={models.speed}
           onSpeedChange={models.onSpeedChange}
+          modelOptionChoices={models.modelOptions}
+          onModelOptionsChange={models.onModelOptionsChange}
+          modelOptionsError={models.optionsError}
           showWorkingDir={folder.shown}
           workingDir={folder.value}
           showMemoryBank={options.memory.shown}
@@ -375,7 +421,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           worktreePicker={folder.worktrees}
           disabled={locked}
           modelDisabled={
-            models.locked || models.fixed !== undefined || !capabilities.model
+            models.locked ||
+            models.fixed !== undefined ||
+            (!capabilities.model && !models.harnesses)
           }
           onModelChange={models.onSelect}
           onMemoryBankChange={options.memory.onChange}

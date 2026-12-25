@@ -5,6 +5,7 @@ import type { Editor } from '@tiptap/core'
 import { type EditorState, Selection } from '@tiptap/pm/state'
 import { EditorContent, useEditor } from '@tiptap/react'
 import {
+  type ReactNode,
   type Ref,
   useEffect,
   useImperativeHandle,
@@ -92,6 +93,8 @@ interface DraftEditorProps {
   initialText: string
   initialChips: readonly DraftChip[]
   placeholder: string
+  /** Drawn in the placeholder's place; `placeholder` stays its words. */
+  placeholderView?: ReactNode
   ariaLabel: string
   disabled: boolean
   autoFocus: boolean
@@ -379,7 +382,7 @@ export function DraftEditor(props: DraftEditorProps) {
         <EditorContent editor={editor} />
         {empty ? (
           <div aria-hidden className="composer-placeholder px-3 py-2">
-            {placeholder}
+            {props.placeholderView ?? placeholder}
           </div>
         ) : null}
       </div>

@@ -33,6 +33,7 @@
  *   ACP agent's own options stay open and apply from the next message.
  */
 import type { ReactNode } from 'react'
+import type { NextPrompt } from '@/hooks/use-next-prompt'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
@@ -51,6 +52,8 @@ import type {
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { ProviderOptionSelection } from '../model-picker/lib/types'
+import type { HarnessChoice } from '../model-picker/types'
 import type { QueuedForEdit } from '../queue-history'
 
 /**
@@ -79,6 +82,8 @@ export interface ComposerChatHost {
   blocked: boolean
   blockedPlaceholder?: string
   idlePlaceholder?: string
+  /** What the person might write next, in the placeholder's place. */
+  suggestion?: NextPrompt
   /** The editor's accessible name when it is not the chat's own composer. */
   inputLabel?: string
   autoFocus: boolean
@@ -110,8 +115,8 @@ export interface ComposerDraftHost {
 
 /**
  * Which model answers, how hard it thinks and how fast. A composer gives it to
- * `ComposerModelPicker` and only decides where that sits. `harnessPicker` is a
- * node of its own, which the composer places itself.
+ * `ComposerModelPicker` and only decides where that sits. The harness is part
+ * of the same choice: `harnesses` has all of them.
  */
 export interface ComposerModelsHost {
   selected: ModelId | null
@@ -121,6 +126,8 @@ export interface ComposerModelsHost {
   providers?: ProviderListEntry[]
   /** Increment to open the picker from elsewhere. */
   openRequest?: number
+  /** What the picker then searches for; empty shows its list. */
+  openQuery?: string
   /** The model cannot be changed, on top of a running turn's lock. */
   locked: boolean
   /** A side chat's lock: the label shown instead of the picker, and why. */
@@ -131,8 +138,18 @@ export interface ComposerModelsHost {
   speed?: SpeedLevel
   /** Absent hides the speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
-  /** Who runs the conversation; absent without a harness catalogue. */
-  harnessPicker?: ReactNode
+  /** What was chosen beside effort and speed; see `Conversation.modelOptions`. */
+  modelOptions?: ProviderOptionSelection[]
+  /** Absent hides those options. */
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /** Why the agent did not take an option that was clicked. */
+  optionsError?: string | null
+  /** Every harness, to pick from; absent without a harness catalogue. */
+  harnesses?: HarnessChoice
+  /** Why the model is set for this chat (its agent profile), in a sentence. */
+  lockedReason?: string | null
+  /** A picked model is being checked: the picker stays open and takes nothing. */
+  switching?: boolean
 }
 
 /**
