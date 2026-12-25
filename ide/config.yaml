@@ -147,7 +147,8 @@ commit_messages:
   # llm-router model id ("provider::model" or a bare model id). null = use the
   # model the Commit panel passes (the chat's default model).
   model: null
-  # Reasoning effort: default (send no override) | minimal | low | medium | high | xhigh.
+  # Reasoning effort: default (send no override), or one of the model's levels. Those beside
+  # minimal | low | medium | high | xhigh (such as max) need the model as provider::model.
   thinking: low
   # Free text appended to the prompt, e.g. "Use Conventional Commits".
   instructions: ""

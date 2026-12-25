@@ -148,17 +148,20 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let native_effort =
-        match native_reasoning_effort(input.provider_options.as_ref(), model_meta.as_ref()) {
-            Ok(effort) => effort,
-            Err(message) => {
-                let _ = send_event(
-                    sink,
-                    &synthetic_error_event(&message, &model, ErrorKind::Permanent),
-                );
-                return;
-            }
-        };
+    let native_effort = match native_reasoning_effort(
+        input.thinking_level,
+        input.provider_options.as_ref(),
+        model_meta.as_ref(),
+    ) {
+        Ok(effort) => effort,
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
     let supports_thinking = is_reasoning_model(
         &cfg.model,
         model_meta.as_ref().and_then(|m| m.supports_thinking),
