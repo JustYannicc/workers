@@ -48,7 +48,8 @@ export function useModelPickerSource(
   catalogKeys: string[]
   catalogLoading: boolean
   presentProviders: ProviderListEntry[]
-  /** The harness the lists above were read for; `null` before the first read. */
+  /** The harness the lists above were read for; `null` while there are none:
+   *  before the first read, and after a switch whose read failed. */
   listHarness: string | null
   refresh: () => Promise<void>
 } {
@@ -61,15 +62,17 @@ export function useModelPickerSource(
   )
   const [listHarness, setListHarness] = useState<string | null>(null)
   const providerEventVersion = useRef(0)
-  const hasCatalog = useRef(false)
+  /** Whose lists are kept, as `listHarness`, for the reads themselves. */
+  const listed = useRef<string | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(
     backendId === 'real' && harnessAvailable,
   )
-  // Whether a first read has finished (either way). Between the harness
-  // turning available and the read's effect starting there is one render
-  // where `catalogLoading` is still false: the chat would take "no models"
-  // for that frame and dock its welcome composer, then centre it again.
-  const [catalogSettled, setCatalogSettled] = useState(false)
+  // The harness whose read finished last, either way. Between the harness
+  // turning available, or another one, and the read's effect starting there
+  // is one render where `catalogLoading` is still false: the chat would take
+  // "no models" for that frame and dock its welcome composer, then centre it
+  // again, or send a message that waits for the new harness's model.
+  const [settledFor, setSettledFor] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     const version = ++providerEventVersion.current
@@ -83,6 +86,9 @@ export function useModelPickerSource(
       setPresentProviders([])
       setModelOptions([])
       setCatalogKeys([])
+      listed.current = null
+      setListHarness(null)
+      setSettledFor(null)
       setCatalogLoading(false)
       return
     }
@@ -90,7 +96,7 @@ export function useModelPickerSource(
     // stored, a provider registered) keeps the current list on screen: a
     // loading picker is disabled, and a disabled picker closes under the
     // person configuring it.
-    if (!hasCatalog.current) setCatalogLoading(true)
+    if (listed.current !== harness) setCatalogLoading(true)
     try {
       // Asked beside the lists, never after them: it only narrows them.
       // Only iii's groups are provider workers: another harness names its own.
@@ -108,17 +114,21 @@ export function useModelPickerSource(
       setModelOptions(catalogRowsToModelOptions(usable))
       setCatalogKeys(catalogKeysInRouterOrder(usable))
       setListHarness(harness)
-      hasCatalog.current = true
+      listed.current = harness
     } catch {
-      // A transient read failure must not silently replace an existing selection.
-      if (!hasCatalog.current) {
+      if (version !== providerEventVersion.current) return
+      // A transient read failure must not silently replace an existing
+      // selection. Another harness's list is none.
+      if (listed.current !== harness) {
+        listed.current = null
+        setListHarness(null)
         setModelOptions([])
         setCatalogKeys([])
       }
     } finally {
       if (version === providerEventVersion.current) {
         setCatalogLoading(false)
-        setCatalogSettled(true)
+        setSettledFor(harness)
       }
     }
   }, [backendId, harnessAvailable, viaHarness, harness])
@@ -227,7 +237,7 @@ export function useModelPickerSource(
     catalogKeys,
     catalogLoading:
       catalogLoading ||
-      (backendId === 'real' && harnessAvailable && !catalogSettled),
+      (backendId === 'real' && harnessAvailable && settledFor !== harness),
     presentProviders,
     listHarness,
     refresh,
