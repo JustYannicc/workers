@@ -725,11 +725,17 @@ done.
 **Half of a call.** A call that takes two steps, such as closing with a comment,
 can get through the first and not the second. It then fails with `half_done`,
 and its message says what is done, what is not, and why. Send only what is
-missing: nothing here is sent a second time by itself. After a `timeout`, an
-`HTTP 5xx` or a connection that broke nobody knows: read it with `github::item`
-first. gh itself sends labels apart from the rest of an edit and reports only
-the first failure. When an edit with both fails, some of it may be done, and the
-message says so.
+missing: nothing here is sent a second time by itself.
+
+**A write without an answer.** After an `HTTP 5xx`, a connection that broke or a
+`gh` that was killed nobody knows whether GitHub took it. Every write then fails
+with `unavailable`, and with `timeout` when `gh` ran out of time; the message
+begins with that code. Read the thing with `github::item` before you send it
+again, or a comment is there twice. Any other error is a refusal.
+
+gh itself sends labels apart from the rest of an edit and reports only the first
+failure. When an edit with both fails, some of it may be done, and the message
+says so.
 
 `github::pr::merge` takes `commit_title` and `commit_body` for the commit that a
 merge or a squash makes. A rebase makes none, and refuses them with

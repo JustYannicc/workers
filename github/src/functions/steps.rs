@@ -1,4 +1,5 @@
-//! What a write of several steps says when it gets through only some of them.
+//! What a write says when it gets through only some of its steps, or when
+//! nobody knows whether it got through.
 
 use iii_sdk::errors::Error;
 
@@ -9,12 +10,51 @@ pub(crate) const HALF_DONE: &str = "half_done";
 
 /// Whether GitHub, or gh, never said how a write ended. A connection that broke
 /// is told in Go's words, most often with the address: `Post "https://…": EOF`.
-/// When none was made (`dial tcp`) nothing was sent.
+/// When none was made (`dial tcp`) nothing was sent, and an `HTTP 4..` is an
+/// answer: no.
 fn is_unknown(code: &str, why: &str) -> bool {
-    let words = ["\"https://", "EOF", "stream error"];
-    let broke = words.iter().any(|word| why.contains(word)) && !why.contains("dial tcp");
-    code == "timeout" || why.contains("HTTP 50") || broke
+    let words = [
+        "\"https://",
+        "EOF",
+        "stream error",
+        "HTTP 50",
+        // GraphQL's own words for a query it gave up on.
+        "Something went wrong while executing your query",
+        KILLED,
+    ];
+    let answered = ["dial tcp", "HTTP 4"].iter().any(|word| why.contains(word));
+    code == "timeout" || (!answered && words.iter().any(|word| why.contains(word)))
 }
+
+/// What `expect_ok` says of a gh that did not end by itself.
+pub(super) const KILLED: &str = "gh was killed before exiting";
+
+/// The error of a write, told apart from a refusal when nobody knows how it
+/// ended: whoever takes it for one sends the same comment twice. The code
+/// comes first in the words too, since the SDK of pages passes on only those.
+pub(crate) fn unsure(error: Error) -> Error {
+    let (code, why) = match &error {
+        Error::Remote { code, message, .. } => (code.as_str(), message.as_str()),
+        Error::Handler(why) => ("", why.as_str()),
+        _ => return error,
+    };
+    // Any other code is an answer; `half_done` says itself what isn't known.
+    if !matches!(code, "" | "github_error" | "timeout") || !is_unknown(code, why) {
+        return error;
+    }
+    let code = if code == "timeout" {
+        "timeout"
+    } else {
+        UNAVAILABLE
+    };
+    let why = why.strip_prefix(&format!("{code}: ")).unwrap_or(why);
+    let why = why.trim_end_matches(['.', ':', ' ', '\n']);
+    let next = "It may have happened or not: read it before you try again.";
+    failure(code, format!("{code}: {why}. {next}"))
+}
+
+/// The code of a write that GitHub never answered.
+const UNAVAILABLE: &str = "unavailable";
 
 /// What is done stays done: it comes first, then what is missing and why.
 pub(crate) fn half_done(done: &str, left: &str, error: Error) -> Error {
@@ -96,6 +136,52 @@ mod tests {
             let (_, words) = of(code, why);
             assert!(words.contains("may have happened or not"), "{words}");
         }
+    }
+
+    #[test]
+    fn a_write_without_an_answer_is_no_refusal() {
+        let broke =
+            "github::pr::comment: gh exited 1: Post \"https://api.github.com/graphql\": EOF";
+        for (error, code) in [
+            (Error::Handler(broke.into()), "unavailable"),
+            (
+                Error::Handler(format!("github::pr::comment: {KILLED}: ")),
+                "unavailable",
+            ),
+            (failure("github_error", "gh: HTTP 502"), "unavailable"),
+            (failure("timeout", "gh timed out after 30000 ms"), "timeout"),
+            // Already told with its code.
+            (failure("timeout", "timeout: gh timed out"), "timeout"),
+        ] {
+            let (got, words) = said(unsure(error));
+            assert_eq!(got, code, "{words}");
+            assert_eq!(words.matches(&format!("{code}: ")).count(), 1, "{words}");
+            assert!(words.contains("may have happened or not"), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_stays_as_it_is() {
+        for (code, why) in [
+            ("forbidden", "Issue is locked"),
+            (
+                "offline",
+                "Post \"https://api.github.com/graphql\": dial tcp 192.0.2.1:443: connect: connection refused",
+            ),
+            ("github_error", "gh: Validation Failed (HTTP 422)"),
+            (
+                HALF_DONE,
+                "It is closed. The rest, the comment, may have happened or not: unexpected EOF",
+            ),
+        ] {
+            let same = (code.to_string(), why.to_string());
+            assert_eq!(said(unsure(failure(code, why))), same);
+        }
+        let no = "github::pr::merge: gh exited 1: Pull request is not mergeable";
+        let Error::Handler(words) = unsure(Error::Handler(no.into())) else {
+            panic!("another error");
+        };
+        assert_eq!(words, no);
     }
 
     #[test]

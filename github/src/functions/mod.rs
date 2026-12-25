@@ -124,7 +124,8 @@ fn expect_ok(id: &str, out: GhOutcome, ok_codes: &[i32]) -> Result<GhOutcome, Er
         }
         Some(code) => Err(Error::Handler(format!("{id}: gh exited {code}: {}", why()))),
         None => Err(Error::Handler(format!(
-            "{id}: gh was killed before exiting: {}",
+            "{id}: {}: {}",
+            steps::KILLED,
             out.stderr.trim()
         ))),
     }
