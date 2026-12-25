@@ -103,6 +103,48 @@ pub fn spawn_calls_ended(
     })
 }
 
+/// How long [`calls_ended`] may wait for the gate, for all its calls together.
+#[cfg(not(test))]
+pub const ENDED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+pub const ENDED_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// [`spawn_calls_ended`], but with the first try of each call waited for when
+/// the gate is there, for at most `wait` together. What that takes is taken off
+/// `wait`. Cards of calls that ended are removed, a later hold's card stays.
+pub async fn calls_ended(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    calls: Vec<String>,
+    wait: &mut std::time::Duration,
+) {
+    let ended_at = AgentMessage::now_ms();
+    let bound = deps.hooks.approval_gate_bound();
+    let start = tokio::time::Instant::now();
+    let until = start + *wait;
+    let tries = calls.into_iter().map(|call| async move {
+        let told = async {
+            bound
+                && matches!(
+                    tell_ended(deps, session_id, turn_id, &call, ended_at).await,
+                    Ok(true)
+                )
+        };
+        let told = tokio::time::timeout_at(until, told).await.unwrap_or(false);
+        (!told).then_some(call)
+    });
+    let left: Vec<String> = futures_util::future::join_all(tries)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    *wait = wait.saturating_sub(start.elapsed());
+    if !left.is_empty() {
+        spawn_calls_ended(deps, session_id, turn_id, left);
+    }
+}
+
 /// One try. `Ok(true)` when nothing is left to tell, `Ok(false)` while the gate
 /// does not have the function.
 async fn tell_ended(

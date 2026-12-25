@@ -294,7 +294,9 @@ pub async fn resolve(
                         cp.held_arguments = Some(arguments);
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
-                    record.status = TurnStatus::AwaitingFunctions;
+                    // The status stays: a parked turn is parked, and one
+                    // whose step was cut (`Running`) still gets that step
+                    // back, for the calls it had not come to.
                     record.updated_at = AgentMessage::now_ms();
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                     return Ok(FunctionResolveResponse {
@@ -380,7 +382,6 @@ pub async fn resolve(
                 if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                     cp.state = CallState::Done;
                     cp.entry_id = Some(entry_id);
-                    cp.held_by = None;
                     cp.child_session_id = child.as_ref().map(|c| c.session_id.clone());
                     cp.child_turn_id = child.as_ref().map(|c| c.turn_id.clone());
                     cp.child_session_reused = child.as_ref().is_some_and(|c| c.reused);
@@ -478,7 +479,9 @@ pub async fn resolve(
                         cp.held_arguments = Some(arguments.clone());
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
-                    record.status = TurnStatus::AwaitingFunctions;
+                    // The status stays: a parked turn is parked, and one
+                    // whose step was cut (`Running`) still gets that step
+                    // back, for the calls it had not come to.
                     record.updated_at = AgentMessage::now_ms();
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                     crate::session_status::write_phase(
@@ -750,7 +753,9 @@ pub async fn settle_interrupted(
 }
 
 /// Persist the record; if no calls remain pending, resume the turn (bump step,
-/// re-enqueue) and report `true`.
+/// re-enqueue) and report `true`. A turn whose step was cut before it came to
+/// all its calls stays at that step: its redelivery goes on with them, and
+/// the next step would leave them behind.
 async fn persist_and_maybe_resume(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
@@ -762,6 +767,21 @@ async fn persist_and_maybe_resume(
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
         crate::session_status::write_phase(deps, record, crate::session_status::PARKED_PHASE).await;
         return Ok(false);
+    }
+    if record.status == TurnStatus::Running {
+        // Stored first: the call is settled whatever the transcript read says.
+        // When that fails the redelivered step decides: it goes on with the
+        // calls that are left, or advances the turn when there are none.
+        record.updated_at = AgentMessage::now_ms();
+        crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+        match crate::turn_loop::step_was_cut(deps, record).await {
+            Ok(false) => {}
+            Ok(true) => return Ok(false),
+            Err(error) => {
+                tracing::warn!(session_id = %record.session_id, %error, "could not read whether a step was cut; its redelivery decides");
+                return Ok(false);
+            }
+        }
     }
     crate::turn_loop::advance(deps, record).await?;
     Ok(true)

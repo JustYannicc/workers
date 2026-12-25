@@ -692,11 +692,24 @@ async fn generate_step(
     crate::state::hydrate(&deps.iii, &mut record, cfg.session_timeout_ms).await?;
 
     // A redelivered step whose reply already dispatched a call that never
-    // returned finishes with that reply instead of regenerating: a new
-    // generation names its calls anew, so the `Dispatched` checkpoint would
-    // never match and the target would run again, and the step would be billed
-    // twice. The call closes with `interrupted_result` (at most once).
-    if let Some(message) = dispatched_reply(&session, &mut record, payload.step).await? {
+    // returned, or had one held, finishes with that reply instead of
+    // regenerating: a new generation names its calls anew, so the checkpoint
+    // would never match, the target would run again, and the step would be
+    // billed twice. A dispatched call closes with `interrupted_result` (at
+    // most once), a held one stays held, and one the step had not come to is
+    // checked now.
+    let open = open_reply(&session, &mut record, payload.step).await?;
+    // For all the cards that go in this step together: it holds the lock.
+    let mut cards_wait = crate::needs_you::approvals::ENDED_WAIT;
+    // Boxed: only a redelivered step has anything to drop.
+    Box::pin(drop_replaced_holds(
+        deps,
+        &mut record,
+        open.as_ref(),
+        &mut cards_wait,
+    ))
+    .await?;
+    if let Some(message) = open {
         return Ok(Box::pin(replay_step(
             deps, payload, cfg, session, record, message, _guard,
         ))
@@ -955,6 +968,19 @@ async fn generate_step(
             deps, payload, cfg, session, record, message, _guard,
         ))
         .await);
+    }
+    // The step asks the model again. When it was cut after a whole reply and
+    // before a checkpoint, a call of that reply can have a card already.
+    let replaced = replaced_calls(&entries, &record, payload.step);
+    if !replaced.is_empty() {
+        Box::pin(crate::needs_you::approvals::calls_ended(
+            deps,
+            &record.session_id,
+            &record.turn_id,
+            replaced,
+            &mut cards_wait,
+        ))
+        .await;
     }
     record.recall_context = if calls_memory {
         crate::hooks::recall::resolve(deps, &record, &entries).await
@@ -2123,39 +2149,132 @@ fn superseded_generation(entries: &[LoadedEntry], turn_id: &str, step: u64) -> O
     }))
 }
 
-/// This step's stored reply when one of its calls was dispatched and never
-/// returned (checkpoint still `Dispatched`). Calls are dispatched only after
-/// the final reply is written, so a partially streamed reply never matches:
-/// nothing of it ran, and the step regenerates as before. The checkpoints a
-/// rolled-back record lost come back first ([`restore_checkpoints`]).
-async fn dispatched_reply(
+/// This step's stored reply when one of its calls is still open: dispatched
+/// and never returned (`Dispatched`), or held (`Pending`). Calls get a
+/// checkpoint only after the final reply is written, so a partially streamed
+/// reply never matches: nothing of it ran, and the step regenerates as before.
+/// The checkpoints a rolled-back record lost come back first
+/// ([`restore_checkpoints`]).
+async fn open_reply(
     session: &SessionClient,
     record: &mut TurnRecord,
     step: u64,
 ) -> Result<Option<AssistantMessage>, HarnessError> {
-    let dispatched = |record: &TurnRecord, id: &str| {
+    let open = |record: &TurnRecord, id: &str| {
         record
             .calls
             .get(id)
-            .is_some_and(|c| c.state == CallState::Dispatched)
+            .is_some_and(|c| c.state != CallState::Done)
     };
     // Spares every ordinary step the transcript read.
-    if !record.calls.keys().any(|id| dispatched(record, id)) {
+    if !record.calls.keys().any(|id| open(record, id)) {
         return Ok(None);
     }
     let own = ids::assistant_entry_id(&record.turn_id, step);
     let entries = session.messages(&record.session_id, false).await?;
-    let ran = entries.iter().any(|entry| {
+    let asked = entries.iter().any(|entry| {
         entry.entry_id == own
             && matches!(&entry.message, Some(AgentMessage::Assistant(message))
                 if message.content.iter().any(|block| matches!(block,
-                    ContentBlock::FunctionCall { id, .. } if dispatched(record, id))))
+                    ContentBlock::FunctionCall { id, .. } if open(record, id))))
     });
-    Ok(if ran {
+    Ok(if asked {
         restore_checkpoints(record, &entries)
     } else {
         None
     })
+}
+
+/// Drop the turn's held calls that the step goes on without: `reply`, the one
+/// it goes on with, does not have them, or there is none and the model is
+/// asked again. No model waits for their result any more, and what they asked
+/// for is asked again. Their checkpoints go, not only their holds: a model can
+/// use the id again, and its new call must not be taken for a settled one.
+/// Stored before their cards go, so that a yes that comes late runs nothing.
+async fn drop_replaced_holds(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    reply: Option<&AssistantMessage>,
+    cards_wait: &mut std::time::Duration,
+) -> Result<(), HarnessError> {
+    let asked = |id: &str| {
+        reply.is_some_and(|reply| {
+            reply.content.iter().any(
+                |block| matches!(block, ContentBlock::FunctionCall { id: call, .. } if call == id),
+            )
+        })
+    };
+    let mut replaced = Vec::new();
+    record.calls.retain(|id, call| {
+        let held = call.state == CallState::Pending && call.held_by.is_some();
+        if held && !asked(id) {
+            replaced.push(id.clone());
+            return false;
+        }
+        true
+    });
+    if replaced.is_empty() {
+        return Ok(());
+    }
+    // The turn can be parked, delivered again: from here its step runs.
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    tracing::warn!(session_id = %record.session_id, turn_id = %record.turn_id, ?replaced, "dropped held calls whose reply was replaced");
+    crate::needs_you::approvals::calls_ended(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        replaced,
+        cards_wait,
+    )
+    .await;
+    Ok(())
+}
+
+/// The calls without a checkpoint of this step's stored reply, when it is
+/// whole. No call of a reply that was still streaming was ever checked.
+fn replaced_calls(entries: &[LoadedEntry], record: &TurnRecord, step: u64) -> Vec<String> {
+    let own = ids::assistant_entry_id(&record.turn_id, step);
+    let Some((_, reply, _)) = crate::window::logged_results(entries, &own) else {
+        return Vec::new();
+    };
+    if reply.streaming {
+        return Vec::new();
+    }
+    reply
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::FunctionCall { id, .. } if !record.calls.contains_key(id) => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the running step's stored reply still has a call to go on with: one
+/// that has no result and either no checkpoint or a `Dispatched` one. Read
+/// under the session's lock, which a step keeps while it goes through its
+/// calls, so the step was cut.
+pub(crate) async fn step_was_cut(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    let entries = session.messages(&record.session_id, false).await?;
+    let own = ids::assistant_entry_id(&record.turn_id, record.step);
+    let Some((_, reply, results)) = crate::window::logged_results(&entries, &own) else {
+        return Ok(false);
+    };
+    Ok(reply.content.iter().any(|block| {
+        matches!(block, ContentBlock::FunctionCall { id, function_id, .. }
+            if function_id != policy::SUBMIT_RESULT_NAME
+                && record
+                    .calls
+                    .get(id)
+                    .is_none_or(|call| call.state == CallState::Dispatched)
+                && !results.iter().any(|(_, result)| result.function_call_id == *id))
+    }))
 }
 
 /// Finish the step with its stored `message` instead of a new generation: it
@@ -2196,8 +2315,9 @@ async fn replay_step(
 /// from their logged results, count its generation when the record lost that
 /// too, and return the step's stored reply. A call with
 /// neither a result nor a checkpoint closes as interrupted (it may have been
-/// in flight), unless every result was `Done` and another call is `Dispatched`:
-/// calls run one at a time in content order, so then it never started.
+/// in flight), unless every result was `Done` and another call is `Dispatched`
+/// or was held: calls run one at a time in content order, so then it never
+/// started, and the step checks it now.
 fn restore_checkpoints(
     record: &mut TurnRecord,
     entries: &[LoadedEntry],
@@ -2223,9 +2343,11 @@ fn restore_checkpoints(
     if !counted {
         record.turn_count += 1;
     }
-    let in_flight = reply.content.iter().any(|block| {
-        matches!(block, ContentBlock::FunctionCall { id, .. } if !logged(id)
-            && record.calls.get(id).is_some_and(|c| c.state == CallState::Dispatched))
+    // A held call keeps `held_by` once a decision settled it.
+    let kept_up = reply.content.iter().any(|block| {
+        matches!(block, ContentBlock::FunctionCall { id, .. }
+            if record.calls.get(id).is_some_and(|c| c.held_by.is_some()
+                || (c.state == CallState::Dispatched && !logged(id))))
     });
     let (mut stale, mut behind) = (false, false);
     for (entry_id, result) in results
@@ -2258,7 +2380,7 @@ fn restore_checkpoints(
     }
     // shortcut: a call a post_call hook held, whose Pending write was lost, still reads as in
     // flight, so the call after it can run twice; closing that needs a durable checkpoint write.
-    if behind || !in_flight {
+    if behind || !kept_up {
         for block in &reply.content {
             let ContentBlock::FunctionCall { id, .. } = block else {
                 continue;
