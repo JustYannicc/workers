@@ -1,19 +1,11 @@
+import { type MergeFacts, mainButton } from '@/lib/merge-button'
 import type { ItemAction, ItemAnswer } from '../types'
-
-/**
- * What the page never does itself for now: it leads to the service instead.
- * The one place to change that.
- */
-const LEFT_OUT = new Set(['merge', 'auto_merge', 'revert'])
-
-export const allowed = (
-  can: readonly ItemAction[] | null | undefined,
-): ItemAction[] => (can ?? []).filter(({ action }) => !LEFT_OUT.has(action))
+import { summarizeChecks } from './checks'
 
 export const findAction = (
   can: readonly ItemAction[] | null | undefined,
   name: string,
-): ItemAction | undefined => allowed(can).find(({ action }) => action === name)
+): ItemAction | undefined => can?.find(({ action }) => action === name)
 
 interface Words {
   label: string
@@ -29,11 +21,20 @@ const WORDS: Record<string, Words> = {
     label: 'Update branch',
     done: 'The branch is being updated.',
   },
+  merge: { label: 'Merge', done: 'It is merged.' },
+  auto_merge: { label: 'Auto-merge', done: 'Auto-merge is on.' },
+  revert: {
+    label: 'Revert',
+    done: 'A pull request that takes it back is open.',
+  },
   stop_auto_merge: {
     label: 'Turn off auto-merge',
     done: 'Auto-merge is off.',
   },
-  leave_queue: { label: 'Leave the queue', done: 'It left the merge queue.' },
+  leave_queue: {
+    label: 'Remove from the queue',
+    done: 'It left the merge queue.',
+  },
   move: { label: 'Move to…', done: 'It was moved.' },
   rerun: { label: 'Run failed checks again', done: 'The checks run again.' },
   unapprove: {
@@ -78,8 +79,8 @@ export const opensDialog = (action: ItemAction): boolean =>
   !!action.choices?.length
 
 /**
- * They have a place of their own; reactions aren't offered yet, and watching
- * is a chat's.
+ * They have a place of their own (merging in `merging.tsx`); reactions aren't
+ * offered yet, and watching is a chat's.
  */
 const ELSEWHERE = new Set([
   'comment',
@@ -92,20 +93,24 @@ const ELSEWHERE = new Set([
   'milestone',
   'react',
   'watch',
+  'merge',
+  'auto_merge',
+  'stop_auto_merge',
+  'leave_queue',
 ])
 
 /** T3's order of the menu, with a line between the groups. */
 const GROUPS = [
   ['ready', 'draft'],
-  ['update_branch', 'stop_auto_merge', 'leave_queue', 'move'],
+  ['update_branch', 'move'],
   ['rerun', 'unapprove'],
   ['close', 'reopen'],
-  ['delete_branch'],
+  ['revert', 'delete_branch'],
 ]
 
 export function menuGroups(answer: ItemAnswer): ItemAction[][] {
   const primary = primaryOf(answer)
-  const rest = allowed(answer.can).filter(
+  const rest = answer.can.filter(
     (action) =>
       !ELSEWHERE.has(action.action) &&
       !(primary?.kind === 'action' && primary.action === action),
@@ -122,31 +127,65 @@ export function menuGroups(answer: ItemAnswer): ItemAction[][] {
 export type Primary =
   | { kind: 'state' }
   | { kind: 'action'; action: ItemAction }
-  | { kind: 'waits'; label: string }
-  | { kind: 'link'; label: string; main?: boolean; why?: string }
+  | { kind: 'conflicts' }
+  | { kind: 'waits'; inQueue: boolean }
+  | { kind: 'merge'; does: 'merge' | 'turn-on-auto-merge'; action: ItemAction }
 
-/**
- * The one button that counts, in T3's order: how it ended, conflicts, ready
- * for review, a merge that is on its way, merge. The page leads to the
- * service where T3 would merge.
- */
-export function primaryOf({ item, can }: ItemAnswer): Primary | null {
+const CHECKS = {
+  passed: 'passing',
+  running: 'pending',
+  waiting: 'pending',
+  failed: 'failing',
+} as const
+
+/** The ways this repository lets it in. */
+export const methodsOf = (action: ItemAction | undefined): string[] =>
+  action?.needs?.find(({ field }) => field === 'method')?.values ?? []
+
+export const isQueued = ({ item, can }: ItemAnswer) =>
+  item.merge?.state === 'waiting' || !!findAction(can, 'leave_queue')
+
+/** What the shared button goes by, from what the worker says can be done. */
+export function mergeFacts(answer: ItemAnswer): MergeFacts {
+  const { item, can, checks } = answer
+  const has = (name: string) => findAction(can, name)
+  const auto = has('auto_merge')
+  const isOn = !!has('stop_auto_merge') || isQueued(answer)
+  return {
+    state: item.state.category,
+    conflicts: item.merge?.state === 'conflict',
+    checks: checks?.length ? CHECKS[summarizeChecks(checks).tone] : null,
+    autoMerge: isOn ? true : auto ? false : undefined,
+    misses: item.merge?.state === 'blocked',
+    methods: methodsOf(has('merge') ?? auto),
+    canMerge: !!has('merge'),
+    canMarkReady: !!has('ready'),
+    canTurnOnAutoMerge: !!auto && !auto.blocked,
+  }
+}
+
+/** The one button that counts, in T3's order (`lib/merge-button.ts`). */
+export function primaryOf(answer: ItemAnswer): Primary | null {
+  const { item, can } = answer
   const { category } = item.state
   if (category === 'merged' || category === 'closed') return { kind: 'state' }
   if (item.kind === 'issue') return null
-  if (item.merge?.state === 'conflict')
-    return { kind: 'link', label: 'Resolve conflicts' }
-  const has = (name: string) => can.find(({ action }) => action === name)
-  if (category === 'draft') {
-    const ready = has('ready')
-    return ready ? { kind: 'action', action: ready } : null
+  const does = mainButton(mergeFacts(answer))
+  switch (does) {
+    case 'resolve':
+      return { kind: 'conflicts' }
+    case 'auto-merge-is-on':
+      return { kind: 'waits', inQueue: isQueued(answer) }
+    case 'ready': {
+      const action = findAction(can, 'ready')
+      return action ? { kind: 'action', action } : null
+    }
+    case 'merge':
+    case 'turn-on-auto-merge': {
+      const action = findAction(can, does === 'merge' ? does : 'auto_merge')
+      return action ? { kind: 'merge', does, action } : null
+    }
+    default:
+      return null
   }
-  if (has('leave_queue')) return { kind: 'waits', label: 'In the merge queue' }
-  if (has('stop_auto_merge'))
-    return { kind: 'waits', label: 'Merges when it can' }
-  const merge = has('merge') ?? has('auto_merge')
-  if (!merge) return null
-  return item.merge?.state === 'ready' && !merge.blocked
-    ? { kind: 'link', label: 'Merge', main: true }
-    : { kind: 'link', label: 'Open', why: merge.blocked?.why }
 }

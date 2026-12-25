@@ -67,6 +67,7 @@ components/diffs, packages/client-runtime/src). The files that do say so in
 their first line. They are under the MIT License above.
 web/src/lib/logos/trackers.ts takes the logos of GitLab and Jira from the same
 commit; Jira's is drawn in its blue.
+
 web/src/lib/merge-button.ts and web/src/components/pull-request take from T3
 Code (https://github.com/pingdotgg/t3code, commit
 0d413237bc2, apps/web/src/components/pullRequest) which button a pull request

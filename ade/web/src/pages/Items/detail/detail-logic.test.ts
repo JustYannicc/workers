@@ -15,7 +15,18 @@ const LINE = { path: 'a.ts', new_line: 3, head_sha: HEAD }
 const SENT = Date.parse('2026-12-01T09:59:30Z')
 const outcomeOf = (facts: Omit<Parameters<typeof outcome>[0], 'at'>) =>
   outcome({ at: SENT, ...facts })
+const METHOD = {
+  needs: [
+    {
+      field: 'method',
+      name: 'How',
+      required: true,
+      values: ['squash', 'merge'],
+    },
+  ],
+}
 const merge = act('merge', {
+  ...METHOD,
   asks: true,
   blocked: { why: 'A review is missing.' },
 })
@@ -32,30 +43,44 @@ describe('the main button', () => {
     expect(primary({ state: { category: 'merged' }, merge: conflict })).toEqual(
       { kind: 'state' },
     )
-    expect(
-      primary({ state: { category: 'draft' }, merge: conflict }),
-    ).toMatchObject({ kind: 'link', label: 'Resolve conflicts' })
+    expect(primary({ state: { category: 'draft' }, merge: conflict })).toEqual({
+      kind: 'conflicts',
+    })
     expect(primary({ state: { category: 'draft' } })).toMatchObject({
       kind: 'action',
       action: { action: 'ready' },
     })
     expect(primary({})).toMatchObject({ kind: 'waits' })
-    expect(primary({}, [merge])).toEqual({
-      kind: 'link',
-      label: 'Open',
-      why: 'A review is missing.',
+    expect(primary({}, [act('leave_queue')])).toEqual({
+      kind: 'waits',
+      inQueue: true,
     })
-    // It stands out only when it can really go in.
-    const ready = { merge: { state: 'ready' as const } }
-    expect(primary(ready, [act('merge')])).toMatchObject({
-      label: 'Merge',
-      main: true,
-    })
-    expect(primary({}, [act('merge')])).toMatchObject({ label: 'Open' })
+    // Grey with the reason where nothing else can be done about it.
+    expect(primary({}, [merge])).toMatchObject({ kind: 'merge', does: 'merge' })
     expect(primary({}, [])).toBeNull()
   })
 
-  it('leaves merging and reverting out of the menu, and what it shows itself', () => {
+  it('lets the service merge it while something is missing', () => {
+    const can = [merge, act('auto_merge', METHOD)]
+    const check = (state: 'running' | 'passed') => ({
+      can,
+      checks: [{ id: state, name: state, state }],
+    })
+    const does = (...of: Parameters<typeof answerWith>) =>
+      primaryOf(answerWith(...of))
+    const blocked = { merge: { state: 'blocked' as const } }
+    const ready = { merge: { state: 'ready' as const } }
+    const auto = {
+      does: 'turn-on-auto-merge',
+      action: { action: 'auto_merge' },
+    }
+    expect(does(check('running'), blocked)).toMatchObject(auto)
+    expect(does(check('passed'), blocked)).toMatchObject(auto)
+    expect(does(check('passed'), ready)).toMatchObject({ does: 'merge' })
+    expect(does({ can: [merge] }, blocked)).toMatchObject({ does: 'merge' })
+  })
+
+  it('leaves out of the menu what has a place of its own', () => {
     const can = [
       merge,
       act('auto_merge'),
@@ -68,7 +93,7 @@ describe('the main button', () => {
     ]
     expect(
       names(menuGroups(answerWith({ can }, { state: { category: 'draft' } }))),
-    ).toEqual([['deploy'], ['close']])
+    ).toEqual([['deploy'], ['close'], ['revert']])
   })
 })
 
@@ -314,6 +339,39 @@ describe('what became of a write', () => {
       }).became
     expect(opened(item())).toBe('done')
     expect(opened(item(true))).toBe('unsure')
+  })
+
+  it('says how a merge ended, which can be a queue', () => {
+    const after = {
+      merged: answerWith({}, { state: { category: 'merged' } }),
+      queued: answerWith({ can: [act('leave_queue')] }),
+      waits: answerWith({ can: [act('stop_auto_merge')] }),
+      open: answerWith({ can: [merge] }),
+    }
+    const ended = (
+      action: string,
+      then: typeof before,
+      failure: unknown = null,
+    ) =>
+      outcomeOf({
+        action: act(action),
+        extra: { method: 'squash' },
+        before: beforeOf(before),
+        after: then,
+        failure,
+      })
+    expect(ended('merge', after.merged).text).toBe('It is merged.')
+    expect(ended('merge', after.queued).text).toBe('It is in the merge queue.')
+    expect(ended('merge', after.open).text).toContain('doesn’t show as merged')
+    expect(ended('auto_merge', after.waits).text).toBe('Auto-merge is on.')
+    // It was ready by then, so it went in at once.
+    expect(ended('auto_merge', after.merged).text).toBe('It is merged.')
+    expect(ended('merge', after.queued, lost).became).toBe('done')
+    expect(ended('merge', after.open, lost).became).toBe('unsure')
+    expect(ended('auto_merge', after.open, lost).became).toBe('unsure')
+    const no = { code: 'invalid', message: 'gh exited 1' }
+    expect(ended('merge', after.open, no)).toMatchObject({ became: 'refused' })
+    expect(ended('merge', after.open, no).text).toContain('write access')
   })
 
   it('doesn’t take a merge for having left the queue', () => {

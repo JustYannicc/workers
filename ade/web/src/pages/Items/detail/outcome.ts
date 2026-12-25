@@ -1,6 +1,7 @@
+import { refusal } from '@/lib/merge-button'
 import { gotNoAnswer, problemOf } from '../api/calls'
 import type { ItemAction, ItemAnswer, Problem } from '../types'
-import { wordsOf } from './allowed-actions'
+import { findAction, isQueued, wordsOf } from './allowed-actions'
 import {
   areNew,
   type Before,
@@ -43,6 +44,10 @@ export function showsIt(
       return category === 'open'
     case 'draft':
       return category === 'draft'
+    case 'merge':
+      return category === 'merged' || isQueued(after)
+    case 'auto_merge':
+      return category === 'merged' || mergesLater(after)
     case 'stop_auto_merge':
     case 'leave_queue':
       // Merged, it offers neither, and neither was done.
@@ -81,6 +86,27 @@ export function showsIt(
     default:
       return null
   }
+}
+
+const mergesLater = (answer: ItemAnswer) =>
+  isQueued(answer) || !!findAction(answer.can, 'stop_auto_merge')
+
+/** A merge can end in three ways, and the service says "done" to each. */
+function doneWords(action: ItemAction, after: ItemAnswer | null): string {
+  const { done } = wordsOf(action)
+  if (action.action !== 'merge' && action.action !== 'auto_merge') return done
+  if (after?.item.state.category === 'merged') return 'It is merged.'
+  if (after && isQueued(after)) return 'It is in the merge queue.'
+  if (after && mergesLater(after)) return 'Auto-merge is on.'
+  return action.action === 'merge'
+    ? 'The service took the merge. It doesn’t show as merged here yet.'
+    : done
+}
+
+const REFUSED: Record<string, Parameters<typeof refusal>[0]> = {
+  merge: 'merge',
+  auto_merge: 'turn-on-auto-merge',
+  stop_auto_merge: 'turn-off-auto-merge',
 }
 
 interface WriteAnswer {
@@ -123,7 +149,8 @@ export function outcomeOf({
   /** When it was sent. */
   at: number
 }): Outcome {
-  const { done, label } = wordsOf(action)
+  const { label } = wordsOf(action)
+  const done = doneWords(action, after)
   if (failure === null) {
     const { note, unchanged } = (said ?? {}) as WriteAnswer
     if (!note && !unchanged) return { became: 'done', text: done }
@@ -226,7 +253,11 @@ export function outcomeOf({
     text:
       problem.code === 'forbidden'
         ? `This account may not do that. ${problem.message}`
-        : `“${label}” wasn't done: ${problem.message}`,
+        : `“${label}” wasn't done: ${
+            REFUSED[action.action]
+              ? refusal(REFUSED[action.action], problem.message)
+              : problem.message
+          }`,
     problem,
   }
 }

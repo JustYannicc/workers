@@ -1,0 +1,162 @@
+// Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
+// From apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx and
+// PullRequestActionsMenu.tsx.
+import { GitMerge } from '@iii-workers/icons'
+import { useState } from 'react'
+import { MergeButton } from '@/components/pull-request/MergeButton'
+import { useSecondClick } from '@/components/pull-request/use-second-click'
+import {
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+} from '@/components/shadcn/dropdown-menu'
+import {
+  AUTO_MERGE_WAITS,
+  chooseMethod,
+  keepLastMethod,
+  methodLabel,
+  readLastMethod,
+} from '@/lib/merge-button'
+import type { ItemAction } from '../types'
+import {
+  findAction,
+  isQueued,
+  methodsOf,
+  primaryOf,
+  wordsOf,
+} from './allowed-actions'
+import { useItemActions } from './item-actions'
+
+/** How it is merged: chosen for this one, else the way chosen last. */
+export function useMethod() {
+  const { answer } = useItemActions()
+  const { item, can } = answer
+  const [picked, setPicked] = useState<{ id: string; method: string }>()
+  const [last, setLast] = useState(readLastMethod)
+  const all = methodsOf(
+    findAction(can, 'merge') ?? findAction(can, 'auto_merge'),
+  )
+  const own = picked?.id === item.id ? picked.method : null
+  return {
+    all,
+    method: chooseMethod(all, own, last),
+    choose: (method: string) => {
+      setPicked({ id: item.id, method })
+      setLast(method)
+      keepLastMethod(method)
+    },
+  }
+}
+export type Method = ReturnType<typeof useMethod>
+
+/** Merges, or lets the service do it, with the method the person sees. */
+export function MainMergeButton({
+  does,
+  action,
+  method,
+}: {
+  does: 'merge' | 'turn-on-auto-merge'
+  action: ItemAction
+  method: string
+}) {
+  const { answer, busy, run } = useItemActions()
+  const { item } = answer
+  return (
+    <MergeButton
+      does={does}
+      name={`${item.label} in ${item.scope}`}
+      commit={item.branch?.head_sha ?? ''}
+      base={item.branch?.base ?? ''}
+      method={method}
+      why={action.blocked?.why}
+      busy={!!busy}
+      sending={busy?.action === action.action}
+      onConfirm={() => void run(action, { method })}
+    />
+  )
+}
+
+/** What of merging isn't the main button: now, later, not at all, and how. */
+export function MergeMenu({
+  method: { all, method, choose },
+}: {
+  method: Method
+}) {
+  const { answer, busy, run, start } = useItemActions()
+  const { item, can } = answer
+  const second = useSecondClick(
+    [item.id, item.branch?.head_sha, item.branch?.base, method].join(' '),
+  )
+  const primary = primaryOf(answer)
+  const inQueue = isQueued(answer)
+  const now = inQueue ? undefined : findAction(can, 'merge')
+  const later = findAction(can, 'auto_merge')
+  const off = findAction(can, inQueue ? 'leave_queue' : 'stop_auto_merge')
+  const isMain = (does: string) =>
+    primary?.kind === 'merge' && primary.does === does
+  const twice = [
+    // While it waits, or could: the way around that.
+    ...(now && (primary?.kind === 'waits' || isMain('turn-on-auto-merge'))
+      ? [{ action: now, label: 'Merge now', sure: 'Confirm merge?' }]
+      : []),
+    // With nothing missing the service would merge at once: that is "Merge".
+    ...(later && !isMain('turn-on-auto-merge') && item.merge?.state !== 'ready'
+      ? [
+          {
+            action: later,
+            label: 'Turn on auto-merge',
+            sure: 'Confirm auto-merge?',
+          },
+        ]
+      : []),
+  ]
+  const hasMethods = !!now && all.length > 1
+  if (twice.length === 0 && !off && !hasMethods) return null
+  return (
+    <>
+      <DropdownMenuSeparator />
+      {twice.map(({ action, label, sure }) => {
+        const isArmed = second.isArmed(action.action)
+        const why = action.blocked?.why
+        return (
+          <DropdownMenuItem
+            key={action.action}
+            closeOnClick={isArmed}
+            disabled={!!busy || !!why}
+            data-agent-confirm={`${label} ${item.label} in ${item.scope}`}
+            {...second.props(action.action, () => void run(action, { method }))}
+          >
+            <GitMerge aria-hidden />
+            <span className="flex max-w-64 min-w-0 flex-col">
+              <span>{isArmed ? sure : label}</span>
+              {why || action === later ? (
+                <span className="text-xs text-ink-faint">
+                  {why ?? AUTO_MERGE_WAITS}
+                </span>
+              ) : null}
+            </span>
+          </DropdownMenuItem>
+        )
+      })}
+      {off ? (
+        <DropdownMenuItem disabled={!!busy} onClick={() => start(off)}>
+          <GitMerge aria-hidden />
+          {wordsOf(off).label}
+        </DropdownMenuItem>
+      ) : null}
+      {hasMethods ? (
+        <>
+          {twice.length > 0 || off ? <DropdownMenuSeparator /> : null}
+          <DropdownMenuRadioGroup value={method} onValueChange={choose}>
+            {all.map((one) => (
+              <DropdownMenuRadioItem key={one} value={one} closeOnClick={false}>
+                {methodLabel(one)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </>
+      ) : null}
+    </>
+  )
+}
