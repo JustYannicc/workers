@@ -1198,6 +1198,32 @@ impl Egress {
         Some((behind.gate.clone(), behind.gate.epoch()))
     }
 
+    /// What the route's own daemon sees of its tailnet now; `Err` says why it cannot tell.
+    pub(super) async fn seen_by(&self, route: &str) -> Result<Status, String> {
+        if !self.daemons.lock().unwrap().contains(route) {
+            return Err("the route's node does not run".to_string());
+        }
+        let settings = self.settings();
+        let socket = settings
+            .egress
+            .state_root()
+            .join(route)
+            .join("tailscaled.sock");
+        // `status` exits non-zero while the node is not signed in; its JSON may still say so.
+        let answer = cli(&settings, &socket, &["status", "--json"]).await;
+        let (Ok(text) | Err(text)) = &answer;
+        let status = serde_json::from_str::<Value>(text)
+            .map(|value| parse_status(&value))
+            .map_err(|_| match &answer {
+                Err(error) if !error.is_empty() => error.chars().take(200).collect::<String>(),
+                _ => "the route's daemon does not answer".to_string(),
+            })?;
+        if status.backend_state != "Running" {
+            return Err("the route's node is not connected to its tailnet".to_string());
+        }
+        Ok(status)
+    }
+
     /// The public endpoints the route's own daemon shows for `exit`, the exit node it must be
     /// using now ([`exit_address::exit_endpoints`]).
     pub(super) async fn exit_endpoints(
