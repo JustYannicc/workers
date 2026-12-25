@@ -99,6 +99,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     editQueuedRequest: host.editQueuedRequest,
 
     permissionMode: permissions.mode,
+    permissionNote: permissions.note,
     permissionModeLoading: permissions.loading,
     showPermissionMode: permissions.shown,
     onPermissionModeChange: permissions.onChange,

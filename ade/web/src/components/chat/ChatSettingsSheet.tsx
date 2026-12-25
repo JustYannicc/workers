@@ -8,6 +8,10 @@ import {
 import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
+import {
+  openPermissionNote,
+  PermissionNoteIcon,
+} from '@/components/permissions/PermissionNotePill'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
@@ -18,6 +22,7 @@ import {
 } from '@/components/ui/SheetNavigation'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { accountOf } from '@/lib/provider-accounts'
@@ -84,6 +89,8 @@ interface ChatSettingsSheetProps {
   permissionMode: PermissionMode
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
+  /** Shown in place of the mode in a chat it does not decide. */
+  permissionNote?: PermissionNote | null
   thinkingLevel: ThinkingLevel
   /** The chat's chosen speed; see `ModelPickerProps.speed`. */
   speed?: SpeedLevel
@@ -177,6 +184,7 @@ export function ChatSettingsSheet({
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
+  permissionNote,
   thinkingLevel,
   speed,
   onSpeedChange,
@@ -304,10 +312,35 @@ export function ChatSettingsSheet({
             ) : null}
 
             {showPermissionMode ||
+            permissionNote ||
             (showMemoryBank && onMemoryBankChange) ||
             agentOptions ? (
               <SettingsSection id="chat-settings-behavior" label="Behavior">
-                {showPermissionMode ? (
+                {permissionNote ? (
+                  <SheetMenuRow
+                    label={
+                      <span className="block py-2.5">
+                        Permissions
+                        <span className="block font-normal text-ink-faint">
+                          {permissionNote.label}
+                        </span>
+                        <span className="block text-sm font-normal text-ink-faint">
+                          {permissionNote.description}
+                        </span>
+                      </span>
+                    }
+                    icon={
+                      <PermissionNoteIcon
+                        note={permissionNote}
+                        className="size-4.5"
+                      />
+                    }
+                    onClick={() => {
+                      handleOpenChange(false)
+                      openPermissionNote(permissionNote)
+                    }}
+                  />
+                ) : showPermissionMode ? (
                   <SheetMenuRow
                     label="Permissions"
                     value={<span className="capitalize">{permissionMode}</span>}

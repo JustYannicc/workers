@@ -40,6 +40,7 @@ import type {
 } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -244,6 +245,8 @@ export interface ComposerOptionsHost {
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
+    /** What really holds, where the mode doesn't say it. */
+    note?: PermissionNote | null
     mode: PermissionMode
     loading: boolean
     onChange: (next: PermissionMode) => void
