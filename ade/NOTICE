@@ -19,6 +19,10 @@ logos/t3.ts aside, come from T3 Code too, at commit
 citing a reply, web/src/components/chat/cites and web/src/lib/cites (at
 f4b9d9a3f13). They were split into smaller modules and use ADE's own tokens and types.
 
+The made-up text under a hidden detail (`madeUpText` in
+web/src/components/ui/PrivateText.tsx) is T3 Code's too, from commit
+0c3fffa211b.
+
 T3 Code is under this license:
 
 MIT License
