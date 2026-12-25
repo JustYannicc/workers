@@ -40,6 +40,8 @@ function host(over: Partial<ComposerHost> = {}): ComposerHost {
       queueWhileStreaming: true,
       submitBlocked: false,
       holdSubmit: false,
+      dropHeld: 0,
+      onHeldDropped: () => {},
       heldSends: { current: [] },
       claimDraftSend: () => undefined,
     },

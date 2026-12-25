@@ -21,6 +21,8 @@ interface SendButtonProps {
   /** With something written, a running turn takes it into its queue. */
   queues: boolean
   disabled: boolean
+  /** A message waits for the chat and goes out by itself. */
+  waits: boolean
   lock?: SendLock
   onSend: () => void
   onStop: () => void
@@ -33,6 +35,7 @@ export function SendButton({
   hasContent,
   queues,
   disabled,
+  waits,
   lock,
   onSend,
   onStop,
@@ -67,16 +70,29 @@ export function SendButton({
         label={
           lock?.on
             ? 'sending is locked'
-            : streaming
-              ? 'queue message'
-              : 'send message'
+            : waits
+              ? 'waiting to send'
+              : streaming
+                ? 'queue message'
+                : 'send message'
         }
-        tooltip={`${streaming ? 'Queue message' : 'Send message'} · ${keys}`}
+        tooltip={
+          waits
+            ? 'Goes out as soon as the chat can send'
+            : `${streaming ? 'Queue message' : 'Send message'} · ${keys}`
+        }
+        busy={waits}
         variant={hasContent ? 'default' : 'secondary'}
         disabled={disabled || lock?.on === true}
         onClick={onSend}
       >
-        {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}
+        {waits ? (
+          <Loader2 aria-hidden className="animate-spin" />
+        ) : streaming ? (
+          <ListPlus aria-hidden />
+        ) : (
+          <ArrowUp aria-hidden />
+        )}
         <SendLockStrike />
       </Action>
     </SendLockLatch>
@@ -88,6 +104,7 @@ function Action({
   tooltip,
   variant,
   disabled,
+  busy = false,
   onClick,
   children,
 }: {
@@ -95,6 +112,7 @@ function Action({
   tooltip: string
   variant: 'default' | 'secondary' | 'destructive'
   disabled: boolean
+  busy?: boolean
   onClick: () => void
   children: ReactNode
 }) {
@@ -107,6 +125,7 @@ function Action({
             size="icon-round"
             aria-label={label}
             disabled={disabled}
+            aria-busy={busy || undefined}
             onClick={onClick}
           >
             {children}

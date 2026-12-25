@@ -75,6 +75,8 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 /** A send that waits: what was written then, and the skills that were lit. */
 interface HeldSend {
   text: string
+  /** The person's Enter; false for an insert that asked to be sent. */
+  own: boolean
   skills: readonly string[]
 }
 
@@ -111,6 +113,16 @@ export function useDraftState(
     setFiles(next)
   }, [])
 
+  // The draft a send waits for: an Enter while the chat still loads, or an
+  // answer with nowhere to go yet. Once it changes, it is the person's again.
+  const waiting = useRef<HeldSend | null>(null)
+  // The person's own send that waits, for the button to show it.
+  const [waits, setWaits] = useState(false)
+  const hold = useCallback((next: HeldSend | null) => {
+    waiting.current = next
+    setWaits(next?.own === true)
+  }, [])
+
   // The queued message in the editor; `null` = the person's own draft.
   const browsedRef = useRef<string | null>(null)
   // The sent message in the box; the person's own again once they change it.
@@ -119,22 +131,25 @@ export function useDraftState(
   const pagesLeft = useRef(0)
   // Each browse is numbered, so a late answer never settles a newer one.
   const browseCount = useRef(0)
-  const browse = useCallback((id: string | null) => {
-    browseCount.current += 1
-    browsedRef.current = id
-    waiting.current = null
-    hostRef.current.onBrowseQueued(id)
-  }, [])
+  const browse = useCallback(
+    (id: string | null) => {
+      browseCount.current += 1
+      browsedRef.current = id
+      hold(null)
+      hostRef.current.onBrowseQueued(id)
+    },
+    [hold],
+  )
 
   const reportFiles = useCallback(
     (next: Attachment[], change: DraftAttachmentChange) => {
       show(next)
-      waiting.current = null
+      hold(null)
       if (browsedRef.current === null) {
         hostRef.current.draft.onAttachmentsChange(next, change)
       }
     },
-    [show],
+    [show, hold],
   )
 
   const blocked = chat.blocked || (send.streaming && !send.queueWhileStreaming)
@@ -151,9 +166,6 @@ export function useDraftState(
     editorRef.current?.load('')
   }, [editorRef])
 
-  // The draft a send waits for: an Enter while the chat still loads, or an
-  // answer with nowhere to go yet. Once it changes, it is the person's again.
-  const waiting = useRef<HeldSend | null>(null)
   // Files of a pasted prompt that are still on their way, and the draft whose
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
@@ -162,12 +174,12 @@ export function useDraftState(
   // decided before the chat opened.
   useEffect(() => {
     if (!sendLocked) return
-    waiting.current = null
+    hold(null)
     hostRef.current.send.claimDraftSend()
     if (waitsForFiles.current === null) return
     waitsForFiles.current = null
     setNotice(null)
-  }, [sendLocked])
+  }, [sendLocked, hold])
 
   /** `held`: the skills that were lit when it was sent. One that lit up since
    *  stays here, one that was taken back since too. */
@@ -205,10 +217,14 @@ export function useDraftState(
       const payload = read(held)
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
-      const asked = { text: textRef.current, skills: payload.skills ?? [] }
+      const asked: HeldSend = {
+        text: textRef.current,
+        own: true,
+        skills: payload.skills ?? [],
+      }
       if (!canSendRef.current) {
         if (now.holdSubmit && (browsed !== null || !empty)) {
-          waiting.current = asked
+          hold(asked)
         }
         return
       }
@@ -217,7 +233,7 @@ export function useDraftState(
         setNotice('This goes out as soon as the pasted files are here.')
         return
       }
-      waiting.current = null
+      hold(null)
       pagesLeft.current = 0
       if (browsed !== null) {
         queue?.onEdit(browsed, empty ? null : payload)
@@ -234,26 +250,44 @@ export function useDraftState(
       // `remove` would delete the files the message now carries.
       reportFiles([], { reason: browsed === null ? 'submit' : 'edit' })
     },
-    [browse, clear, read, reportFiles],
+    [browse, clear, read, reportFiles, hold],
   )
 
-  // What waited goes once the composer can send and has a model.
+  // Before the effect that sends: a send that is off must not go out in the
+  // same moment the chat can send again.
+  const { dropHeld, holdSubmit } = send
+  const dropped = useRef(dropHeld)
   useEffect(() => {
+    const failed = dropped.current !== dropHeld
+    dropped.current = dropHeld
+    if (!waiting.current?.own) return
+    if (!failed && (canSend || holdSubmit)) return
+    hold(null)
+    hostRef.current.send.onHeldDropped(failed ? 'failed' : 'blocked')
+  }, [dropHeld, holdSubmit, canSend, hold])
+
+  // What waited goes once the composer can send and has a model. The person's
+  // own goes without one too: the chat says what is missing, as for any Enter.
+  useEffect(() => {
+    if (!canSend) return
+    const held = waiting.current
+    if (held?.own && held.text === textRef.current) {
+      submit(undefined, held.skills)
+    }
     if (!ready) return
     const { claimDraftSend, heldSends } = hostRef.current.send
     // Asking uses the claim up, so only now, and also when it is not needed:
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
     // Of a send decided before this composer nobody saw a phrase light up.
-    const held = waiting.current
-    const decided = held ?? { text: claimed ?? '', skills: [] }
-    if ((held || decided.text.trim()) && decided.text === textRef.current) {
+    const decided = waiting.current ?? { text: claimed ?? '', skills: [] }
+    if (!held?.own && decided.text.trim() && decided.text === textRef.current) {
       submit(undefined, decided.skills)
     }
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
-  }, [ready, submit])
+  }, [canSend, ready, submit])
 
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
@@ -265,7 +299,7 @@ export function useDraftState(
         recalled.current = null
         setNotice(null)
       }
-      if (waiting.current?.text !== text) waiting.current = null
+      if (waiting.current?.text !== text) hold(null)
       if (waitsForFiles.current && waitsForFiles.current.text !== text) {
         waitsForFiles.current = null
         setNotice(null)
@@ -288,7 +322,7 @@ export function useDraftState(
         reportFiles([...kept, ...back], { reason: 'attach' })
       }
     },
-    [reportFiles],
+    [reportFiles, hold],
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
@@ -493,7 +527,7 @@ export function useDraftState(
         return true
       }
       recalled.current = next
-      waiting.current = null
+      hold(null)
       pagesLeft.current = 0
       const text = next?.text ?? ''
       textRef.current = text
@@ -503,7 +537,7 @@ export function useDraftState(
       setNotice(next ? filesLeftBehind(next.files) : null)
       return true
     },
-    [editorRef],
+    [editorRef, hold],
   )
 
   const history = useCallback(
@@ -637,7 +671,7 @@ export function useDraftState(
           textRef.current = text
           setHasText(true)
           seed.onTextChange(text)
-          waiting.current = { text, skills: [] }
+          hold({ text, own: false, skills: [] })
         }
       }, composerId),
     ]
@@ -645,7 +679,7 @@ export function useDraftState(
       write()
       for (const stop of off) stop()
     }
-  }, [attachFiles, composerId, editorRef, externalInput, sessionId])
+  }, [attachFiles, composerId, editorRef, externalInput, sessionId, hold])
 
   const stash = useCallback(async () => {
     if (browsedRef.current !== null) {
@@ -682,12 +716,12 @@ export function useDraftState(
       filesRef.current.map(({ id }) => id).join() === ids
     if (!same) return
     recalled.current = null
-    waiting.current = null
+    hold(null)
     setNotice(null)
     clear()
     hostRef.current.draft.onTextChange('')
     reportFiles([], { reason: 'remove' })
-  }, [clear, read, reportFiles])
+  }, [clear, read, reportFiles, hold])
 
   const unstash = useCallback(
     async ({ id, text, files: stashed }: StashedPrompt) => {
@@ -738,6 +772,7 @@ export function useDraftState(
     hasContent: hasText || files.length > 0,
     blocked,
     canSend,
+    waits,
     notice,
     dismissNotice: () => setNotice(null),
     submit,

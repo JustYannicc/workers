@@ -91,6 +91,8 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     queueWhileStreaming: send.queueWhileStreaming,
     submitBlocked: send.submitBlocked,
     holdSubmit: send.holdSubmit,
+    dropHeld: send.dropHeld,
+    onHeldDropped: send.onHeldDropped,
     heldSends: send.heldSends,
     claimDraftSend: send.claimDraftSend,
 

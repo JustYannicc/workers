@@ -4,7 +4,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { EMPTY_UPLOAD } from '@/lib/attachments/store'
 import type { ChatBackend } from '@/lib/backend'
+import { insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -15,12 +17,12 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   activateWorkingDir: vi.fn(),
   getTurnStatus: vi.fn(),
+  uploadAttachments: vi.fn(),
   draft: { text: undefined, attachments: undefined } as {
     text?: string
     attachments?: unknown[]
   },
-  switching: false,
-  stayed: () => {},
+  switchModel: async (_model: string): Promise<unknown> => null,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -34,16 +36,26 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => ctx,
 }))
+vi.mock('@/lib/attachments/store', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  uploadAttachments: mocks.uploadAttachments,
+}))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
 }))
-vi.mock('./use-model-switch', () => ({
-  useModelSwitch: (options: { onStayed: () => void }) => {
-    mocks.stayed = options.onStayed
-    return { pending: mocks.switching, error: null, notice: null, dialog: null }
-  },
-}))
+// The real switch; the test asks for it as the picker would.
+vi.mock('./use-model-switch', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./use-model-switch')>()
+  return {
+    ...real,
+    useModelSwitch: (options: Parameters<typeof real.useModelSwitch>[0]) => {
+      const it = real.useModelSwitch(options)
+      mocks.switchModel = it.request
+      return it
+    },
+  }
+})
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatAside: () => null,
@@ -108,8 +120,14 @@ let root: Root
 let host: HTMLDivElement
 let said: Message[]
 const stream = vi.fn<ChatBackend['stream']>(async function* () {})
+const preview = vi.fn()
+const updateModel = vi.fn()
+const OTHER = 'anthropic::other'
 
-async function show(conversation: Conversation) {
+async function show(
+  conversation: Conversation,
+  backend: Partial<ChatBackend> = {},
+) {
   const noop = vi.fn()
   await act(async () =>
     root.render(
@@ -117,10 +135,20 @@ async function show(conversation: Conversation) {
         <ChatView
           key={conversation.id}
           conversation={conversation}
-          backend={{ id: 'real', stream } as unknown as ChatBackend}
-          modelOptions={[{ id: MODEL, label: 'Claude' }]}
+          backend={
+            {
+              id: 'real',
+              stream,
+              previewModelSwitch: preview,
+              ...backend,
+            } as unknown as ChatBackend
+          }
+          modelOptions={[
+            { id: MODEL, label: 'Claude' },
+            { id: OTHER, label: 'Other' },
+          ]}
           catalogLoading={false}
-          onUpdateModel={noop}
+          onUpdateModel={updateModel}
           onUpdateThinkingLevel={noop}
           onUpdateWorkingDir={noop}
           onAppendMessage={(_id, message) => said.push(message)}
@@ -180,8 +208,10 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   mocks.activateWorkingDir.mockReset().mockResolvedValue(valid)
   mocks.getTurnStatus.mockReset().mockResolvedValue({ turn_id: 't1' })
+  mocks.uploadAttachments.mockReset().mockResolvedValue(EMPTY_UPLOAD)
   mocks.draft = {}
-  mocks.switching = false
+  preview.mockReset().mockResolvedValue({ needsCompaction: false })
+  updateModel.mockReset()
   said = []
   stream.mockClear()
   host = document.body.appendChild(document.createElement('div'))
@@ -221,6 +251,7 @@ it('and a message that is only a file', async () => {
   await pressEnter()
   expect(sent()).toEqual([])
   await checked()
+  await act(async () => vi.waitFor(() => expect(stream).toHaveBeenCalled()))
   expect(stream).toHaveBeenCalledOnce()
   expect(JSON.stringify(stream.mock.calls[0])).toContain('plan.txt')
 })
@@ -254,29 +285,125 @@ it('an Enter while an imported chat is looked up goes out after it', async () =>
   expect(sent()).toEqual(['And the plums'])
 })
 
+/** A switch to another model that is still being checked. */
+async function switching() {
+  let answer = (_fits: boolean) => {}
+  preview.mockReturnValueOnce(
+    new Promise((resolve, reject) => {
+      answer = (fits) =>
+        fits ? resolve({ needsCompaction: false }) : reject(new Error('no'))
+    }),
+  )
+  await act(async () => void mocks.switchModel(OTHER))
+  return async (fits: boolean) => {
+    await act(async () => answer(fits))
+    await settle()
+  }
+}
+const usual = () => host.querySelector('[aria-label="send message"]')
+
 it('an Enter while the model changes goes out once it has', async () => {
   mocks.draft.text = 'And the plums'
-  mocks.switching = true
   await show(done)
+  const answer = await switching()
   await pressEnter()
   expect(sent()).toEqual([])
-  mocks.switching = false
-  await show({ ...done })
+  await answer(true)
+  expect(updateModel).toHaveBeenCalledWith('root', OTHER)
   expect(sent()).toEqual(['And the plums'])
 })
 
-it('it does not go to the old model when the change fails, and says so', async () => {
+it('it stays when the change fails, and the chat says so', async () => {
   mocks.draft.text = 'And the plums'
-  mocks.switching = true
   await show(done)
+  const answer = await switching()
   await pressEnter()
-  mocks.switching = false
-  mocks.stayed()
-  await show({ ...done })
+  await answer(false)
   expect(sent()).toEqual([])
   expect(editor().textContent).toContain('And the plums')
-  expect(notices().join()).toContain('was not sent')
+  expect(notices().join()).toContain('the switch did not happen')
   // The next one is their own decision.
   await pressEnter()
   expect(sent()).toEqual(['And the plums'])
+})
+
+it('a failed change says nothing when nobody sent anything', async () => {
+  mocks.draft.text = 'And the plums'
+  await show(done)
+  const answer = await switching()
+  await answer(false)
+  expect(notices()).toEqual([])
+})
+
+it('the button shows that a message waits', async () => {
+  mocks.draft.text = 'And the plums'
+  const checked = await turnEnds()
+  expect(usual()).not.toBeNull()
+  await pressEnter()
+  const waits = host.querySelector('[aria-label="waiting to send"]')
+  expect(waits?.getAttribute('aria-busy')).toBe('true')
+  await checked()
+  expect(usual()).not.toBeNull()
+})
+
+const imported = { external_source: 'made-up' }
+
+it('it does not wait for what only the person can settle, and says so', async () => {
+  let answer = (_status: object | null) => {}
+  mocks.getTurnStatus.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve
+    }),
+  )
+  mocks.draft.text = 'And the plums'
+  const chat = { ...done, sessionMetadata: imported } as Conversation
+  await show({ ...chat, workingDir: undefined })
+  await pressEnter()
+  // No turn here yet, and no folder: the chat asks for one.
+  await act(async () => answer(null))
+  await settle()
+  expect(sent()).toEqual([])
+  expect(notices().join()).toContain('was not sent')
+  // Choosing it minutes later sends nothing by itself.
+  await show(chat)
+  expect(sent()).toEqual([])
+  expect(editor().textContent).toContain('And the plums')
+})
+
+it('a second message does not overtake one whose file still goes up', async () => {
+  mocks.draft.attachments = [plan]
+  const queueMessage = vi.fn(async (_text: string) => {})
+  // The first one's turn goes on, so the second belongs in its queue.
+  const turn = vi.fn(async function* () {
+    await new Promise(() => {})
+  })
+  await show(done, {
+    queueMessage,
+    stream: turn as unknown as ChatBackend['stream'],
+  })
+  let stored = () => {}
+  mocks.uploadAttachments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stored = () => resolve(EMPTY_UPLOAD)
+    }),
+  )
+  const write = (text: string) =>
+    act(async () => insertIntoComposer(text, { focus: false }))
+  await write('first')
+  await pressEnter()
+  await write('second')
+  await pressEnter()
+  expect(mocks.uploadAttachments).toHaveBeenCalledOnce()
+  expect(turn).not.toHaveBeenCalled()
+  expect(editor().textContent).toContain('second')
+  await act(async () => stored())
+  // The file is read for the model on the way, which takes as long as it takes.
+  await act(async () =>
+    vi.waitFor(() => expect(queueMessage).toHaveBeenCalled()),
+  )
+  expect(turn).toHaveBeenCalledOnce()
+  expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(['second'])
+  expect(turn.mock.invocationCallOrder[0]).toBeLessThan(
+    queueMessage.mock.invocationCallOrder[0],
+  )
 })

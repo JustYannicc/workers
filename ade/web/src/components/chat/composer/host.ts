@@ -197,6 +197,10 @@ export interface ComposerFilesHost {
   }
 }
 
+/** Why a held send did not go out: what it waited for failed, or the chat came
+ *  into a block that does not end by itself. */
+export type HeldDropReason = 'failed' | 'blocked'
+
 /** Sending, stopping, and when neither is possible. */
 export interface ComposerSendHost {
   /**
@@ -220,6 +224,16 @@ export interface ComposerSendHost {
    * the draft was changed since: then it is theirs to send again.
    */
   holdSubmit: boolean
+  /**
+   * Counts up when what a held send waited for did not happen (a model switch
+   * that failed): the send is off, its text stays in the editor.
+   */
+  dropHeld: number
+  /**
+   * A held send is off, because of `dropHeld` or because the chat came into a
+   * block that `holdSubmit` does not wait for. The chat tells the person.
+   */
+  onHeldDropped: (why: HeldDropReason) => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.

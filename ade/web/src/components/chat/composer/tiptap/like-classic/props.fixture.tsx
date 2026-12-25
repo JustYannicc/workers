@@ -87,6 +87,8 @@ export function RichComposerFromProps({
       queueWhileStreaming: props.queueWhileStreaming ?? false,
       submitBlocked: props.submitBlocked ?? false,
       holdSubmit: props.holdSubmit ?? false,
+      dropHeld: props.dropHeld ?? 0,
+      onHeldDropped: (why) => props.onHeldDropped?.(why),
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
     },

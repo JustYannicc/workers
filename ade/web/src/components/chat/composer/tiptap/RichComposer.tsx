@@ -277,6 +277,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       hasContent={state.hasContent}
       queues={send.queueWhileStreaming}
       disabled={chat.blocked || (!state.canSend && !send.holdSubmit)}
+      waits={state.waits}
       lock={lock}
       onSend={submit}
       onStop={send.stop}

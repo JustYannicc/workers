@@ -99,7 +99,7 @@ import {
   focusProjectControl,
 } from './ComposerFolderButton'
 import { ComposerModelPicker } from './ComposerModelPicker'
-import type { ComposerSubmitPayload } from './composer/host'
+import type { ComposerSubmitPayload, HeldDropReason } from './composer/host'
 import {
   suggestionPlaceholder,
   UseSuggestion,
@@ -236,6 +236,14 @@ const actionPressSpring = {
   mass: 0.6,
 } as const
 
+interface PendingSubmit {
+  text: string
+  /** The person's Enter; false for an insert that asked to be sent. */
+  own: boolean
+}
+
+const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
+
 /** The project row chevron folds the editor away on phones. */
 interface ComposerProps {
   model: ModelId | null
@@ -329,6 +337,12 @@ interface ComposerProps {
   blocked?: boolean
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
   submitBlocked?: boolean
+  /** Counts up when what a held send waited for did not happen (a model
+   *  switch that failed): the send is off, its text stays in the editor. */
+  dropHeld?: number
+  /** A held send is off, because of `dropHeld` or because the chat came into
+   *  a block that `holdSubmit` does not wait for. Say so: nothing went out. */
+  onHeldDropped?: (why: HeldDropReason) => void
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
    * it goes as soon as the composer can send, unless the draft was changed
@@ -615,6 +629,8 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  dropHeld,
+  onHeldDropped,
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
@@ -690,7 +706,13 @@ export function Composer({
   // The draft a send waits for, as the editor writes it: an Enter held by
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
-  const pendingSubmitRef = useRef<string | null>(null)
+  const pendingSubmitRef = useRef<PendingSubmit | null>(null)
+  // The person's own send that waits, for the button to show it.
+  const [waits, setWaits] = useState(false)
+  const setPending = useCallback((next: PendingSubmit | null) => {
+    pendingSubmitRef.current = next
+    setWaits(next?.own === true)
+  }, [])
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -747,11 +769,11 @@ export function Composer({
     (id: string | null) => {
       browseTokenRef.current += 1
       browseIdRef.current = id
-      pendingSubmitRef.current = null
+      setPending(null)
       setBrowseId(id)
       onBrowseChange?.(id)
     },
-    [onBrowseChange],
+    [onBrowseChange, setPending],
   )
 
   // The browsed message already went to the agent: the copy here would only
@@ -876,10 +898,10 @@ export function Composer({
   const updateAttachments = useCallback(
     (next: Attachment[], change: DraftAttachmentChange) => {
       setAttachments(next)
-      pendingSubmitRef.current = null
+      setPending(null)
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
     },
-    [setAttachments, onAttachmentsChange],
+    [setAttachments, onAttachmentsChange, setPending],
   )
 
   // The narrowest panes keep the model picker in the settings sheet only: a
@@ -935,9 +957,21 @@ export function Composer({
   // decided before the chat opened.
   useEffect(() => {
     if (!sendLocked) return
-    pendingSubmitRef.current = null
+    setPending(null)
     claimDraftSend?.()
-  }, [sendLocked, claimDraftSend])
+  }, [sendLocked, claimDraftSend, setPending])
+  // Before the effects that send: a send that is off must not go out in the
+  // same moment the chat can send again.
+  const dropped = useRef(dropHeld)
+  useEffect(() => {
+    const failed = dropped.current !== dropHeld
+    dropped.current = dropHeld
+    if (!pendingSubmitRef.current?.own) return
+    if (!failed && (!submitDisabled || holdSubmit)) return
+    setPending(null)
+    onHeldDropped?.(failed ? 'failed' : 'blocked')
+  }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
+
   const handleSubmit = useCallback(() => {
     if (sendLocked) return
     if (submitDisabled) {
@@ -949,13 +983,16 @@ export function Composer({
         (browseId !== null || textRef.current.trim() || attachments.length > 0)
       ) {
         // Not `textRef`: a restored draft can be spelled otherwise.
-        pendingSubmitRef.current =
-          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-          textRef.current
+        setPending({
+          text:
+            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+            textRef.current,
+          own: true,
+        })
       }
       return
     }
-    pendingSubmitRef.current = null
+    setPending(null)
     const text = textRef.current.trim()
     const empty = !text && attachments.length === 0
     // Each chip carries where it sits in the words, so the message keeps it.
@@ -1008,6 +1045,7 @@ export function Composer({
     setBrowse,
     onTextChange,
     updateAttachments,
+    setPending,
   ])
 
   // A draft whose send was decided before the chat opened goes the moment
@@ -1332,22 +1370,29 @@ export function Composer({
         },
         { discrete: true },
       )
-      pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
+      setPending({
+        text: editor.read(() => $exportComposerMarkdown()),
+        own: false,
+      })
     }, composerId)
-  }, [externalInput, composerId, heldSendsRef])
+  }, [externalInput, composerId, heldSendsRef, setPending])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   useEffect(() => {
-    if (submitDisabled || !model) return
-    if (pendingSubmitRef.current !== null) {
-      pendingSubmitRef.current = null
+    if (submitDisabled) return
+    const pending = pendingSubmitRef.current
+    // Without a model the person's own goes too: the chat says what is
+    // missing, as for any Enter then.
+    if (pending !== null && (model || pending.own)) {
+      setPending(null)
       handleSubmit()
     }
+    if (!model) return
     for (const text of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1446,12 +1491,15 @@ export function Composer({
                 disabled={
                   inputDisabled || (submitBlocked && !holdSubmit) || sendLocked
                 }
+                aria-busy={waits || undefined}
                 aria-label={
                   sendLocked
                     ? 'sending is locked'
-                    : isStreaming
-                      ? 'queue message'
-                      : 'send message'
+                    : waits
+                      ? 'waiting to send'
+                      : isStreaming
+                        ? 'queue message'
+                        : 'send message'
                 }
                 className={cn(
                   actionButtonClass,
@@ -1460,12 +1508,23 @@ export function Composer({
                     : actionIdleClass,
                 )}
               >
-                <SendGlyph />
+                {waits ? (
+                  <Loader2
+                    aria-hidden
+                    className="size-4 shrink-0 animate-spin"
+                  />
+                ) : (
+                  <SendGlyph />
+                )}
                 <SendLockStrike />
               </MotionPressable>
             }
           />
-          <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
+          <TooltipContent side="top">
+            {waits
+              ? WAITS_TO_SEND
+              : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+          </TooltipContent>
         </Tooltip>
       </SendLockLatch>
     )
@@ -1508,7 +1567,7 @@ export function Composer({
           textRef.current = text
           setHasText(text.trim().length > 0)
           if (browseIdRef.current === null) onTextChange?.(text)
-          if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
+          if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
         sendLocked={sendLocked}
