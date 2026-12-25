@@ -21,6 +21,7 @@ use iii_sdk::errors::Error;
 use crate::chat_folders::{self, REMOVE_FN, absent, archived_at, call, reason};
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
+use crate::done_script;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::projects::session_root;
@@ -34,8 +35,8 @@ const SWEEP_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 /// Outwaits the IDE worker's own limit for deleting one.
 const REMOVE_TIMEOUT_MS: u64 = 11 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
-/// A chat archived in the last day still counts as open: the person may take
-/// it back.
+/// A chat archived in the last day still counts as open: its done script may
+/// not have started yet, and the person may take it back.
 const ARCHIVED_GRACE_MS: i64 = 24 * HOUR_MS;
 /// The least time between two clean-ups. Under a day, so that a daily run
 /// which comes a little early is not left out.
@@ -301,8 +302,8 @@ async fn repositories(
 }
 
 /// Every folder a chat works in: of each session that is not archived, its
-/// sub-agents and side chats included, and of each running turn. An error when
-/// one of the lists can't be read whole.
+/// sub-agents and side chats included, of each running turn, and of each done
+/// script that still runs. An error when one of the lists can't be read whole.
 /// `turns` can be from a while ago: with `worktree`, the archived chats in that
 /// one are asked again whether they work.
 async fn in_use(
@@ -314,8 +315,19 @@ async fn in_use(
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let sessions = deps.session().await.list_summaries(None).await?;
     let foreign = foreign_turns(deps, timeout_ms).await?;
+    let scripts = done_script::running(deps)
+        .await
+        .map_err(|error: Error| HarnessError::Dependency(reason(&error)))?;
+    if let Some(gone) = scripts
+        .iter()
+        .find(|id| !sessions.iter().any(|s| s.session_id == **id))
+    {
+        return Err(HarnessError::Dependency(format!(
+            "the done script of {gone} still runs, and that chat is deleted: its folder can't be told"
+        )));
+    }
     let turns: Vec<&LastTurn> = turns.iter().chain(&foreign).collect();
-    let mut folders = folders_in_use(&sessions, &turns, now);
+    let mut folders = folders_in_use(&sessions, &turns, &scripts, now);
     if let Some(worktree) = worktree {
         for session in &sessions {
             let folder = session_root(session).unwrap_or_default();
@@ -330,10 +342,18 @@ async fn in_use(
     Ok(folders)
 }
 
-fn folders_in_use(sessions: &[SessionSummary], turns: &[&LastTurn], now: i64) -> BTreeSet<String> {
+fn folders_in_use(
+    sessions: &[SessionSummary],
+    turns: &[&LastTurn],
+    scripts: &BTreeSet<String>,
+    now: i64,
+) -> BTreeSet<String> {
     let mut idle = put_away(sessions, now - ARCHIVED_GRACE_MS);
     for turn in turns.iter().filter(|turn| turn.running) {
         idle.remove(turn.session_id.as_str());
+    }
+    for session_id in scripts {
+        idle.remove(session_id.as_str());
     }
     let mut folders = BTreeSet::new();
     for session in sessions {

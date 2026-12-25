@@ -867,6 +867,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::subscriptions::ON_SESSION_DELETED_DESC,
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
+    crate::done_script::register(iii, deps);
 
     tracing::info!("all harness::* functions registered");
 }

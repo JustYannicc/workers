@@ -4,9 +4,10 @@
 //! No script runs before a person has seen its command, and a changed command
 //! is asked about again. So is one that now runs by itself, in each new
 //! worktree or when a chat is archived. The yes is a digest of all that, kept
-//! in a private state scope, not in the project's record. The projects' answers
-//! carry `confirmed: true` on the scripts that have it, worked out as they are
-//! read. A `confirmed` in a record or a request counts for nothing.
+//! in a private state scope, not in the project's record. Whoever runs a script
+//! here asks [`is_confirmed`], and the projects' answers carry `confirmed: true`
+//! on the scripts that have it, worked out as they are read. A `confirmed` in a
+//! record or a request counts for nothing.
 
 use std::collections::BTreeMap;
 
@@ -184,6 +185,23 @@ fn is_client(name: &str) -> bool {
             }
         })
     })
+}
+
+/// Whether a person said yes to `script`, one of `project`'s, as it is now. An
+/// error when that can't be read: the script doesn't run then.
+pub(crate) async fn is_confirmed(
+    deps: &Deps,
+    project: &Project,
+    script: &Value,
+) -> Result<bool, HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let row = crate::state::state_get(&deps.iii, SCOPE, &project.id, timeout_ms).await?;
+    if row.is_null() {
+        return Ok(false);
+    }
+    let confirmed: Confirmed = serde_json::from_value(row)
+        .map_err(|e| HarnessError::State(format!("confirmed scripts parse: {e}")))?;
+    Ok(confirmed.has(script))
 }
 
 /// Put `confirmed: true` on every script a person said yes to, and take any

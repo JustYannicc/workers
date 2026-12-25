@@ -497,7 +497,7 @@ pub fn observe_session_deleted(iii: &IIIClient) -> Kept {
 
 /// Warn once if the observer ends in `error` or is disposed; a `pending` one
 /// waits quietly for its source.
-fn log_failure(handle: &ObserverHandle, source: &'static str) {
+pub(crate) fn log_failure(handle: &ObserverHandle, source: &'static str) {
     let handle = handle.clone();
     tokio::spawn(async move {
         if let Err(error) = handle.ready().await {

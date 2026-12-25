@@ -1,6 +1,6 @@
 //! A project's worktree default and its scripts, as `harness::projects::*`
 //! stores them. The harness only keeps them: making a worktree and running a
-//! script is the client's.
+//! script is the client's, all but the `on_done` script (`done_script`).
 
 use std::collections::BTreeSet;
 

@@ -279,6 +279,9 @@ rules:
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
+  # The runs of a project's on_done script when a chat is archived.
+  - '!harness::on-session-archived'
+  - '!harness::on-done-script-finished'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.

@@ -564,6 +564,18 @@ fn confirming_a_projects_scripts_is_denied() {
     assert!(matches!(decision, Decision::Deny { .. }));
 }
 
+/// A person's own script runs when they archive a chat, never at an agent's call.
+#[test]
+fn the_harness_done_script_targets_are_denied() {
+    for id in [
+        "harness::on-session-archived",
+        "harness::on-done-script-finished",
+    ] {
+        let decision = repository_permissions().check(id, &json!({}), PermissionMode::Manual);
+        assert!(matches!(decision, Decision::Deny { .. }), "{id}");
+    }
+}
+
 /// Listing templates reads the templates checkout or the IDE's own cache; it
 /// writes nothing in the project, so agents call it without a prompt.
 #[test]

@@ -11,7 +11,7 @@
   `bad_setting`. Projects that inherit follow `new_chats` of the new Chat
   setting `worktrees {new_chats, from_remote}` (`harness::chat-settings::get|
   set`), off by default. A project without a `from_remote` of its own follows
-  that setting's, whatever its mode. The harness only stores them: the console makes the worktree.
+  that setting's, whatever its mode. The harness stores them; the console makes the worktree.
 - **A project's script needs a person's yes to its command.**
   `harness::projects::confirm-scripts {project_id, scripts: [{id, command,
   on_worktree_create?, on_done?}]}`, internal, stores it for exactly what the
@@ -27,6 +27,11 @@
   out. The answer (`worktree {branch, folder, note?}`) and the notification of
   the child's end name both. No worktree, no child: the spawn is refused
   (`no_worktree`). Needs an `ide` worker with `shell::worktree::create`.
+- **A project's `on_done` script runs when a chat of it is archived**, once,
+  in the chat's folder, when that is in a git worktree of its own and no other
+  open chat works there, and only with a person's yes to its command. It gets
+  `III_WORKTREE_DIR` and `III_PROJECT_DIR`. Its end is logged without its
+  output, and changes nothing about the archiving.
 - **Old worktrees can go by themselves.** The Chat setting `worktrees` takes
   `tidy_after_days` (1 to 365, or `null`, the default: never). Once a day the
   harness has the `ide` worker remove the worktrees it made that nobody used for

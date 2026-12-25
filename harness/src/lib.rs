@@ -37,6 +37,7 @@ pub mod deletion_events;
 pub mod deps;
 pub mod description;
 pub mod discovery;
+pub mod done_script;
 pub mod engine_events;
 pub mod error;
 pub mod events;

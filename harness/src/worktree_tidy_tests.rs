@@ -1,6 +1,7 @@
 //! The daily clean-up, on the mock engine of `ext_turn_tests.rs`.
 use super::*;
 use crate::chat_folders::EXEC_FN;
+use crate::done_script::JOBS_FN;
 use crate::functions::ext_turn::tests::Stack;
 
 const NOW: i64 = 1_000 * HOUR_MS;
@@ -45,6 +46,7 @@ impl Yard {
         let yard = Self { stack, _dir: dir };
         yard.project("shop", &["/w/shop", "/w/shop/api"]).await;
         yard.git("/w/shop\n/w/shop/.git\n/w/shop/.git\n\n");
+        yard.answer(JOBS_FN, json!({ "jobs": [], "count": 0 }));
         yard.answer(
             "session::list",
             json!({ "sessions": [session("open", "/w/shop.chat-1", json!({}))] }),
@@ -130,10 +132,21 @@ async fn each_repository_is_swept_once_a_day() {
 // was short.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_is_swept_when_the_chats_cannot_be_read() {
-    let yard = Yard::new().await;
-    yard.answer("session::list", json!({ "sessions": "none" }));
-    assert!(yard.run(&[], NOW).await.error.is_some());
-    assert!(yard.swept().is_empty());
+    let unread = [
+        ("session::list", json!({ "sessions": "none" })),
+        (JOBS_FN, json!({})),
+        // A done script that runs for a chat nobody knows any more.
+        (
+            JOBS_FN,
+            json!({ "jobs": [{ "id": "done-script-s9-5", "status": "running" }] }),
+        ),
+    ];
+    for (function, answer) in unread {
+        let yard = Yard::new().await;
+        yard.answer(function, answer);
+        assert!(yard.run(&[], NOW).await.error.is_some(), "{function}");
+        assert!(yard.swept().is_empty(), "{function}");
+    }
 }
 
 // Prevents: the folder of a chat that came back, or began to work, while the
@@ -225,8 +238,8 @@ async fn the_turns_of_other_harnesses_name_their_folders() {
     assert_eq!(turns, expected);
 }
 
-// Prevents: the folder of a chat or a sub-agent missing among the ones in use,
-// and archived chats that keep theirs for ever.
+// Prevents: the folder of a chat, a sub-agent or a running script missing
+// among the ones in use, and archived chats that keep theirs for ever.
 #[test]
 fn archived_chats_let_their_folders_go() {
     let sessions = sessions(vec![
@@ -245,6 +258,11 @@ fn archived_chats_let_their_folders_go() {
             json!({ "side_chat_of": "old-sub" }),
         ),
         session("old-runs", "/old-runs", json!({ "archived_at": LONG_AGO })),
+        session(
+            "old-script",
+            "/old-script",
+            json!({ "archived_at": LONG_AGO }),
+        ),
         session(
             "just-now",
             "/just-now",
@@ -269,13 +287,15 @@ fn archived_chats_let_their_folders_go() {
         turn("deleted", true, Some("/deleted")),
     ];
     let turns: Vec<&LastTurn> = turns.iter().collect();
-    let folders = folders_in_use(&sessions, &turns, NOW);
+    let scripts = BTreeSet::from(["old-script".to_string()]);
+    let folders = folders_in_use(&sessions, &turns, &scripts, NOW);
     let expected = [
         "/deleted",
         "/just-now",
         "/loop-a",
         "/loop-b",
         "/old-runs",
+        "/old-script",
         "/open",
         "/open-moved",
         "/open-sub",

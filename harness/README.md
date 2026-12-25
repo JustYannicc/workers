@@ -1490,8 +1490,42 @@ follows the Chat settings' `worktrees.from_remote`, with `on` as with
 `inherit`. Its `scripts` are at most 50
 `{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
 as a whole list; one of them can run in each new worktree (`wait` holds the
-agent until it ends) and one when the chat is done. The harness stores both
-and runs neither.
+agent until it ends) and one when the chat is done. The harness stores both;
+the console makes the worktrees and runs the scripts, all but the `on_done`
+one.
+
+**When a chat is done.** Archiving a root conversation (`session::archive`)
+runs its project's `on_done` script, once, as the `ide` worker's
+`shell::exec_bg` job `done-script-<session id>-<archived_at>`. The chat's folder
+must be in a linked git worktree; a chat in the main checkout runs nothing.
+The script starts in the chat's folder and gets `III_WORKTREE_DIR` (the
+worktree's top) and `III_PROJECT_DIR` (the project's folder in the main
+checkout), as the console's scripts do. While another open chat works in the
+same worktree nothing runs: archiving the last one does it. While a turn of the
+chat, its sub-agents or side chats still runs, or of any other session whose
+folder is in that worktree, the script waits for its end, for half an hour at
+most; after that it doesn't run. Nor does it when the chat was taken out of the
+archive meanwhile. Unarchiving runs nothing, archiving again is
+a new archiving, and an import that names an earlier date (`at`) runs nothing.
+
+The command comes only from the project's record, never from a file in the
+repository, and agents can't change it. It runs only with a person's yes to it
+(`confirm-scripts`): without one, or when that can't be read, nothing runs and
+one log line says so.
+
+**The command is the person's; what it calls can be the repository's.** `make
+down` runs the `Makefile` in the chat's worktree, which the chat's agent may
+have changed, with the `ide` worker's rights and outside the folder limits the
+chat has. Name a command that depends on nothing in the repository, or a script
+outside it, where that matters.
+
+The harness logs how the script ended (status, exit code, duration), never its
+command or output; a script that fails changes nothing about the archiving.
+Several harnesses on one engine run it once: the first to take the archiving
+(`harness_done_script/<session id>`) does, right before the start. One that dies
+in between those two runs none. A wait is stored there too, and a harness that
+starts again goes on with it. A harness that is not connected when the chat is
+archived never hears of it.
 
 **A person says yes to each script.** No script should run before a person has
 seen its command. `harness::projects::confirm-scripts { project_id, scripts: [{
@@ -1620,16 +1654,17 @@ made, last used longer ago than that, with nothing to lose. The harness then
 removes each by itself (`shell::worktree::remove`), right after another look at
 the chats, as one can come back meanwhile. The folders still in use stay
 whatever their age: of every session that is not archived, sub-agents and side
-chats included, of every running turn, and the projects' own. A chat archived in
+chats included, of every running turn, of every `on_done` script that still
+runs, and the projects' own. A chat archived in
 the last 24 hours still counts as open. A chat that works in a folder above the
 worktrees (the home folder, say) keeps none of them.
 
-When the sessions or the turns can't be read whole, nothing more is removed. One
-log line says how many worktrees went and how many stayed, with the reasons
-counted; a failure, or an `ide` worker that is absent or too old, is one line
-too, and the next try is a day later. Harnesses that share a projects file share
-the day's run (`harness_worktree_tidy/<digest of its path>`); two that don't may
-both sweep a repository, which does no harm.
+When the sessions, the turns or the running scripts can't be read whole,
+nothing more is removed. One log line says how many worktrees went and how many
+stayed, with the reasons counted; a failure, or an `ide` worker that is absent
+or too old, is one line too, and the next try is a day later. Harnesses that
+share a projects file share the day's run (`harness_worktree_tidy/<digest of its
+path>`); two that don't may both sweep a repository, which does no harm.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
