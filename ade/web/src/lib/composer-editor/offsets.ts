@@ -75,8 +75,18 @@ export function pmToFlat(map: RichDocMap, pmPos: number): number {
   return Math.max(0, Math.min(best, map.docLength))
 }
 
-// Moves an offset into a parsed `value` past the blank lines its serialization inserted,
-// treating other differences as same-length rewrites. When the two
+const isBlank = (char: string) => char === ' ' || char === '\t'
+
+/** Which of the two texts goes on where they are compared letter by letter. */
+function nextStep(from: string, to: string, leads: boolean) {
+  if (leads && from !== to && isBlank(from) !== isBlank(to) && to !== '\n') {
+    return { value: isBlank(from), serialized: !isBlank(from) }
+  }
+  return { value: from === to || to !== '\n', serialized: true }
+}
+
+// Moves an offset into a parsed `value` past the blank lines its serialization inserted
+// and the indentation it changed, treating other differences as same-length rewrites. When the two
 // strings do not align that way end to end, the offset is returned unmapped.
 export function serializedMarkdownOffset(
   value: string,
@@ -87,12 +97,44 @@ export function serializedMarkdownOffset(
   let index = 0
   let mapped = 0
   let target = -1
+  // Only blanks so far in the line: an item's later lines get its own indentation.
+  let leads = true
   while (index < value.length && mapped < serialized.length) {
     if (index === offset && target < 0) target = mapped
-    if (value[index] === serialized[mapped] || serialized[mapped] !== '\n')
+    const from = value[index]!
+    const to = serialized[mapped]!
+    const step = nextStep(from, to, leads)
+    if (step.value) {
       index += 1
-    mapped += 1
+      if (step.serialized) leads = from === '\n' || (leads && isBlank(from))
+    }
+    if (step.serialized) mapped += 1
   }
   if (index !== value.length || mapped !== serialized.length) return offset
   return target < 0 ? mapped + (offset - index) : target
+}
+
+/** The way back: an offset in the serialization, in the `value` it came from. */
+export function savedMarkdownOffset(
+  value: string,
+  serialized: string,
+  offset: number,
+): number {
+  if (value === serialized) return offset
+  let index = 0
+  let mapped = 0
+  let target = -1
+  let leads = true
+  while (index < value.length && mapped < serialized.length) {
+    if (mapped === offset) target = index
+    const from = value[index]!
+    const step = nextStep(from, serialized[mapped]!, leads)
+    if (step.value) {
+      index += 1
+      if (step.serialized) leads = from === '\n' || (leads && isBlank(from))
+    }
+    if (step.serialized) mapped += 1
+  }
+  const aligned = index === value.length && mapped === serialized.length
+  return aligned && target >= 0 ? target : Math.min(offset, value.length)
 }

@@ -12,8 +12,8 @@ import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import type { Dictation } from '@/lib/composer-place'
-import { isInCodeBlock } from './code-position'
-import { type DraftChip, withChips } from './draft'
+import { isInCode, isInCodeBlock } from './code-position'
+import { type DraftChip, insertChips, withChips } from './draft'
 import { hasAncestor } from './input-rules'
 import { listToPaste } from './paste-list'
 import { markAsDictation } from './place'
@@ -54,7 +54,14 @@ export function insertDraftText(
     dictation,
   }: { newLineAt?: number; chips?: DraftChip[]; dictation?: Dictation } = {},
 ): void {
-  if (!text) return
+  if (!text) {
+    insertChips(
+      editor,
+      chips.map((chip) => chip.id),
+      'caret',
+    )
+    return
+  }
   const { view } = editor
   const { selection, schema, doc } = view.state
   const ownLine = newLineAt !== undefined
@@ -63,15 +70,22 @@ export function insertDraftText(
   const literal =
     !ownLine &&
     (isInCodeBlock(view.state) ||
-      // Shown Markdown source is read when the caret leaves it.
-      (source?.isInSet($from.marks()) &&
-        !text.includes('\n') &&
+      (!text.includes('\n') &&
         chips.length === 0 &&
-        findComposerTokens(text).length === 0))
+        // Shown Markdown source is read when the caret leaves it.
+        (isInCode(view.state) ||
+          (source?.isInSet($from.marks()) &&
+            findComposerTokens(text).length === 0))))
   if (literal) {
     const tr = view.state.tr.insertText(text, selection.from, selection.to)
     if (dictation) markAsDictation(tr, dictation)
     view.dispatch(markAsClipboardEdit(tr, 'paste').scrollIntoView())
+    // A file has no place in code: it goes behind it.
+    insertChips(
+      editor,
+      chips.map((chip) => chip.id),
+      'caret',
+    )
     return
   }
   const nested = ['listItem', 'taskItem', 'blockquote'].some((name) =>
@@ -148,7 +162,7 @@ export function insertDraftText(
  */
 export function insertPastedText(editor: Editor, text: string): void {
   const { state } = editor
-  const tokens = isInCodeBlock(state) ? [] : findComposerTokens(text)
+  const tokens = isInCode(state) ? [] : findComposerTokens(text)
   const { nodeBefore } = state.selection.$from
   const { nodeAfter } = state.selection.$to
   const touches = nodeBefore && !/\s$/.test(nodeBefore.text ?? '')

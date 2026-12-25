@@ -21,6 +21,7 @@ import {
   flatToPm,
   markdownToFlat,
   pmToFlat,
+  savedMarkdownOffset,
   serializedMarkdownOffset,
 } from '@/lib/composer-editor/offsets'
 import { type OpenedDraft, openDraft } from '@/lib/composer-editor/opened-draft'
@@ -77,23 +78,11 @@ export function placesInDraft(
   if (attachmentIds(doc).length === 0) return undefined
   const { text: value, chips } = sentDraft(doc)
   return new Map(
-    chips.map(({ id, offset }) => [id, savedOffset(text, value, offset)]),
+    chips.map(({ id, offset }) => [
+      id,
+      savedMarkdownOffset(text, value, offset),
+    ]),
   )
-}
-
-/** The way back of `serializedMarkdownOffset`, by the same steps. */
-function savedOffset(text: string, value: string, offset: number): number {
-  if (text === value) return offset
-  let index = 0
-  let mapped = 0
-  let target = -1
-  while (index < text.length && mapped < value.length) {
-    if (mapped === offset) target = index
-    if (text[index] === value[mapped] || value[mapped] !== '\n') index += 1
-    mapped += 1
-  }
-  const aligned = index === text.length && mapped === value.length
-  return aligned && target >= 0 ? target : Math.min(offset, text.length)
 }
 
 /** Where an offset in the document's own Markdown is in the document. */
