@@ -1,5 +1,5 @@
 {
-  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged. commit_title and commit_body are the message of the commit it becomes.",
+  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge: GitHub merges once requirements pass, later pushes included, and at once when nothing is missing; github::pr::disable-auto-merge stops it. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged. commit_title and commit_body are the message of the commit it becomes.",
   "function_id": "github::pr::merge",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

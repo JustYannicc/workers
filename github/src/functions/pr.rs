@@ -25,7 +25,7 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged. commit_title and commit_body are the message of the commit it becomes.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge: GitHub merges once requirements pass, later pushes included, and at once when nothing is missing; github::pr::disable-auto-merge stops it. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged. commit_title and commit_body are the message of the commit it becomes.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";

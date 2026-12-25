@@ -266,6 +266,27 @@ async fn a_list_that_is_cut_is_named() {
     assert_eq!(got.unread, ["reviewers", "approvals"]);
 }
 
+/// With nothing to wait for, `gh pr merge --auto` merges at once.
+#[tokio::test]
+async fn auto_merge_is_offered_while_there_is_something_to_wait_for() {
+    let day = Day::new().await;
+    for (state, waits) in [
+        ("UNKNOWN", true),
+        ("BLOCKED", true),
+        ("CLEAN", false),
+        ("UNSTABLE", false),
+        ("HAS_HOOKS", false),
+    ] {
+        day.change(|all| item(all, 482)["merge_state"] = json!(state));
+        later(Duration::from_secs(60)).await;
+        let got = opened(&day, PULL).await;
+        let offered = got.can.iter().any(|a| a.action == "auto_merge");
+        assert_eq!(offered, waits, "{state}");
+        // The merge itself is there each time.
+        assert_eq!(action(&got, "merge").blocked.is_some(), waits, "{state}");
+    }
+}
+
 /// GitHub merges by itself when the last thing it waits for is there, and that
 /// is most often an approval.
 #[tokio::test]

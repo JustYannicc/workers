@@ -341,6 +341,10 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         merge
     };
     let may_write = can.write || read.card.author.is(&read.viewer.login);
+    let is_ready = item
+        .merge
+        .as_ref()
+        .is_some_and(|m| m.state == MergeState::Ready);
     if can.merge {
         all.push(merge("merge").blocked_by(blocked(item, node)));
     }
@@ -348,7 +352,8 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         if may_write {
             all.push(to("stop_auto_merge", writes::DISABLE_AUTO_ID));
         }
-    } else if can.auto_merge && !pull.in_queue {
+    } else if can.auto_merge && !pull.in_queue && !is_ready {
+        // With nothing to wait for, gh would merge at once.
         all.push(merge("auto_merge").with(json!({ "auto": true })));
     }
     if pull.in_queue && can.write {

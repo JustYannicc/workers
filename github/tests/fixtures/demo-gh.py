@@ -588,7 +588,7 @@ class Graph:
         states = {o['state'] for o in opinions}
         decision = 'CHANGES_REQUESTED' if 'CHANGES_REQUESTED' in states else 'APPROVED' if 'APPROVED' in states else 'REVIEW_REQUIRED'
         passed = all(c['conclusion'] == 'SUCCESS' for c in checks)
-        merge = 'DIRTY' if i['conflicts'] else 'DRAFT' if i['draft'] else 'CLEAN' if passed and decision == 'APPROVED' else 'BLOCKED'
+        merge = i.get('merge_state') or 'DIRTY' if i['conflicts'] or i.get('merge_state') else 'DRAFT' if i['draft'] else 'CLEAN' if passed and decision == 'APPROVED' else 'BLOCKED'
         added = sum(1 for _, _, p in i['files'] for x in p.split('\n') if x.startswith('+'))
         removed = sum(1 for _, _, p in i['files'] for x in p.split('\n') if x.startswith('-'))
         reviews = [o for o in opinions if o['author']['login'] == self.s['login']]
@@ -612,7 +612,7 @@ class Graph:
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
             mergeQueueEntry={'position': i['queue']} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
-            mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED', viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
+            mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED' or 'merge_state' in i, viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
             viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),
             files=[{'path': p, 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
         return node
