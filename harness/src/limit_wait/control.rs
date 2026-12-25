@@ -114,6 +114,7 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
         // They look at the chat as it is now, and count from here.
         wait.picked = picked.clone().or(wait.picked);
         wait.person_said_no = false;
+        wait.asked_meanwhile = wait.shown.trying.is_some();
         wait.refused = 0;
         Ok(Some(wait))
     })

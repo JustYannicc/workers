@@ -151,6 +151,25 @@ fn a_limit_after_real_work_is_a_new_one() {
     assert_eq!(off.shown.state, WaitState::Off);
 }
 
+// Prevents: "Don't wait" pressed while the chat works, and a start hours later;
+// and a "Carry on" of that moment lost.
+#[test]
+fn what_the_person_says_during_the_work_counts_for_the_limit_it_meets() {
+    let mut turn = ended(at_limit(Some(NOW + HOUR)));
+    turn.worked = true;
+    let mut no = tried_by(waiting(None), Trier::Harness);
+    end_wait(&mut no, WaitState::Off);
+    no.person_said_no = true;
+    let left = next(Some(&no), &turn, true, NOW).unwrap();
+    assert_eq!(left.shown.state, WaitState::Off);
+
+    let mut asked = tried_by(waiting(Some(NOW + HOUR)), Trier::Person);
+    asked.shown.by = AskedBy::Person;
+    asked.asked_meanwhile = true;
+    let waits = next(Some(&asked), &turn, false, NOW).unwrap();
+    assert_eq!(stands(&waits), (WaitState::Waiting, Some(NOW + HOUR), None));
+}
+
 #[test]
 fn a_persons_refused_try_uses_up_none_of_the_chats_own() {
     // The time from before still counts.
@@ -284,7 +303,7 @@ fn the_stored_record_reads_back_and_the_shown_one_keeps_its_own_counsel() {
     assert_eq!(shown["by"], "setting");
     assert_eq!(shown["trying"], "harness");
     assert_eq!(shown["window"], json!("five_hour"));
-    for internal in ["refused", "person_said_no", "picked"] {
+    for internal in ["refused", "person_said_no", "asked_meanwhile", "picked"] {
         assert!(shown.get(internal).is_none(), "{internal}");
     }
 }
