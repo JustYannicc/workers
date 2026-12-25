@@ -1,0 +1,168 @@
+import type { Item } from '../types'
+import {
+  aiko,
+  crane,
+  DAY,
+  ferry,
+  ghost,
+  HOUR,
+  haru,
+  labels,
+  lantern,
+  lena,
+  long,
+  mira,
+  miraAtWork,
+  noor,
+  oskar,
+  samir,
+  tides,
+  tobias,
+  warehouse,
+} from './basics.ts'
+import { closed, issue } from './row.ts'
+
+const done = { state: { ...closed.state, name: 'completed' } }
+
+export const issues: Item[] = [
+  issue(
+    ferry,
+    465,
+    'Travellers wait in the rain because nobody tells them about delays',
+    lena,
+    [15, 9 * DAY],
+    {
+      labels: [labels.bug, labels.urgent],
+      assignees: [mira],
+      comments: 12,
+      fields: [{ name: 'Milestone', value: 'Winter plan' }],
+    },
+  ),
+  issue(ferry, 475, 'Dogs', samir, [2 * HOUR, 2 * DAY], {
+    comments: 31,
+    labels: [labels.feature],
+  }),
+  issue(
+    ferry,
+    469,
+    'The page is slow on old phones when the timetable has more than two hundred departures',
+    long,
+    [5 * HOUR, 5 * DAY],
+    {
+      labels: [labels.bug, labels.access, labels.long],
+      assignees: [aiko, tobias],
+      comments: 7,
+    },
+  ),
+  issue(
+    ferry,
+    463,
+    'Which harbours open on New Year?',
+    ghost,
+    [DAY, 10 * DAY],
+    { comments: 0 },
+  ),
+  issue(ferry, 450, 'Remember the last search', aiko, [6 * DAY, 20 * DAY], {
+    labels: [labels.pale],
+    assignees: [mira],
+  }),
+  issue(ferry, 380, 'Speak the departures aloud', mira, [50 * DAY, 170 * DAY], {
+    labels: [labels.access, labels.plain],
+    comments: 3,
+  }),
+  issue(tides, 110, '満潮の時刻が一時間ずれる', haru, [3 * HOUR, 3 * DAY], {
+    labels: [labels.bug],
+    assignees: [haru],
+    comments: 4,
+  }),
+  issue(
+    tides,
+    108,
+    'A station reports minus nine metres',
+    mira,
+    [DAY, 5 * DAY],
+    { labels: [labels.bug], comments: 6 },
+  ),
+  issue(tides, 101, 'Offer the table as a file', tobias, [9 * DAY, 25 * DAY], {
+    labels: [labels.feature],
+  }),
+  issue(
+    lantern,
+    233,
+    'Red and green look the same to some of us',
+    lena,
+    [6 * HOUR, 4 * DAY],
+    { labels: [labels.access], assignees: [mira], comments: 9 },
+  ),
+  issue(lantern, 228, 'Calendar jumps', samir, [2 * DAY, 9 * DAY], {
+    labels: [labels.bug],
+    comments: 2,
+  }),
+  issue(
+    lantern,
+    210,
+    'One place for all words on buttons',
+    aiko,
+    [14 * DAY, 33 * DAY],
+    { labels: [labels.docs] },
+  ),
+  issue(crane, 67, 'Wind is measured only once a minute', noor, [20, 6 * DAY], {
+    state: { category: 'open', name: 'In progress' },
+    labels: [labels.urgent],
+    assignees: [miraAtWork],
+    comments: 5,
+    fields: [
+      { name: 'Type', value: 'Danger' },
+      { name: 'Priority', value: 'Highest' },
+      { name: 'Due', value: 'Friday' },
+    ],
+  }),
+  issue(crane, 60, 'Horn is too quiet', oskar, [4 * DAY, 28 * DAY], {
+    state: { category: 'open', name: 'To do' },
+    comments: 1,
+  }),
+  issue(
+    warehouse,
+    301,
+    'Two pallets with the same number',
+    oskar,
+    [7 * HOUR, 4 * DAY],
+    { labels: [labels.bug], assignees: [noor], comments: 8 },
+  ),
+  issue(
+    warehouse,
+    290,
+    'Shelf 14 is missing on the map',
+    miraAtWork,
+    [8 * DAY, 15 * DAY],
+    { labels: [labels.pale] },
+  ),
+  issue(
+    ferry,
+    460,
+    'Receipts come in the wrong language',
+    tobias,
+    [DAY, 12 * DAY],
+    { ...done, labels: [labels.bug], comments: 5 },
+  ),
+  issue(
+    tides,
+    105,
+    'The tide loses an hour in October',
+    haru,
+    [5 * HOUR, 8 * DAY],
+    { ...done, labels: [labels.bug] },
+  ),
+  issue(
+    lantern,
+    230,
+    'Focus cannot be seen in the dark theme',
+    lena,
+    [6 * HOUR, 6 * DAY],
+    { ...done, labels: [labels.access] },
+  ),
+  issue(warehouse, 280, 'Robots', noor, [20 * DAY, 60 * DAY], {
+    state: { category: 'closed', name: 'not planned' },
+    comments: 14,
+  }),
+]
