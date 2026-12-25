@@ -19,6 +19,7 @@ import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
+import type { EditorPlace, SavedPlace } from '@/lib/composer-place'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   attachmentIds,
@@ -38,6 +39,7 @@ import {
   takeChipBack,
 } from './draft'
 import { COMPOSER_EXTENSIONS, COMPOSER_SCHEMA } from './extensions'
+import { holdEditorPlace } from './hold-place'
 import { type ComposerKeyHandlers, handleComposerKey } from './keys'
 import { type ComposerChips, ComposerChipsContext } from './nodes'
 import {
@@ -74,6 +76,10 @@ export interface DraftEditorHandle {
   removeChips: (ids: ReadonlySet<string>) => void
   changeChip: (id: string, next: string) => void
   takeChipBack: (id: string) => void
+  /** Mark the caret or selection, or a place in the saved text, for later. */
+  holdPlace: (at?: SavedPlace | null) => EditorPlace | null
+  /** The draft as it is saved. */
+  text: () => string | null
   editor: () => Editor | null
 }
 
@@ -367,6 +373,14 @@ export function DraftEditor(props: DraftEditorProps) {
       },
       takeChipBack: (id) => {
         if (onPage(editor)) takeChipBack(editor, id)
+      },
+      text: () => {
+        const live = onPage(editor)
+        return live && draftText(live.state.doc, opened.current)
+      },
+      holdPlace: (at) => {
+        const live = onPage(editor)
+        return live && holdEditorPlace(live, () => opened.current, at)
       },
       editor: () => onPage(editor),
     }),

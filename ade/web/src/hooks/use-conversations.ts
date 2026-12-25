@@ -67,6 +67,7 @@ import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { connectStoredDrafts } from '@/lib/composer-place'
 import {
   applyPatchToMetadata,
   buildDetailsPatch,
@@ -5056,6 +5057,27 @@ export function useConversations(
       return conversationsRef.current.find((c) => c.id === id)?.draftAttachments
     },
     [placedByServer],
+  )
+
+  // Text that was on its way when its chat left the screen (dictation).
+  useEffect(
+    () =>
+      connectStoredDrafts({
+        text: (id) =>
+          conversationsRef.current.some((c) => c.id === id)
+            ? (getDraftText(id) ?? '')
+            : null,
+        places: (id) => {
+          const placed = (getDraftAttachments(id) ?? []).flatMap((chip) =>
+            chip.offset === undefined
+              ? []
+              : [[chip.id, chip.offset] as [string, number]],
+          )
+          return placed.length > 0 ? new Map(placed) : undefined
+        },
+        write: setDraftText,
+      }),
+    [getDraftText, getDraftAttachments, setDraftText],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
