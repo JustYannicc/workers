@@ -28,4 +28,29 @@ describe('openGeneralSettingsRow', () => {
     )
     expect(row.hasAttribute('data-search-flash')).toBe(true)
   })
+
+  it('waits for a row whose page is still loading, but not for ever', () => {
+    vi.useFakeTimers()
+    const appear = (id: string) => {
+      const row = document.createElement('div')
+      row.id = id
+      row.scrollIntoView = vi.fn()
+      document.body.append(row)
+      vi.advanceTimersByTime(100)
+      return row.scrollIntoView
+    }
+    openGeneralSettingsRow(['slow-row'])
+    vi.advanceTimersByTime(3_000)
+    expect(appear('slow-row')).toHaveBeenCalled()
+
+    openGeneralSettingsRow(['first-row'])
+    openGeneralSettingsRow(['second-row'])
+    expect(appear('first-row')).not.toHaveBeenCalled()
+    expect(appear('second-row')).toHaveBeenCalled()
+
+    openGeneralSettingsRow(['late-row'])
+    vi.advanceTimersByTime(10_000)
+    expect(appear('late-row')).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
 })

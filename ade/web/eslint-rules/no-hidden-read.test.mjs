@@ -233,6 +233,13 @@ tester.run('no-hidden-read', rule, {
       3,
     ),
     bad(
+      'the language and the texts read without a hook',
+      `import { getLocale, getMessages } from 'gt-react'
+      function Card({ text }) { return <p lang={getLocale()}>{getMessages()(text)}</p> }`,
+      /reads the language/,
+      2,
+    ),
+    bad(
       'functions that call each other',
       `function a(n) { return n ? b(n - 1) : Date.now() }
       function b(n) { return a(n) }

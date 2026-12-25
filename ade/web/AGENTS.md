@@ -49,6 +49,8 @@ that. Most of it fixes itself: `pnpm exec biome check --write <file>`.
   browser is fine; one that does it through a helper needs a disable comment.
 - `console/suppression-reason`: whoever switches a rule off says why: after
   `--` in an ESLint comment, right behind `@ts-expect-error`.
+- `console/no-untranslated-copy`: texts people read go through a translation
+  call, English included. See [LANGUAGES.md](LANGUAGES.md).
 
 It compares numbers per file, so old findings show up as new when a file is
 split.

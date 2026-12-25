@@ -10,6 +10,11 @@ import { parseForESLint } from '@typescript-eslint/parser'
 
 /** Of packages, which are not followed. `index` is the argument that replaces the read. */
 const PACKAGES = {
+  // `useLocale` and `useMessages` follow the language; these don't.
+  'gt-react': {
+    getLocale: { always: 'the language', defaults: [] },
+    getMessages: { always: 'the language', defaults: [] },
+  },
   '@iii-dev/console-ui/format': {
     formatRelative: { defaults: [{ index: 1, what: 'the clock' }] },
     formatDateTime: {

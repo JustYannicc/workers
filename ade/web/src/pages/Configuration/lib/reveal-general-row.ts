@@ -1,22 +1,30 @@
 import { hashForView } from '@/hooks/use-hash-route'
 
+/** As long as somebody still expects the page to move. */
+const MAX_WAIT_MS = 4_000
+/** Only the row that was asked for last is waited for. */
+let latest = 0
+
 /**
  * Scroll a General row into view and flash it, once it is mounted (the page
- * may still be transitioning in). The first id that exists wins, so a hidden
- * row falls back to its neighbour.
+ * may still be loading or transitioning in). The first id that exists wins, so
+ * a hidden row falls back to its neighbour.
  */
 export function revealGeneralRow(anchors: string[]) {
   if (anchors.length === 0 || typeof window === 'undefined') return
   const reduceMotion = window.matchMedia?.(
     '(prefers-reduced-motion: reduce)',
   ).matches
-  let frames = 0
+  const start = performance.now()
+  const mine = ++latest
   const tick = () => {
+    if (mine !== latest) return
     const target = anchors
       .map((anchor) => document.getElementById(anchor))
       .find((element): element is HTMLElement => element !== null)
     if (!target) {
-      if (++frames < 60) window.requestAnimationFrame(tick)
+      if (performance.now() - start < MAX_WAIT_MS)
+        window.requestAnimationFrame(tick)
       return
     }
     target.scrollIntoView({

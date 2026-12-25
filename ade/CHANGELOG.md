@@ -24,6 +24,11 @@
 
 ### Added
 
+- **The console can speak another language than English.** Settings › Appearance has "Language":
+  English, German, or what the browser asks for. It is kept on this device. So far most of the
+  settings' General page is translated; everything else stays English, and so do chats, code and
+  what goes to an agent. The language files are part of the console, and no outside
+  service is asked. How to write a text: `ade/web/LANGUAGES.md`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

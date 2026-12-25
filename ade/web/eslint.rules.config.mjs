@@ -23,7 +23,13 @@ export default defineConfig([
     rules: {
       'console/no-copied-state': 'error',
       'console/no-native-tooltip': 'error',
+      'console/no-untranslated-copy': 'error',
       'console/suppression-reason': 'error',
     },
+  },
+  {
+    // Made-up data, in English only.
+    files: ['src/{demo,stories}/**'],
+    rules: { 'console/no-untranslated-copy': 'off' },
   },
 ])

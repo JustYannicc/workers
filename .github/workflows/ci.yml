@@ -1488,6 +1488,9 @@ jobs:
             node ade/web/scripts/check-suppression-growth.mjs "$base_file" "ade/web/$baseline" ${config:+"$config"}
           done
 
+      - name: ADE language files match the source
+        run: pnpm --filter chat-app language:check
+
       - name: ADE console tests
         run: pnpm --filter chat-app test
 

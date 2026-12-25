@@ -1,6 +1,8 @@
 /* The console's own rules (`eslint.rules.config.mjs`). One that has to be
  * broken takes `// eslint-disable-next-line console/<rule> -- <why>`. */
 
+import noUntranslatedCopy from './no-untranslated-copy.mjs'
+
 /* On these a `title` names what is embedded; it is not a tooltip. */
 const EMBEDS = new Set(['embed', 'iframe', 'object'])
 
@@ -159,6 +161,7 @@ export default {
   rules: {
     'no-copied-state': noCopiedState,
     'no-native-tooltip': noNativeTooltip,
+    'no-untranslated-copy': noUntranslatedCopy,
     'suppression-reason': suppressionReason,
   },
 }
