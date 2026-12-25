@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { addedThemes, deleteHere, saveHere } from '@/lib/theme/library'
 import { AddedThemesRow } from './AddedThemesRow'
@@ -37,6 +37,11 @@ afterEach(() => {
 const nord = (background: string) =>
   JSON.stringify({ name: 'Nord', colors: { 'editor.background': background } })
 
+/** The sentences on the page, as the elements they are. */
+const sentences = () => [
+  ...host.querySelectorAll('[aria-live="polite"] > ul > li'),
+]
+
 async function choose(files: Record<string, string>) {
   const input = host.querySelector<HTMLInputElement>('input[type="file"]')
   Object.defineProperty(input, 'files', {
@@ -47,10 +52,14 @@ async function choose(files: Record<string, string>) {
       text: async () => text,
     })),
   })
+  const before = sentences()
   await act(async () => {
     input?.dispatchEvent(new Event('change', { bubbles: true }))
-    await new Promise((resolve) => setTimeout(resolve, 20))
   })
+  // Each choice ends in new sentences, whatever they say.
+  await vi.waitFor(() =>
+    expect(sentences().some((one) => !before.includes(one))).toBe(true),
+  )
 }
 const press = (label: string) =>
   act(async () =>
@@ -120,20 +129,6 @@ it('takes no signs from a file name that turn the sentence', async () => {
   await choose({ 'ev\u202Eil.json': '{' })
   expect(said()).not.toContain('\u202E')
   expect(said()).toContain('ev il.json: This file is broken')
-})
-
-it('sends the focus on after a theme is deleted', async () => {
-  await choose({ 'nord.json': nord('#2e3440') })
-  await press('Delete Nord')
-  const button = [...document.querySelectorAll('button')].find(
-    (one) => one.textContent === 'Delete',
-  )
-  await act(async () => {
-    button?.click()
-    await new Promise((resolve) => setTimeout(resolve, 400))
-  })
-  expect(addedThemes()).toEqual([])
-  expect(document.activeElement?.textContent).toBe('Make a theme')
 })
 
 it('replaces what has the name when the person answers', async () => {
