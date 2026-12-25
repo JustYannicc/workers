@@ -9,13 +9,13 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { providerLogo } from '@/lib/logos'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { providerIconMaskUrl, providerInitial } from '@/lib/provider-icon'
+import { providerInitial } from '@/lib/provider-icon'
 import {
   startProviderInstall,
   useProviderInstalls,
 } from '@/lib/provider-installs'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import {
   providerIdForRegistryWorker,
@@ -31,9 +31,8 @@ import { ProviderIcon } from './ProviderIcon'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 /**
- * The provider's logo on a quiet square tile: the mark the running worker
- * declared, else the one bundled from this repo (a provider that is not
- * installed has declared nothing yet), else its initial.
+ * The provider's logo on a quiet square tile, installed or not; else its
+ * initial.
  */
 function ProviderTile({
   iconSvg,
@@ -49,7 +48,7 @@ function ProviderTile({
       aria-hidden
       className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-inset ring-border"
     >
-      {providerIconMaskUrl(iconSvg) ? (
+      {providerLogo(providerId, iconSvg) ? (
         <ProviderIcon
           iconSvg={iconSvg}
           providerId={providerId}
@@ -65,7 +64,7 @@ function ProviderTile({
   )
 }
 
-/** The dashed action of a search result: the Models dialog's own setup look. */
+/** The dashed action of a search result: the Providers dialog's own setup look. */
 const SEARCH_ACTION_CLASS =
   'flex h-control-touch w-full items-center justify-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge'
 
@@ -100,7 +99,7 @@ export interface AddProviderPanelProps {
   /** Jump to a present provider's configuration once it is installed. */
   onConfigureProvider?: (providerId: string) => void
   /**
-   * Search results mode (the Models dialog's search): only providers whose
+   * Search results mode (the Providers dialog's search): only providers whose
    * name or worker name has every word, under an "Available to add" heading,
    * with no footnote, scroll area or empty and loading states; nothing renders
    * when nothing matches.
@@ -217,7 +216,7 @@ export function AddProviderPanel({
           worker,
           present,
           providerId,
-          iconSvg: present?.icon_svg ?? bundledProviderMark(providerId),
+          iconSvg: present?.icon_svg,
           installed:
             installed.has(worker.name) ||
             present !== undefined ||
@@ -519,7 +518,7 @@ export function AddProviderPanel({
   }
 
   if (searchMode) {
-    // Each match is one more provider column in the Models dialog's grid,
+    // Each match is one more provider column in the Providers dialog's grid,
     // built like a column still to configure: the provider's mark and name,
     // then one dashed action. `contents` lets the columns join that grid.
     return (

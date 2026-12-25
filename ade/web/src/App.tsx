@@ -1914,6 +1914,7 @@ function ScreenBody({
         onRequestClose={onClose}
         conversationId={conversationId ?? undefined}
         paneKey={chatPaneKey(tabId, paneId)}
+        visible={visible}
         commands={commands}
       />
     )
