@@ -11,7 +11,8 @@ const NAMED =
 const TAKES_COLOR = '(?:[\\w-]*color|background(?:-image)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?|outline|fill|stroke|box-shadow|text-shadow|boxShadow|textShadow|text-decoration|column-rule)'
 
 const NAMED_WORD = new RegExp(`(?<![\\w-])(?:${NAMED})(?![\\w-])`, 'i')
-const OTHER_FORMS = /\b(?:oklch|oklab|lch|lab|hwb|color)\(\s*[\d.a-z]/i
+/** `oklch(from var(--color-ok) …)` starts from a token. */
+const OTHER_FORMS = /\b(?:oklch|oklab|lch|lab|hwb|color)\(\s*(?!from\b)[\d.a-z]/i
 const CSS_PROPERTY = new RegExp(`^${TAKES_COLOR}$`)
 
 /**
@@ -45,38 +46,98 @@ export function drawsColor(property, value) {
   return CSS_PROPERTY.test(property) && NAMED_WORD.test(text)
 }
 
-const LITERAL = `#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb)\\([^()'"\`$]*\\)`
-/** A whole string that is a colour: `'#fff'`, `"oklch(0.5 0.1 20)"`. */
-const COLOR_STRING = new RegExp(`(['"\`])(${LITERAL})\\1`, 'gi')
+const FUNCTION = '(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb)\\(\\s*(?!from\\b)[\\d.]'
+const HEX = '#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\\w-])'
+const WRITTEN_OUT = new RegExp(`${HEX}|\\b${FUNCTION}`, 'i')
+
 const IN_SCRIPT = TAKES_COLOR.replaceAll('-', '-?')
-/** `fill="white"`, `style.background = 'black'`. Not `data-color="teal"`,
- *  which names one of iii's tones. */
-const NAMED_GIVEN = new RegExp(`(?<![\\w-])(?!data-)${IN_SCRIPT}\\s*=\\s*\\{?\\s*(['"\`])(?:${NAMED})\\1`, 'gi')
-/** `color: 'red'` in a style. In other data it can be a name of anything. */
-const STYLE = /(?:\bstyle=\{\{|\bCSSProperties\s*=\s*\{)([^{}]*)\}/g
-const NAMED_IN_STYLE = new RegExp(`\\b${IN_SCRIPT}['"]?\\s*:\\s*(['"\`])(?:${NAMED})\\1`, 'gi')
+/** `stroke={…}`, `row.style.border = …`, `color: …`: what is given a colour. Not
+ *  `data-color="teal"`, which names one of iii's tones. */
+const GIVEN = new RegExp(`(?<![\\w-])(?!data-)(?:(?<attribute>${IN_SCRIPT})=(?=["'{])|(?<=\\.)(?<member>${IN_SCRIPT})\\s*=(?![=>])|${IN_SCRIPT}['"]?\\s*:)`, 'gi')
+/** The attributes of an SVG that are only ever a colour. A part's own
+ *  `color="teal"` can be the name of a tone. */
+const SVG_COLOR = /^(?:fill|stroke|(?:stop|flood|lighting)-?color)$/i
+/** Where `color: 'red'` is a style. In other data it can be a name of anything. */
+const STYLE = /\bstyle=\{\{|\bCSSProperties\s*=\s*\{/g
+
+/** A string on its own that is a colour: `'#fff'`, `"oklch(0.5 0.1 20)"`. */
+const COLOR_STRING = new RegExp(`(['"\`])(${HEX}|\\b${FUNCTION}[^()'"\`$]*\\))\\1`, 'gi')
+/** An address, an element or something compared: `href="#add"`, `closest('#dead')`. */
+const NO_COLOR = /(?:\b(?:href|id|to|key|hash|htmlFor|anchor|placeholder)['"]?\s*(?:[:=]|[!=]==?)\s*\{?|\b(?:querySelector(?:All)?|closest|matches|getElementById|startsWith|endsWith|includes)\(|[!=]==?|\bcase)\s*$/
 /** For when a token isn't there: `?? '#888'`, `('--color-ink', '#888')`. */
 const FALLBACK = /(?:\?\?|\|\||['"]--[\w-]+['"]\s*,)\s*$/
-const GIVEN_TO_COLOR = new RegExp(`${IN_SCRIPT}['"]?\\s*[:=]\\s*\\{?\\s*$`, 'i')
+/** Hex that could as well be a number or a word: `#1292`, `#add`, `#dead`. */
+const COULD_BE_ELSE = /^#(?:\d+|(?!([a-f])\1\1$)[a-f]{3}|[0-9a-f]{4})$/i
 
 /** Drawings: a logo keeps its colours in every theme. */
 const DRAWING = /(?:^|\/)(?:icons?|logos?|marks?|brands?)(?:\.\w+$|\/)/i
 
+/** Longer than any value a person writes. */
+const LONGEST = 2000
+
+/** The end of the string that starts at `i`. */
+function endOfString(text, i) {
+  const quote = text[i]
+  for (let j = i + 1; j < text.length; j++) {
+    if (text[j] === '\\') j++
+    else if (text[j] === quote) return j + 1
+    else if (text[j] === '\n' && quote !== '`') return i + 1
+  }
+  return text.length
+}
+
+/** `[index, text]` of each string in the value that starts at `start`: an
+ *  attribute's string or its `{…}`, else an expression up to its end. */
+function stringsOf(source, start, attribute) {
+  const text = source.slice(start, start + LONGEST)
+  if (attribute && text[0] !== '{') return [[start, text.slice(1, endOfString(text, 0) - 1)]]
+  const found = []
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const end = endOfString(text, i)
+      const inner = text.slice(i + 1, end - 1)
+      found.push([start + i, inner])
+      // What a template puts in: `1px solid ${on ? 'red' : edge}`.
+      if (ch === '`') for (const one of inner.matchAll(/(['"])((?:(?!\1)[^\n])*)\1/g)) found.push([start + i + 1 + one.index, one[2]])
+      i = end - 1
+    } else if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) {
+      depth--
+      if (depth < 0 || (attribute && depth === 0)) break
+    } else if (depth === 0 && ',;'.includes(ch)) break
+    // The next line goes on with the same value only as `? … : …` and the like.
+    else if (depth === 0 && ch === '\n' && !/^\s*[?:|&+.]/.test(text.slice(i, i + 200))) break
+  }
+  return found
+}
+
 /** `[index]` of each colour a script writes out. */
 export function drawnColors(source, file) {
   if (DRAWING.test(file)) return []
-  const found = []
+  const found = new Set()
+  const before = (index) => source.slice(Math.max(0, index - 60), index)
+  const skip = (index) => FALLBACK.test(before(index)) || NO_COLOR.test(before(index))
+  const styles = [...source.matchAll(STYLE)].map((match) => {
+    const start = match.index + match[0].length
+    const end = source.slice(start, start + LONGEST * 2).search(/\}/)
+    return [start, end < 0 ? start : start + end]
+  })
+
+  for (const match of source.matchAll(GIVEN)) {
+    const { attribute, member } = match.groups
+    const inStyle = styles.some(([from, to]) => match.index >= from && match.index < to)
+    // Where a name such as `'red'` can only be a colour.
+    const named = attribute ? SVG_COLOR.test(attribute) : member !== undefined || inStyle
+    for (const [index, text] of stringsOf(source, match.index + match[0].length, attribute)) {
+      if (skip(index) || /^\s*[!=]==?/.test(source.slice(index + text.length + 2, index + text.length + 12))) continue
+      const value = bare(text)
+      if (WRITTEN_OUT.test(value) || (named && NAMED_WORD.test(value))) found.add(index)
+    }
+  }
   for (const match of source.matchAll(COLOR_STRING)) {
-    const before = source.slice(Math.max(0, match.index - 60), match.index)
-    if (FALLBACK.test(before)) continue
-    // `#1292` is an issue; only where a colour goes is it one.
-    if (/^#\d+$/.test(match[2]) && !GIVEN_TO_COLOR.test(before)) continue
-    found.push(match.index)
+    if (!skip(match.index) && !COULD_BE_ELSE.test(match[2])) found.add(match.index)
   }
-  for (const match of source.matchAll(NAMED_GIVEN)) found.push(match.index)
-  for (const style of source.matchAll(STYLE)) {
-    const at = style.index + style[0].length - style[1].length - 1
-    for (const match of style[1].matchAll(NAMED_IN_STYLE)) found.push(at + match.index)
-  }
-  return found.sort((a, b) => a - b)
+  return [...found].sort((a, b) => a - b)
 }

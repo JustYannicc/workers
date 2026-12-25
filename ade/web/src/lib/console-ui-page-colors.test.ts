@@ -42,6 +42,7 @@ describe('a colour written out in CSS', () => {
     'color: var(--color-ink)',
     'color: var(--color-ink, white)',
     'color: var(--a, var(--b, rebeccapurple))',
+    'color: oklch(from var(--color-ok) l c h / 0.2)',
     'background: color-mix(in oklab, var(--color-ok) 10%, white)',
     'color: currentColor',
     'background: transparent',
@@ -69,6 +70,15 @@ describe('a colour written out in a script', () => {
     `row.style.background = 'black'`,
     `const line = { stroke: '#123' }`,
     `const tones = ['oklch(0.7 0.1 20)']`,
+    `const Row = () => <b style={{ border: '1px solid #ddd' }} />`,
+    `const Row = () => <b style={{ boxShadow: '0 1px 2px rgba(0, 0, 0, 0.2)' }} />`,
+    `const Row = () => <b style={{ background: 'linear-gradient(#fff, var(--color-bg))' }} />`,
+    `const Row = () => <b style={{ color: on ? 'red' : 'var(--color-ink)' }} />`,
+    `const Row = () => <b style={{\n  color: on\n    ? 'var(--color-ink)'\n    : 'white',\n}} />`,
+    `const Mark = () => <path stroke={on ? 'white' : 'var(--color-ink)'} />`,
+    `const Row = () => <b style={{ border: \`1px solid \${on ? 'red' : 'var(--color-edge)'}\` }} />`,
+    `row.style.border = '1px solid black'`,
+    `const line = { stroke: '#dead' }`,
   ])('is found: %s', (code) => {
     expect(script(code)).toEqual(['drawn-color'])
   })
@@ -84,6 +94,17 @@ describe('a colour written out in a script', () => {
     `const ink = color('--color-ink', '#888888')`,
     `// the old one was '#ff0000'`,
     `const text = 'red'`,
+    `const Row = () => <b style={{ border: '1px solid var(--color-edge)' }} />`,
+    `const Row = () => <b style={{ color: 'oklch(from var(--color-ok) l c h / 0.2)' }} />`,
+    `const Row = () => <b style={{ background: 'color-mix(in oklab, var(--color-ok) 10%, white)' }} />`,
+    `const Row = () => <b style={{ color: tone === 'red' ? 'var(--color-alert)' : 'var(--color-ink)' }} />`,
+    `const Row = () => <b style={{ flex: 1 }} title="red" />`,
+    `const Link = () => <a href="#add">Add</a>`,
+    `const more = { href: '#fade', id: '#dead' }`,
+    `const box = document.querySelector('#dead')`,
+    `if (location.hash === '#face') open()`,
+    `const Dot = () => <ProjectDot color="teal" />`,
+    `const project = { color: on ? 'blue' : 'red' }`,
   ])('is not: %s', (code) => {
     expect(script(code)).not.toContain('drawn-color')
   })
