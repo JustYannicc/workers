@@ -1346,6 +1346,49 @@ async fn a_message_stays_the_answer_of_the_card_it_closed() {
     server.abort();
 }
 
+// Prevents: a message that fitted two cards alike closing one of them after all
+// once the other is dismissed and the harness starts again.
+#[tokio::test]
+async fn a_message_that_closed_neither_card_stays_no_answer() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    for question in ["one", "two"] {
+        accept(&deps, "s", "t", question, &working).await.unwrap();
+    }
+    let say = async |key: &str| {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let at = AgentMessage::now_ms();
+        let row = user_row(
+            &sent_with_key(&db, key, "s", true),
+            "Builds: Isolate",
+            at,
+            None,
+        );
+        let mut db = db.lock().unwrap();
+        db.transcripts.entry("s".into()).or_default().push(row);
+        at
+    };
+    let at = say("k1").await;
+    let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+    assert!(settle.await.unwrap().is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let req = json!({"session_id":"s","question_id":"one","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "one"), "dismissed");
+    // Looked at again: by a second try, and by the boot heal.
+    let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+    assert!(settle.await.unwrap().is_empty());
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "two"), "open");
+    // Said once more, it can only mean the card that is left.
+    say("k2").await;
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 1);
+    assert_eq!(state_of(&db, "s", "two"), "answered");
+    server.abort();
+}
+
 // Prevents: a remark to a working agent closing the question it still has
 // open; the apps' own answer (one line per question) does close it.
 #[tokio::test]
