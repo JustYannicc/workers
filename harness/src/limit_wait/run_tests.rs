@@ -244,6 +244,33 @@ async fn work_between_two_limits_starts_the_count_over() {
     }
 }
 
+// Prevents: the time a harness was down taken for work, and the wait the person
+// asked for lost with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_ended_before_the_harness_went_down_did_not_go_on_working() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    let running = stack.record("s1").await;
+    reply(&stack, &running.turn_id);
+    let mut ended = running.clone();
+    ended.status = TurnStatus::Failed;
+    ended.failure = Some(limit_failure(None));
+    // A minute's work, twenty minutes ago.
+    ended.started_at -= 21 * 60_000;
+    ended.ended_at = Some(ended.started_at + 60_000);
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&ended)).await;
+    assert!(swapped.unwrap());
+    came(&stack, "s1", 0).await;
+
+    round(&stack).await;
+
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(wait.shown.turn_id, ended.turn_id);
+    assert_eq!(wait.refused, 1);
+}
+
 // Prevents: a chat that starts on an account the person only just picked, for
 // its project or as the default too, or on none while its worker is away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

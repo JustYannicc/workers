@@ -150,6 +150,10 @@ struct Wait {
     /// The person said not to wait: switching the setting on leaves it so.
     #[serde(default)]
     person_said_no: bool,
+    /// The person asked it to wait while a turn was trying the limit: they mean
+    /// the limit that turn meets, however long it ran before.
+    #[serde(default)]
+    asked_meanwhile: bool,
     /// The account it goes on with: the one that hit the limit, or the one the
     /// person saw when they asked it to wait. On another one ([`account`]),
     /// nothing starts by itself.

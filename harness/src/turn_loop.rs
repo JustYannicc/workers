@@ -4209,6 +4209,7 @@ async fn finalize_completed(
     // abandons the summary and the turn still completes.
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
     record.status = TurnStatus::Completed;
+    record.updated_at = AgentMessage::now_ms();
     // An answer got through: the chat stands at no usage limit any more, and
     // what waited for that is drained with the rest.
     Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
@@ -4585,6 +4586,7 @@ async fn finalize_failed(
 ) -> Result<TurnStepResult, HarnessError> {
     record.status = TurnStatus::Failed;
     record.failure = Some(stored_failure(record, failure));
+    record.updated_at = AgentMessage::now_ms();
     // Before the drain, the parent and the event: a chat that waits for its
     // usage limit keeps its queue, and its failure is not the end.
     let waits = Box::pin(crate::limit_wait::turn_ended(deps, record)).await;

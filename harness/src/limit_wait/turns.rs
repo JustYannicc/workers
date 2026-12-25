@@ -47,6 +47,7 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
         Ok(wait.cloned().map(|mut wait| {
             wait.shown.trying = Some(by);
             wait.shown.last_tried_at_ms = Some(now);
+            wait.asked_meanwhile = false;
             wait
         }))
     })
@@ -80,6 +81,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) -> bool {
             how: how(record.status, stopped, record.failure.as_ref(), false),
         },
         record.created_at,
+        record.updated_at,
         record.status == TurnStatus::Completed && !stopped,
     )
     .await;
@@ -136,6 +138,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             how,
         },
         record.started_at,
+        record.ended_at.unwrap_or_else(AgentMessage::now_ms),
         record.status == TurnStatus::Completed,
     )
     .await;
@@ -217,9 +220,10 @@ async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> bool {
     })
 }
 
-/// `since`: when the turn started. `got_through`: it ended with an answer.
-/// Says whether the chat waits now.
-async fn settle(deps: &Deps, mut ended: Ended, since: i64, got_through: bool) -> bool {
+/// `since` and `until`: when the turn started and ended, which can be long ago
+/// for one that ended as the harness went down. `got_through`: it ended with an
+/// answer. Says whether the chat waits now.
+async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64, got_through: bool) -> bool {
     let session_id = ended.session_id.clone();
     if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
         return false;
@@ -227,7 +231,7 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, got_through: bool) ->
     let now = AgentMessage::now_ms();
     let passing = matches!(ended.how, How::Unreached | How::Unclear);
     let known = deps.limit_waits.has(&session_id);
-    let long = known && now - since >= decide::WORKED_MS;
+    let long = known && until - since >= decide::WORKED_MS;
     let met_again = matches!(ended.how, How::Limit(_)) && long;
     if (passing || met_again) && wrote(deps, &ended, since).await {
         if passing {
