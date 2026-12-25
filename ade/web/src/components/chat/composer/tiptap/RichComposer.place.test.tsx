@@ -54,6 +54,7 @@ const driver: EditorDriver = {
     editor.view.dispatch(editor.state.tr.insertText(text))
   },
   undo: (dom) => editorOf(dom).commands.undo(),
+  redo: (dom) => editorOf(dom).commands.redo(),
   bold(dom) {
     const { state, view } = editorOf(dom)
     const { from, to } = state.selection

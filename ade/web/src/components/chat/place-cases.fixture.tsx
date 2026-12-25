@@ -18,6 +18,7 @@ export interface EditorDriver {
   selection(dom: HTMLElement): [number, number]
   type(dom: HTMLElement, text: string): void
   undo(dom: HTMLElement): void
+  redo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
   /** Make what is selected bold, where the box has that. */
   bold?(dom: HTMLElement): void
@@ -955,6 +956,48 @@ export function describePlaces(
         expect([draft(), words.text()]).toEqual([second, raw])
       },
     )
+
+    it.each([
+      ['in front', 'the log ', 'uh the log '],
+      ['behind', 'the log ', 'the log yeah '],
+      ['on both sides', 'the log ', 'uh the log yeah '],
+      ['less', 'the log is fine ', 'the log '],
+    ])(
+      'more or fewer words %s, there and back, through undo and redo',
+      async (_name, tidied, raw) => {
+        await open('Check now')
+        await select(6)
+        const words = await dictate(tidied)
+        await swap(words, raw)
+        await swap(words, tidied)
+        const is = (text: string) =>
+          expect([draft(), words.text()]).toEqual([`Check ${text}now`, text])
+        await run(() => driver.undo(box()))
+        is(raw)
+        await run(() => driver.undo(box()))
+        is(tidied)
+        await run(() => driver.redo(box()))
+        is(raw)
+        await swap(words, tidied)
+        is(tidied)
+        await run(() => driver.undo(box()))
+        await swap(words, tidied)
+        is(tidied)
+      },
+    )
+
+    it('takes no "uh" for its own that the person typed', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await select(6)
+      await type('uh ')
+      expect(words.text()).toBe('the log ')
+      await swap(words, 'uh the log ')
+      expect(draft()).toBe('Check uh uh the log now')
+      await swap(words, 'the log ')
+      expect(draft()).toBe('Check uh the log now')
+    })
 
     it('lines beside bold words, with the caret elsewhere by then', async () => {
       await open('Please read **this file** today')
