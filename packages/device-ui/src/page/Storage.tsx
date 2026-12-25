@@ -118,10 +118,12 @@ export function StorageDialog({
       `Delete the pictures of ${row.name}?`,
       `Its screenshots and recordings, ${formatBytes(row.media_bytes)}, are removed for good.${row.udid === DELETED ? '' : ' The device stays.'}`,
       async () => {
-        const known = new Set(found?.rows.filter((r) => r.api === row.api).map((r) => r.udid))
-        const items = row.udid === DELETED ? await row.api.media() : await row.api.media(row.udid)
+        const all = row.udid === DELETED
+        const items = await row.api.media(all ? undefined : row.udid)
+        // Read after the pictures: a device made meanwhile keeps its own.
+        const there = new Set(all ? (await row.api.devices()).map((device) => device.udid) : [])
         for (const item of items) {
-          if (row.udid !== DELETED || !known.has(item.udid)) await row.api.deleteMedia(item.name)
+          if (!there.has(item.udid)) await row.api.deleteMedia(item.name)
         }
       },
     )

@@ -40,8 +40,9 @@ fn mac_memory(vm_stat: &str) -> Option<u64> {
         let line = vm_stat.lines().find_map(|l| l.strip_prefix(name))?;
         line.trim().trim_end_matches('.').parse().ok()
     };
-    let free = pages("Pages free:")? + pages("Pages speculative:")?;
-    Some((free + pages("File-backed pages:")? + pages("Pages purgeable:")?) * size)
+    // The speculative ones are among the file-backed.
+    let kept = pages("File-backed pages:")? + pages("Pages purgeable:")?;
+    Some((pages("Pages free:")? + kept) * size)
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -175,7 +176,7 @@ mod tests {
             Pages speculative:                        20.\n\
             Pages purgeable:                          30.\n\
             File-backed pages:                        40.\n";
-        assert_eq!(mac_memory(mac), Some(100 * 16384));
+        assert_eq!(mac_memory(mac), Some(80 * 16384));
         assert_eq!(mac_memory("vm_stat: failed\n"), None);
         let linux = "MemTotal:       16000000 kB\nMemFree: 1 kB\nMemAvailable:    2048 kB\n";
         assert_eq!(linux_memory(linux), Some(2 * MB));

@@ -11,7 +11,6 @@
 //! wait until that chat did nothing there for a while. Looking is free.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
@@ -21,7 +20,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::chat::{Chat, Chats, calling_session};
-use crate::now_ms;
+use crate::{now_ms, room};
 
 /// One hold lasts at most this long: whoever has control renews it, and one
 /// who went away lets go within a minute.
@@ -35,6 +34,9 @@ const BUSY: &str = "busy: a person has control of this device. Wait until `contr
 from this worker's devices::list, then take a new screenshot: they may have changed the screen";
 /// A chat that did nothing on a device for so long doesn't use it any more.
 pub const FREE_AFTER: Duration = Duration::from_secs(10 * 60);
+const ENDING: &str = "this device is being shut down; try again in a moment";
+/// A device that started has taken its memory by then.
+const SETTLES_WITHIN: Duration = Duration::from_secs(60);
 
 /// Whether an agent's chat makes this call: the harness names the chat on the
 /// call itself, or in the baggage of its turn. Read it in the handler's own
@@ -95,6 +97,20 @@ struct InUse {
     chat: Chat,
     last: Instant,
     last_ms: i64,
+    /// Its acts under way.
+    acts: usize,
+    /// It did something there. Until then the device is the chat's only while
+    /// it tries.
+    did: bool,
+}
+
+impl InUse {
+    /// By both clocks: [`Instant`] stands still while the machine sleeps.
+    fn is_over(&self) -> bool {
+        let free_after = FREE_AFTER.as_millis() as i64;
+        self.acts == 0
+            && (self.last.elapsed() >= FREE_AFTER || now_ms() - self.last_ms >= free_after)
+    }
 }
 
 /// Who uses a device, as it is told.
@@ -114,8 +130,10 @@ struct Device {
     in_use: Option<InUse>,
     /// An agent started it, and since when nobody did, saw or held anything.
     agents: Option<Instant>,
-    /// It was shut down because nobody used it.
-    given_up: bool,
+    /// It was shut down because nobody used it for so long.
+    given_up: Option<Duration>,
+    /// It is being shut down or deleted.
+    ending: bool,
 }
 
 /// Forget a device nothing is known of.
@@ -134,14 +152,12 @@ impl Device {
     }
 
     fn used(&self) -> Option<&InUse> {
-        self.in_use
-            .as_ref()
-            .filter(|u| u.last.elapsed() < FREE_AFTER)
+        self.in_use.as_ref().filter(|u| !u.is_over())
     }
 
     /// Something has to be remembered of it after everybody left.
     fn is_known(&self) -> bool {
-        self.hold.is_some() || self.agents.is_some() || self.given_up
+        self.hold.is_some() || self.agents.is_some() || self.given_up.is_some()
     }
 
     fn is_unused(&self, limit: Duration) -> bool {
@@ -171,6 +187,8 @@ pub struct Asked {
 #[derive(Default)]
 pub struct Controls {
     devices: StdMutex<HashMap<String, Device>>,
+    /// When a device was started, by its key.
+    starts: StdMutex<HashMap<String, Instant>>,
     act_ended: Notify,
 }
 
@@ -180,12 +198,11 @@ pub struct Act {
     key: String,
     chat: Option<Chat>,
     holder: Option<String>,
-    doing: Doing,
-    /// The device became this chat's with this act, once it does something.
-    claims: AtomicBool,
-    /// It ends the device because nobody uses it: anybody who comes back stops
-    /// it.
-    gives_up: bool,
+    /// It counts among the acts of the chat that uses the device.
+    uses: bool,
+    /// It ends the device because nobody did anything since then: anybody who
+    /// comes back stops it.
+    gives_up: Option<Instant>,
 }
 
 impl Act {
@@ -193,23 +210,31 @@ impl Act {
     /// everything that takes time, right before the device is touched or
     /// looked at.
     pub fn check(&self) -> Result<(), String> {
-        if self.gives_up {
-            let alone = self
-                .controls
-                .lock()
-                .get(&self.key)
-                .is_some_and(|d| d.acts == 1);
-            if !alone {
-                return Err("somebody uses it again".into());
-            }
+        self.may_go_on(self.controls.lock().get(&self.key))
+    }
+
+    /// [`Self::check`], right before the device is shut down or deleted: from
+    /// here on nobody begins anything on it until this act is over.
+    pub fn ends_it(&self) -> Result<(), String> {
+        let mut devices = self.controls.lock();
+        self.may_go_on(devices.get(&self.key))?;
+        if let Some(device) = devices.get_mut(&self.key) {
+            device.ending = true;
+        }
+        Ok(())
+    }
+
+    fn may_go_on(&self, device: Option<&Device>) -> Result<(), String> {
+        if self.gives_up.is_some()
+            && device.is_none_or(|d| d.acts != 1 || d.agents != self.gives_up)
+        {
+            return Err("somebody uses it again".into());
         }
         let caller = Caller {
             chat: self.chat.as_ref(),
             holder: self.holder.as_deref(),
         };
-        self.controls
-            .may(&self.key, caller)
-            .map_err(|_| STOPPED.to_string())
+        may(device, caller).map_err(|_| STOPPED.to_string())
     }
 
     pub fn chat(&self) -> Option<&Chat> {
@@ -219,7 +244,15 @@ impl Act {
     /// It did something: only now the device is this chat's. True when it was
     /// not before, which viewers want to know.
     pub fn did(&self) -> bool {
-        self.claims.swap(false, Ordering::SeqCst)
+        let mut devices = self.controls.lock();
+        let in_use = devices.get_mut(&self.key).and_then(|d| self.uses_of(d));
+        in_use.is_some_and(|in_use| !std::mem::replace(&mut in_use.did, true))
+    }
+
+    /// The use this act is a part of.
+    fn uses_of<'a>(&self, device: &'a mut Device) -> Option<&'a mut InUse> {
+        let mine = self.chat.as_ref().filter(|_| self.uses)?;
+        device.in_use.as_mut().filter(|u| u.chat.id == mine.id)
     }
 }
 
@@ -229,16 +262,17 @@ impl Drop for Act {
         if let Some(device) = devices.get_mut(&self.key) {
             device.acts = device.acts.saturating_sub(1);
             device.touch();
-            if self.claims.load(Ordering::SeqCst) {
+            device.ending &= device.acts > 0;
+            let mut in_vain = false;
+            if let Some(in_use) = self.uses_of(device) {
+                in_use.acts = in_use.acts.saturating_sub(1);
+                // Counted from its end: an act can take minutes.
+                (in_use.last, in_use.last_ms) = (Instant::now(), now_ms());
+                in_vain = in_use.acts == 0 && !in_use.did;
+            }
+            if in_vain {
                 // It came to nothing, and nobody else has to wait for that.
                 device.in_use = None;
-            }
-            // Counted from its end: an act can take minutes.
-            if self.doing == Doing::Using
-                && let Some(in_use) = &mut device.in_use
-                && self.chat.as_ref().is_some_and(|c| c.id == in_use.chat.id)
-            {
-                (in_use.last, in_use.last_ms) = (Instant::now(), now_ms());
             }
         }
         tidy(&mut devices, &self.key);
@@ -267,6 +301,9 @@ impl Controls {
     ) -> Result<Act, String> {
         let mut devices = self.lock();
         may(devices.get(key), caller)?;
+        if devices.get(key).is_some_and(|d| d.ending) {
+            return Err(ENDING.into());
+        }
         let using = caller
             .chat
             .filter(|chat| chat.certain && doing == Doing::Using);
@@ -276,7 +313,7 @@ impl Controls {
         {
             return Err(in_use(before));
         }
-        let claims = using.is_some() && before.is_none();
+        let (acts, did) = before.map_or((0, false), |b| (b.acts, b.did));
         let device = devices.entry(key.to_string()).or_default();
         device.acts += 1;
         device.touch();
@@ -285,6 +322,8 @@ impl Controls {
                 chat: chat.clone(),
                 last: Instant::now(),
                 last_ms: now_ms(),
+                acts: acts + 1,
+                did,
             });
         }
         Ok(Act {
@@ -292,9 +331,8 @@ impl Controls {
             key: key.to_string(),
             chat: caller.chat.cloned(),
             holder: caller.holder.map(str::to_string),
-            doing,
-            claims: AtomicBool::new(claims),
-            gives_up: false,
+            uses: using.is_some(),
+            gives_up: None,
         })
     }
 
@@ -354,8 +392,28 @@ impl Controls {
         let mut devices = self.lock();
         let device = devices.entry(key.to_string()).or_default();
         device.agents = by_an_agent.then(Instant::now);
-        device.given_up = false;
+        device.given_up = None;
         tidy(&mut devices, key);
+        drop(devices);
+        self.starts().insert(key.to_string(), Instant::now());
+    }
+
+    fn starts(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+        self.starts.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How many devices started so lately that the memory they take still
+    /// counts as free.
+    fn starting(&self) -> u64 {
+        let mut starts = self.starts();
+        starts.retain(|_, at| at.elapsed() < SETTLES_WITHIN);
+        starts.len() as u64
+    }
+
+    /// The memory left for one more device, when `each` takes so much.
+    pub async fn free_memory(&self, each: u64) -> Option<u64> {
+        let promised = each * self.starting();
+        Some(room::free_memory().await?.saturating_sub(promised))
     }
 
     /// Somebody watches it.
@@ -374,6 +432,8 @@ impl Controls {
             device.in_use = None;
         }
         tidy(&mut devices, key);
+        drop(devices);
+        self.starts().remove(key);
     }
 
     /// Devices an agent started and nobody used, watched or controlled for
@@ -397,19 +457,24 @@ impl Controls {
             key: key.to_string(),
             chat: None,
             holder: None,
-            doing: Doing::Looking,
-            claims: AtomicBool::new(false),
-            gives_up: true,
+            uses: false,
+            gives_up: device.agents,
         })
     }
 
-    /// It is shut down because nobody used it. Whoever comes back is told.
-    pub fn give_up(&self, key: &str) {
-        self.lock().entry(key.to_string()).or_default().given_up = true;
+    /// It is shut down because nobody used it for `limit`. Whoever comes back
+    /// is told.
+    pub fn give_up(&self, key: &str, limit: Duration) {
+        self.lock().entry(key.to_string()).or_default().given_up = Some(limit);
     }
 
-    pub fn was_given_up(&self, key: &str) -> bool {
-        self.lock().get(key).is_some_and(|d| d.given_up)
+    /// Why a device is shut down, if it was given up.
+    pub fn given_up(&self, key: &str) -> Option<String> {
+        let limit = self.lock().get(key)?.given_up?;
+        Some(format!(
+            "was shut down because nobody used it for {} minutes; boot it again",
+            limit.as_secs() / 60
+        ))
     }
 
     pub fn told(&self, key: &str, asker: Option<&str>) -> Option<ControlTold> {
@@ -486,6 +551,7 @@ impl Controls {
     /// The device was deleted.
     pub fn forget(&self, key: &str) {
         self.lock().remove(key);
+        self.starts().remove(key);
     }
 }
 
@@ -500,9 +566,9 @@ fn may(device: Option<&Device>, caller: Caller<'_>) -> Result<(), String> {
 }
 
 fn in_use(by: &InUse) -> String {
-    let minutes = by.last.elapsed().as_secs() / 60;
+    let minutes = (now_ms() - by.last_ms) / 60_000;
     let when = match minutes {
-        0 => "just now".to_string(),
+        ..=0 => "just now".to_string(),
         1 => "a minute ago".to_string(),
         n => format!("{n} minutes ago"),
     };
@@ -677,6 +743,62 @@ mod tests {
     }
 
     #[test]
+    fn one_failed_act_takes_nothing_from_the_others_of_its_chat() {
+        let c = Arc::new(Controls::default());
+        let (one, two) = (chat("1"), chat("2"));
+        let fails = c.begin(KEY, agent(&one), Using).unwrap();
+        let works = c.begin(KEY, agent(&one), Using).unwrap();
+        drop(fails);
+        assert!(c.begin(KEY, agent(&two), Using).is_err(), "one goes on");
+        assert!(works.did(), "viewers hear of it now");
+        drop(works);
+        assert!(c.begin(KEY, agent(&two), Using).is_err());
+        drop(c.begin(KEY, agent(&one), Using).unwrap());
+        assert!(c.begin(KEY, agent(&two), Using).is_err());
+    }
+
+    #[test]
+    fn a_night_asleep_frees_a_device() {
+        let c = Arc::new(Controls::default());
+        let (one, two) = (chat("1"), chat("2"));
+        c.begin(KEY, agent(&one), Using).unwrap().did();
+        // The other clock stood still meanwhile.
+        c.lock()
+            .get_mut(KEY)
+            .unwrap()
+            .in_use
+            .as_mut()
+            .unwrap()
+            .last_ms -= 8 * 3_600_000;
+        assert!(c.user(KEY).is_none());
+        assert!(c.begin(KEY, agent(&two), Using).is_ok());
+    }
+
+    #[test]
+    fn nobody_begins_on_a_device_that_ends() {
+        let c = Arc::new(Controls::default());
+        let one = chat("1");
+        let ends = c.begin(KEY, person("a"), Using).unwrap();
+        ends.ends_it().unwrap();
+        let error = c.begin(KEY, agent(&one), Using).err().unwrap();
+        assert_eq!(error, ENDING);
+        drop(ends);
+        assert!(c.begin(KEY, agent(&one), Using).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_starts_has_not_taken_its_memory_yet() {
+        let c = Controls::default();
+        c.started(KEY, true);
+        c.started("default/U2", false);
+        assert_eq!(c.starting(), 2);
+        c.ended(KEY);
+        assert_eq!(c.starting(), 1);
+        tokio::time::advance(SETTLES_WITHIN).await;
+        assert_eq!(c.starting(), 0);
+    }
+
+    #[test]
     fn a_session_nobody_knows_waits_for_none_and_keeps_none_waiting() {
         let c = Arc::new(Controls::default());
         let (one, unknown) = (chat("1"), Chat::unknown("s-9".into()));
@@ -703,8 +825,17 @@ mod tests {
         tokio::time::advance(limit).await;
         let giving_up = c.begin_giving_up(KEY, limit).unwrap();
         assert!(giving_up.check().is_ok());
-        let _back = c.begin(KEY, agent(&one), Using).unwrap();
+        let back = c.begin(KEY, agent(&one), Using).unwrap();
         assert!(giving_up.check().is_err());
+        // Also when that is over already, or was only a look.
+        tokio::time::advance(Duration::from_millis(1)).await;
+        drop(back);
+        assert!(giving_up.ends_it().is_err());
+        drop(giving_up);
+        tokio::time::advance(limit).await;
+        let giving_up = c.begin_giving_up(KEY, limit).unwrap();
+        c.seen(KEY);
+        assert!(giving_up.ends_it().is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -725,12 +856,12 @@ mod tests {
         tokio::time::advance(limit).await;
         assert_eq!(c.unused(limit), [KEY]);
 
-        c.give_up(KEY);
+        c.give_up(KEY, limit);
         c.ended(KEY);
         assert!(c.unused(Duration::ZERO).is_empty());
-        assert!(c.was_given_up(KEY));
+        assert!(c.given_up(KEY).unwrap().contains("for 30 minutes"));
         c.started(KEY, false);
-        assert!(!c.was_given_up(KEY));
+        assert!(c.given_up(KEY).is_none());
         assert!(c.lock().is_empty());
     }
 

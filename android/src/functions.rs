@@ -604,7 +604,9 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
             let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
             let preview = req.preview.unwrap_or(true);
             let device = e.boot(&req.udid, preview, req.anyway, &act).await?;
-            act.did();
+            if act.did() {
+                e.tell_who(&req.udid, "use").await;
+            }
             Ok(output(device))
         },
     );

@@ -231,15 +231,15 @@ impl Emulators {
             return Ok((self.adb(running.adb_port)?, running.port));
         }
         let device = self.device(udid)?;
-        Err(match device.state.as_str() {
-            "Booting" => format!("'{}' is still starting; try again in a moment", device.name),
-            _ if self.controls.was_given_up(&Self::key(udid)) => format!(
-                "'{}' was shut down because nobody used it for {} minutes; boot it again",
-                device.name,
-                self.config.load().idle_shutdown_minutes
-            ),
-            _ => format!("'{}' is shut down; boot it first", device.name),
-        })
+        if device.state == "Booting" {
+            return Err(format!(
+                "'{}' is still starting; try again in a moment",
+                device.name
+            ));
+        }
+        let why = self.controls.given_up(&Self::key(udid));
+        let why = why.unwrap_or_else(|| "is shut down; boot it first".into());
+        Err(format!("'{}' {why}", device.name))
     }
 
     /// Start a device and wait for Android. `preview: false` marks the event,
@@ -396,7 +396,8 @@ impl Emulators {
         let folder = self.avds().into_iter().find(|avd| avd.id == udid);
         let folder = folder.and_then(|avd| avd.folder);
         let disk = folder.as_deref().and_then(room::free_disk);
-        needs.met(room::free_memory().await, disk, &running)
+        let memory = self.controls.free_memory(needs.memory).await;
+        needs.met(memory, disk, &running)
     }
 
     /// An emulator's process is gone, whoever ended it.
@@ -430,7 +431,7 @@ impl Emulators {
             self.controls.ended(&Self::key(udid));
             return self.device(udid);
         };
-        act.check()?;
+        act.ends_it()?;
         self.release(udid).await;
         // It may hang, be gone already, or adb be uninstalled: then the process
         // says.
@@ -856,7 +857,7 @@ impl Emulators {
                 let (_, udid) = key.split_once('/').unwrap_or_default();
                 match this.shutdown(udid, &act).await {
                     Ok(_) => {
-                        this.controls.give_up(&key);
+                        this.controls.give_up(&key, limit);
                         tracing::info!(device = udid, "nobody used it: shut down");
                     }
                     Err(error) => {

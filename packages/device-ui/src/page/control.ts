@@ -52,10 +52,13 @@ export function useControl(
     [api, udid],
   )
 
-  // It ended, or somebody took it: the next touch asks again.
+  // It ended, or somebody took it: the next touch asks again, and nothing takes
+  // it back by itself. "Free" right after taking it is only an older answer.
+  const before = useRef(state)
   useEffect(() => {
     if (state !== 'mine') given.current = 0
-    if (state === 'theirs') setKept(false)
+    if (state === 'theirs' || (state === 'free' && before.current === 'mine')) setKept(false)
+    before.current = state
   }, [state])
 
   useEffect(() => {

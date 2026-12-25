@@ -247,12 +247,8 @@ impl Sim {
     }
 
     fn not_booted(&self, tenant: &Tenant, device: &Device) -> String {
-        if self.controls.was_given_up(&tenant.key(&device.udid)) {
-            return format!(
-                "simulator '{}' was shut down because nobody used it for {} minutes; boot it again",
-                device.name,
-                self.config.load().idle_shutdown_minutes
-            );
+        if let Some(why) = self.controls.given_up(&tenant.key(&device.udid)) {
+            return format!("simulator '{}' {why}", device.name);
         }
         format!(
             "simulator '{}' is {}; boot it first",
@@ -359,10 +355,11 @@ impl Sim {
     }
 
     pub async fn delete(&self, tenant: &Tenant, udid: &str, act: &Act) -> Result<(), String> {
-        let device = self.device(tenant, udid).await?;
+        Self::check_udid(udid)?;
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
-        act.check()?;
+        let device = self.device(tenant, udid).await?;
+        act.ends_it()?;
         self.release(&tenant.name, udid).await;
         if device.state != "Shutdown" {
             let _ = tenant.set.run(&["shutdown", udid]).await;
@@ -387,17 +384,19 @@ impl Sim {
         anyway: bool,
         act: &Act,
     ) -> Result<Device, String> {
-        let device = self.device(tenant, udid).await?;
-        if device.state == "Booted" {
-            return Ok(device);
-        }
+        Self::check_udid(udid)?;
+        // Read once it's our turn: somebody may be starting or ending it.
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
+        let device = self.device(tenant, udid).await?;
+        if device.state == "Booted" || device.state == "Booting" {
+            return Ok(device);
+        }
         {
             let _admit = self.admission.lock().await;
             let cfg = self.config.load_full();
-            let (running, mine) = self.booted(&tenant.name).await;
-            let total = running.len();
+            let (total, running) = self.booted(&tenant.name).await;
+            let mine = running.len();
             if total >= cfg.max_booted as usize {
                 return Err(format!(
                     "this Mac already runs {total} simulators (max_booted {}); shut one down first",
@@ -416,7 +415,8 @@ impl Sim {
                     ..self.disk_needed()
                 };
                 let disk = room::free_disk(&Self::set_folder(tenant));
-                needs.met(room::free_memory().await, disk, &running)?;
+                let memory = self.controls.free_memory(needs.memory).await;
+                needs.met(memory, disk, &running)?;
             }
             act.check()?;
             // Noted before the boot, so the watcher cannot see it first.
@@ -450,10 +450,11 @@ impl Sim {
     }
 
     pub async fn shutdown(&self, tenant: &Tenant, udid: &str, act: &Act) -> Result<Device, String> {
-        let device = self.device(tenant, udid).await?;
+        Self::check_udid(udid)?;
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
-        act.check()?;
+        let device = self.device(tenant, udid).await?;
+        act.ends_it()?;
         self.release(&tenant.name, udid).await;
         if device.state != "Shutdown"
             && let Err(e) = tenant.set.run(&["shutdown", udid]).await
@@ -467,23 +468,24 @@ impl Sim {
     }
 
     pub async fn erase(&self, tenant: &Tenant, udid: &str, act: &Act) -> Result<Device, String> {
+        Self::check_udid(udid)?;
+        let lock = self.device_lock(udid);
+        let _guard = lock.lock().await;
         let device = self.device(tenant, udid).await?;
         if device.state != "Shutdown" {
             return Err("shut the simulator down before erasing it".into());
         }
-        let lock = self.device_lock(udid);
-        let _guard = lock.lock().await;
         act.check()?;
         tenant.set.run(&["erase", udid]).await?;
         self.poke.notify_one();
         self.device(tenant, udid).await
     }
 
-    /// The names of the simulators that run on this Mac across every visible
-    /// set, and how many of them are `tenant`'s.
-    async fn booted(&self, tenant: &str) -> (Vec<String>, usize) {
-        let mut all = Vec::new();
-        let mut mine = 0;
+    /// How many simulators run on this Mac across every visible set, and the
+    /// names of `tenant`'s own: nobody is told another tenant's.
+    async fn booted(&self, tenant: &str) -> (usize, Vec<String>) {
+        let mut all = 0;
+        let mut mine = Vec::new();
         for name in tenant::known(&self.config.load()) {
             let Ok(t) = self.tenant(Some(&name)) else {
                 continue;
@@ -492,10 +494,10 @@ impl Sim {
             let running = devices
                 .into_iter()
                 .filter(|d| d.state == "Booted" || d.state == "Booting");
-            let before = all.len();
-            all.extend(running.map(|d| d.name));
+            let names: Vec<String> = running.map(|d| d.name).collect();
+            all += names.len();
             if name == tenant {
-                mine = all.len() - before;
+                mine = names;
             }
         }
         (all, mine)
@@ -989,7 +991,7 @@ impl Sim {
                         self.controls.ended(&key);
                     }
                     // Somebody else brought it back.
-                    "Booted" if self.controls.was_given_up(&key) => {
+                    "Booted" if self.controls.given_up(&key).is_some() => {
                         self.controls.started(&key, false);
                     }
                     _ => {}
@@ -1089,7 +1091,7 @@ impl Sim {
             tokio::spawn(async move {
                 match sim.shutdown(&tenant, &udid, &act).await {
                     Ok(device) => {
-                        sim.controls.give_up(&key);
+                        sim.controls.give_up(&key, limit);
                         tracing::info!(key, name = device.name, "nobody used it: shut down");
                     }
                     Err(error) => {

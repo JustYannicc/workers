@@ -334,7 +334,7 @@ async fn a_device_an_agent_started_and_nobody_uses_is_shut_down() {
     again.give_up_unused(Duration::ZERO);
     until("its end", || state(&again, "Pixel_7") == "Shutdown").await;
     let key = Emulators::key("Pixel_7");
-    until("the note", || again.controls.was_given_up(&key)).await;
+    until("the note", || again.controls.given_up(&key).is_some()).await;
     let told = again.shell("Pixel_7").await.err().unwrap();
     assert!(told.contains("nobody used it"), "{told}");
 }

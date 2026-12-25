@@ -673,7 +673,9 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         let device = sim
             .boot(&t, &req.udid, req.preview.unwrap_or(true), req.anyway, &act)
             .await?;
-        act.did();
+        if act.did() {
+            sim.tell(&t.key(&req.udid), "use").await;
+        }
         Ok(DeviceOutput {
             tenant: t.name,
             device,
@@ -829,9 +831,6 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, GESTURE, |sim, req: GestureInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let act = begin(&sim, &t, &req.udid, &req.holder, Doing::Using).await?;
-        let bridge = drive(&sim, &t, &req.udid, &act).await?;
-        sim.used(&act, &t.name, &req.udid, GESTURE.0);
         let gesture = Gesture {
             kind: &req.kind,
             // Starting on the bottom edge is the home-indicator swipe.
@@ -841,29 +840,28 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
             duration_ms: req.duration_ms,
         };
         let steps = gesture.steps(MOVE_MS)?;
+        let act = begin(&sim, &t, &req.udid, &req.holder, Doing::Using).await?;
+        let bridge = drive(&sim, &t, &req.udid, &act).await?;
+        sim.used(&act, &t.name, &req.udid, GESTURE.0);
         bridge.play(steps, &act).await?;
         Ok(Ack { ok: true })
     });
     register(iii, sim, BUTTON, |sim, req: ButtonInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
+        let phase = req.phase.as_deref().unwrap_or("press");
+        if !matches!(phase, "press" | "down" | "up") {
+            return Err(format!("unknown phase '{phase}'"));
+        }
         let act = begin(&sim, &t, &req.udid, &req.holder, Doing::Using).await?;
         let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&act, &t.name, &req.udid, BUTTON.0);
         let cmd = |phase: &str| json!({ "op": "button", "button": req.button, "phase": phase });
-        match req.phase.as_deref().unwrap_or("press") {
-            "press" => {
-                bridge
-                    .play(
-                        vec![
-                            (cmd("down"), req.duration_ms.unwrap_or(100).min(10_000)),
-                            (cmd("up"), 0),
-                        ],
-                        &act,
-                    )
-                    .await?
-            }
-            phase @ ("down" | "up") => bridge.call(cmd(phase)).await?,
-            other => return Err(format!("unknown phase '{other}'")),
+        if phase == "press" {
+            let held = req.duration_ms.unwrap_or(100).min(10_000);
+            let steps = vec![(cmd("down"), held), (cmd("up"), 0)];
+            bridge.play(steps, &act).await?;
+        } else {
+            bridge.call(cmd(phase)).await?;
         }
         Ok(Ack { ok: true })
     });
@@ -876,10 +874,10 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, KEY, |sim, req: KeyInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
+        let cmds = input::chord_commands(&req.keys)?;
         let act = begin(&sim, &t, &req.udid, &req.holder, Doing::Using).await?;
         let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&act, &t.name, &req.udid, KEY.0);
-        let cmds = input::chord_commands(&req.keys)?;
         bridge
             .play(cmds.into_iter().map(|c| (c, 0)).collect(), &act)
             .await?;
