@@ -30,6 +30,7 @@
  * | `pullRequestItem` | `github::item`             | a merge is always squashed, and only GitHub says who may |
  * | `pullRequestWatch` | `github::pr::watch`        | no "Watch for changes" on a pull request     |
  * | `failedLog`      | `github::run::failed-log`   | "Fix" names the checks without their logs     |
+ * | `publish`        | `shell::scm::publish`       | "Create pull request" is a prompt to the agent |
  * | `browser`        | `browser::sessions::start`  | a server opens in the person's own browser   |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
@@ -102,6 +103,8 @@ export interface ChatCapabilities {
   pullRequestWatch: boolean
   /** `github::run::failed-log`: the end of a failed check's log. */
   failedLog: boolean
+  /** `shell::scm::publish`: commit, push and open a pull request in one go. */
+  publish: boolean
   /** `browser::sessions::start`: iii's own browser, which runs beside the engine. */
   browser: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
@@ -160,6 +163,7 @@ export const CAPABILITY_FUNCTIONS = {
   pullRequestItem: 'github::item',
   pullRequestWatch: 'github::pr::watch',
   failedLog: 'github::run::failed-log',
+  publish: 'shell::scm::publish',
   browser: 'browser::sessions::start',
 } as const satisfies Record<FunctionCapability, string>
 
@@ -186,6 +190,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   agentSignIn: false,
   servers: false,
   accountUsage: false,
+  publish: false,
   pullRequestItem: false,
   pullRequestWatch: false,
   failedLog: false,
@@ -291,6 +296,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     pullRequestItem: ids.has(CAPABILITY_FUNCTIONS.pullRequestItem),
     pullRequestWatch: ids.has(CAPABILITY_FUNCTIONS.pullRequestWatch),
     failedLog: ids.has(CAPABILITY_FUNCTIONS.failedLog),
+    publish: ids.has(CAPABILITY_FUNCTIONS.publish),
     browser: ids.has(CAPABILITY_FUNCTIONS.browser),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),

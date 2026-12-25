@@ -84,6 +84,7 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
+import { usePublish } from '@/hooks/use-publish'
 import { type ChatWatch, useWatches } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
@@ -228,6 +229,7 @@ import {
   ObserverStatus,
   observerTrigger,
 } from './ObserverDetailDialog'
+import { hasPublishRow, PublishRow } from './PublishRow'
 import { PullRequestButton } from './PullRequestButton'
 import { PullRequestEye, watchOf } from './PullRequestEye'
 import type { ReorderTarget } from './ReorderHandle'
@@ -886,6 +888,7 @@ export function ChatContextPanel({
   // Auto-fix: the side panel reads the PR with gh while this chat is open
   // and tells the agent what changed (lib/auto-fix). Turning it on records
   // where it starts.
+  const { publish: canPublish } = useKnownChatCapabilities()
   const autoFixing = useMemo(
     () => autoFixState({ sessionMetadata }),
     [sessionMetadata],
@@ -933,9 +936,11 @@ export function ChatContextPanel({
       busy(pr, false)
     }
   }
-  // The folder's branch has work and no pull request of its own yet.
+  // The folder's branch has work and no pull request of its own yet. Only a
+  // prompt to the agent, where the ide worker can't do it itself.
   const canCreatePr = Boolean(
-    onAskAgent &&
+    !canPublish &&
+      onAskAgent &&
       workingDir &&
       repo &&
       branch &&
@@ -1057,6 +1062,37 @@ export function ChatContextPanel({
           )
         : [],
     [items, subagents],
+  )
+  // An agent at work in this folder: this chat's, a sub-agent's, another's.
+  const working =
+    conversation.status === 'working' ||
+    subagents.some(({ child }) => child.status === 'working') ||
+    conversations.some(
+      (other) =>
+        other.status === 'working' &&
+        workingDir !== null &&
+        other.workingDir === workingDir,
+    )
+  const publish = usePublish(
+    inSight &&
+      canPublish &&
+      shellAvailable &&
+      !gitLoading &&
+      !hiddenSections.has('project') &&
+      showsRow('project:create-pr')
+      ? workingDir
+      : null,
+    {
+      since: [
+        conversation.status,
+        focusTick,
+        branch,
+        summary?.changed,
+        summary?.ahead,
+      ].join(),
+      files: folderTick,
+      hold: working,
+    },
   )
   const serversKnown = order.some(({ id }) => id === 'servers')
   const limits = useChatLimits(
@@ -1269,7 +1305,7 @@ export function ChatContextPanel({
     'project:branch': !branch && !gitLoading,
     'project:changes': !summary?.changed && !gitLoading,
     'project:scripts': !scripts,
-    'project:create-pr': !canCreatePr,
+    'project:create-pr': !canCreatePr && !hasPublishRow(publish),
   }
   // Without a folder, only its row has something to say.
   const showsProject = PROJECT_ITEMS.some(
@@ -1540,6 +1576,20 @@ export function ChatContextPanel({
                     <ChevronRight aria-hidden className="size-4" />
                   </>
                 }
+              />
+            ) : null}
+            {canPublish &&
+            showsRow('project:create-pr') &&
+            hasPublishRow(publish) ? (
+              <PublishRow
+                publish={publish}
+                chat={{
+                  path: workingDir,
+                  sessionId: conversation.id,
+                  model: conversation.model,
+                }}
+                working={working}
+                onAskAgent={onAskAgent}
               />
             ) : null}
             {scripts && showsRow('project:scripts') ? (

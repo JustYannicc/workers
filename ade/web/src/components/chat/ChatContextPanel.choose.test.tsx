@@ -176,7 +176,7 @@ describe('choosing what the Context panel shows', () => {
         'Folder',
         'Branch',
         'Changed files',
-        'Create pull request · empty',
+        'Commit and open PR · empty',
         'Changes',
       ]),
     )

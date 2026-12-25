@@ -46,7 +46,8 @@ export const PROJECT_ITEMS = [
   { id: 'project:branch', label: 'Branch' },
   { id: 'project:changes', label: 'Changed files' },
   { id: 'project:scripts', label: 'Scripts' },
-  { id: 'project:create-pr', label: 'Create pull request' },
+  // The id is from when it was only a prompt: whoever hid that hid this.
+  { id: 'project:create-pr', label: 'Commit and open PR' },
 ] as const
 export type ProjectItemId = (typeof PROJECT_ITEMS)[number]['id']
 
