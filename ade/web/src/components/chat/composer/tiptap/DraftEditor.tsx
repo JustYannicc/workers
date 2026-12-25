@@ -49,7 +49,8 @@ import { wrapSelection } from './wrap-selection'
 import './draft-editor.css'
 
 export interface DraftEditorHandle {
-  focus: () => void
+  /** Where the caret was, or at the end of the draft. */
+  focus: (atEnd?: boolean) => void
   hasFocus: () => boolean
   /** Whether ↑ or ↓ would leave the text: the caret is on its outer line. */
   isAtEdge: (direction: 'up' | 'down') => boolean
@@ -321,7 +322,13 @@ export function DraftEditor(props: DraftEditorProps) {
   useImperativeHandle(
     ref,
     () => ({
-      focus: () => onPage(editor)?.view.focus(),
+      focus: (atEnd) => {
+        const shown = onPage(editor)
+        if (!shown) return
+        const { tr, doc } = shown.state
+        if (atEnd) shown.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
+        shown.view.focus()
+      },
       hasFocus: () => onPage(editor)?.view.hasFocus() ?? false,
       isAtEdge: (direction) => {
         const shown = onPage(editor)
