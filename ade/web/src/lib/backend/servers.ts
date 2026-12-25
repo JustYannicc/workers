@@ -43,14 +43,24 @@ export interface ServersAnswer {
   read_at_ms: number
 }
 
-/** The servers started from any chat; with `all` every other one too. */
+/**
+ * The servers started from any chat; with `all` every other one too. A port
+ * without a name is left out: it is another user's, and nobody can say or stop
+ * what runs there.
+ */
 export async function listServers(all: boolean): Promise<ServersAnswer> {
   const client = await getIiiClient()
-  return client.call<ServersAnswer>(
-    SERVERS_LIST_FUNCTION_ID,
-    { all },
-    { timeoutMs: LIST_TIMEOUT_MS },
-  )
+  const answer = await client.call<
+    Omit<ServersAnswer, 'servers'> & {
+      servers: (Omit<RunningServer, 'name'> & { name?: string })[]
+    }
+  >(SERVERS_LIST_FUNCTION_ID, { all }, { timeoutMs: LIST_TIMEOUT_MS })
+  return {
+    ...answer,
+    servers: answer.servers.flatMap(({ name, ...server }) =>
+      name ? [{ ...server, name }] : [],
+    ),
+  }
 }
 
 /** Stop one; one that no longer ran is fine too. */

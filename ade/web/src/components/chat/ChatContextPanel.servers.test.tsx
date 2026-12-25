@@ -252,6 +252,23 @@ describe('the servers of a chat', () => {
     expect(view.textContent).not.toContain('Nothing gathered yet')
   })
 
+  it('takes no card for what no chat started, and one for what a chat left behind', async () => {
+    const postgres = server(5432, { session_id: undefined, name: 'postgres' })
+    engine.servers = [postgres]
+    await render()
+    expect(section()).toBeNull()
+    await changed([postgres, server(3000, { session_id: 'other' })])
+    expect(text()).toContain('More on this machine · 2')
+  })
+
+  it('leaves out a port that has no name', async () => {
+    const { name: _, ...unnamed } = server(8080, { session_id: undefined })
+    engine.servers = [server(5173), unnamed as RunningServer]
+    await render()
+    expect(button('Open vite on 5173')).toBeDefined()
+    expect(text()).not.toContain('More on this machine')
+  })
+
   it('has one row for a program on two ports', async () => {
     const together = { started_at_ms: 7, also_ends: [24678] }
     engine.servers = [
@@ -367,6 +384,7 @@ describe('stopping a server', () => {
 
   it('asks first where no chat started it, naming program and folder', async () => {
     engine.servers = [
+      server(5173),
       server(5432, {
         session_id: undefined,
         from: undefined,

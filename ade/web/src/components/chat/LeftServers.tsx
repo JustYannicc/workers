@@ -84,7 +84,9 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   const [stopping, setStopping] = useState(false)
   const latest = useRef({ conversations, asked, stopToo })
   latest.current = { conversations, asked, stopToo }
-  const looking = useRef<string | undefined>(undefined)
+  const looking = useRef<{ chat?: string; found: Promise<RunningServer[]> }>({
+    found: Promise.resolve([]),
+  })
 
   const afterArchive = useCallback((chatId: string) => {
     const { conversations: chats } = latest.current
@@ -95,17 +97,28 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   }, [])
 
   const lookBeforeDelete = useCallback((chatId: string | undefined) => {
-    looking.current = chatId
-    if (chatId === undefined) return
+    if (chatId === undefined) {
+      looking.current.chat = undefined
+      return
+    }
     setAsked([])
     setStopToo(true)
-    void serversOf(chatId, latest.current.conversations).then((servers) => {
-      if (looking.current === chatId) setAsked(servers)
+    const found = serversOf(chatId, latest.current.conversations)
+    looking.current = { chat: chatId, found }
+    void found.then((servers) => {
+      if (looking.current.chat === chatId) setAsked(servers)
     })
   }, [])
 
   const afterDelete = useCallback((chat: string) => {
     const { asked: servers, stopToo: stop } = latest.current
+    if (servers.length === 0) {
+      // Confirmed before they were read, so nobody was asked about them.
+      void looking.current.found.then((late) => {
+        if (late.length > 0) setLeft({ chat, gone: 'deleted', servers: late })
+      })
+      return
+    }
     if (!stop || !servers.some(canStopHere)) return
     void stopAll(servers.filter(canStopHere)).then((rest) => {
       if (rest.servers.length > 0) setLeft({ chat, gone: 'deleted', ...rest })

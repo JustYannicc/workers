@@ -2232,7 +2232,12 @@ export function ChatContextPanel({
         </Section>
       ) : null,
   }
-  if (serversKnown && ownServers + servers.others.length > 0)
+  // What else listens on this machine is no reason for a card in every chat;
+  // a server another chat left behind is, or nobody could stop it.
+  const chatsServers =
+    ownServers > 0 ||
+    servers.others.some((program) => program.servers[0].session_id)
+  if (serversKnown && chatsServers)
     groups.servers = (
       <ServersSection
         servers={servers}

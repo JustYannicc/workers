@@ -233,6 +233,27 @@ describe('servers a chat leaves behind', () => {
     expect(stopped()).toEqual([])
   })
 
+  it('says so when they were read only after the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementation((fn: string) =>
+      fn === 'shell::servers::list'
+        ? new Promise((resolve) => {
+            answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+          })
+        : Promise.resolve({ state: 'stopped' }),
+    )
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('still run')
+    await click('Stop and delete')
+    await act(async () => answer())
+    // Nobody was asked, so nothing is stopped.
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
   it('leaves them alone when the chat could not be deleted', async () => {
     mocks.remove.mockRejectedValueOnce(new Error('no'))
     await click('Request removal')
