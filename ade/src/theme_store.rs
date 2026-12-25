@@ -10,6 +10,7 @@
 //! an offered theme and no other.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -217,6 +218,12 @@ pub struct Offer {
     pub dark: Option<Side>,
 }
 
+/// Where the file is stands in the log; an agent has no use for it.
+fn unreadable(path: &Path, error: &dyn std::fmt::Display) -> Refused {
+    tracing::warn!(path = %path.display(), %error, "themes file can't be read");
+    Refused::Unavailable("the themes file can't be read; the ADE worker's log says why".into())
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Document {
     themes: Vec<Theme>,
@@ -250,7 +257,7 @@ impl ThemeStore {
         self.changed.send_replace(());
     }
 
-    pub async fn path(&self) -> std::path::PathBuf {
+    pub async fn path(&self) -> PathBuf {
         self.place.dir().await.join(THEMES_FILE)
     }
 
@@ -261,16 +268,11 @@ impl ThemeStore {
         let bytes = match tokio::fs::read(&path).await {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => {
-                return Err(Refused::Unavailable(format!(
-                    "cannot read {}: {error}",
-                    path.display()
-                )));
-            }
+            Err(error) => return Err(unreadable(&path, &error)),
         };
         serde_json::from_slice::<Document>(&bytes)
             .map(|document| document.themes)
-            .map_err(|error| Refused::Unavailable(format!("{} is broken: {error}", path.display())))
+            .map_err(|error| unreadable(&path, &error))
     }
 
     async fn store(&self, themes: Vec<Theme>) -> Result<(), Refused> {
@@ -278,7 +280,10 @@ impl ThemeStore {
             .map_err(|error| Refused::Unavailable(error.to_string()))?;
         replace_file(&self.place.dir().await, THEMES_FILE, &body)
             .await
-            .map_err(Refused::Unavailable)?;
+            .map_err(|error| {
+                tracing::warn!(%error, "themes not saved");
+                Refused::Unavailable("the themes file can't be written".into())
+            })?;
         self.ring();
         Ok(())
     }
