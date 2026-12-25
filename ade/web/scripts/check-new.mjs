@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+/**
+ * What a change adds to the linters' findings. Each linter runs on the change
+ * and on the revision it is compared with, with the change's settings both
+ * times: old findings stay quiet, and so do those of a rule that is new.
+ *
+ *   node scripts/check-new.mjs [--base <revision>] [--warn]
+ *
+ * The base is where the branch left origin/main, unless one is given.
+ * `--warn` prints the same but never fails.
+ */
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const root = join(import.meta.dirname, '..')
+const FOLDER = 'ade/web'
+
+const git = (...args) =>
+  execFileSync('git', args, { cwd: root, maxBuffer: 1 << 30 })
+
+/** What a linter's JSON report says, read from a run in `cwd`. */
+function report(cwd, linter, args) {
+  const run = spawnSync(join(root, 'node_modules/.bin', linter), args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 1 << 30,
+  })
+  try {
+    return JSON.parse(run.stdout)
+  } catch {
+    throw new Error(`${linter} gave no report:\n${run.error ?? run.stderr}`)
+  }
+}
+
+/** Each linter's findings in a folder, as `{ file, line, rule, message }`. */
+export const linters = {
+  biome: (cwd) =>
+    report(cwd, 'biome', [
+      'check',
+      '.',
+      '--reporter=json',
+      '--max-diagnostics=none',
+    ])
+      .diagnostics.filter(({ severity }) => severity !== 'info')
+      .map(({ category, location, message }) => ({
+        file: location.path,
+        line: location.start?.line ?? 1,
+        rule: category,
+        message,
+      })),
+}
+
+const key = ({ file, rule }) => `${file}\0${rule}`
+
+/**
+ * The findings of every file and rule there are more of than `before`. Which
+ * of them is the new one can't be told, so all of that file and rule are
+ * listed. `renamed` maps a file's old path to its new one.
+ */
+export function added(before, after, renamed = new Map()) {
+  const counts = new Map()
+  for (const { file, rule } of before) {
+    const now = key({ file: renamed.get(file) ?? file, rule })
+    counts.set(now, (counts.get(now) ?? 0) + 1)
+  }
+  return [...Map.groupBy(after, key)]
+    .map(([now, findings]) => ({ findings, before: counts.get(now) ?? 0 }))
+    .filter(({ findings, before }) => findings.length > before)
+}
+
+/** Old path to new path, for every file moved since `base`. */
+function renames(base) {
+  const fields = git(
+    ...['diff', '--name-status', '--diff-filter=R', '-M', '-z', '--relative'],
+    base,
+  )
+    .toString()
+    .split('\0')
+  const moved = new Map()
+  for (let at = 0; at + 2 < fields.length; at += 3) {
+    moved.set(fields[at + 1], fields[at + 2])
+  }
+  return moved
+}
+
+function main(args) {
+  const given = args.indexOf('--base')
+  const base = git(
+    ...(given < 0
+      ? ['merge-base', 'origin/main', 'HEAD']
+      : ['rev-parse', '--verify', `${args[given + 1]}^{commit}`]),
+  )
+    .toString()
+    .trim()
+  const warns = args.includes('--warn')
+  const dir = mkdtempSync(join(tmpdir(), 'ade-web-base-'))
+  let clean = true
+  try {
+    execFileSync('tar', ['-x', '-C', dir], {
+      // Packs the folder git runs in, which is this one.
+      input: git('archive', base),
+    })
+    copyFileSync(join(root, 'biome.json'), join(dir, 'biome.json'))
+    const moved = renames(base)
+    for (const [name, findingsIn] of Object.entries(linters)) {
+      const more = added(findingsIn(dir), findingsIn(root), moved)
+      if (more.length === 0) console.log(`${name}: nothing new.`)
+      else clean = false
+      for (const { findings, before } of more) {
+        const [{ file, rule }] = findings
+        console.log(`${file}  ${rule}: ${findings.length}, before: ${before}`)
+        for (const { line, message } of findings) {
+          console.log(
+            process.env.GITHUB_ACTIONS
+              ? `::${warns ? 'warning' : 'error'} file=${FOLDER}/${file},line=${line}::${rule}: ${message}`
+              : `  ${file}:${line}  ${message}`,
+          )
+        }
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+  if (clean) return
+  console.log('See ade/web/AGENTS.md.')
+  if (!warns) process.exitCode = 1
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main(process.argv.slice(2))
+}
