@@ -4872,7 +4872,7 @@ export function useConversations(
       case that matters is the post-send clear, where `''` and `[]` arrive
       back to back and must land in ONE `set-draft` that empties both. */
   const queueDraftSave = useCallback(
-    (id: string, patch: Omit<Partial<PendingDraft>, 'id'>) => {
+    (id: string, patch: { text?: string; attachmentIds?: string[] }) => {
       const pending = pendingDraftRef.current
       if (pending && pending.id !== id) flushDraft()
       const carried = pending?.id === id ? pending : undefined
@@ -5042,7 +5042,6 @@ export function useConversations(
       const draft = {
         text: next ? next.text : text,
         attachmentIds: draftAttachmentIds(next?.attachments ?? attachments),
-        offsets: draftAttachmentOffsets(next?.attachments ?? attachments),
       }
       queueDraftSave(id, draft)
       flushDraft()
