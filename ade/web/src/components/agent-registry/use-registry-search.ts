@@ -12,9 +12,12 @@ const DEBOUNCE_MS = 300
 export function useRegistrySearch(enabled: boolean) {
   const [query, setQuery] = useState('')
   const [asked, setAsked] = useState({ words: '', again: 0 })
-  const [list, setList] = useState<RegistryList | null>(null)
+  const [found, setFound] = useState<{
+    words: string
+    list: RegistryList
+  } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [pending, setPending] = useState(true)
+  const [pending, setPending] = useState(enabled)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   useEffect(() => {
@@ -24,7 +27,7 @@ export function useRegistrySearch(enabled: boolean) {
     searchRegistry(asked.words).then(
       (answer) => {
         if (over) return
-        setList(answer)
+        setFound({ words: asked.words, list: answer })
         setError(null)
         setPending(false)
       },
@@ -44,7 +47,9 @@ export function useRegistrySearch(enabled: boolean) {
     setAsked((last) => ({ words: words.trim(), again: last.again + 1 }))
   return {
     query,
-    list,
+    list: found?.list ?? null,
+    /** The words that list is of: it follows the typing a moment later. */
+    words: found?.words ?? '',
     error,
     pending,
     type: (text: string) => {

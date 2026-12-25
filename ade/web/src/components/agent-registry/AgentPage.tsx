@@ -21,8 +21,11 @@ export interface Opened {
   npm: boolean
   /** The version chats use now. */
   now: string | null
-  /** Its installed version waits for a yes: no page before that. */
-  use?: boolean
+  /**
+   * What the window shows of it. The page asks the publisher or npm, so only
+   * the person leads there.
+   */
+  view: 'page' | 'install' | 'use'
 }
 
 /**

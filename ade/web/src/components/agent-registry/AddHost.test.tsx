@@ -18,7 +18,13 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
-const engine = vi.hoisted(() => ({ calls: [] as string[] }))
+const NONE = { agents: [], installs: [] }
+const engine = vi.hoisted(() => ({
+  calls: [] as string[],
+  installed: null as unknown,
+  /** Answers of the registry's other functions. */
+  answers: {} as Record<string, unknown>,
+}))
 const ROW = { version: '1.0.0', description: '', authors: [], npm: false }
 const LIST = ['aaa', 'gemini', 'opencode'].map((id) => ({
   ...ROW,
@@ -33,8 +39,9 @@ vi.mock('@/lib/iii-client', () => ({
         return {
           agents: LIST.filter((a) => a.id.includes(payload.search ?? '')),
         }
-      if (fn === 'acp-client::registry::installed')
-        return { agents: [], installs: [] }
+      if (fn === 'acp-client::registry::installed') return engine.installed
+      const answer = engine.answers[fn.split('::').pop() ?? '']
+      if (answer) return answer
       if (fn === 'acp-client::agents::list')
         return {
           agents: [
@@ -96,7 +103,7 @@ const rowsOf = () =>
   )
 async function click(name: string) {
   const button = [...document.querySelectorAll('button')].find(
-    (b) => (b.getAttribute('aria-label') ?? b.textContent) === name,
+    (b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === name,
   )
   if (!button) throw new Error(`no ${name}`)
   await act(async () => button.click())
@@ -116,6 +123,8 @@ async function type(words: string) {
 
 beforeEach(() => {
   engine.calls = []
+  engine.installed = NONE
+  engine.answers = {}
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
   setChatCapabilitiesForTests({
@@ -187,8 +196,109 @@ it('leads to the providers one has', async () => {
 })
 
 it('has only providers without a worker that installs agents', async () => {
-  setChatCapabilitiesForTests({ harnesses: false })
+  // Also with an acp-client that signs its agents in.
+  setChatCapabilitiesForTests({ harnesses: true, agentSignIn: true })
   await render()
   expect(groups()).toEqual(['Model providers, for iii’s own chats'])
+  expect(document.querySelector('h2')?.textContent).toBe('Add a provider')
+  expect(document.body.textContent).not.toMatch(/agent/i)
   expect(engine.calls.filter((fn) => fn.startsWith('acp-client'))).toEqual([])
+  await type('nothing like it')
+  expect(document.body.textContent).toContain('Nothing fits')
+})
+
+const version = (version: string) => ({
+  name: 'GEMINI',
+  version,
+  fingerprint: `of-${version}`,
+  address: 'https://example.com/gemini',
+})
+const own = (more: object) => ({
+  agents: [{ id: 'gemini', agent: 'reg-gemini', ...more }],
+  installs: [],
+})
+const INSTALL = {
+  id: 'gemini',
+  name: 'GEMINI',
+  version: '1.0.0',
+  fingerprint: 'page',
+  step: 'downloading',
+}
+
+it('shows an install again that was begun and closed', async () => {
+  engine.installed = { agents: [], installs: [INSTALL] }
+  engine.answers.status = INSTALL
+  await render()
+  expect(document.body.textContent).toContain('Downloading 1.0.0')
+  // Not a second time from the list.
+  expect(
+    [...document.querySelectorAll('button')].some(
+      (b) => b.getAttribute('aria-label') === 'Add GEMINI',
+    ),
+  ).toBe(false)
+  await click('Show: GEMINI')
+  expect(document.querySelector('h2')?.textContent).toBe('Installing GEMINI')
+  expect(engine.calls).not.toContain('acp-client::registry::show')
+})
+
+it('lets a person say yes to one that waits for it', async () => {
+  engine.installed = own({ new: version('1.0.0') })
+  engine.answers.seen = {}
+  await render()
+  await click('Use it in chats: GEMINI')
+  // A read that comes while the yes is on its way changes nothing here.
+  engine.installed = own({ now: version('1.0.0') })
+  let probed = (_: unknown) => {}
+  engine.answers.probe = new Promise((resolve) => {
+    probed = resolve
+  })
+  await click('Use it in chats')
+  expect(document.body.textContent).toContain('Asking GEMINI for its models')
+  await act(async () => probed({ agent: 'reg-gemini', state: 'ready' }))
+  await render()
+  expect(document.body.textContent).toContain('You can pick GEMINI')
+  expect(engine.calls).not.toContain('acp-client::registry::show')
+  expect(
+    engine.calls.filter((fn) => fn === 'acp-client::registry::seen'),
+  ).toHaveLength(1)
+})
+
+it.each([
+  ['stopped', { ...INSTALL, step: 'failed', stopped: true }, NONE],
+  ['taken', { ...INSTALL, step: 'done' }, own({ now: version('1.0.0') })],
+  ['removed', { ...INSTALL, step: 'done' }, NONE],
+])(
+  'says so when another window %s it, and asks nobody',
+  async (_, status, installed) => {
+    engine.installed = { agents: [], installs: [INSTALL] }
+    engine.answers.status = INSTALL
+    await render()
+    await click('Show: GEMINI')
+    engine.answers.status = status
+    engine.installed = installed
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 900)))
+    expect(document.body.textContent).toContain(
+      'GEMINI isn’t being installed any more.',
+    )
+    expect(engine.calls).not.toContain('acp-client::registry::show')
+  },
+)
+
+it('keeps the overview until the list for the words is there', async () => {
+  await render()
+  const field = document.querySelector<HTMLInputElement>('[role=dialog] input')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(field, 'a')
+    field?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(rowsOf()).not.toContain('aaa')
+})
+
+it('keeps the keyboard at the list that was asked for', async () => {
+  await render()
+  await click('Show 1 more from the ACP registry')
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('More agents')
 })

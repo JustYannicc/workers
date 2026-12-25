@@ -1,12 +1,16 @@
 /** The words of installing an agent of the public ACP registry in the ADE. */
 
+import type { Install } from '@/lib/backend/acp-registry'
+
 export const SECTION = 'Agents from the registry'
 export const SECTION_ABOUT =
   'The ACP registry is a public list of coding agents. iii shows what would come and from where before it installs one.'
 export const ADD_AGENT = 'Add an agent'
 
 /** The one dialog for everything one can add. */
-export const ADD = 'Add an agent or a provider'
+export function add(agents: boolean): string {
+  return agents ? 'Add an agent or a provider' : 'Add a provider'
+}
 export const WAITING = 'On this computer, not ready yet'
 export const AGENTS = 'Agents'
 export const PROVIDERS = 'Model providers, for iii’s own chats'
@@ -16,8 +20,9 @@ export function showRest(count: number): string {
   return `Show ${count} more from the ACP registry`
 }
 
-export const SEARCH = 'Search agents and providers…'
-export const SEARCH_LABEL = 'Search agents and model providers'
+export function search(agents: boolean): string {
+  return agents ? 'Search agents and providers…' : 'Search providers…'
+}
 export const SEARCHING = 'Reading the registry…'
 export const NONE_TITLE = 'Nothing fits'
 export const NONE_BODY = 'Try fewer or other words.'
@@ -31,6 +36,7 @@ export function oldList(date: string): string {
 }
 export const UNREAD = 'The installed agents can’t be read right now.'
 export const ADDED = 'Added'
+export const INSTALLING = 'Installing'
 export const HERE = 'Already here'
 
 /** While npm lists the packages of one agent, or its publisher is asked. */
@@ -66,7 +72,8 @@ export function doing(step: string): string {
       return 'Installing'
   }
 }
-export const CLOSE_GOES_ON = 'You can close this window: the install goes on.'
+export const CLOSE_GOES_ON =
+  'You can close this window: the install goes on. Settings and the window for adding an agent show it again.'
 
 export const UNSIGNED_TITLE = 'Nobody signed this program'
 export function unsigned(name: string): string {
@@ -74,6 +81,26 @@ export function unsigned(name: string): string {
 }
 export const START_ANYWAY = 'Start it anyway'
 export const DONT_START = 'Don’t start it'
+
+/** How an install stands, in a few words for its row. */
+export function stands(install: Install): string {
+  switch (install.step) {
+    case 'downloading':
+      return install.size
+        ? `Downloading ${install.version}, ${Math.min(100, Math.floor((install.bytes / install.size) * 100))} %`
+        : `Downloading ${install.version}`
+    case 'unsigned':
+      return `${UNSIGNED_TITLE}. It waits for your answer.`
+    case 'failed':
+      return `${install.version} wasn’t installed. ${install.problem ?? ''}`
+    default:
+      return `Installing ${install.version}`
+  }
+}
+export const WAITS_FOR_YES = 'Installed. No chat uses it before you say so.'
+export function gone(name: string): string {
+  return `${name} isn’t being installed any more. It was stopped, removed or taken into use in another window.`
+}
 
 export const KEPT_NOTHING = 'Nothing of it was kept.'
 export function keptOld(version: string): string {

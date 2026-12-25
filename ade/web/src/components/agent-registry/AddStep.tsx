@@ -6,7 +6,7 @@
 
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { type ReactNode, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { AddProviderPanel } from '@/components/chat/AddProviderPanel'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { Button } from '@/components/shadcn/button'
@@ -16,6 +16,8 @@ import type { RegistryAgent } from '@/lib/backend/acp-registry'
 import type { AcpAgentRow } from '@/lib/backend/acp-sign-in'
 import { type HarnessEntry, harnessStateLabel } from '@/lib/harnesses'
 import { cn } from '@/lib/utils'
+import type { Opened } from './AgentPage'
+import { type InstalledAgentsStore, isRunning } from './use-installed-agents'
 import type { useRegistrySearch } from './use-registry-search'
 
 /** The agents most people look for, by the registry's ids, in this order. */
@@ -36,9 +38,9 @@ export interface Waiting {
 export function AddStep({
   search,
   agents,
-  added,
+  store,
   waiting,
-  onPick,
+  onOpen,
   onSignIn,
   onConfigureProvider,
   onProviders,
@@ -46,11 +48,11 @@ export function AddStep({
   search: ReturnType<typeof useRegistrySearch>
   /** Whether this engine has a worker that installs agents. */
   agents: boolean
-  /** The ids of the agents iii installed. */
-  added: ReadonlySet<string>
+  /** What iii installed, or is installing. */
+  store: InstalledAgentsStore
   /** The harnesses this computer has that aren't ready. */
   waiting: Waiting[]
-  onPick: (agent: RegistryAgent) => void
+  onOpen: (agent: Opened) => void
   onSignIn: (agent: AcpAgentRow) => void
   onConfigureProvider: (id: string) => void
   /** To the model providers that are there already. */
@@ -60,13 +62,34 @@ export function AddStep({
   const [all, setAll] = useState(false)
   const [providers, setProviders] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
-  // The list's date follows the person's own format.
-  useDateTimeFormat()
+  const format = useDateTimeFormat()
+  const restList = useRef<HTMLUListElement>(null)
+  // The button that showed them is gone, and the focus would go with it.
+  useEffect(() => {
+    if (all) restList.current?.focus()
+  }, [all])
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const searching = words.length > 0
-  const here = waiting.filter(({ harness }) =>
-    words.every((word) => harness.name.toLowerCase().includes(word)),
+  // Until the list for these words is here, the overview stays.
+  const found = search.words !== ''
+  const fits = (name: string) =>
+    words.every((word) => name.toLowerCase().includes(word))
+  const here = waiting.filter(({ harness }) => fits(harness.name))
+  const { installs } = store
+  const moving = Object.values(installs).filter(
+    (install) => install.step !== 'done' && fits(install.name),
   )
+  const ready = store.agents.flatMap(({ id, now, next }) =>
+    next && !moving.some((install) => install.id === id) && fits(next.name)
+      ? [{ id, now, next }]
+      : [],
+  )
+  const stateOf = (agent: RegistryAgent) => {
+    const install = installs[agent.id]
+    if (install && isRunning(install)) return W.INSTALLING
+    if (store.agents.some(({ id }) => id === agent.id)) return W.ADDED
+    return agent.present ? W.HERE : undefined
+  }
   const rows = list?.agents ?? []
   const main = MAIN.flatMap((id) => rows.filter((agent) => agent.id === id))
   const rest = rows.filter((agent) => !main.includes(agent))
@@ -75,11 +98,11 @@ export function AddStep({
       <AgentRow
         key={agent.id}
         agent={agent}
-        state={
-          added.has(agent.id) ? W.ADDED : agent.present ? W.HERE : undefined
-        }
+        state={stateOf(agent)}
         disabled={busy}
-        onPick={onPick}
+        onPick={({ id, name, npm }) =>
+          onOpen({ id, name, npm, now: null, view: 'page' })
+        }
       />
     ))
   const problem = error ? (
@@ -88,7 +111,7 @@ export function AddStep({
     </p>
   ) : list?.problem ? (
     <p className="text-sm text-warn">
-      {list.problem} {W.oldList(formatDateTime(list.readAt))}
+      {list.problem} {W.oldList(formatDateTime(list.readAt, {}, format))}
     </p>
   ) : null
   const more = list && list.more > 0 && (
@@ -96,9 +119,8 @@ export function AddStep({
   )
   const nothing =
     searching &&
-    !pending &&
-    here.length === 0 &&
-    (!agents || (!error && rows.length === 0)) &&
+    here.length + moving.length + ready.length === 0 &&
+    (!agents || (!pending && !error && found && rows.length === 0)) &&
     providers === 0
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -110,11 +132,11 @@ export function AddStep({
         }}
       >
         <SearchField
-          aria-label={W.SEARCH_LABEL}
+          aria-label={W.search(agents)}
           autoFocus
           enterKeyHint="search"
           maxLength={200}
-          placeholder={W.SEARCH}
+          placeholder={W.search(agents)}
           // What is being added can't be filtered away.
           readOnly={busy}
           value={query}
@@ -136,31 +158,70 @@ export function AddStep({
           agents && pending && list && 'opacity-60',
         )}
       >
-        {here.length > 0 ? (
+        {here.length + moving.length + ready.length > 0 ? (
           <Group title={W.WAITING}>
             <ul className="divide-y divide-border">
+              {moving.map((install) => (
+                <OwnRow
+                  key={install.id}
+                  id={install.id}
+                  name={install.name}
+                  text={W.stands(install)}
+                  action="Show"
+                  disabled={busy}
+                  onClick={() =>
+                    onOpen({
+                      id: install.id,
+                      name: install.name,
+                      npm: install.npm,
+                      now: null,
+                      view: 'install',
+                    })
+                  }
+                />
+              ))}
+              {ready.map(({ id, now, next }) => (
+                <OwnRow
+                  key={id}
+                  id={id}
+                  name={next.name}
+                  text={W.WAITS_FOR_YES}
+                  action={W.takeLabel(next.version, now?.version ?? null)}
+                  disabled={busy}
+                  onClick={() =>
+                    onOpen({
+                      id,
+                      name: next.name,
+                      npm: false,
+                      now: now?.version ?? null,
+                      view: 'use',
+                    })
+                  }
+                />
+              ))}
               {here.map(({ harness, agent }) => (
                 <WaitingRow
                   key={harness.id}
                   harness={harness}
                   agent={agent}
+                  disabled={busy}
                   onSignIn={onSignIn}
                 />
               ))}
             </ul>
           </Group>
         ) : null}
-        {agents && (!searching || rows.length > 0 || problem) ? (
+        {agents && (!found || rows.length > 0 || problem) ? (
           <Group title={W.AGENTS}>
             {problem}
             {list ? (
               <ul className="divide-y divide-border">
-                {agentRows(searching ? rows : main)}
+                {agentRows(found ? rows : main)}
               </ul>
             ) : pending ? (
               <p className="py-3 text-sm text-ink-faint">{W.SEARCHING}</p>
             ) : null}
-            {searching ? more : null}
+            {found ? more : null}
           </Group>
         ) : null}
         <Group
@@ -188,11 +249,18 @@ export function AddStep({
             onConfigureProvider={onConfigureProvider}
           />
         </Group>
-        {agents && !searching && rest.length > 0 ? (
+        {agents && !found && rest.length > 0 ? (
           <Group title={W.REST}>
             {all ? (
               <>
-                <ul className="divide-y divide-border">{agentRows(rest)}</ul>
+                <ul
+                  ref={restList}
+                  tabIndex={-1}
+                  aria-label={W.REST}
+                  className="divide-y divide-border outline-none"
+                >
+                  {agentRows(rest)}
+                </ul>
                 {more}
               </>
             ) : (
@@ -295,11 +363,50 @@ function Row({
   )
 }
 
+/** One that is being installed, failed, or waits for the person's yes. */
+function OwnRow({
+  id,
+  name,
+  text,
+  action,
+  disabled,
+  onClick,
+}: {
+  id: string
+  name: string
+  text: string
+  action: string
+  disabled: boolean
+  onClick: () => void
+}) {
+  return (
+    <Row
+      id={id}
+      mark={<HarnessMark harness={{ id, name }} className="size-6" />}
+      title={name}
+      text={text}
+      whole
+    >
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        aria-label={`${action}: ${name}`}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {action}
+      </Button>
+    </Row>
+  )
+}
+
 function WaitingRow({
   harness,
   agent,
+  disabled,
   onSignIn,
-}: Waiting & { onSignIn: (agent: AcpAgentRow) => void }) {
+}: Waiting & { disabled: boolean; onSignIn: (agent: AcpAgentRow) => void }) {
   return (
     <Row
       id={harness.id}
@@ -318,6 +425,7 @@ function WaitingRow({
           size="sm"
           variant="outline"
           aria-label={`Sign in to ${harness.name}`}
+          disabled={disabled}
           onClick={() => onSignIn(agent)}
         >
           Sign in

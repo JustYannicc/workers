@@ -17,12 +17,15 @@ import { Actions, Scrolled, Waiting } from './parts'
 export function UseView({
   agent,
   version,
+  onTake,
   onUsed,
   onSignIn,
   onClose,
 }: {
   agent: InstalledAgent
   version: InstalledVersion
+  /** The yes is on its way: the window stays with this version. */
+  onTake: () => void
   /** Chats use it now: what lists it has to be read again. */
   onUsed: () => Promise<void>
   onSignIn: (row: AcpAgentRow) => void
@@ -38,6 +41,7 @@ export function UseView({
 
   const take = async () => {
     setState('takes')
+    onTake()
     setError(null)
     try {
       await takeVersion(agent.id, version.fingerprint)

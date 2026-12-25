@@ -36,7 +36,9 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { add as addDialogTitle } from '@/lib/agent-registry-words'
 import { hideSideChats } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -251,6 +253,7 @@ export function PaletteHost({
     [live, searchableChats, openChat],
   )
 
+  const addsAgents = useChatCapabilities(live).agentRegistry
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
   const localEntries = useMemo((): PaletteEntry[] => {
     const platform = shortcutPlatform()
@@ -493,16 +496,17 @@ export function PaletteHost({
       {
         id: 'action:add-provider',
         kind: 'action',
-        title: 'Add an agent or a provider',
-        detail: 'Such as OpenCode, or who serves the models',
+        title: addDialogTitle(addsAgents),
+        detail: addsAgents
+          ? 'Such as OpenCode, or who serves the models'
+          : 'Install a provider worker from the registry',
         keywords: [
           'provider',
-          'agent',
-          'harness',
           'install',
           'registry',
           'llm',
           'models',
+          ...(addsAgents ? ['agent', 'harness'] : []),
         ],
         icon: Plus,
         run: () => requestModelLibrary({ view: 'add-provider' }),
@@ -541,6 +545,7 @@ export function PaletteHost({
 
     return [...actions, ...commands, ...workspaces, ...pages, ...chats]
   }, [
+    addsAgents,
     screenOptions,
     extPageTitles,
     workspace,

@@ -123,6 +123,7 @@ export function RegistryAgentsSection({
                 name: install.name,
                 npm: install.npm,
                 now: null,
+                view: 'install',
               })
             }
             onDismiss={() => store.dismiss(install)}
@@ -166,22 +167,6 @@ export function RegistryAgentsSection({
   )
 }
 
-/** How an install stands, in a few words for its row. */
-function stands(install: Install): string {
-  switch (install.step) {
-    case 'downloading':
-      return install.size
-        ? `Downloading ${install.version}, ${Math.min(100, Math.floor((install.bytes / install.size) * 100))} %`
-        : `Downloading ${install.version}`
-    case 'unsigned':
-      return `${W.UNSIGNED_TITLE}. It waits for your answer.`
-    case 'failed':
-      return `${install.version} wasn’t installed. ${install.problem ?? ''}`
-    default:
-      return `Installing ${install.version}`
-  }
-}
-
 function InstallRow({
   install,
   onOpen,
@@ -198,7 +183,7 @@ function InstallRow({
       label={<Name id={install.id} name={install.name} />}
       description={
         <span className={failed ? 'text-alert' : undefined}>
-          {stands(install)}
+          {W.stands(install)}
         </span>
       }
       control={
@@ -251,11 +236,11 @@ function AgentRow({
   const opened = { id, name, npm: agent.npm, now: now?.version ?? null }
   const moves = install && install.step !== 'done'
   const text = moves
-    ? stands(install)
+    ? W.stands(install)
     : next
       ? now
         ? `${next.version} is installed and waits for you. Chats use ${now.version}.`
-        : 'Installed. No chat uses it before you say so.'
+        : W.WAITS_FOR_YES
       : null
   return (
     <SettingsRow
@@ -295,7 +280,7 @@ function AgentRow({
             type="button"
             variant="outline"
             aria-label={`Show the install of ${name}`}
-            onClick={() => onOpen(opened)}
+            onClick={() => onOpen({ ...opened, view: 'install' })}
           >
             Show
           </Button>
@@ -305,7 +290,7 @@ function AgentRow({
             variant="outline"
             disabled={busy}
             aria-label={`${W.takeLabel(next.version, now?.version ?? null)}: ${name}`}
-            onClick={() => onOpen({ ...opened, use: true })}
+            onClick={() => onOpen({ ...opened, view: 'use' })}
           >
             {W.takeLabel(next.version, now?.version ?? null)}
           </Button>
@@ -315,7 +300,7 @@ function AgentRow({
             variant="outline"
             aria-label={`Update ${name}`}
             disabled={busy}
-            onClick={() => onOpen(opened)}
+            onClick={() => onOpen({ ...opened, view: 'page' })}
           >
             Update
           </Button>

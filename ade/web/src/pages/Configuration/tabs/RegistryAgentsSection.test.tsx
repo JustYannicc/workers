@@ -414,7 +414,9 @@ describe('an install that runs', () => {
     engine.answers.status = new Error('Nothing was installed lately.')
     engine.answers.installed = { agents: [], installs: [] }
     await settle(800)
-    expect(text()).toContain('The agent worker started anew')
+    expect(text()).toContain(
+      'The agent worker doesn’t know this install any more',
+    )
     expect(called('show')).toEqual([])
     await click('Look at it again')
     expect(called('show')).toHaveLength(1)
@@ -454,6 +456,13 @@ describe('an install that runs', () => {
     expect(find('Install 1.3.0')).toBeDefined()
     expect(rowOf('one')).toBeNull()
   })
+})
+
+it('asks the registry nothing while no agent of it is installed', async () => {
+  await render()
+  await settle(6_000)
+  expect(called('list')).toEqual([])
+  expect(called('show')).toEqual([])
 })
 
 describe('an installed agent', () => {

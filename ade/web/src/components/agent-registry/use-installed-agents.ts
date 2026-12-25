@@ -14,8 +14,8 @@ const RETRY_MS = 5_000
 
 /** What acp-client answers for an install of before its own start. */
 const GONE = 'Nothing was installed lately.'
-const STARTED_ANEW =
-  'The agent worker started anew while it was installing this.'
+const FORGOTTEN =
+  'The agent worker doesn’t know this install any more. It may have started anew.'
 
 export function isRunning(install: Install): boolean {
   return install.step !== 'done' && install.step !== 'failed'
@@ -41,11 +41,12 @@ export function useInstalledAgents(active: boolean) {
     setInstalls(({ [id]: _, ...rest }) => rest)
   }, [])
 
+  /** The agents it read; null when a later read came first. */
   const reload = useCallback(async () => {
     const own = ++reads.current
     try {
       const answer = await installedAgents()
-      if (own !== reads.current) return
+      if (own !== reads.current) return null
       setAgents(answer.agents)
       setProblem(null)
       const waits = (id: string) =>
@@ -58,6 +59,7 @@ export function useInstalledAgents(active: boolean) {
           [...kept, ...answer.installs].map((i) => [i.id, i]),
         )
       })
+      return answer.agents
     } catch (error) {
       // The last rows stay.
       if (own === reads.current) setProblem({ text: errText(error) })
@@ -94,10 +96,15 @@ export function useInstalledAgents(active: boolean) {
       try {
         const install = await installStatus(id)
         if (over) return
-        // First the version it brought. A read that fails is tried again.
-        if (install.step === 'done') await reload()
-        if (over) return
-        if (install.stopped) drop(id)
+        if (install.step === 'done') {
+          // First the version it brought. A read that fails is tried again.
+          const agents = await reload()
+          if (over || !agents) return
+          // Else another window took it already, or removed it.
+          if (agents.some((agent) => agent.id === id && agent.next))
+            put(install)
+          else drop(id)
+        } else if (install.stopped) drop(id)
         else put(install)
       } catch (error) {
         if (over || !errText(error).includes(GONE)) return
@@ -108,7 +115,7 @@ export function useInstalledAgents(active: boolean) {
                 [id]: {
                   ...all[id],
                   step: 'failed',
-                  problem: STARTED_ANEW,
+                  problem: FORGOTTEN,
                   lost: true,
                 },
               }
