@@ -355,13 +355,17 @@ export interface ResumeState {
   turnId: string | null
   /** A usage limit stands in the way until then (epoch ms). */
   untilMs: number | null
+  /** Why not, for reasons that pass without the chat changing: a turn that
+   *  is just ending, a card, a harness that is not there. */
+  passing: boolean
 }
 
 export interface ResumeOptions {
   turnId: string | null
-  /** What the composer shows now; absent leaves the last turn's. */
+  /** What was picked in the composer; absent leaves the last turn's. */
   model?: ModelId
   thinkingLevel?: ChatStreamOptions['thinkingLevel']
+  speed?: ChatStreamOptions['speed']
 }
 
 export interface ChatBackend {

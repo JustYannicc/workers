@@ -1185,7 +1185,7 @@ async fn launch(
     {
         tracing::warn!(session_id, %error, "could not mark the foreign session working");
     }
-    let preview = message.and_then(|(message, _)| super::send::message_preview(message));
+    let preview = message.and_then(|(message, entry_id)| preview(message, entry_id));
     deps.events
         .emit_started(
             session_id,
@@ -1331,9 +1331,9 @@ pub struct TurnReportRequest {
     /// For `completed`; absent means `completed`.
     #[serde(default)]
     pub status: Option<ReportStatus>,
-    /// For a `cancelled` end that `harness::stop` did not ask for. The queue goes on
-    /// after `switch` and `agent`. Otherwise, and when absent, what waits is held: a held message
-    /// can still be sent, a sent one cannot be taken back.
+    /// For a `cancelled` end that `harness::stop` did not ask for: after `person` what
+    /// waits is held. After `switch` and `agent` the queue goes on, and so it does when
+    /// this is absent, as for a worker from before it.
     #[serde(default)]
     pub stopped_by: Option<StoppedBy>,
     #[serde(default)]
@@ -1476,7 +1476,7 @@ pub async fn report(
             }
             if status == TurnStatus::Cancelled
                 && !record.stopping
-                && !matches!(req.stopped_by, Some(StoppedBy::Switch | StoppedBy::Agent))
+                && matches!(req.stopped_by, Some(StoppedBy::Person | StoppedBy::Other))
             {
                 let now = deps.cancels.tick(None);
                 if let Err(error) = crate::held_queue::hold_all(deps, session_id, now).await {
@@ -2599,6 +2599,14 @@ impl ExtTurnRecord {
     }
 }
 
+/// What names a turn in a client's list of turns: the start of the person's message, and
+/// nothing for a turn that goes on ([`go_on`]), whose sentence nobody wrote.
+fn preview(message: &AgentMessage, entry_id: &str) -> Option<String> {
+    (!entry_id.ends_with(GO_ON_SUFFIX))
+        .then(|| super::send::message_preview(message))
+        .flatten()
+}
+
 /// `harness::resume` of a turn another harness ran: as [`retry`], also after a stop,
 /// and in a harness that does not declare `retry`, whose agent is told to go on as by a
 /// message. That one is not in the transcript: no person wrote it. `None`: the session
@@ -2631,7 +2639,9 @@ pub(crate) async fn go_on(
         opts.model = picked.model.clone();
         opts.provider = picked.provider.clone();
     }
-    opts.thinking_level = picked.thinking_level.or(opts.thinking_level);
+    if picked.names_effort() {
+        opts.thinking_level = picked.thinking_level;
+    }
     let mut message = undelivered_message(deps, session_id, &last).await?;
     if message.is_none() && !target.retry {
         let go_on = AgentMessage::user_text(super::resume::GO_ON);

@@ -531,6 +531,12 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/**
+ * Queued messages the person is removing, by entry id, until the harness has
+ * answered. Not per view: a Stop in another one must not take them back.
+ */
+const removals = new Map<string, Promise<unknown>>()
+
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
 /** How long it waits for the draft to be saved. */
@@ -1456,6 +1462,26 @@ export function ChatView({
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
   })
+  /* The speed a send names: only for a model that advertises speed tiers
+ (anything else keeps today's request byte-for-byte), and then always,
+ standard included, so switching back from Fast takes effect on the next
+ turn instead of the harness carrying the last turn's choice forward. */
+  const sendSpeed = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return speedOptionsFor(match).length > 0
+      ? effectiveSpeed(match, speed)
+      : undefined
+  }, [modelOptions, effectiveModel, speed])
+  /* The effort a send names: the one the picker shows. A level the model does
+     not list (a profile's, or one it had before) shows as its default, and an
+     agent would fail the turn over it. Rows with the older fields only keep
+     today's request. */
+  const sendThinkingLevel = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return match?.optionDescriptors && thinkingLevel !== THINKING_LOWEST
+      ? effortOn(match.optionDescriptors, thinkingLevel)
+      : thinkingLevel
+  }, [modelOptions, effectiveModel, thinkingLevel])
   const resume = useResume({
     conversationId: conversation.id,
     idle:
@@ -1472,8 +1498,14 @@ export function ChatView({
     picked: useMemo(
       () =>
         // A side chat is locked to its conversation's model.
-        side || !effectiveModel ? {} : { model: effectiveModel, thinkingLevel },
-      [side, effectiveModel, thinkingLevel],
+        side || !effectiveModel
+          ? {}
+          : {
+              model: effectiveModel,
+              thinkingLevel: sendThinkingLevel,
+              speed: sendSpeed,
+            },
+      [side, effectiveModel, sendThinkingLevel, sendSpeed],
     ),
     releasing: heldQueue.releasing,
   })
@@ -1836,17 +1868,21 @@ export function ChatView({
       const removeQueued = backend.removeQueued
       if (!removeQueued) return
       const conversationId = conversation.id
-      const settle = () =>
+      const settle = () => {
+        removals.delete(id)
         setRemovingQueued((current) => {
           if (!current.has(id)) return current
           const next = new Set(current)
           next.delete(id)
           return next
         })
+      }
       setRemovingQueued((current) => new Set(current).add(id))
       let removed = false
+      const removal = removeQueued(conversationId, id)
+      removals.set(id, removal)
       try {
-        removed = await removeQueued(conversationId, id)
+        removed = await removal
       } catch {
         settle()
         onAppendMessage(
@@ -2209,28 +2245,6 @@ export function ChatView({
     const match = modelOptions.find((o) => o.id === effectiveModel)
     return match?.contextWindow
   }, [modelOptions, effectiveModel])
-
-  /* The speed a send names: only for a model that advertises speed tiers
- (anything else keeps today's request byte-for-byte), and then always,
- standard included, so switching back from Fast takes effect on the next
- turn instead of the harness carrying the last turn's choice forward. */
-  const sendSpeed = useMemo(() => {
-    const match = modelOptions.find((o) => o.id === effectiveModel)
-    return speedOptionsFor(match).length > 0
-      ? effectiveSpeed(match, speed)
-      : undefined
-  }, [modelOptions, effectiveModel, speed])
-
-  /* The effort a send names: the one the picker shows. A level the model does
-     not list (a profile's, or one it had before) shows as its default, and an
-     agent would fail the turn over it. Rows with the older fields only keep
-     today's request. */
-  const sendThinkingLevel = useMemo(() => {
-    const match = modelOptions.find((o) => o.id === effectiveModel)
-    return match?.optionDescriptors && thinkingLevel !== THINKING_LOWEST
-      ? effortOn(match.optionDescriptors, thinkingLevel)
-      : thinkingLevel
-  }, [modelOptions, effectiveModel, thinkingLevel])
 
   /* All options of the model once this chat chose one; see
      `ChatStreamOptions.modelOptions`. A model without any gets `[]`, or the
@@ -4083,19 +4097,24 @@ export function ChatView({
       setStopRequested(false)
     }
     const stopServer = async () => {
+      // A reload before the harness has it would let the reply run on.
       if (stopAndHold) {
         beginStop(conversation.id)
-        const held = await stopAndHold(
+        const stopped = stopAndHold(
           sessionId,
           openSends(conversation.id),
         ).catch(notStopped)
-        if (held === false) {
+        holdReload(stopped)
+        if ((await stopped) === false) {
           onAppendMessage(
             conversation.id,
             makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
           )
         }
-      } else void backend.abortRun?.(sessionId).catch(notStopped)
+      } else {
+        const stopped = backend.abortRun?.(sessionId).catch(notStopped)
+        if (stopped) holdReload(stopped)
+      }
       endStop(conversation.id)
     }
     // Stop means stop: what the person queued is not sent on its own after
@@ -4105,15 +4124,19 @@ export function ChatView({
     // stays: that leaves the messages of a client that shows no held ones.
     // It does not wait for a queue nobody has read.
     const removeQueued = backend.removeQueued
-    const queued = stopPullBackRef.current.filter(
+    // What is being removed is not taken back, but the stop waits until it is
+    // out of the queue, for the same reason.
+    const inStrip = stopPullBackRef.current.filter(
       (row) => !stopAndHold || !row.canHold,
     )
+    const queued = inStrip.filter((row) => !removals.has(row.id))
+    const removing = inStrip.flatMap((row) => removals.get(row.id) ?? [])
     const listQueued =
       stopAndHold || queueKnownRef.current ? undefined : backend.listQueued
     if (
       !removeQueued ||
       !conversationsCtx ||
-      (queued.length === 0 && !listQueued)
+      (inStrip.length === 0 && !listQueued)
     ) {
       void stopServer()
       return
@@ -4149,7 +4172,7 @@ export function ChatView({
     // What the console does not know of, after an outage: read now, but Stop
     // does not wait long for it once it can go out itself. A message being
     // edited is the composer's.
-    const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
+    const known = [...inStrip, ...queuedDraftsRef.current].map((row) => row.id)
     const takeBackUnknown = async () => {
       await online
       const rows = await Promise.race([
@@ -4167,7 +4190,11 @@ export function ChatView({
       const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
       return takeBack(
         (rows ?? []).filter(
-          (row) => !row.held && isPersonQueuedRow(row) && !seen.has(row.id),
+          (row) =>
+            !row.held &&
+            isPersonQueuedRow(row) &&
+            !seen.has(row.id) &&
+            !removals.has(row.id),
         ),
       )
     }
@@ -4246,7 +4273,10 @@ export function ChatView({
           )
         }
       })
-      .finally(() => void stopServer())
+      .finally(async () => {
+        await Promise.allSettled(removing)
+        void stopServer()
+      })
     // And the draft as it is then: with what was typed meanwhile, and without
     // what had gone to the agent after all.
     const saveAsItIs = async () => {
@@ -5920,8 +5950,10 @@ export function ChatView({
                   draining={drainingQueue}
                   // As in T3 there is one Resume, the message box's: it goes on
                   // and then sends these. That one is Stop while a turn runs.
+                  // While it can't go on (a card, a harness that is away),
+                  // this one still sends them.
                   onResume={
-                    chatCaps.resume && !streamingIndicator && !resume.unread
+                    resume.resume || resume.reading
                       ? undefined
                       : heldQueue.resume
                   }

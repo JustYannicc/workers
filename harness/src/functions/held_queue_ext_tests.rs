@@ -309,8 +309,11 @@ async fn a_held_notice_that_is_told_again_stays_held() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_outside_iii_holds_the_queue() {
     for (by, goes_on) in [
-        (None, false),
+        // A worker from before the field.
+        (None, true),
         (Some("person"), false),
+        // One from after this harness.
+        (Some("somebody"), false),
         (Some("switch"), true),
         (Some("agent"), true),
     ] {
@@ -402,6 +405,15 @@ async fn an_agent_whose_harness_knows_no_retry_is_told_to_go_on() {
     assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
 }
 
+// Prevents: a turn in the IDE's list called "Continue where you left off. Yo".
+#[test]
+fn a_turn_that_goes_on_is_not_named_after_the_sentence_it_gets() {
+    let message = crate::types::message::AgentMessage::user_text("Plant the pear tree");
+    let named = preview(&message, "e_idem_k0");
+    assert_eq!(named.as_deref(), Some("Plant the pear tree"));
+    assert_eq!(preview(&message, &format!("e_t1{GO_ON_SUFFIX}")), None);
+}
+
 // Prevents: "go on" said to an agent that never got the message it is about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_the_agent_never_got_is_handed_over() {
@@ -418,6 +430,28 @@ async fn a_message_the_agent_never_got_is_handed_over() {
         assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k0"], "{status}");
         assert_eq!(stack.appended("s1").len(), appended, "{status}");
     }
+}
+
+// Prevents: an effort the newly picked model may not have, kept from the last turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_goes_on_without_the_effort_when_the_default_was_picked() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let high = json!({ "session_id": "s1", "message": "running", "idempotency_key": "k0",
+        "options": { "thinking_level": "high" } });
+    let sent = crate::functions::send::handle_call(&stack.deps, request(high));
+    sent.await.unwrap();
+    ended(&stack, json!({ "status": "cancelled" })).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let req = json!({ "session_id": "s1", "turn_id": turn_id, "provider_options": {} });
+    let req = serde_json::from_value(req).unwrap();
+    crate::functions::resume::resume(&stack.deps, req)
+        .await
+        .unwrap();
+
+    let turns = stack.calls(TURN);
+    assert_eq!(turns[0]["thinking_level"], "high");
+    assert!(turns[1]["thinking_level"].is_null(), "{}", turns[1]);
 }
 
 // Prevents: a harness that goes on by itself being told by a message, and a Resume on a

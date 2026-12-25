@@ -4,11 +4,12 @@
 
 ### Added
 
-- **Nothing queued starts by itself after a worker's restart.** When the worker
-  of another harness restarts or stays away in the middle of a turn, what the
-  person queued is held, as when the harness itself starts again, and goes out
-  with Resume or their next message. Before, the next message started at once,
-  or was written into the chat as failed while the worker was away.
+- **What a person queued doesn't start by itself after a worker's restart.** When
+  the worker of another harness restarts or stays away in the middle of a turn,
+  messages sent with `options.hold_on_restart` are held, as when the harness
+  itself starts again, and go out with Resume or the person's next message.
+  Before, the next one started at once, or was written into the chat as failed
+  while the worker was away. Other queued messages still do.
 - **A stopped or failed chat can go on, in every harness.** `harness::resume
   { session_id, turn_id? }`, internal, starts a turn that goes on where the last
   one stopped, after a Stop, any error or the step limit, and then releases the
@@ -26,9 +27,13 @@
   then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
   those messages too, instead of writing them into the chat unanswered. In a chat
   another harness runs, every stop holds all that waits: its end used to start the
-  next message. An agent that is stopped in its own terminal counts, unless its
-  worker says with `stopped_by` that it only moves to another account (`switch`), or
-  that the agent ended its turn by itself (`agent`).
+  next message, so the agent went on. An agent that somebody stops in its own
+  terminal counts when its worker says so (`harness::turn::report` →
+  `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
+  before. A client without a Resume needs no change if it sends the person's
+  messages with an `idempotency_key`: the next one sends what is held. A parent that
+  stopped its sub-agent sends a task again that is still wanted; what a caller wants
+  to run after a stop, it sends after the stop.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

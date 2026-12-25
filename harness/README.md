@@ -1836,7 +1836,7 @@ window?, resets_at_ms?, account }`. The lean status leaves `details` out.
 |---|---|---|
 | `harness::retry` | `{ session_id, report_to_parent? }` | `{ turn_id }` |
 | `harness::resume::get` | `{ session_id }` | `{ how?, why_not?, turn_id?, held, until_ms? }` |
-| `harness::resume` | `{ session_id, turn_id?, model?, provider?, thinking_level? }` | `{ turn_id?, released, already? }` |
+| `harness::resume` | `{ session_id, turn_id?, model?, provider?, thinking_level?, provider_options? }` | `{ turn_id?, released, already? }` |
 | `harness::metrics::account-split` | `{}` | `[{ account, week_percent, resets_at_ms?, outside_measured, segments }]` |
 
 All are internal, and agents are denied them.
@@ -1856,7 +1856,8 @@ that declares `retry` gets that, as below, also after a stop; any other harness'
 agent is told the same by its turn's message. `turn_id` names the turn the click
 is about: with another one since, a running one, or a stop after the click,
 nothing happens and the answer has `already`, so two tabs start one turn.
-`model`, `provider` and `thinking_level` are what the person picked since. A
+`model`, `provider`, `thinking_level` and `provider_options` are what the person
+picked since, read as `harness::send` reads them. A
 limit that has not ended is tried all the same: the model or the account may have
 changed.
 
@@ -2485,9 +2486,13 @@ queued before this one, a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. Every stop of such a turn holds what waits then,
-also `harness::stop` and a parent's, and so does an agent that somebody stops in its
-own terminal, unless its worker reports `stopped_by: "switch"` or `"agent"`. The person's next
-message takes it along, and so does `harness::resume_queued`. The contract is in
+also `harness::stop` and a parent's, and whether or not the sender set
+`hold_on_restart`: a stop that starts the next message has not stopped the agent. So
+does an agent that somebody stops in its own terminal, when its worker reports
+`stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on. The
+person's next typed message (with an `idempotency_key`) takes it along, and so does
+`harness::resume_queued`. A message from an agent does not: a parent that stopped its
+sub-agent sends a task again that is still wanted. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),
