@@ -11,7 +11,10 @@
 //! ([`crate::functions::stop_and_hold`]). In a session another harness runs, every
 //! stop does, whoever asked for it ([`hold_all`]).
 //!
-//! Two things release them: [`resume`] (`harness::resume_queued`, a client's
+//! At a usage limit the whole queue waits along with its session
+//! ([`crate::limit_wait`]) and goes on with it.
+//!
+//! Two things release the others: [`resume`] (`harness::resume_queued`, a client's
 //! Resume button), and the person's next message. An agent's message, a
 //! notification or the answer to a card leaves them held, also an answer that a
 //! client sends as a message (one `Header: answer` line per question).
@@ -71,11 +74,19 @@ pub(crate) enum Release {
     Message,
     /// The person's Resume: all of them.
     Resume,
+    /// An answer got through again after a usage limit: what waited for that.
+    Limit,
 }
 
 impl Release {
     fn takes(self, row: &QueuedMessage) -> bool {
-        row.held && (self == Self::Resume || row.held_for != Some(HeldFor::Limit))
+        let for_limit = row.held_for == Some(HeldFor::Limit);
+        row.held
+            && match self {
+                Self::Message => !for_limit,
+                Self::Resume => true,
+                Self::Limit => for_limit,
+            }
     }
 }
 
@@ -100,7 +111,7 @@ pub(crate) async fn hold_session(
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| {
+    hold_those(deps, session_id, HeldFor::Stop, |row| {
         row.hold_on_restart && came_before(deps, row, asked_at)
     })
     .await
@@ -115,17 +126,43 @@ pub(crate) async fn hold_all(
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| {
+    hold_those(deps, session_id, HeldFor::Stop, |row| {
         !ext_turn::is_own_workers(row) && came_before(deps, row, asked_at)
     })
     .await
+}
+
+/// The session waits for its usage limit, and all of its queue with it, whoever sent
+/// it. Not what its own worker sent (as in [`hold_all`]), what no model reads, nor words
+/// said aloud: those want their answer now or never. Takes no session lock.
+pub(crate) async fn hold_for_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, HeldFor::Limit, |row| {
+        !ext_turn::is_own_workers(row)
+            && row.voice.is_none()
+            && !matches!(row.message, AgentMessage::Custom(_))
+    })
+    .await
+}
+
+/// An answer got through again: what waited for the limit goes on as any queued
+/// message, for the caller's turn or the next one to read.
+pub(crate) fn release_after_limit<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let at = deps.cancels.tick(None);
+        release(deps, session_id, Release::Limit, at)
+            .await
+            .map(|_| ())
+    })
 }
 
 /// The person ended a wait at a usage limit without going on, as with a fresh session:
 /// what was held for it stays held as after a Stop, so nothing starts by itself. Takes
 /// no session lock, so the caller can hold it.
 pub async fn keep_after_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, |row| {
+    hold_those(deps, session_id, HeldFor::Stop, |row| {
         row.held && row.held_for == Some(HeldFor::Limit)
     })
     .await
@@ -141,10 +178,11 @@ fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
 async fn hold_those(
     deps: &Deps,
     session_id: &str,
+    reason: HeldFor,
     which: impl Fn(&QueuedMessage) -> bool,
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let missing = |row: &QueuedMessage| which(row) && !is_held_for(row, HeldFor::Stop);
+    let missing = |row: &QueuedMessage| which(row) && !is_held_for(row, reason);
     // Again for one that was edited or moved in between.
     for _ in 0..3 {
         let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
@@ -152,7 +190,7 @@ async fn hold_those(
         if rows.is_empty() {
             return Ok(());
         }
-        let held = hold(deps, rows, HeldFor::Stop).await?;
+        let held = hold(deps, rows, reason).await?;
         announce(deps, &held).await;
     }
     let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
@@ -254,9 +292,15 @@ pub(crate) fn release<'a>(
             if !by.takes(&row) {
                 continue;
             }
+            // The person said nothing new when a limit is over: a stop since they
+            // wrote it is still about it.
+            let written_at = match by {
+                Release::Limit => row.written_at,
+                Release::Message | Release::Resume => row.written_at.map(|_| at),
+            };
             let next = QueuedMessage {
                 held: false,
-                written_at: row.written_at.map(|_| at),
+                written_at,
                 ..row.clone()
             };
             match swap_queued(&deps.iii, &row, Some(&next), timeout).await {

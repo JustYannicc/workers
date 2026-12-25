@@ -2034,6 +2034,16 @@ a question, a permission or a held call is open. It stops waiting when the chat
 would go on with another account by then, picked for the chat, its project or
 as the default.
 
+The queue waits along. While the chat waits, its queued messages keep their
+place, held for the `limit`, and none starts into it; nor does what no person
+sends then (an observer, another agent, a page), which joins them. A message
+the person writes is tried at once, ahead of the queue. An answer that gets
+through lets the queue go on. When the wait ends without one (`dont-wait`,
+`harness::stop`, the setting, `gave_up`, `late`, another account), the messages
+stay held as after a Stop, until `harness::resume_queued` or the person's next
+message; so do those of a client that shows held messages after a restart. A
+chat that does not wait goes on with its queue as after any failed turn.
+
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
 at once start three seconds apart, the one that has waited longest first. A

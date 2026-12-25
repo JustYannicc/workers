@@ -639,3 +639,45 @@ async fn what_waited_for_a_limit_stays_held_when_the_wait_ends() {
     assert_eq!(reasons(&stack).await, [Some(HeldFor::Stop); 3]);
     assert_eq!(held(&stack).await.len(), 3);
 }
+
+// Prevents: iii's own loop writing the queue into the chat at a limit, starting
+// it into the same one, or leaving it there once an answer gets through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn at_a_limit_the_queue_waits_until_an_answer_gets_through() {
+    let stack = Stack::new().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.limits.carry_on = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+
+    crate::turn_loop::end_turn(&stack.deps, "s", true).await;
+
+    let failed = turn(&stack).await;
+    assert_eq!(
+        (failed.turn_id.as_str(), failed.continues),
+        ("t-s", false),
+        "nothing follows it into the limit"
+    );
+    // What another agent sends waits along.
+    let from_agent = request("s", "agent", None, None);
+    let sent = handle_call(&stack.deps, from_agent).await.unwrap();
+    assert_eq!((sent.turn_id.as_str(), sent.queued), ("t-s", Some(true)));
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit); 2]);
+
+    // What the person writes is tried at once.
+    write(&stack, "try again now", "k2").await;
+    let tried = turn(&stack).await.turn_id;
+    assert_ne!(tried, "t-s");
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit); 2]);
+
+    crate::turn_loop::end_turn(&stack.deps, "s", false).await;
+
+    assert!(rows(&stack).await.is_empty());
+    let texts = transcript(&stack);
+    let at = |id: &str| texts.iter().position(|entry| entry == id);
+    assert!(at("e_idem_k2") < at("e_idem_k1"), "{texts:?}");
+    let next = turn(&stack).await;
+    assert_ne!(next.turn_id, tried, "a turn reads them");
+    assert_eq!(next.status, TurnStatus::Running);
+}

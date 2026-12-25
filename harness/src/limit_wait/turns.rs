@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
+use super::{Ended, How, Limit, Trier, WaitState, control, decide, queue, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -16,6 +16,9 @@ use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 pub async fn recover(deps: &Deps) {
     if let Err(error) = store::all(deps).await {
         tracing::warn!(%error, "could not read the chats that wait for a usage limit");
+    }
+    if let Err(error) = queue::recover(deps).await {
+        tracing::warn!(%error, "could not look for messages held for a usage limit that is over");
     }
 }
 
@@ -52,13 +55,13 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
     }
 }
 
-/// A turn of iii's own loop ended, and no message follows it into the same
-/// limit. Before its cancel signal is cleared: a stop the record does not
-/// carry yet counts.
-pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
+/// A turn of iii's own loop ends as `record` says. Before its queue is read,
+/// which waits along or goes on, and before its cancel signal is cleared: a
+/// stop the record does not carry yet counts. Says whether the chat waits now.
+pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) -> bool {
     let stopped =
         record.abort || record.stopped_at.is_some() || deps.cancels.is_fired(&record.turn_id);
-    settle(
+    let waits = settle(
         deps,
         Ended {
             session_id: record.session_id.clone(),
@@ -72,6 +75,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             how: how(record.status, stopped, record.failure.as_ref(), false),
         },
         record.created_at,
+        record.status == TurnStatus::Completed && !stopped,
     )
     .await;
     // A stop that came while the turn was ending found neither a turn to
@@ -81,9 +85,10 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
     if asked.is_some() {
         control::stopped(deps, &record.session_id, None).await;
     }
+    waits && asked.is_none()
 }
 
-/// [`turn_ended`] for a turn another harness ran. `notice`: the code of the
+/// [`turn_ended`] for a turn another harness ran, once its record says so. `notice`: the code of the
 /// error the harness ended it with, when its worker did not.
 pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, notice: Option<&str>) {
     let session_id = record.session_id.as_str();
@@ -126,6 +131,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             how,
         },
         record.started_at,
+        record.status == TurnStatus::Completed,
     )
     .await;
 }
@@ -206,11 +212,12 @@ async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> bool {
     })
 }
 
-/// `since`: when the turn started.
-async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
+/// `since`: when the turn started. `got_through`: it ended with an answer.
+/// Says whether the chat waits now.
+async fn settle(deps: &Deps, mut ended: Ended, since: i64, got_through: bool) -> bool {
     let session_id = ended.session_id.clone();
     if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
-        return;
+        return false;
     }
     let now = AgentMessage::now_ms();
     let passing = matches!(ended.how, How::Unreached | How::Unclear);
@@ -229,15 +236,21 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
         Ok(decide::next(wait, &ended, carry_on, now))
     })
     .await;
-    if let Err(error) = settled {
-        tracing::warn!(%session_id, %error, "could not keep what a chat does at its usage limit");
+    match settled {
+        Ok(wait) => queue::after_turn(deps, &session_id, wait.as_ref(), got_through).await,
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "could not keep what a chat does at its usage limit");
+            false
+        }
     }
 }
 
 /// The end of the chat's last turn, for a harness that died before it noted it.
 pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) {
     match last {
-        ChildTurn::Iii(record) => turn_ended(deps, record).await,
+        ChildTurn::Iii(record) => {
+            turn_ended(deps, record).await;
+        }
         ChildTurn::Foreign(record) => foreign_turn_ended(deps, record, None).await,
     }
 }
@@ -258,7 +271,10 @@ pub(crate) async fn forget(deps: &Deps, session_id: &str) {
     if !deps.limit_waits.has(session_id) {
         return;
     }
-    if let Err(error) = store::update(deps, session_id, |_| Ok(None)).await {
-        tracing::warn!(session_id, %error, "could not drop a chat's wait for its usage limit");
+    match store::update(deps, session_id, |_| Ok(None)).await {
+        Ok(_) => queue::pause(deps, session_id).await,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not drop a chat's wait for its usage limit");
+        }
     }
 }

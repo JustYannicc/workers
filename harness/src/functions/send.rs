@@ -1828,8 +1828,13 @@ async fn try_enqueue(
         })
     };
     let arrives_held = expected_held();
+    let at_limit = existing.status != TurnStatus::Running
+        && !arrives_held
+        && d.waits_for_limit()
+        && crate::limit_wait::queue::waits_since(deps, session_id, &existing.turn_id).await?;
     if existing.status != TurnStatus::Running
         && !arrives_held
+        && !at_limit
         && !crate::side_chat::voice::parks(d.voice, existing.status)
     {
         return Ok(None);
@@ -1865,8 +1870,12 @@ async fn try_enqueue(
         turn_opts: None,
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
-        held: arrives_held,
-        held_for: arrives_held.then_some(crate::held_queue::HeldFor::Stop),
+        held: arrives_held || at_limit,
+        held_for: if at_limit {
+            Some(crate::held_queue::HeldFor::Limit)
+        } else {
+            arrives_held.then_some(crate::held_queue::HeldFor::Stop)
+        },
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1880,7 +1889,7 @@ async fn try_enqueue(
     row.written_at = d.written_at.map(after_stop);
     // Again, after the wait for the lock.
     let arrives_held = arrives_held || expected_held();
-    row.held = arrives_held;
+    row.held = arrives_held || at_limit;
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
         Some(at) if !d.takes_along(deps, session_id).await.is_empty() => {
@@ -1903,12 +1912,21 @@ async fn try_enqueue(
         late.push(row.clone());
         crate::held_queue::hold_again(deps, late).await;
     }
+    // The chat may have carried on while the row was written: then it goes as
+    // any other.
+    let at_limit = at_limit && {
+        let waits = crate::limit_wait::queue::still_waits(deps, session_id).await;
+        if !waits {
+            crate::held_queue::release_after_limit(deps, session_id).await?;
+        }
+        waits
+    };
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
     // `harness::status` → `queued` without polling.
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
-    if arrives_held || held_late {
+    if arrives_held || held_late || at_limit {
         let outcome = StartOutcome {
             session_id: session_id.to_string(),
             turn_id: existing.turn_id,
@@ -2148,6 +2166,15 @@ impl Delivery<'_> {
     /// The person's own words, typed: what was held goes on with them.
     fn releases_held(&self) -> Option<i64> {
         self.written_at.filter(|_| self.voice.is_none())
+    }
+
+    /// Whether a chat that waits for its usage limit keeps it waiting too: no
+    /// person sent it (an answer to a card is theirs), and no call waits for
+    /// the turn it starts.
+    fn waits_for_limit(&self) -> bool {
+        self.written_at.is_none()
+            && self.lineage.parent.is_none()
+            && !(self.entry_id).is_some_and(crate::ask_store::is_ask_delivery)
     }
 
     /// The held messages that go on with it.

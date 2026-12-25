@@ -15,7 +15,9 @@
   `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
   `harness::limits::on-changed` says every change. `harness::status` carries
   `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent hears
-  of the failure only when the sub-agent no longer waits.
+  of the failure only when the sub-agent no longer waits. The queue waits along,
+  with what observers and other agents send meanwhile, and goes on after the
+  answer; it stays held when the wait ends without one.
 - **What a person queued no longer sends itself after a restart.** A message
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn
