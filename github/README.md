@@ -489,7 +489,9 @@ another worker with items of its own can answer the same as
   it and 1 for the lowest, which is merged first. It is GitHub's own stack where
   there is one (github.com). Otherwise it is a chain of open pull requests of
   one repository, each going into the branch of the one below; a branch of a
-  fork is never taken for one of that name. `null` says that it is in none.
+  fork is never taken for one of that name. A release branch looks the same: with
+  `develop` into `main` open, that one counts as the lowest. `null` says that it
+  is in none.
   Without `stack` that is not known: two build on the same one, GitHub has only
   some of them in a stack, more than 50 go into other branches than the default
   one, or they could not all be read: GitHub's search lags a little behind, and
@@ -507,7 +509,8 @@ into the repository it is of are among them. The open ones come first, then the
 newest, 5 at most. The default branch has none, nor has another host. A
 repository that GitHub does not show, or whose branch or pull requests it keeps
 back, is an error, such as `not_found`: it is not the same as a branch without
-pull requests.
+pull requests. On this worker's own host, a `scope` that is no `owner/name` is
+`invalid_scope` and a `branch` that can't be one is `invalid_branch`.
 
 GitHub may have deleted the branch of one that is merged or closed, so those go
 by its name, among the 10 newest of that name. A name can be used again, or be

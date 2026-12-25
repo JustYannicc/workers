@@ -136,13 +136,20 @@ fn of_branch<'a>(data: &'a Value, branch: &str) -> Vec<&'a Value> {
 }
 
 pub(crate) async fn find(cfg: &Config, r: &FindRequest) -> Result<FindResponse, Error> {
-    let none = FindResponse { items: Vec::new() };
-    let Some((owner, name)) = repository(&r.scope).filter(|_| is_branch(&r.branch)) else {
-        return Ok(none);
-    };
+    // Every worker is asked about every repository, so one on another host is
+    // no mistake, however its scope looks.
     let host = own_host(cfg).await?;
     if !r.host.eq_ignore_ascii_case(&host) {
-        return Ok(none);
+        return Ok(FindResponse { items: Vec::new() });
+    }
+    // An empty answer would read as a branch without pull requests.
+    let Some((owner, name)) = repository(&r.scope) else {
+        let message = "`scope` is no repository of GitHub: name it as `owner/name`";
+        return Err(failure("invalid_scope", message));
+    };
+    if !is_branch(&r.branch) {
+        let message = "`branch` is no name of a branch: leave `refs/heads/` out";
+        return Err(failure("invalid_branch", message));
     }
     let vars = json!({
         "owner": owner, "name": name,

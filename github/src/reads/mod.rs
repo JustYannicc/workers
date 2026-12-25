@@ -663,8 +663,9 @@ mod demo {
                 ["acme/shop##478", "invalid_key"],
             ])
         );
-        assert_eq!(got["items"][0]["stack"], json!(null));
-        assert_eq!(got["items"][1]["stack"], json!(null));
+        // In none, which is said. One that isn't known has no `stack` at all.
+        assert_eq!(got["items"][0].get("stack"), Some(&json!(null)));
+        assert_eq!(got["items"][1].get("stack"), Some(&json!(null)));
         assert_eq!(calls(&day), 3, "the host, all of them, and who builds on");
         // Of another host nothing is asked, and its own is remembered.
         let other = of("issue", "ghe.example.com", "acme/shop", "478");
@@ -721,12 +722,12 @@ mod demo {
         assert_eq!(got.as_array().unwrap().len(), 1);
         assert_eq!(got[0]["url"], "https://github.com/acme/shop/pull/482");
         assert_eq!(got[0]["checks"]["failed"], 1);
-        assert_eq!(got[0]["stack"], json!(null));
+        assert_eq!(got[0].get("stack"), Some(&json!(null)));
         assert!(got[0]["head"].is_string());
         let merged = shop("leo/475").await;
         assert_eq!(merged[0]["state"]["category"], "merged");
         assert!(merged[0]["head"].is_string());
-        for branch in ["main", "nobody/1", "a..b"] {
+        for branch in ["main", "nobody/1"] {
             assert_eq!(shop(branch).await, json!([]), "{branch}");
         }
         // One on it, and one on that one.
@@ -745,9 +746,18 @@ mod demo {
         // Elsewhere there is nothing to say, and of one that is gone no answer.
         let got = find("ghe.example.com", "acme/shop", "leo/481").await;
         assert!(got.unwrap().items.is_empty());
-        match find("github.com", "acme/gone", "x").await.unwrap_err() {
-            Error::Remote { code, .. } => assert_eq!(code, "not_found"),
-            other => panic!("{other}"),
+        let got = find("gitlab.com", "acme/tools/shop", "leo/481").await;
+        assert!(got.unwrap().items.is_empty());
+        for (scope, branch, wants) in [
+            ("acme/gone", "x", "not_found"),
+            ("acme", "x", "invalid_scope"),
+            ("https://github.com/acme/shop", "x", "invalid_scope"),
+            ("acme/shop", "a..b", "invalid_branch"),
+        ] {
+            match find("github.com", scope, branch).await.unwrap_err() {
+                Error::Remote { code, .. } => assert_eq!(code, wants, "{scope} {branch}"),
+                other => panic!("{other}"),
+            }
         }
     }
 
