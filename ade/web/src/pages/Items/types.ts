@@ -216,6 +216,8 @@ export interface ItemAction {
   /** The person is asked first, and only for what they saw. */
   asks: boolean
   blocked?: { why: string; name?: string | null } | null
+  /** A merge that only joins the branch's merge queue. */
+  queues?: boolean | null
   choices?:
     | {
         id: string

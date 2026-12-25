@@ -127,6 +127,7 @@ export function MainMergeButton({
         method={method.method}
         provider={item.provider}
         also={alsoOf(method)}
+        queues={!!action.queues}
         why={action.blocked?.why}
         busy={!!busy}
         sending={busy?.action === action.action}
@@ -213,6 +214,7 @@ export function MergeMenu({
                       item.branch?.head_sha ?? '',
                       item.branch?.base ?? '',
                       item.provider,
+                      !!action.queues,
                     )
                   : label}
               </span>

@@ -216,6 +216,15 @@ it('merges the commit on the screen, with the second click', async () => {
   expect(document.activeElement).toBe(button('More'))
 })
 
+it('says it when a merge only joins the queue', async () => {
+  const merge = act('merge', { ...METHODS, ...seenNow, queues: true })
+  await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
+  await press('Add to the merge queue')
+  answer = answerWith({ can: [act('leave_queue')] })
+  await confirm('Add aaaaaaa to the merge queue of main?')
+  expect(text()).toContain('It is in the merge queue.')
+})
+
 it('merges nothing that somebody pushed meanwhile', async () => {
   const merge = (head_sha: string) =>
     act('merge', { ...METHODS, input: { head_sha, base: 'main' }, asks: true })
