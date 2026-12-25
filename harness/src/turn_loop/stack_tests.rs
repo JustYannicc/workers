@@ -732,6 +732,308 @@ async fn a_redelivered_step_without_a_dispatched_call_regenerates() {
     }
 }
 
+/// The calls approval-gate is told are not waited for any more.
+fn ended_cards(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(f, _)| f == "approval::on-call-ended")
+        .map(|(_, data)| &data["function_call_id"])
+        .collect()
+}
+
+fn runs_of(calls: &[(String, Value)], function: &str) -> usize {
+    calls.iter().filter(|(f, _)| f == function).count()
+}
+
+/// `call_a` was held and `call_b` was being checked when the harness died.
+/// The step goes on with its reply: `call_a` stays held, `call_b` is checked
+/// now, by the same id, and the model is not asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_step_with_a_held_call_checks_only_the_calls_after_it() {
+    let reply = json!([hold_reply_calling(&["call_a", "call_b"])]);
+    let held = json!({"call_a": held_call()});
+    let (result, calls, turn) = redeliver(held.clone(), reply.clone()).await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert_eq!(runs_of(&calls, "test::hold"), 1, "only call_b: {calls:?}");
+    assert!(!interrupted(&calls, "call_b"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_a"]["state"], "pending", "{turn}");
+    assert_eq!(turn["calls"]["call_a"]["held_by"], "test::gate", "{turn}");
+    assert_eq!(turn["calls"]["call_b"]["state"], "done", "{turn}");
+    assert_eq!(turn["status"], "awaiting_functions", "{turn}");
+    assert_eq!(turn["turn_count"], 2, "no new generation is counted");
+    assert!(ended_cards(&calls).is_empty(), "{calls:?}");
+
+    // Held as well, it is asked about once, and call_a not again.
+    let hooks = json!({"harness::hook::on-pre-call": {"decision": "hold"}});
+    let (result, calls, turn) = run_on_fake_engine(held, reply, None, hooks, step_one).await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    let asked: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, _)| f == "harness::hook::on-pre-call")
+        .map(|(_, data)| &data["call"]["id"])
+        .collect();
+    assert_eq!(asked, ["call_b"]);
+    assert_eq!(turn["calls"].as_object().unwrap().len(), 2, "{turn}");
+    assert_eq!(turn["calls"]["call_b"]["state"], "pending", "{turn}");
+}
+
+/// The harness died between the hold and the end of the step, or after the
+/// step and before the queue heard of it: the step only parks the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_step_whose_calls_are_all_held_only_parks() {
+    let (result, calls, turn) =
+        redeliver(json!({"call_hold": held_call()}), json!([hold_reply()])).await;
+    let result = result.unwrap();
+    assert_eq!(result.status, TurnStatus::AwaitingFunctions);
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert_eq!(runs_of(&calls, "test::hold"), 0, "{calls:?}");
+    assert_eq!(enqueued_step(&calls), None, "{calls:?}");
+    assert_eq!(turn["calls"].as_object().unwrap().len(), 1, "{turn}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{turn}");
+}
+
+/// The yes to `call_a` comes after the restart and before the step does. It
+/// runs once, and the turn stays at the step, which still has `call_b`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_before_the_step_comes_back_leaves_it_its_other_calls() {
+    let reply = hold_reply_calling(&["call_a", "call_b"]);
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({"call_a": held_call()}),
+        json!([reply]),
+        None,
+        json!({}),
+        |deps| async move {
+            crate::deferred::resolve(&deps, resolve_request("call_a", "execute")).await
+        },
+    )
+    .await;
+    let result = result.unwrap();
+    assert!(result.resolved && !result.turn_resumed);
+    assert_eq!(runs_of(&calls, "test::hold"), 1, "{calls:?}");
+    assert_eq!(enqueued_step(&calls), None, "{calls:?}");
+    assert_eq!(turn["step"], 1, "{turn}");
+    assert_eq!(turn["status"], "running", "{turn}");
+
+    // The step comes back to that record: call_b is checked and runs, call_a
+    // does not run again, and the turn goes on.
+    let stored = json!([reply, logged_result("call_a")]);
+    let (result, calls, turn) = redeliver(turn["calls"].clone(), stored).await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert_eq!(runs_of(&calls, "test::hold"), 1, "only call_b: {calls:?}");
+    for call in ["call_a", "call_b"] {
+        assert!(!interrupted(&calls, call), "{call}: {calls:?}");
+        assert_eq!(turn["calls"][call]["state"], "done", "{turn}");
+    }
+}
+
+/// Without the reply that asked for it, a held call is settled before the
+/// model is asked again, and its card goes. A yes that comes late runs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_call_whose_reply_is_gone_is_dropped_with_its_card() {
+    let mut old = held_call();
+    old["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    old["pending_at"] = json!(77);
+    let (late, calls, turn) = run_on_fake_engine(
+        json!({"call_old": old}),
+        json!([]),
+        Some(hold_reply()["message"].clone()),
+        json!({}),
+        |deps| async move {
+            // On its own task, as the SDK runs the step handler: under this test's frames
+            // a debug build's step overflows the default thread stack.
+            let step = tokio::spawn(step_one(deps.clone()));
+            let step = step.await.expect("step task").unwrap();
+            assert_eq!(step.next_step, Some(2), "nothing is waited for");
+            let late = resolve_request("call_old", "execute");
+            let late = crate::deferred::resolve(&deps, late).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            late
+        },
+    )
+    .await;
+    assert!(!late.unwrap().resolved);
+    assert!(regenerated(&calls), "{calls:?}");
+    assert_eq!(runs_of(&calls, "test::hold"), 1, "the new call: {calls:?}");
+    assert_eq!(ended_cards(&calls), ["call_old"]);
+    let told = calls.iter().find(|(f, _)| f == "approval::on-call-ended");
+    let ended_at = told.unwrap().1["ended_at"].as_i64();
+    assert!(ended_at > Some(77), "it ended after it was held");
+    assert!(turn["calls"].get("call_old").is_none(), "{turn}");
+}
+
+/// A parked turn can have its step delivered again. When that drops the held
+/// call and asks the model, the turn runs again: nothing else goes on with it
+/// while the model answers and the lock is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_turn_that_asks_the_model_again_is_running() {
+    let (result, calls, _) = run_on_fake_engine(
+        json!({"call_old": held_call()}),
+        json!([]),
+        Some(hold_reply()["message"].clone()),
+        json!({}),
+        |deps| async move {
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+                .await
+                .unwrap()
+                .unwrap();
+            record.status = TurnStatus::AwaitingFunctions;
+            crate::state::put_turn(&deps.iii, &record, 2_000)
+                .await
+                .unwrap();
+            step_one(deps).await
+        },
+    )
+    .await;
+    result.unwrap();
+    let asked = calls.iter().position(|(f, _)| f == "router::chat").unwrap();
+    let stored = calls[..asked]
+        .iter()
+        .rfind(|(f, data)| f == "state::set" && data["scope"] == "harness_turn")
+        .map(|(_, data)| &data["value"]);
+    let stored = stored.expect("the record is stored before the model is asked");
+    assert_eq!(stored["status"], "running", "{stored}");
+    assert!(stored["calls"].get("call_old").is_none(), "{stored}");
+}
+
+/// Cards of calls that ended are removed, a later hold's card stays: asked
+/// again, the model calls under the id of the dropped hold, and that call is
+/// checked and held like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_call_id_is_checked_and_held_anew() {
+    let mut old = held_call();
+    old["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    old["pending_at"] = json!(77);
+    let hook = json!({"harness::hook::on-pre-call": {"decision": "hold",
+        "target": crate::hooks::APPROVAL_GATE_ID}});
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({"call_hold": old}),
+        json!([]),
+        Some(hold_reply()["message"].clone()),
+        hook,
+        |deps| async move {
+            let result = step_one(deps).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            result
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    let held = &turn["calls"]["call_hold"];
+    assert_eq!(held["state"], "pending", "{turn}");
+    assert_ne!(held["pending_at"], 77, "a hold of its own: {turn}");
+    let at = |function: &str| calls.iter().position(|(f, _)| f == function);
+    let (card, asked) = (at("approval::on-call-ended"), at("router::chat"));
+    assert!(card.is_some() && card < asked, "{card:?} {asked:?}");
+    assert_eq!(ended_cards(&calls).len(), 1, "{calls:?}");
+}
+
+/// Cards of calls that ended are removed, a later hold's card stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_try_leaves_the_card_of_a_call_held_again() {
+    use crate::needs_you::approvals::spawn_calls_ended;
+    for (state, told) in [("pending", 0), ("done", 1)] {
+        let mut call = held_call();
+        call["state"] = json!(state);
+        let (_, calls, _) = run_on_fake_engine(
+            json!({"call_hold": call}),
+            json!([]),
+            None,
+            json!({}),
+            |deps| async move {
+                spawn_calls_ended(&deps, "s", "t1", vec!["call_hold".into()])
+                    .await
+                    .unwrap();
+            },
+        )
+        .await;
+        assert_eq!(ended_cards(&calls).len(), told, "{state}: {calls:?}");
+    }
+}
+
+/// The step holds the session's lock while it waits for the gate to drop
+/// cards, so however many there are and however often it asks, a gate that
+/// hangs keeps it only once. The step's other work does not count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_hangs_holds_the_step_up_only_once() {
+    use crate::needs_you::approvals::{ENDED_WAIT, calls_ended};
+    let hanging = json!({"silent": "approval::on-call-ended",
+        "harness::hook::on-pre-call": {"decision": "continue",
+            "target": crate::hooks::APPROVAL_GATE_ID}});
+    run_on_fake_engine(json!({}), json!([]), None, hanging, |deps| async move {
+        let mut wait = ENDED_WAIT;
+        let mut ask = async || {
+            let start = tokio::time::Instant::now();
+            let calls = ["a", "b", "c", "d"].map(String::from).to_vec();
+            calls_ended(&deps, "s", "t1", calls, &mut wait).await;
+            start.elapsed()
+        };
+        tokio::time::sleep(2 * ENDED_WAIT).await;
+        let first = ask().await;
+        assert!(first >= ENDED_WAIT && first < 2 * ENDED_WAIT, "{first:?}");
+        let second = ask().await;
+        assert!(second < ENDED_WAIT / 2, "{second:?}");
+    })
+    .await;
+}
+
+/// A later hook holds the released `call_a` again, in a step that was cut
+/// before `call_b`. The turn stays at that step, so `call_b` is not left
+/// behind, and neither is it by the next yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_hold_in_a_cut_step_leaves_no_call_behind() {
+    for point in ["harness::hook::on-pre-call", "harness::hook::on-post-call"] {
+        // The release goes on after the first holder, with the later one.
+        let hook = json!({point: {"decision": "hold",
+            "targets": ["test::gate", "test::later"]}});
+        let (_, calls, turn) = run_on_fake_engine(
+            json!({"call_a": held_call()}),
+            json!([hold_reply_calling(&["call_a", "call_b"])]),
+            None,
+            hook,
+            |deps| async move {
+                let yes = resolve_request("call_a", "execute");
+                let held = crate::deferred::resolve(&deps, yes).await.unwrap();
+                assert!(held.resolved && !held.turn_resumed);
+                let no = resolve_request("call_a", "deliver");
+                let settled = crate::deferred::resolve(&deps, no).await.unwrap();
+                assert!(settled.resolved && !settled.turn_resumed);
+            },
+        )
+        .await;
+        assert_eq!(turn["status"], "running", "{point}: {turn}");
+        assert_eq!(turn["step"], 1, "{point}: {turn}");
+        assert_eq!(enqueued_step(&calls), None, "{point}: {calls:?}");
+        assert_eq!(turn["calls"]["call_a"]["state"], "done", "{point}");
+        assert!(turn["calls"].get("call_b").is_none(), "{point}: {turn}");
+    }
+}
+
+/// The harness can die after approval-gate wrote a card and before the call
+/// is checkpointed. The step asks the model again, so that card goes. A reply
+/// that was still streaming had no call checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_reply_that_is_replaced_takes_its_cards_along() {
+    for (streaming, cards) in [(false, vec!["call_hold"]), (true, vec![])] {
+        let mut reply = hold_reply();
+        reply["message"]["streaming"] = json!(streaming);
+        let (_, calls, _) = run_on_fake_engine(
+            json!({}),
+            json!([reply]),
+            None,
+            json!({}),
+            |deps| async move {
+                let _ = step_one(deps).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            },
+        )
+        .await;
+        assert!(regenerated(&calls), "{calls:?}");
+        assert_eq!(ended_cards(&calls), cards, "{calls:?}");
+    }
+}
+
 /// The result entry `call` logged, as `test::hold` answered it.
 fn logged_result(call: &str) -> Value {
     json!({"entry_id": format!("e_t1_{call}"), "message": {
@@ -4322,7 +4624,8 @@ async fn root_turn(deps: &Deps, root: Option<&str>) {
         .unwrap();
 }
 
-/// Run step 1 of `t1` rooted at `root` under `boundary`.
+/// Run step 1 of `t1` rooted at `root` under `boundary`. With `checkpoints` it is
+/// delivered again: `reply`, whose calls they are, is stored already.
 async fn step_rooted(
     root: Option<&'static str>,
     boundary: crate::filesystem_scope::BoundaryMode,
@@ -4334,21 +4637,20 @@ async fn step_rooted(
     Vec<(String, Value)>,
     Value,
 ) {
-    run_on_fake_engine(
-        checkpoints,
-        json!([]),
-        Some(reply),
-        hooks,
-        |deps| async move {
-            let cfg = deps.cfg().await;
-            *deps.config.write().await = Arc::new(crate::config::WorkerConfig {
-                filesystem_boundary: boundary,
-                ..(*cfg).clone()
-            });
-            root_turn(&deps, root).await;
-            step_one(deps).await
-        },
-    )
+    let stored = if checkpoints == json!({}) {
+        json!([])
+    } else {
+        json!([{"entry_id": "e_t1_1_assistant", "message": reply}])
+    };
+    run_on_fake_engine(checkpoints, stored, Some(reply), hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        *deps.config.write().await = Arc::new(crate::config::WorkerConfig {
+            filesystem_boundary: boundary,
+            ..(*cfg).clone()
+        });
+        root_turn(&deps, root).await;
+        step_one(deps).await
+    })
     .await
 }
 
@@ -4973,6 +5275,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 for (field, value) in during_generate.as_object().into_iter().flatten() {
                     turn[field] = value.clone();
                 }
+            }
+            // `silent`: a function the engine never answers.
+            if hooks["silent"] == function.as_str() {
+                continue;
             }
             if refuse(&function, &data) {
                 if lands(&function, &data) {
