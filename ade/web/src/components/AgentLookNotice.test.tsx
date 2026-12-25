@@ -55,7 +55,7 @@ it('says who changed the look, until it is undone', async () => {
         agentLook: { id: 'agent-1', theme: forest },
       }),
   )
-  expect(host.textContent).toContain('Look changed by an agent: Forest')
+  expect(host.textContent).toContain('Look by an agent: Forest')
   await press('Undo')
   expect(host.textContent).toBe('')
   expect(readAppearance().darkTheme).toBe('ocean')

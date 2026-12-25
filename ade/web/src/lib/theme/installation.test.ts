@@ -344,6 +344,32 @@ describe("an agent's look", () => {
     choose({ dark: 'iris' })
     await choosing
     expect(painted().id).toBe('iris')
+    // The same in another tab, which only the storage tells of.
+    await sets(ade, offered('agent-5'))
+    const elsewhere = (change: object) => {
+      const stored = JSON.parse(localStorage.getItem(APPEARANCE_KEY) ?? '{}')
+      localStorage.setItem(
+        APPEARANCE_KEY,
+        JSON.stringify({ ...stored, ...change }),
+      )
+    }
+    const undone = keepAgentLook()
+    elsewhere({ agentLook: null })
+    await undone
+    expect(painted().id).toBe('iris')
+    const other = chooseOffered(offered('agent-6'), { dark: 'agent-6' })
+    elsewhere({ darkTheme: 'grove' })
+    await other
+    expect(painted().id).toBe('grove')
+    // A second look of the agent's stays on the screen over what is kept.
+    await sets(ade, offered('agent-7'))
+    const first = keepAgentLook()
+    const next = offered('agent-8')
+    elsewhere({ agentLook: { id: next.id, theme: next }, agentChange: 'next' })
+    await first
+    expect(readAppearance().darkTheme).toBe('agent-7')
+    expect(painted()).toMatchObject({ id: 'agent-8', byAgent: true })
+    undoAgentLook()
     // Two that wait: the later one for each mode.
     const forest = offered('agent-3')
     await Promise.all([

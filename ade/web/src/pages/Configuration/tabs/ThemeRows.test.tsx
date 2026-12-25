@@ -94,7 +94,7 @@ it("shows an agent's look as what is painted, and a choice ends it", async () =>
   })
   expect(chosen('Dark theme')).toBe('Forestby an agent')
   expect(chosen('Light theme')).toBe('iii')
-  expect(host.textContent).toContain('Look changed by an agent')
+  expect(host.textContent).toContain('Look by an agent')
   await act(async () =>
     [...(group('Dark theme')?.querySelectorAll('button') ?? [])]
       .find((card) => card.textContent?.startsWith('Forest'))
@@ -106,7 +106,7 @@ it("shows an agent's look as what is painted, and a choice ends it", async () =>
     agentLook: null,
   })
   expect(addedThemes()).toEqual([{ ...theme, offered: undefined }])
-  expect(host.textContent).not.toContain('Look changed by an agent')
+  expect(host.textContent).not.toContain('Look by an agent')
 
   // Deleted elsewhere while it is on the screen: none of the others is chosen.
   act(() => {

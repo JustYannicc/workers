@@ -4,19 +4,20 @@ import { type AgentLook as Look, useAppearance } from '@/lib/appearance-prefs'
 import { canKeep, keepAgentLook, undoAgentLook } from '@/lib/theme/chosen'
 import { findTheme, type NotKept } from '@/lib/theme/library'
 import { WHY } from '@/lib/theme/why'
+import { cn } from '@/lib/utils'
 
 const nameOf = (look: Look) => (look.theme ?? findTheme(look.id))?.name ?? 'iii'
 
 /** What an agent changed, and the two answers to it. Nothing while no agent's
  *  look lies over the person's own. */
-export function AgentLook() {
+export function AgentLook({ className }: { className?: string }) {
   const [{ agentLook, agentChange }] = useAppearance()
   if (!agentLook) return null
   // A new change starts afresh: what failed was about the one before.
-  return <Answers key={agentChange} look={agentLook} />
+  return <Answers key={agentChange} look={agentLook} className={className} />
 }
 
-function Answers({ look }: { look: Look }) {
+function Answers({ look, className }: { look: Look; className?: string }) {
   const [failed, setFailed] = useState<NotKept | null>(null)
   const [keeping, setKeeping] = useState(false)
   const keep = async () => {
@@ -25,42 +26,59 @@ function Answers({ look }: { look: Look }) {
     setKeeping(false)
   }
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-      <p className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
-        Look changed by an agent:{' '}
-        <bdi className="font-medium">{nameOf(look)}</bdi>
-      </p>
-      <div className="flex gap-2">
-        <Button type="button" variant="secondary" onClick={undoAgentLook}>
-          Undo
-        </Button>
-        {canKeep(look) ? (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={keeping}
-            onClick={() => void keep()}
-          >
-            Keep
-          </Button>
-        ) : null}
-      </div>
+    <section
+      aria-label="Look changed by an agent"
+      className={cn(
+        'flex min-w-0 items-center gap-2 font-sans text-sm',
+        className,
+      )}
+    >
       {failed ? (
-        <p role="alert" className="basis-full text-alert">
+        <p role="alert" className="min-w-0 flex-1 text-xs text-alert">
           It wasn’t kept. {WHY[failed]}
         </p>
+      ) : (
+        <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          Look by an agent: <bdi className="font-medium">{nameOf(look)}</bdi>
+        </p>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        onClick={undoAgentLook}
+      >
+        Undo
+      </Button>
+      {canKeep(look) ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={keeping}
+          onClick={() => void keep()}
+        >
+          Keep
+        </Button>
       ) : null}
-    </div>
+    </section>
+  )
+}
+
+/** The same in the menu bar, which has a fixed height: it covers nothing and
+ *  moves nothing, so an open approval stays where it is. */
+export function AgentLookInBar() {
+  return (
+    <AgentLook className="mr-2 hidden max-w-80 leading-4 lg:flex [&>p]:line-clamp-2" />
   )
 }
 
 /**
- * The same as a floating note. It moves nothing, so an open approval stays
- * where it is, and it is there again after a reload until one of the two is
- * pressed. As that can take a while it lies over no buttons: at the foot of the
- * sidebar, and on a phone below the chat's header.
+ * The same as a floating note below the chat's header, where the menu bar has
+ * no room for it (`hasBar`) or there is none. It is there again after a reload
+ * until one of the two is pressed.
  */
-export function AgentLookNotice() {
+export function AgentLookNotice({ hasBar = false }: { hasBar?: boolean }) {
   const [{ agentLook }] = useAppearance()
   return (
     <>
@@ -68,14 +86,12 @@ export function AgentLookNotice() {
       <span role="status" className="sr-only">
         {agentLook ? `Look changed by an agent: ${nameOf(agentLook)}` : null}
       </span>
-      {agentLook ? (
-        <section
-          aria-label="Look changed by an agent"
-          className="fixed inset-x-4 top-30 z-40 flex rounded-lg sm:top-auto sm:right-auto sm:bottom-4 sm:left-4 sm:w-49 bg-popover px-4 py-2 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
-        >
-          <AgentLook />
-        </section>
-      ) : null}
+      <AgentLook
+        className={cn(
+          'fixed inset-x-4 top-30 z-40 mx-auto max-w-sm rounded-lg bg-popover px-4 py-2 text-popover-foreground shadow-md ring-1 ring-popover-edge',
+          hasBar && 'lg:hidden',
+        )}
+      />
     </>
   )
 }

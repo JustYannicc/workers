@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { AgentLook } from '@/components/AgentLookNotice'
@@ -107,6 +108,7 @@ function ThemeChoice({
   const [prefs] = useAppearance()
   const [pageMode] = useTheme()
   const [failed, setFailed] = useState<NotKept | null>(null)
+  const clicks = useRef(0)
   const points = !still && pageMode === mode
   // Settings can close under the pointer.
   useEffect(() => {
@@ -120,8 +122,12 @@ function ThemeChoice({
   const at = found < 0 && !chosen.byAgent ? 0 : found
   const choose = async (theme: AddedTheme) => {
     const ids = { [mode]: theme.id }
+    clicks.current += 1
+    const mine = clicks.current
     if (theme.offered) {
       const why = await chooseOffered(theme, ids)
+      // The answer to an earlier click says nothing about the last one.
+      if (mine !== clicks.current) return
       setFailed(why)
       if (why) return
     } else {
@@ -211,8 +217,8 @@ export function ThemeRows() {
   return (
     <>
       {agentLook ? (
-        <li className="flex py-4 text-sm text-ink">
-          <AgentLook />
+        <li className="flex py-4 text-ink">
+          <AgentLook className="flex-1" />
         </li>
       ) : null}
       <SettingsRow

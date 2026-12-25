@@ -29,18 +29,25 @@ export function onScreen(
   return { id, theme: findTheme(id), byAgent: false }
 }
 
-/** Counts what the person does for each mode. A choice may wait for the
- *  server, and by then the last thing they did counts. */
+/** Counts what the person does in this tab for each mode. A choice may wait
+ *  for the server, and by then the last thing they did counts. */
 const latest: Record<Mode, number> = { light: 0, dark: 0 }
 const MODES = ['light', 'dark'] as const
 
-/** The person's choice, for one mode or for both. An agent's look ends here. */
-export function choose(ids: Partial<Record<Mode, string>>): void {
+type Ids = Partial<Record<Mode, string>>
+
+function count(ids: Ids): void {
   for (const mode of MODES) if (ids[mode]) latest[mode] += 1
+}
+
+/** The person's choice, for one mode or for both. An agent's look ends here,
+ *  but for `newer`: one that came while they waited. */
+export function choose(ids: Ids, newer: AgentLook | null = null): void {
+  count(ids)
   writeAppearance({
     ...(ids.light && { lightTheme: ids.light }),
     ...(ids.dark && { darkTheme: ids.dark }),
-    agentLook: null,
+    agentLook: newer,
   })
 }
 
@@ -48,30 +55,41 @@ export function choose(ids: Partial<Record<Mode, string>>): void {
  * Choose `ids` once `theme` is the person's: one an agent offers is saved as
  * theirs first, so that no agent changes it any more. It still says who made
  * it. Says why where that failed, and has chosen nothing then.
+ *
+ * What the person did since counts more, in this tab or in another. `kept` says
+ * that it is the look on the screen: ended meanwhile, it isn't chosen.
  */
 export async function chooseOffered(
   theme: AddedTheme,
-  ids: Partial<Record<Mode, string>>,
+  ids: Ids,
+  kept = false,
 ): Promise<NotKept | null> {
-  for (const mode of MODES) if (ids[mode]) latest[mode] += 1
+  count(ids)
   const mine = { ...latest }
+  const before = readAppearance()
   // Kept in another browser meanwhile, and maybe changed there: that one stays.
-  const now = findTheme(theme.id)
-  if (!now || now.offered) {
-    const { offered: _, ...kept } = theme
-    const failed = await saveTheme(kept)
+  const there = findTheme(theme.id)
+  if (!there || there.offered) {
+    const { offered: _, ...own } = theme
+    const failed = await saveTheme(own)
     if (failed) return failed
   }
+  const now = readAppearance()
+  if (kept && !now.agentLook) return null
   const still = (mode: Mode) =>
-    latest[mode] === mine[mode] ? ids[mode] : undefined
+    latest[mode] === mine[mode] && now[FIELD[mode]] === before[FIELD[mode]]
+      ? ids[mode]
+      : undefined
   const [light, dark] = [still('light'), still('dark')]
-  if (light || dark) choose({ light, dark })
+  if (light || dark) {
+    const isNewer = now.agentChange !== before.agentChange
+    choose({ light, dark }, isNewer ? now.agentLook : null)
+  }
   return null
 }
 
 /** Back to what the person had. */
 export const undoAgentLook = (): void => {
-  for (const mode of MODES) latest[mode] += 1
   writeAppearance({ agentLook: null })
 }
 
@@ -89,7 +107,7 @@ export async function keepAgentLook(): Promise<NotKept | null> {
     ...(has('light') && { light: look.id }),
     ...(has('dark') && { dark: look.id }),
   }
-  if (look.theme?.offered) return chooseOffered(look.theme, ids)
+  if (look.theme?.offered) return chooseOffered(look.theme, ids, true)
   choose(ids)
   return null
 }

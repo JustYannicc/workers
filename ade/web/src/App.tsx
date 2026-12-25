@@ -671,7 +671,7 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
-        <AgentLookNotice />
+        <AgentLookNotice hasBar />
         <InstalledThemes />
         <ExtOverlays />
         <EngineDisconnectOverlay />
