@@ -214,6 +214,7 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
 fn an_item_takes_its_tree() {
     let child = Tree {
         root_session_id: "root".into(),
+        side_chat_of: None,
         parent_session_id: Some("root".into()),
         title: Some("Pricing page review".into()),
         name: Some("Update billing tests".into()),
