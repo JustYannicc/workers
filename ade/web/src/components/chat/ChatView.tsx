@@ -646,13 +646,22 @@ export function ChatView({
     'sending' | 'accepted' | 'merged' | 'started' | null
   >(null)
   const thinkingLevel = conversation.thinkingLevel ?? DEFAULT_THINKING_LEVEL
-  const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState<
-    number | undefined
-  >(undefined)
-  const handleOpenModelPicker = useCallback(() => {
-    if (readOnly) return
-    setModelPickerOpenRequest((current) => (current ?? 0) + 1)
-  }, [readOnly])
+  const [pickerAsked, setPickerAsked] = useState<{
+    at: number
+    query: string
+  }>()
+  /** Opens the model picker, on what `query` finds. */
+  const askForModel = useCallback(
+    (query: string) => {
+      if (readOnly) return
+      setPickerAsked((asked) => ({ at: (asked?.at ?? 0) + 1, query }))
+    },
+    [readOnly],
+  )
+  const handleOpenModelPicker = useCallback(
+    () => askForModel(''),
+    [askForModel],
+  )
   /* With no model yet, setup does the whole job — find a signed-in CLI or a
  key on this machine, add the worker, store the key — where the picker
  can only list providers. The picker stays the fallback. */
@@ -2960,16 +2969,11 @@ export function ChatView({
     hasReply: conversation.messages.some((m) => m.role === 'assistant'),
     modelFixed: side
       ? "A side chat keeps its conversation's model."
-      : !harnessControls.model
-        ? `${harness.name} chooses its model itself.`
-        : modelLocked
-          ? "This chat's agent sets its model."
-          : streamingIndicator
-            ? 'The model can be changed once this reply has ended.'
-            : modelSwitch.pending || harnessSwitch.pending
-              ? 'This chat is changing its model or harness right now.'
-              : null,
-    openModelPicker: handleOpenModelPicker,
+      : modelSwitch.pending || harnessSwitch.pending
+        ? 'This chat is changing its model or harness right now.'
+        : // The picker opens to look too, and says why nothing can change.
+          null,
+    openModelPicker: askForModel,
     clearFixed:
       cannotClear ??
       (conversation.parentId && !side
@@ -5292,7 +5296,8 @@ export function ChatView({
       options: pickerOptions,
       loading: catalogLoading,
       providers: ownModelList ? ownModels.presentProviders : undefined,
-      openRequest: modelPickerOpenRequest,
+      openRequest: pickerAsked?.at,
+      openQuery: pickerAsked?.query,
       locked:
         (modelSwitch.pending && !modelSwitch.checking) ||
         harnessSwitch.pending ||

@@ -22,7 +22,7 @@ import {
   type PhraseIndex,
   type PhraseMatch,
 } from '@/lib/skill-phrases'
-import { parseCompactCommand, SKILL_PREFIX } from '@/lib/slash-commands'
+import { SKILL_PREFIX } from '@/lib/slash-commands'
 
 /**
  * Lights up the phrases of skills in what the person writes. Nothing in the
@@ -234,6 +234,22 @@ function carryOn(old: PhraseState, text: string, tr: Transaction): Kept {
   }
 }
 
+/* ── commands ────────────────────────────────────────────────────── */
+
+/** By editor, which each has a schema of its own: a draft that is opened starts
+ *  the plugin anew, and it knows nothing else then. */
+const noMessage = new WeakMap<Schema, (text: string) => boolean>()
+
+/** What says that a draft is a command whose words go to no agent. Nothing
+ *  lights up in one: no skill could go along. */
+export function tellCommands(
+  view: EditorView,
+  isNoMessage: (text: string) => boolean,
+): void {
+  noMessage.set(view.state.schema, isNoMessage)
+  tell(view, null)
+}
+
 /* ── drafts that come back ───────────────────────────────────────── */
 
 /** Drafts left a moment ago (another chat, a message that was sent and
@@ -411,8 +427,7 @@ function lightUp(
   state: Omit<PhraseState, 'lit' | 'decorations'>,
 ): PhraseState {
   const { index, foreign, off, picked, text } = state
-  // `/compact` starts no turn that a skill could go with.
-  if (!index || parseCompactCommand(text))
+  if (!index || noMessage.get(doc.type.schema)?.(text))
     return { ...state, lit: [], decorations: DecorationSet.empty }
   const without = new Set([...skillsNamed(doc), ...off])
   const lit = lines.flatMap((line) =>

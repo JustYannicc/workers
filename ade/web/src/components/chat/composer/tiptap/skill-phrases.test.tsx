@@ -487,10 +487,27 @@ it('counts only words that are lit on the page', async () => {
   expect((await send()).skills).toBeUndefined()
 })
 
-it('lights nothing in /compact, which starts no turn', async () => {
-  await render()
-  await type('/compact and babysit the summary')
-  expect(lit()).toEqual([])
+// Prevents: a phrase lights up in words that go to no agent, and nothing runs.
+it('lights nothing in a command that sends no message here', async () => {
+  const slashCommands = [
+    { command: '/side', description: '', text: true },
+    { command: '/goal', description: '', text: true },
+    { command: '/clear', description: '', alone: true, run: () => {} },
+  ]
+  await render({ slashCommands })
+  const draft = async (text: string) => {
+    await act(async () => void editor().commands.clearContent())
+    await type(text)
+    return lit()
+  }
+  expect(await draft('/compact and babysit the summary')).toEqual([])
+  expect(await draft('/side babysit this')).toEqual([])
+  // These are messages.
+  expect(await draft('/goal babysit this until it is merged')).toEqual([
+    'babysit',
+  ])
+  expect(await draft('/clear and babysit this')).toEqual(['babysit'])
+  expect(await draft('/review and babysit this')).toEqual(['babysit'])
 })
 
 it('leaves out a skill that is in the message already', async () => {
