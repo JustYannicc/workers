@@ -122,6 +122,8 @@
 - **Your editor opens files on another machine over SSH.** Set the SSH host under "Editor
   settings…" in the same menu. When the engine's address is another machine, the first open asks
   for it. VS Code and Cursor need their Remote SSH extension.
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
