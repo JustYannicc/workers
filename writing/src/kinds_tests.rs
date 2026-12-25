@@ -135,7 +135,11 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
         "kinds": { "commit": { "instructions": "In Latin" } },
     }))
     .unwrap();
-    let listed = list(running, &config, Some("a::tiny".into()));
+    let listed = Listed {
+        kinds: running,
+        complete: true,
+    };
+    let listed = list(listed, &config, Some("a::tiny".into()));
     assert_eq!(listed.automatic_model.as_deref(), Some("a::tiny"));
     assert_eq!(
         serde_json::to_value(&listed.kinds[1]).unwrap(),
