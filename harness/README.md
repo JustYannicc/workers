@@ -1321,7 +1321,11 @@ nothing of stacks; `stack: null` takes it away. The harness asks in the backgrou
 were linked, after a turn of the chat's tree ended, and when
 `harness::context-items` is called and the chat was last read about two minutes
 ago or earlier. Merged and closed items are read again after an hour. No timer
-reads a chat nobody uses. What changed is stored with one quiet write for each
+reads a chat nobody uses. What is not as agreed is not taken, and the harness's
+log says which item and field and why.
+[linked-items-read.json](tests/golden/linked-items-read.json) has a request and
+the cases of an answer, each with what the harness makes of it: the harness's own
+tests run them, and a worker's can. What changed is stored with one quiet write for each
 worker; an item that was unlinked or linked again while the worker read it is
 left alone.
 
@@ -1346,6 +1350,11 @@ sub-agent of it, opens is linked with `source: "created"` right after the call:
   `shell::status` answers that it ended (the chat that asked gets it), and in
   the chats of other harnesses (`agent::execute`, `claude-code::Bash`,
   `pi::bash`).
+
+Any other worker links what it opened itself, and nothing has to change here: the
+call the harness makes for a chat has the chat as `__harness_session` in its
+metadata, and `harness::link { session_id, source: "created", items }` takes the
+address, or `kind`, `provider` and `key` for one the harness doesn't know.
 
 For a shell the command has to run, not stand in quotes, a comment or a heredoc,
 and the address has a line of its own. A pull request that was there before

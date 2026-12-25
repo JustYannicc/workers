@@ -1,7 +1,8 @@
 //! How a chat's linked items stand now, asked of the worker each belongs to:
 //! `<provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }`,
 //! 50 at most, answers `{ items: [{ id, title, state, checks?, stack? }] }`.
-//! Any worker may offer it. What it leaves out it could not read.
+//! Any worker may offer it. What it leaves out it could not read. The cases in
+//! `tests/golden/linked-items-read.json` are what both sides agree on.
 //!
 //! Read in the background after items were linked, after a turn of the chat's
 //! tree ended, and when somebody looks at the chat: never by a timer. Only
@@ -268,20 +269,42 @@ impl Answer {
         item.state = Some(self.state.trimmed());
         // Checks belong to a commit. Without an answer for the newest one the
         // stored count is of an older: no count is better than a wrong green.
-        item.checks = ItemChecks::deserialize(&self.checks)
-            .ok()
-            .filter(ItemChecks::adds_up);
+        item.checks = match &self.checks {
+            Value::Null => None,
+            said => agreed(&item, "checks", checks(said)),
+        };
         item.stack = match &self.stack {
             Some(Value::Null) => None,
             // One nobody can read says nothing, like none at all.
-            stack => stack
+            said => said
                 .as_ref()
-                .and_then(|stack| ItemStack::deserialize(stack).ok())
-                .and_then(|stack| stack.checked().ok())
+                .and_then(|said| agreed(&item, "stack", stack(said)))
                 .or(item.stack),
         };
         item
     }
+}
+
+fn checks(said: &Value) -> Result<ItemChecks, String> {
+    let checks = ItemChecks::deserialize(said).map_err(|error| error.to_string())?;
+    if !checks.adds_up() {
+        return Err("`total` is not the sum of the other three".into());
+    }
+    Ok(checks)
+}
+
+fn stack(said: &Value) -> Result<ItemStack, String> {
+    let stack = ItemStack::deserialize(said).map_err(|error| error.to_string())?;
+    stack.checked().map_err(|error| error.to_string())
+}
+
+/// What was said of one field, when it is as agreed. The log tells the
+/// worker's author why it is not taken; nothing else would.
+fn agreed<T>(item: &LinkedItem, field: &str, said: Result<T, String>) -> Option<T> {
+    said.inspect_err(|error| {
+        tracing::warn!(item = %item.id, field, %error, "a worker's answer about a linked item is not as agreed, this field is not taken");
+    })
+    .ok()
 }
 
 async fn ask(deps: &Deps, reader: &str, items: &[LinkedItem]) -> Result<Vec<Answer>, String> {
@@ -309,7 +332,14 @@ async fn ask(deps: &Deps, reader: &str, items: &[LinkedItem]) -> Result<Vec<Answ
     // One that is not as agreed counts as left out.
     Ok(answers
         .iter()
-        .filter_map(|answer| Answer::deserialize(answer).ok())
+        .filter_map(|answer| {
+            Answer::deserialize(answer)
+                .inspect_err(|error| {
+                    let item = answer["id"].as_str();
+                    tracing::warn!(%reader, ?item, %error, "a worker's answer about a linked item is not as agreed, it is not taken");
+                })
+                .ok()
+        })
         .collect())
 }
 

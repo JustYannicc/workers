@@ -114,6 +114,35 @@ fn titled(fixture: &Fixture, at: usize) -> Option<String> {
     fixture.items()[at].title.clone()
 }
 
+/// The cases that a worker's own tests can run too.
+#[tokio::test]
+async fn an_answer_is_taken_as_the_shared_cases_say() {
+    let file: Value =
+        serde_json::from_str(include_str!("../../../tests/golden/linked-items-read.json")).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let name = &case["name"];
+        let mut stored = serde_json::to_value(open(1)).unwrap();
+        for (field, value) in case["stored"].as_object().unwrap() {
+            stored[field] = value.clone();
+        }
+        let fixture = chat(
+            vec![serde_json::from_value(stored).unwrap()],
+            vec![(GITHUB, Reply::Answer(case["response"].clone()))],
+        )
+        .await;
+        fixture.read_now().await;
+        let now = serde_json::to_value(&fixture.items()[0]).unwrap();
+        for (field, wanted) in case["then"].as_object().unwrap() {
+            assert_eq!(
+                now.get(field).unwrap_or(&Value::Null),
+                wanted,
+                "{name}: {field}"
+            );
+        }
+        assert_eq!(fixture.readers.lock().unwrap().calls[0].1, file["request"]);
+    }
+}
+
 #[tokio::test]
 async fn what_changed_is_stored_with_one_quiet_write_and_nothing_else_with_none() {
     let mut said = says(&open(1), " Fix\nthe till ", "open");
