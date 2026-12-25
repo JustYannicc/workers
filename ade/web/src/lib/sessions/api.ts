@@ -215,17 +215,23 @@ export interface SetDraftResponse {
  * in chip order. It is sent only when given: a text-only keystroke save
  * leaves the server's list alone, `[]` clears it (the post-send clear), and
  * an id the store does not know is refused with `session/invalid_request`.
+ * `offsets` says where each attachment stands in the text; an older
+ * session-manager ignores it.
  */
 export async function setSessionDraft(
   sessionId: string,
   draft: string | null,
   attachmentIds?: string[],
+  offsets?: Record<string, number>,
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
   return client.call<SetDraftResponse>('session::set-draft', {
     session_id: sessionId,
     ...(draft ? { draft } : {}),
     ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    ...(offsets && Object.keys(offsets).length > 0
+      ? { attachment_offsets: offsets }
+      : {}),
   })
 }
 

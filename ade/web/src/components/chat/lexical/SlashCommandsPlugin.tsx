@@ -4,36 +4,32 @@ import {
 } from '@lexical/react/LexicalTypeaheadMenuPlugin'
 import {
   $createTextNode,
+  $getSelection,
+  $isParagraphNode,
+  $isRangeSelection,
+  $isTextNode,
   COMMAND_PRIORITY_NORMAL,
   type LexicalEditor,
+  type LexicalNode,
   type TextNode,
 } from 'lexical'
 import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { listSkills } from '@/lib/backend/directory-prompts'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
-  DEFAULT_HARNESS_ID,
-  getHarnessCatalog,
-  harnessEntry,
-} from '@/lib/harnesses'
-import { getIiiClient } from '@/lib/iii-client'
-import {
-  COMPACT_COMMAND,
-  fetchHarnessCommands,
   fuzzyFilterSlash,
-  mergeSlashEntries,
-  SLASH_COMMANDS,
   type SlashCommand,
-  setDynamicSlashEntries,
   slashCommandLabel,
 } from '@/lib/slash-commands'
+import { useSlashEntries } from '@/lib/slash-lists'
 import { FlipMenu } from './FlipMenu'
 import { SlashRow } from './MentionRow'
 import { $createSlashCommandNode } from './SlashCommandNode'
@@ -54,7 +50,9 @@ interface SlashCommandsPluginProps {
   frameRef?: RefObject<HTMLElement | null>
   /** Offer `/compact`; false when the chat's harness cannot compact (chat harnesses D10). */
   compact?: boolean
-  /** The chat's harness: one other than iii lists its own commands instead of the skills. */
+  /** The commands the page around the composer carries out itself. */
+  page?: readonly SlashCommand[]
+  /** The chat's harness: one other than iii lists its own commands too. */
   harness?: string
 }
 
@@ -63,13 +61,14 @@ interface SlashCommandsPluginProps {
  The query is a plain slug or the `/skill:<id>` form (ids are
    `/`-separated paths); a bare second `/` ("/home/…") disarms the palette
  at once instead of shadowing a typed path. */
-const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\w-]*))$/
+const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\p{L}\p{M}\p{N}_:-]*))$/u
 /* Another harness's agent names its commands with `:` and `.`
  (`plugin:cmd`, `mcp:server:prompt`). */
-const AGENT_SLASH_PATTERN = /(^|\s|\()(\/[\w.:-]*)$/
+const AGENT_SLASH_PATTERN =
+  /(^|\s|\()(\/(skill:[\w./-]*|[\p{L}\p{M}\p{N}_.:-]*))$/u
 
 function triggerOf(pattern: RegExp) {
-  return (text: string, _editor: LexicalEditor) => {
+  return (text: string, _editor?: LexicalEditor) => {
     const match = pattern.exec(text)
     if (!match) return null
     return {
@@ -83,72 +82,85 @@ function triggerOf(pattern: RegExp) {
 export const slashTriggerFn = triggerOf(SLASH_PATTERN)
 export const agentSlashTriggerFn = triggerOf(AGENT_SLASH_PATTERN)
 
+/** Whether nothing but blanks stands before the `/` at the caret. */
+function $slashLeads(): boolean {
+  const selection = $getSelection()
+  if (!$isRangeSelection(selection)) return false
+  const { anchor } = selection
+  let node: LexicalNode = anchor.getNode()
+  if (!$isTextNode(node) || !$isParagraphNode(node.getTopLevelElement())) {
+    return false
+  }
+  if (!/^\s*\/\S*$/.test(node.getTextContent().slice(0, anchor.offset))) {
+    return false
+  }
+  for (;;) {
+    const blank = node
+      .getPreviousSiblings()
+      .every((before) => before.getTextContent().trim() === '')
+    if (!blank) return false
+    const parent: LexicalNode | null = node.getParent()
+    if (!parent) return true
+    node = parent
+  }
+}
+
+/**
+ * Keeps the highlight on its row when a list that lands late moves it, so
+ * Enter picks what the person was looking at.
+ */
+function useSteadyHighlight(
+  options: SlashCommandOption[],
+  query: string | null,
+  selected: number | null,
+  highlight: (index: number) => void,
+) {
+  const last = useRef<{
+    options: SlashCommandOption[]
+    query: string | null
+    command: string | undefined
+  } | null>(null)
+  useLayoutEffect(() => {
+    const before = last.current
+    const moved =
+      before && before.query === query && before.options !== options
+        ? options.findIndex((o) => o.entry.command === before.command)
+        : -1
+    const at = moved >= 0 ? moved : selected
+    last.current = {
+      options,
+      query,
+      command: at === null ? undefined : options[at]?.entry.command,
+    }
+    if (moved >= 0 && moved !== selected) highlight(moved)
+  }, [options, query, selected, highlight])
+}
+
 export function SlashCommandsPlugin({
   menuOpenRef,
   frameRef,
   compact = true,
+  page,
   harness,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
 
-  /* Directory-backed skills, or another harness's own commands, refetched
- on EVERY open. Only the skills go to the module registry that gates
- submit-time expansion: every composer shares it, and a harness's
- commands are plain text that never expands. A failed or absent source
- degrades to built-ins only. */
-  const own = harness && harness !== DEFAULT_HARNESS_ID ? harness : null
-  const ownRef = useRef(own)
-  ownRef.current = own
-  const [dynamic, setDynamic] = useState<SlashCommand[] | null>(null)
-  // The list a switch of harness left behind is another agent's.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: clears on a change of source only.
-  useEffect(() => setDynamic(null), [own])
-  /* The source being fetched (null: the skills), so a switch of harness
- starts its own fetch. */
-  const loadingRef = useRef<string | null | undefined>(undefined)
-  const loadDynamic = useCallback(async () => {
-    const from = ownRef.current
-    if (loadingRef.current === from) return
-    loadingRef.current = from
-    try {
-      const entries = from
-        ? await fetchHarnessCommands(from).catch(() => [])
-        : (await listSkills(await getIiiClient()).catch(() => [])).map((s) => ({
-            command: `/skill:${s.id}`,
-            description: s.description || s.title,
-          }))
-      if (ownRef.current !== from) return
-      setDynamic(entries)
-      if (!from) setDynamicSlashEntries(entries)
-    } catch {
-      /* No client: keep whatever list the last open produced. */
-    } finally {
-      if (loadingRef.current === from) loadingRef.current = undefined
-    }
-  }, [])
-
+  // Whether the `/` starts the message; behind other words only skills count.
+  const [leads, setLeads] = useState(true)
+  const other = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
+  const { entries, note, refresh } = useSlashEntries({
+    harness,
+    compact,
+    page,
+    leads,
+  })
   const options = useMemo(
     () =>
-      fuzzyFilterSlash(
-        query ?? '',
-        // Built-ins go first, so a harness's own `/compact` shows when iii's is not offered.
-        mergeSlashEntries(
-          dynamic ?? [],
-          SLASH_COMMANDS.filter(
-            (entry) => compact || entry.command !== COMPACT_COMMAND,
-          ),
-        ),
-      ).map((entry) => new SlashCommandOption(entry)),
-    [query, dynamic, compact],
+      fuzzyFilterSlash(query ?? '', entries).map(
+        (entry) => new SlashCommandOption(entry),
+      ),
+    [query, entries],
   )
-
-  /* What the menu lists, as its 14px title: the skills on iii, another
- harness's own commands there, built-ins only until the list lands. */
-  const title = own
-    ? `${harnessEntry(getHarnessCatalog(), own).name} commands`
-    : dynamic?.length
-      ? 'Skills'
-      : 'Commands'
 
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
  text that matches nothing ("hello /foo"). Only a menu that actually
@@ -158,6 +170,10 @@ export function SlashCommandsPlugin({
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
+  // The chat moved to another harness under the open menu.
+  useEffect(() => {
+    if (openRef.current) refresh()
+  }, [refresh])
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0
@@ -173,6 +189,15 @@ export function SlashCommandsPlugin({
       textNodeContainingQuery: TextNode | null,
       closeMenu: () => void,
     ) => {
+      if (option.entry.disabled) return
+      const { run } = option.entry
+      if (run) {
+        textNodeContainingQuery?.remove()
+        closeMenu()
+        // Once the editor has let go of its letters.
+        queueMicrotask(() => run(''))
+        return
+      }
       if (textNodeContainingQuery && option.entry.text) {
         const text = $createTextNode(`${option.entry.command} `)
         textNodeContainingQuery.replace(text)
@@ -192,45 +217,87 @@ export function SlashCommandsPlugin({
   return (
     <LexicalTypeaheadMenuPlugin<SlashCommandOption>
       options={options}
-      onQueryChange={setQuery}
+      onQueryChange={(next) => {
+        setQuery(next)
+        if (next !== null) setLeads($slashLeads())
+      }}
       onSelectOption={onSelectOption}
       onOpen={() => {
         openRef.current = true
         if (menuOpenRef) menuOpenRef.current = options.length > 0
-        void loadDynamic()
+        refresh()
       }}
       onClose={() => {
         openRef.current = false
         if (menuOpenRef) menuOpenRef.current = false
       }}
-      triggerFn={own ? agentSlashTriggerFn : slashTriggerFn}
+      triggerFn={other ? agentSlashTriggerFn : slashTriggerFn}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}
       menuRenderFn={(anchorElementRef, props) => {
-        if (!anchorElementRef.current || options.length === 0) return null
+        if (!anchorElementRef.current) return null
         return createPortal(
-          <FlipMenu
+          <SlashMenu
+            query={query}
             anchorEl={anchorElementRef.current}
             frameEl={frameRef?.current ?? null}
-            title={title}
-            titleMeta={options.length}
-            rowSize="md"
+            note={
+              note ??
+              (options.length === 0
+                ? 'No matching command. It goes out as text.'
+                : null)
+            }
             options={options}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}
             setHighlightedIndex={props.setHighlightedIndex}
-            getOptionKey={(opt) => opt.entry.command}
-            renderOption={(opt) => (
-              <SlashRow
-                name={slashCommandLabel(opt.entry.command)}
-                detail={opt.entry.description}
-              />
-            )}
           />,
           anchorElementRef.current,
         )
       }}
+    />
+  )
+}
+
+function SlashMenu({
+  query,
+  note,
+  options,
+  selectedIndex,
+  setHighlightedIndex,
+  ...menu
+}: {
+  anchorEl: HTMLElement
+  frameEl: HTMLElement | null
+  query: string | null
+  note: string | null
+  options: SlashCommandOption[]
+  selectedIndex: number | null
+  selectOptionAndCleanUp: (option: SlashCommandOption) => void
+  setHighlightedIndex: (index: number) => void
+}) {
+  useSteadyHighlight(options, query, selectedIndex, setHighlightedIndex)
+  const listed = options.length > 0
+  return (
+    <FlipMenu
+      {...menu}
+      title={listed ? 'Commands and skills' : undefined}
+      titleMeta={options.length}
+      rowSize="md"
+      footer={note}
+      options={options}
+      selectedIndex={selectedIndex}
+      setHighlightedIndex={setHighlightedIndex}
+      getOptionKey={(opt) => opt.entry.command}
+      isDisabled={(opt) => Boolean(opt.entry.disabled)}
+      renderOption={(opt) => (
+        <SlashRow
+          name={slashCommandLabel(opt.entry.command)}
+          detail={opt.entry.disabled ?? opt.entry.description}
+          origin={opt.entry.origin}
+        />
+      )}
     />
   )
 }

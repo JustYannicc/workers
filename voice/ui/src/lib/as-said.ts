@@ -21,6 +21,8 @@ export interface Offer extends Said {
   /** Where it was typed; null where text cannot be found again (a code editor, a terminal). */
   element: HTMLElement | null
   composer: boolean
+  /** How often each text stands before the place already. */
+  earlier?: Record<'text' | 'raw', number>
 }
 
 const LOOK_AGAIN_MS = 400
@@ -29,12 +31,25 @@ const FIRST_LOOKS = 5
 /** An offer with no field to watch cannot know when it is over. */
 const UNWATCHED_MS = 15_000
 
-/** The last `text` in what `root` shows, as a range. */
-function rangeOf(root: HTMLElement, text: string): Range | null {
+/** Where `text` stands in `whole`: behind the `earlier` ones like it, else the last. */
+function placeOf(whole: string, text: string, earlier?: number): number {
+  if (!text) return -1
+  let at = -1
+  for (let found = 0; found <= (earlier ?? -1); found += 1) {
+    at = whole.indexOf(text, at + 1)
+    if (at < 0) break
+  }
+  return at < 0 ? whole.lastIndexOf(text) : at
+}
+
+const countIn = (whole: string, text: string): number => (text ? whole.split(text).length - 1 : 0)
+
+/** That `text` in what `root` shows, as a range. */
+function rangeOf(root: HTMLElement, text: string, earlier?: number): Range | null {
   const nodes: Text[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   while (walker.nextNode()) nodes.push(walker.currentNode as Text)
-  const from = text ? nodes.map((node) => node.data).join('').lastIndexOf(text) : -1
+  const from = placeOf(nodes.map((node) => node.data).join(''), text, earlier)
   if (from < 0) return null
   const to = from + text.length
   const range = document.createRange()
@@ -58,9 +73,9 @@ export function holds(element: HTMLElement, text: string): boolean {
 }
 
 /** Put `next` where `text` stands, as typing over it would: undo works, frameworks hear of it. */
-export function replace(element: HTMLElement, text: string, next: string): boolean {
+export function replace(element: HTMLElement, text: string, next: string, earlier?: number): boolean {
   if (isField(element)) {
-    const at = element.value.lastIndexOf(text)
+    const at = placeOf(element.value, text, earlier)
     if (at < 0) return false
     element.focus({ preventScroll: true })
     element.setSelectionRange(at, at + text.length)
@@ -70,7 +85,7 @@ export function replace(element: HTMLElement, text: string, next: string): boole
     element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: next }))
     return true
   }
-  const range = rangeOf(element, text)
+  const range = rangeOf(element, text, earlier)
   if (!range) return false
   element.focus({ preventScroll: true })
   const selection = window.getSelection()
@@ -111,10 +126,11 @@ export class AsSaid {
     this.set(null)
   }
 
-  /** The text of `said` was handed over: to `field`, or to the chat's composer. */
-  begin(said: Said, where: 'field' | 'composer', field: HTMLElement | null): void {
+  /** The text of `said` was handed over: to `field`, or to the chat's composer, behind `before`. */
+  begin(said: Said, where: 'field' | 'composer', field: HTMLElement | null, before?: string): void {
     this.end()
-    if (where === 'composer') return this.look({ ...said, shown: 'text', element: null, composer: true }, FIRST_LOOKS)
+    const earlier = before === undefined ? {} : { earlier: { text: countIn(before, said.text), raw: countIn(before, said.raw) } }
+    if (where === 'composer') return this.look({ ...said, ...earlier, shown: 'text', element: null, composer: true }, FIRST_LOOKS)
     const element = field && !isProxied(field) ? field : null
     const offer: Offer = { ...said, shown: 'text', element, composer: false }
     if (element && !holds(element, said.text)) return
@@ -151,7 +167,7 @@ export class AsSaid {
     const { offer } = this
     if (!offer?.element) return
     const shown = offer.shown === 'text' ? 'raw' : 'text'
-    if (!replace(offer.element, offer[offer.shown], offer[shown])) return this.end()
+    if (!replace(offer.element, offer[offer.shown], offer[shown], offer.earlier?.[offer.shown])) return this.end()
     this.set({ ...offer, shown })
   }
 }

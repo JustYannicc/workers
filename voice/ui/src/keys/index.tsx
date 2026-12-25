@@ -14,6 +14,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { copyText } from '@iii-dev/console-ui/format'
 import { useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
@@ -22,6 +23,8 @@ import { type DictationController, useDictation } from '../lib/dictation'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
 import { readDictationKey } from '../lib/dictation-key-setting'
 import { deepActiveElement, editableTarget } from '../lib/focus-target'
+import { fit } from '../lib/fit'
+import { followDictation, type PlaceCapableChat, setPressedMic } from '../lib/held-place'
 import { LiveWaveform } from '../lib/live-waveform'
 import { deliverTranscript, toggleDictation } from '../lib/mic'
 
@@ -64,15 +67,38 @@ export function installDictationKeys(host: Host, controller: DictationController
     return status === 'listening' || status === 'starting'
   }
 
+  const held = followDictation(controller, host.chat as PlaceCapableChat | undefined)
+
   const captureTarget = () => {
-    if (isIdle()) target = editableTarget(deepActiveElement())
+    if (!isIdle()) return
+    target = editableTarget(deepActiveElement())
+    setPressedMic(null)
   }
   const finish = (text: string) => {
     const field = target
     target = null
     const said = controller.lastSaid()
-    void deliverTranscript(host, text, field, (where, typedInto) => {
-      if (said) asSaid.begin(said, where, typedInto)
+    const place = held.take()
+    const tell = (copied: boolean) =>
+      controller.tell(
+        copied
+          ? 'The text did not reach the chat you dictated in. It is in your clipboard.'
+          : `The text did not reach the chat you dictated in. You said: ${text}`,
+      )
+    void deliverTranscript(
+      host,
+      text,
+      field,
+      (where, typedInto, around) => {
+        if (!said) return
+        if (!around) return asSaid.begin(said, where, typedInto)
+        const [tidied, raw] = [said.text, said.raw].map((words) => fit(words, around).trim())
+        // The clean-up may have changed only what the sentence around it does.
+        if (tidied !== raw) asSaid.begin({ text: tidied, raw }, where, typedInto, around.before)
+      },
+      place && { place, heard: said?.raw ?? text, lost: () => void copyText(text).then(tell) },
+    ).then((delivered) => {
+      if (place && delivered !== 'composer') tell(delivered === 'clipboard')
     })
   }
   const keyToggle = () => {
@@ -191,6 +217,7 @@ export function installDictationKeys(host: Host, controller: DictationController
       offObserver?.()
       offHandler()
       offStatus()
+      held.dispose()
       root.unmount()
       pillHost.remove()
     },

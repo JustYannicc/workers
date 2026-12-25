@@ -1,0 +1,345 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { claimDraftSend } from '@/lib/composer-insert'
+import type { Attachment } from '@/types/chat'
+import { useChatCommands } from './use-chat-commands'
+
+const call = vi.hoisted(() => vi.fn())
+const listed = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/slash-lists', () => ({ findListedWorkerCommand: listed }))
+vi.mock('@/lib/iii-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getIiiClient: async () => ({ call }),
+}))
+
+type Host = Parameters<typeof useChatCommands>[0]
+
+let root: Root
+let host: {
+  [K in
+    | 'openModelPicker'
+    | 'armFreshSession'
+    | 'showSideChat'
+    | 'addToDraft'
+    | 'giveBack'
+    | 'warn'
+    | 'describeGoal'
+    | 'changeGoal'
+    | 'say']: ReturnType<typeof vi.fn<Host[K]>>
+}
+let current: ReturnType<typeof useChatCommands>
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  call.mockReset()
+  listed.mockReset()
+  listed.mockResolvedValue(null)
+  call.mockResolvedValue({ session_id: 'side-1', meta: {} })
+  host = {
+    openModelPicker: vi.fn(),
+    armFreshSession: vi.fn(),
+    showSideChat: vi.fn(() => true),
+    addToDraft: vi.fn((_id, typed) => typed.text),
+    giveBack: vi.fn(async () => {}),
+    warn: vi.fn(),
+    say: vi.fn(),
+    describeGoal: vi.fn(() => 'Pursuing goal'),
+    changeGoal: vi.fn(async () => {}),
+  }
+  root = createRoot(document.createElement('div'))
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  claimDraftSend('side-1')
+  vi.unstubAllGlobals()
+})
+
+async function chat(over: Partial<Host> = {}) {
+  function Probe() {
+    current = useChatCommands({
+      conversationId: 'main',
+      harness: undefined,
+      enabled: true,
+      loading: false,
+      inSideChat: false,
+      sideChats: true,
+      hasReply: true,
+      modelFixed: null,
+      clearFixed: null,
+      goalFixed: null,
+      ...host,
+      ...over,
+    })
+    return null
+  }
+  await act(async () => root.render(<Probe />))
+}
+
+/** Whether `text` was a command; it is carried out by then. */
+async function run(text: string, attachments: Attachment[] = []) {
+  return (await current.run({ text, attachments })) ?? false
+}
+const file = (over: Partial<Attachment> = {}): Attachment => ({
+  id: 'f1',
+  name: 'plan.pdf',
+  size: 3,
+  type: 'application/pdf',
+  file: new File(['abc'], 'plan.pdf'),
+  attachmentId: 'stored-in-main',
+  offset: 12,
+  ...over,
+})
+
+describe('/side', () => {
+  it('opens a side chat and sends the words there, files included', async () => {
+    await chat()
+    expect(await run('/side why is it red?', [file()])).toBe(true)
+    expect(call).toHaveBeenCalledWith('harness::side-chat::open', {
+      session_id: 'main',
+    })
+    const [id, typed] = host.addToDraft.mock.calls[0]
+    expect(id).toBe('side-1')
+    expect(typed.text).toBe('why is it red?')
+    // Stored again there, at its place in the words that are left.
+    expect(typed.attachments).toEqual([
+      expect.objectContaining({ name: 'plan.pdf', offset: 6 }),
+    ])
+    expect(typed.attachments[0]).not.toHaveProperty('attachmentId')
+    expect(claimDraftSend('side-1')).toBe('why is it red?')
+    expect(host.showSideChat).toHaveBeenCalledWith('side-1')
+    expect(host.giveBack).not.toHaveBeenCalled()
+  })
+
+  it('opens an empty one for no words, under each of its names', async () => {
+    await chat()
+    for (const text of ['/side', '/BTW  ']) {
+      expect(await run(text)).toBe(true)
+      expect(claimDraftSend('side-1')).toBeUndefined()
+    }
+    expect(host.showSideChat).toHaveBeenCalledTimes(2)
+  })
+
+  // Prevents: a question lost, or sent to the main chat, when no side chat
+  // could be opened.
+  it('gives everything back and says why when it cannot open one', async () => {
+    call.mockRejectedValue(
+      new Error('handler error: {"code":"nothing_to_fork","message":"x"}'),
+    )
+    await chat()
+    const typed = { text: '/side why?', attachments: [file()] }
+    await current.run(typed)
+    expect(host.giveBack).toHaveBeenCalledWith(typed)
+    expect(host.warn).toHaveBeenCalledWith(
+      expect.stringContaining('has none yet'),
+    )
+    expect(host.showSideChat).not.toHaveBeenCalled()
+  })
+
+  it('refuses a file whose bytes are not on the page', async () => {
+    await chat()
+    expect(await run('/side look', [file({ file: undefined })])).toBe(true)
+    expect(call).not.toHaveBeenCalled()
+    expect(host.giveBack).toHaveBeenCalled()
+    expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('plan.pdf'))
+  })
+
+  it('says why not, and never leaves it to the agent', async () => {
+    const cases = [
+      { hasReply: false },
+      { inSideChat: true },
+      { sideChats: false },
+      { loading: true },
+    ]
+    for (const over of cases) {
+      await chat(over)
+      const entry = current.commands.find((c) => c.command === '/side')
+      expect(entry?.disabled).toBeTruthy()
+      expect(await run('/side why?')).toBe(true)
+      expect(host.warn).toHaveBeenLastCalledWith(entry?.disabled)
+    }
+    expect(host.giveBack).toHaveBeenCalledTimes(cases.length)
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a question that waits where nobody knows of it.
+  it('says where the question is when the person left the chat meanwhile', async () => {
+    host.showSideChat.mockReturnValue(false)
+    await chat()
+    await run('/side why?')
+    expect(claimDraftSend('side-1')).toBe('why?')
+    expect(host.warn).toHaveBeenCalledWith(
+      expect.stringContaining('waits in its side chat'),
+    )
+  })
+})
+
+describe('/model', () => {
+  it('opens the picker on the words behind it, and keeps the files', async () => {
+    await chat()
+    expect(await run('/model')).toBe(true)
+    expect(host.openModelPicker).toHaveBeenLastCalledWith('')
+    expect(await run('/Model  opus 5 ')).toBe(true)
+    expect(host.openModelPicker).toHaveBeenLastCalledWith('opus 5')
+    expect(host.giveBack).not.toHaveBeenCalled()
+    await run('/model opus', [file()])
+    expect(host.openModelPicker).toHaveBeenLastCalledWith('opus')
+    expect(host.giveBack).toHaveBeenCalledExactlyOnceWith({
+      text: '',
+      attachments: [expect.objectContaining({ name: 'plan.pdf' })],
+    })
+  })
+
+  // Prevents: a message that began with the wrong word is gone in a search.
+  it('gives back what is too long to be the name of a model', async () => {
+    await chat()
+    for (const text of ['fix this\nthen that', 'fix the build '.repeat(6)]) {
+      await run(`/model ${text}`)
+      expect(host.openModelPicker).toHaveBeenLastCalledWith('')
+      expect(host.giveBack).toHaveBeenLastCalledWith({ text, attachments: [] })
+    }
+  })
+
+  it('says why the model stays', async () => {
+    await chat({ modelFixed: 'Not now.' })
+    expect(await run('/model')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith('Not now.')
+    expect(host.openModelPicker).not.toHaveBeenCalled()
+  })
+})
+
+describe('/clear', () => {
+  it('waits for the next message, and leaves the files for it', async () => {
+    await chat()
+    expect(await run('/Clear')).toBe(true)
+    expect(host.giveBack).not.toHaveBeenCalled()
+    expect(await run('/clear', [file({ offset: 0 })])).toBe(true)
+    expect(host.giveBack).toHaveBeenCalledWith({
+      text: '',
+      attachments: [expect.objectContaining({ name: 'plan.pdf' })],
+    })
+    expect(host.armFreshSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('is a sentence with words behind it', async () => {
+    await chat()
+    expect(await run('/clear the table')).toBe(false)
+    expect(host.armFreshSession).not.toHaveBeenCalled()
+  })
+
+  // Prevents: it typed into an agent that would start a session this chat
+  // doesn't follow.
+  it('is refused where no fresh session can start, never passed on', async () => {
+    await chat({ clearFixed: 'Needs a newer harness worker.' })
+    expect(await run('/clear')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith('Needs a newer harness worker.')
+    expect(host.armFreshSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('a command of a worker', () => {
+  const command = {
+    name: 'standup',
+    description: '',
+    worker: 'kanban',
+    functionId: 'kanban::command::standup',
+  }
+  beforeEach(() => listed.mockResolvedValue({ command, rest: 'Friday' }))
+
+  it('puts its answer into the composer and never sends it', async () => {
+    call.mockResolvedValue({ insert: 'Since Monday …', notice: '3 tickets' })
+    await chat()
+    expect(await run('/standup Friday')).toBe(true)
+    expect(call).toHaveBeenCalledWith(
+      'kanban::command::standup',
+      { text: 'Friday', session_id: 'main' },
+      expect.anything(),
+    )
+    expect(host.giveBack).toHaveBeenCalledWith({
+      text: 'Since Monday …',
+      attachments: [],
+    })
+    expect(host.say).toHaveBeenCalledWith('kanban: 3 tickets')
+  })
+
+  it('says so when it has nothing to say', async () => {
+    call.mockResolvedValue({ insert: 7 })
+    await chat()
+    await run('/standup Friday')
+    expect(host.giveBack).not.toHaveBeenCalled()
+    expect(host.say).toHaveBeenCalledWith('kanban: done, with no answer.')
+  })
+
+  it('gives the words back when it fails, or nobody knows which is meant', async () => {
+    call.mockRejectedValue(new Error('no tickets'))
+    await chat()
+    const typed = { text: '/standup Friday', attachments: [] }
+    await current.run(typed)
+    expect(host.giveBack).toHaveBeenLastCalledWith(typed)
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('no tickets'),
+    )
+    call.mockClear()
+    listed.mockResolvedValue({ choices: ['/a:plan', '/b:plan'] })
+    await run('/plan')
+    expect(call).not.toHaveBeenCalled()
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('/a:plan, /b:plan'),
+    )
+  })
+})
+
+describe('/goal', () => {
+  it('is a message when it says what to reach', async () => {
+    await chat()
+    expect(await run('/goal All tests pass')).toBe(false)
+    expect(await run('/Goal clear the table')).toBe(false)
+    expect(host.changeGoal).not.toHaveBeenCalled()
+  })
+
+  it('shows the goal, and changes it, without a message', async () => {
+    await chat()
+    expect(await run('/goal')).toBe(true)
+    expect(host.say).toHaveBeenCalledWith('Pursuing goal')
+    for (const word of ['pause', 'resume', 'clear']) {
+      expect(await run(`/goal ${word.toUpperCase()} `)).toBe(true)
+      expect(host.changeGoal).toHaveBeenLastCalledWith(word)
+    }
+  })
+
+  // Prevents: an older harness takes "/goal …" for plain words, and nobody
+  // checks anything.
+  it('gives the words back where no goal can be, and with files', async () => {
+    await chat({ goalFixed: 'Needs a newer harness worker.' })
+    const typed = { text: '/goal All tests pass', attachments: [] }
+    await current.run(typed)
+    expect(host.giveBack).toHaveBeenLastCalledWith(typed)
+    expect(host.warn).toHaveBeenLastCalledWith('Needs a newer harness worker.')
+    await chat()
+    expect(await run('/goal Do this', [file()])).toBe(true)
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('takes no files'),
+    )
+  })
+
+  it("leaves another agent's own /goal to that agent", async () => {
+    await chat({ goalFixed: undefined })
+    expect(current.commands.map((c) => c.command)).not.toContain('/goal')
+    expect(await run('/goal pause')).toBe(false)
+  })
+})
+
+it('leaves every other message alone', async () => {
+  await chat()
+  // At once: only what could be a command is looked up.
+  expect(current.run({ text: 'use /side', attachments: [] })).toBeNull()
+  expect(listed).not.toHaveBeenCalled()
+  for (const text of ['/sideways', 'use /side', '/usr/side', '/compact', '']) {
+    expect(await run(text)).toBe(false)
+  }
+  await chat({ enabled: false })
+  expect(await run('/side why?')).toBe(false)
+})

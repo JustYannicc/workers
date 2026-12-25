@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { citeAttachment } from '@/lib/cites/cite'
 import type { Message } from '@/types/chat'
 import {
   HANDOFF_SYSTEM_PROMPT,
@@ -39,6 +40,26 @@ const transcript: Message[] = [
   } as Message,
 ]
 
+it("hands a quote over with the person's comment on it", () => {
+  const message: Message = {
+    id: 'm1',
+    role: 'user',
+    createdAt: 1,
+    content: 'look',
+    attachments: [
+      citeAttachment({
+        version: 1,
+        text: 'pears\nplums',
+        comment: 'why these?',
+        source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 2 },
+      }),
+    ],
+  }
+  const text = handoffTranscript([message])
+  expect(text).toContain('> pears\n> plums\nComment: why these?')
+  expect(text).not.toContain('attached:')
+})
+
 describe('handoffTranscript', () => {
   it('keeps the words, the calls and earlier summaries, not thoughts', () => {
     const text = handoffTranscript(transcript)
@@ -49,6 +70,23 @@ describe('handoffTranscript', () => {
     expect(text).toContain('Agent called coder::write {"path":"src/health.ts"}')
     expect(text).toContain('Agent: Added src/health.ts.')
     expect(text).not.toContain('hidden')
+  })
+
+  // Prevents: a handover that brings back what /clear put away.
+  it('tells nothing from before a fresh session', () => {
+    const text = handoffTranscript([
+      ...transcript,
+      {
+        id: 'line',
+        role: 'system',
+        kind: 'compaction',
+        cleared: true,
+        content: 'New session',
+        createdAt: 9,
+      },
+      { id: 'u9', role: 'user', content: 'Start over.', createdAt: 10 },
+    ])
+    expect(text).toBe('Person: Start over.')
   })
 
   it('keeps the newest part of a long chat', () => {
