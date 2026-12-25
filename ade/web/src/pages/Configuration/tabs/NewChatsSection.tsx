@@ -1,5 +1,5 @@
 import { RotateCcw } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   DefaultModelPicker,
   useSelectionNote,
@@ -10,7 +10,12 @@ import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { errText } from '@/lib/errors'
 import { type HarnessCatalog, useHarnessCatalog } from '@/lib/harnesses'
-import type { ModelSelection, NewChats } from '@/lib/new-chats'
+import {
+  type ModelSelection,
+  type NewChats,
+  parseNewChats,
+  readPersonOnly,
+} from '@/lib/new-chats'
 import {
   SettingsList,
   SettingsRow,
@@ -23,6 +28,7 @@ function ModelRow({
   label,
   description,
   none,
+  hint,
   selection,
   catalog,
   onSave,
@@ -32,6 +38,8 @@ function ModelRow({
   description: string
   /** What no model is called here. */
   none: string
+  /** What else is to be known of the one that is set. */
+  hint?: string | null
   selection: ModelSelection | null
   catalog: HarnessCatalog
   onSave: (next: ModelSelection | null) => Promise<void>
@@ -57,7 +65,7 @@ function ModelRow({
             {error}
           </span>
         ) : (
-          why
+          (why ?? hint)
         )
       }
       control={
@@ -85,6 +93,32 @@ function ModelRow({
 }
 
 /**
+ * Whether the default's level counts only in chats a person starts. The
+ * harness says so. A pick shows before it is stored: `settings` is a new
+ * object again with the harness's answer, and then it is asked once more.
+ */
+function useLevelForPeopleOnly(settings: object | null): boolean {
+  const [ids, setIds] = useState<string[]>([])
+  useEffect(() => {
+    if (!parseNewChats(settings)?.default) {
+      setIds([])
+      return
+    }
+    let open = true
+    readPersonOnly().then(
+      (next) => open && setIds(next),
+      () => {
+        // Nothing is said then; the setting itself still works.
+      },
+    )
+    return () => {
+      open = false
+    }
+  }, [settings])
+  return ids.includes('effort')
+}
+
+/**
  * Settings › New chats: the model they start on and the one that stands in
  * for it, as in T3 Code. Renders only on a harness that keeps them.
  */
@@ -92,7 +126,8 @@ export function NewChatsSection() {
   const real = getDefaultBackend().id === 'real'
   const caps = useChatCapabilities(real)
   const catalog = useHarnessCatalog(caps.harnesses)
-  const { newChats, setNewChats } = useChatSettings(real)
+  const { settings, newChats, setNewChats } = useChatSettings(real)
+  const peopleOnly = useLevelForPeopleOnly(settings)
   if (!newChats) return null
   const save = (key: keyof NewChats) => (next: ModelSelection | null) =>
     setNewChats({ [key]: next })
@@ -108,6 +143,11 @@ export function NewChatsSection() {
               : 'Default model for new chats. Automatic takes the one you used last. Projects can override it.'
           }
           none="Automatic"
+          hint={
+            peopleOnly
+              ? 'Schedules and chats started by agents use the model’s own level.'
+              : null
+          }
           selection={newChats.default}
           catalog={catalog}
           onSave={save('default')}

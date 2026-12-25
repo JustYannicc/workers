@@ -19,6 +19,7 @@ import { NewChatsSection } from './NewChatsSection'
 
 const mocks = vi.hoisted(() => ({
   models: vi.fn(),
+  call: vi.fn(),
   set: vi.fn(),
   get: vi.fn(),
 }))
@@ -40,6 +41,7 @@ vi.mock('@/lib/iii-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getIiiClient: async () => ({
     browserId: 'tab',
+    call: mocks.call,
     on: () => () => {},
     observe: () => () => {},
   }),
@@ -112,6 +114,7 @@ const click = async (selector: string) => {
 const TRIGGER = '#settings-general-default-model [data-model-picker-trigger]'
 
 beforeEach(() => {
+  mocks.call.mockReset().mockResolvedValue({ person_only: [] })
   mocks.set.mockReset().mockImplementation(async ({ new_chats }) => ({
     ...base,
     new_chats: { default: null, fallback: null, ...new_chats },
@@ -199,4 +202,39 @@ it('says what the harness refused, and shows what was there', async () => {
   await click('[aria-label="Reset model"]')
   expect(get('[role="alert"]').textContent).toBe('Not saved: No')
   expect(get(TRIGGER).textContent).toContain('Sol')
+})
+
+it('says when others do not get the level, and only then', async () => {
+  const line = 'Schedules and chats started by agents'
+  await show({ default: SOL, fallback: null })
+  expect(host.textContent).not.toContain(line)
+  mocks.call.mockResolvedValue({ person_only: ['mode', 'effort'] })
+  await show({
+    default: { ...SOL, options: [{ id: 'effort', value: 'high' }] },
+    fallback: null,
+  })
+  expect(host.textContent).toContain(line)
+  // Nothing set: nothing to say.
+  await show({ default: null, fallback: null })
+  expect(host.textContent).not.toContain(line)
+})
+
+it('asks again once the harness has stored the pick', async () => {
+  await show({ default: SOL, fallback: null })
+  let store!: () => void
+  mocks.set.mockImplementationOnce(
+    ({ new_chats }) =>
+      new Promise((done) => {
+        store = () => {
+          mocks.call.mockResolvedValue({ person_only: ['effort'] })
+          done({ ...base, new_chats: { fallback: null, ...new_chats } })
+        }
+      }),
+  )
+  await click(TRIGGER)
+  await click('[data-effort-level="High"]')
+  expect(host.textContent).not.toContain('Schedules and chats')
+  await act(async () => store())
+  await settle()
+  expect(host.textContent).toContain('Schedules and chats')
 })

@@ -144,6 +144,16 @@ export function parseNewChatStart(raw: unknown): NewChatStart | null {
   }
 }
 
+/**
+ * The options of the default that count only in chats a person starts, by id:
+ * a schedule or an agent gets the model's own instead.
+ */
+export async function readPersonOnly(): Promise<string[]> {
+  const client = await getIiiClient()
+  const ids = record(await client.call(NEW_CHAT_MODEL_FN, {}))?.person_only
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []
+}
+
 /** Null when nothing is set, or nothing of it can run. */
 export async function readNewChatStart(input: {
   projectId?: string
