@@ -938,8 +938,9 @@ export function Composer({
               }
             : null,
         )
-        const send = inBackground ? onSubmitInBackground : onSubmit
-        send?.({ text, attachments: placed })
+        // The box is emptied below, so it goes out one way or the other.
+        const send = (inBackground && onSubmitInBackground) || onSubmit
+        send({ text, attachments: placed })
       }
       textRef.current = ''
       setHasText(false)

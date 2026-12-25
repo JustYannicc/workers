@@ -90,6 +90,13 @@ it('waits for a chat that cannot send yet, and then goes there', async () => {
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it('goes out normally when the background way is gone by then', async () => {
+  await render({ submitBlocked: true, holdSubmit: true })
+  await enter(mod)
+  await render({ onSubmitInBackground: undefined })
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(message)
+})
+
 it('stands in the sheet on a phone, once something is written', async () => {
   vi.stubGlobal('matchMedia', (media: string) => ({
     matches: true,
