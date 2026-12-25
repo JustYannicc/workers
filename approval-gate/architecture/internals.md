@@ -48,7 +48,9 @@ adapt to).
 3. **One** config + settings snapshot: `deps.config().await` for the live
    `WorkerConfig`, then `state::get approval_settings/<sid>` (tolerant — an
    outage degrades to configuration defaults, which never widen beyond what the
-   operator configured). Between the two, only with a `policy` configured: a
+   operator configured; for an agent of another harness, `settings::for_call`
+   takes the stricter of the default mode and the session's, no grants, and an
+   outage as `manual`). Between the two, only with a `policy` configured: a
    pending record for this `function_call_id` already exists (a redelivered
    at-least-once step) → **hold** again, before anything below runs, so a
    redelivered step does not ask the policy twice and a second answer cannot
@@ -240,7 +242,8 @@ record once (`materialize_and`); from then on the stored record wins and
 later seed changes don't retroactively edit it. Mutations use a **strict**
 read (a state outage errors rather than re-seeding over an unreadable
 record); the gate uses a **tolerant** read (outage degrades to defaults —
-manual mode allows nothing extra, so degradation can't widen access).
+manual mode allows nothing extra, so degradation can't widen access), and for
+an agent of another harness it degrades to `manual`.
 
 Mutation helpers are immutable: `with_grant` (idempotent on exact
 `function_id`) and `without_grant` return new lists.

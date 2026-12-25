@@ -1477,6 +1477,7 @@ export function applyEntryUpsert(
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
       needsHuman: existing.needsHuman,
+      onceOnly: existing.onceOnly,
       approval: existing.approval,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,

@@ -82,6 +82,27 @@ describe('translateTurnSource — approvals', () => {
     expect(translated).toHaveProperty('needsHuman', 'It goes to a customer')
   })
 
+  it("offers one call at a time to another harness's agent", () => {
+    const [call] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ harness: 'claude-code' }),
+    })
+    expect(call).toHaveProperty('onceOnly', true)
+    const [folder] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({
+        harness: 'claude-code',
+        kind: 'filesystem_access',
+        access_request: {
+          requested_root: '/abs/dir',
+          attempted_path: '/abs/dir/a.txt',
+          error_code: 'S215',
+        },
+      }),
+    })
+    expect(folder).toHaveProperty('filesystemAccess.onceOnly', true)
+  })
+
   it('maps a filesystem_access record to fcall-start carrying filesystemAccess', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

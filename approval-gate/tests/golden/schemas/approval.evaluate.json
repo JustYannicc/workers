@@ -37,7 +37,7 @@
         ]
       },
       "session_id": {
-        "description": "Session whose effective settings apply (mode + always-allow list).",
+        "description": "Session whose effective settings apply (mode + always-allow list; with `harness`, only its mode, where that is stricter).",
         "type": "string"
       }
     },

@@ -573,12 +573,15 @@ fn allow_lacks_namespace_echo(record: &PendingApprovalRecord, echoed: Option<&st
 }
 
 /// A folder grant is not per namespace: session/always would widen this
-/// namespace's session and shell roots for another namespace's call.
+/// namespace's session and shell roots for another namespace's call. Nor does
+/// a chat's grant apply to an agent of another harness.
 fn folder_grant_duration(
     record: &PendingApprovalRecord,
     requested: Option<AccessDuration>,
 ) -> AccessDuration {
-    if record.namespace.is_some() && record.namespace != record.implicit_namespace {
+    if record.harness.is_some()
+        || record.namespace.is_some() && record.namespace != record.implicit_namespace
+    {
         AccessDuration::Once
     } else {
         requested.unwrap_or(AccessDuration::Once)
@@ -762,6 +765,17 @@ mod tests {
             assert!(!allow_lacks_namespace_echo(&own, Some("laptop")));
             assert!(!allow_lacks_namespace_echo(&own, Some("default")));
         }
+    }
+
+    #[test]
+    fn a_folder_grant_for_an_agent_of_another_harness_lasts_one_call() {
+        use AccessDuration::{Always, Once, Session};
+        let record = PendingApprovalRecord {
+            harness: Some("claude-code".into()),
+            ..held_in(Some("default"), Some("default"))
+        };
+        assert_eq!(folder_grant_duration(&record, Some(Session)), Once);
+        assert_eq!(folder_grant_duration(&record, Some(Always)), Once);
     }
 
     #[test]

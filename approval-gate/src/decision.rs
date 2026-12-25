@@ -23,7 +23,7 @@
 
 use serde_json::Value;
 
-use crate::types::{AlwaysAllowEntry, ApprovalSettings, PermissionMode};
+use crate::types::{AlwaysAllowEntry, ApprovalSettings, PermissionMode, another_harness};
 
 /// The harness's spawn: an agent starting a sub-agent.
 pub const SPAWN_ID: &str = "harness::spawn";
@@ -39,10 +39,7 @@ pub fn is_foreign_spawn(function_id: &str, arguments: &Value) -> bool {
     function_id == SPAWN_ID
         && match arguments.get("harness") {
             None | Some(Value::Null) => false,
-            Some(Value::String(harness)) => {
-                let harness = harness.trim();
-                !harness.is_empty() && harness != "iii"
-            }
+            Some(Value::String(harness)) => another_harness(Some(harness)).is_some(),
             Some(_) => true,
         }
 }

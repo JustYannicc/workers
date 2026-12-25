@@ -215,7 +215,9 @@ fn needs_no_human_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemar
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
     /// Effective permission mode for sessions with no stored approval
-    /// settings record.
+    /// settings record. For agents that run in another harness, such as Claude
+    /// Code, it holds in every session: a session's own mode can only make it
+    /// stricter for them.
     #[serde(default)]
     pub default_mode: PermissionMode,
     /// Agent permission rules evaluated inline by the gate (first match

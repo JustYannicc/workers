@@ -260,7 +260,7 @@ function MessageBody({
             message.namespace,
           )
       }
-      if (onAlwaysAllow && sessionId && functionCallId) {
+      if (onAlwaysAllow && !message.onceOnly && sessionId && functionCallId) {
         onAlwaysAllowHandler = () =>
           onAlwaysAllow(
             sessionId,

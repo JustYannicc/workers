@@ -77,7 +77,8 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
 
     // 2. One config + settings snapshot per call (race-safe). A state
     //    outage degrades to the configuration defaults: safe, because the
-    //    default never widens beyond what the deployment configured.
+    //    default never widens beyond what the deployment configured. For an
+    //    agent of another harness it degrades to mode manual.
     let cfg = deps.config().await;
 
     // With a policy configured, a redelivered step for a call already held
@@ -820,29 +821,77 @@ mod tests {
             })
             .await;
         }
-        with_stack(BootOpts::needs_approval(), |stack| async move {
+        with_stack(BootOpts::needs_approval(), move |stack| async move {
             use PermissionMode::{Auto, Full, Manual};
-            for (n, (default_mode, chats, output)) in [
-                (Full, None, HookOutput::Continue),
-                (Full, Some(json!({ "mode": "full" })), HookOutput::Continue),
-                (Full, Some(json!({ "mode": "auto" })), HookOutput::Hold),
-                (Full, Some(json!({ "mode": "manual" })), HookOutput::Hold),
-                (Full, Some(json!({ "mode": "unknown" })), HookOutput::Hold),
-                (Auto, Some(json!({ "mode": "full" })), HookOutput::Hold),
-                (Manual, None, HookOutput::Hold),
+            let rules = || Vec::new();
+            let in_auto =
+                || vec![json!({ "function": "mail::send", "action": "allow", "modes": ["auto"] })];
+            let trusting = json!({ "mode": "auto", "always_allow": [&grant] });
+            for (n, (default_mode, rules, chats, output)) in [
+                (Full, rules(), None, HookOutput::Continue),
+                (
+                    Full,
+                    rules(),
+                    Some(json!({ "mode": "full" })),
+                    HookOutput::Continue,
+                ),
+                (
+                    Full,
+                    rules(),
+                    Some(json!({ "mode": "auto" })),
+                    HookOutput::Hold,
+                ),
+                (
+                    Full,
+                    rules(),
+                    Some(json!({ "mode": "manual" })),
+                    HookOutput::Hold,
+                ),
+                (
+                    Full,
+                    rules(),
+                    Some(json!({ "mode": "unknown" })),
+                    HookOutput::Hold,
+                ),
+                (
+                    Auto,
+                    rules(),
+                    Some(json!({ "mode": "full" })),
+                    HookOutput::Hold,
+                ),
+                (Auto, rules(), Some(trusting), HookOutput::Hold),
+                (Auto, in_auto(), None, HookOutput::Continue),
+                (
+                    Auto,
+                    in_auto(),
+                    Some(json!({ "mode": "manual" })),
+                    HookOutput::Hold,
+                ),
+                (
+                    Full,
+                    in_auto(),
+                    Some(json!({ "mode": "auto" })),
+                    HookOutput::Continue,
+                ),
+                (
+                    Manual,
+                    in_auto(),
+                    Some(json!({ "mode": "full" })),
+                    HookOutput::Hold,
+                ),
+                (Manual, rules(), None, HookOutput::Hold),
             ]
             .into_iter()
             .enumerate()
             {
                 *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
                     default_mode,
+                    rules,
                     ..crate::config::WorkerConfig::default()
                 });
                 let chat = format!("s_{n}");
                 if let Some(chats) = &chats {
-                    crate::state::set(&stack.iii, SETTINGS_SCOPE, &chat, chats.clone())
-                        .await
-                        .unwrap();
+                    state_set(&stack.iii, SETTINGS_SCOPE, &chat, chats.clone()).await;
                 }
                 let mut v = test_hook_input(&chat, "c_1", "mail::send");
                 v["harness"] = json!("claude-code");
@@ -851,7 +900,7 @@ mod tests {
                         .await
                         .unwrap(),
                     output,
-                    "default {default_mode:?}, the chat's {chats:?}"
+                    "row {n}: default {default_mode:?}, the chat's {chats:?}"
                 );
             }
         })

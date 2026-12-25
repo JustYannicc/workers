@@ -302,6 +302,8 @@ export interface FunctionCallMessage extends BaseMessage {
   namespace?: string
   /** Why the agent asked for a person to allow this call — shown in the prompt. */
   needsHuman?: string
+  /** An answer counts for this one call: the prompt offers no "approve always". */
+  onceOnly?: boolean
   /** How a held call was decided, from its result entry: `by` is the name of
    * the connection the decision came in by. */
   approval?: ApprovalNote
@@ -581,6 +583,7 @@ export interface MessagePatch {
   sessionId?: string
   namespace?: string
   needsHuman?: string
+  onceOnly?: boolean
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

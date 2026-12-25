@@ -65,15 +65,18 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           ...(typeof record.needs_human === 'string'
             ? { needsHuman: record.needs_human }
             : {}),
+          ...(record.harness ? { onceOnly: true } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {
                   requestedRoot: accessRequest.requested_root,
                   attemptedPath: accessRequest.attempted_path,
                   errorCode: accessRequest.error_code,
-                  // The gate gives a call in another namespace one call only.
-                  ...(record.namespace &&
-                  record.namespace !== record.implicit_namespace
+                  // The gate gives a call in another namespace, or of an
+                  // agent in another harness, one call only.
+                  ...(record.harness ||
+                  (record.namespace &&
+                    record.namespace !== record.implicit_namespace)
                     ? { onceOnly: true }
                     : {}),
                 },

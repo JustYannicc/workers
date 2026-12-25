@@ -35,6 +35,8 @@ export type StreamEvent =
       sessionId?: string
       /** Why the agent asked for a person to allow this call, in its words. */
       needsHuman?: string
+      /** An answer counts for this one call: no "approve always". */
+      onceOnly?: boolean
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a

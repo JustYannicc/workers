@@ -108,7 +108,7 @@
             "type": "string"
           },
           "harness": {
-            "description": "The harness whose agent makes the call, when it is not iii's own. The chat's \"approve always\" does not apply to such a call, so a surface offers allow and deny only.",
+            "description": "The harness whose agent makes the call, when it is not iii's own. The chat's \"approve always\" does not apply to such a call and a folder is granted for the one call, so a surface offers allow and deny only.",
             "type": [
               "string",
               "null"

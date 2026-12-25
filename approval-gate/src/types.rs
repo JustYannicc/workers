@@ -213,8 +213,8 @@ pub struct PendingApprovalRecord {
     #[serde(default)]
     pub depth: i64,
     /// The harness whose agent makes the call, when it is not iii's own. The
-    /// chat's "approve always" does not apply to such a call, so a surface
-    /// offers allow and deny only.
+    /// chat's "approve always" does not apply to such a call and a folder is
+    /// granted for the one call, so a surface offers allow and deny only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 
@@ -386,7 +386,9 @@ impl HookInput {
 
 /// The harness whose agent makes a call, when it is not iii's own.
 pub fn another_harness(harness: Option<&str>) -> Option<&str> {
-    harness.filter(|harness| *harness != "iii")
+    harness
+        .map(str::trim)
+        .filter(|harness| !harness.is_empty() && *harness != "iii")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -545,7 +547,8 @@ pub struct GetSettingsRequest {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct EvaluateRequest {
-    /// Session whose effective settings apply (mode + always-allow list).
+    /// Session whose effective settings apply (mode + always-allow list; with
+    /// `harness`, only its mode, where that is stricter).
     pub session_id: String,
     /// The function id to evaluate.
     pub function_id: String,

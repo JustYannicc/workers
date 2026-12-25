@@ -310,9 +310,10 @@ agent has its own permission mode there, so for its calls of iii's functions
 this deployment's `default_mode` applies. The chat's own mode counts only
 where it is stricter (or cannot be read: then as `manual`), and the chat's
 trust list and "approve always" do not count at all. The floor, `rules`,
-`policy` and a worker's mark decide as for any call. `approval::evaluate`
-takes the same `harness`. The pending record carries it; a surface offers
-allow and deny there, and no "approve always".
+`policy` and a worker's mark decide as for any call; a rule limited to a mode
+(`modes`) goes by the mode that results. `approval::evaluate` takes the same
+`harness`. The pending record carries it; a surface offers allow and deny
+there, no "approve always", and a folder is granted for the one call.
 
 ### Functions that need a person
 
@@ -499,7 +500,7 @@ stored values are never overwritten except to add a missing `rules` field.
 
 ```jsonc
 {
-  "default_mode": "manual",        // manual | auto | full — sessions with no stored settings
+  "default_mode": "manual",        // manual | auto | full — sessions with no stored settings; for agents in other harnesses, the loosest mode in any session
   "rules": [                       // first match wins; no match → hold
     "!approval::*",
     { "function": "state::get", "action": "allow", "modes": ["auto"] }

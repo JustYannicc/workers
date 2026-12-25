@@ -102,6 +102,9 @@ export interface PendingApprovalRecord {
   /** Why the agent asked for a person to allow this call, in its own words;
    * empty when it gave no reason, absent when it did not ask. */
   needs_human?: string | null
+  /** The harness whose agent makes the call, when it is not iii's own. No
+   * grant of this chat applies to such a call. */
+  harness?: string | null
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

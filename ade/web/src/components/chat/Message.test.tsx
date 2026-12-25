@@ -33,6 +33,34 @@ const assistantMessage: AssistantMessage = {
   createdAt: 0,
 }
 
+describe('a call that waits for approval', () => {
+  it.each([
+    [undefined, true],
+    [true, false],
+  ])('with onceOnly %s, offers "approve always": %s', (onceOnly, offered) => {
+    const html = renderToStaticMarkup(
+      <Message
+        message={{
+          id: 'held',
+          role: 'function-call',
+          functionId: 'mail::send',
+          input: {},
+          pendingApproval: true,
+          functionCallId: 'fc-1',
+          sessionId: 'sess-a',
+          onceOnly,
+          createdAt: 0,
+        }}
+        sessionId="sess-a"
+        onResolveApproval={async () => {}}
+        onAlwaysAllow={async () => {}}
+      />,
+    )
+    expect(html).toContain('data-message-action="deny"')
+    expect(html.includes('approve always')).toBe(offered)
+  })
+})
+
 describe('AssistantMessage', () => {
   it('shows the session agent profile name in the message header', () => {
     const html = renderToStaticMarkup(
