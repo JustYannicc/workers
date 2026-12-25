@@ -754,6 +754,20 @@ async fn removing_an_agent_ends_its_install() {
     }
 }
 
+/// The look at who signed a program can take minutes.
+#[tokio::test]
+async fn an_install_can_be_stopped_while_its_signature_is_checked() {
+    let mut desk = Desk::new();
+    desk.signer = Some(Arc::new(|_| Box::pin(std::future::pending())));
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Checking).await;
+    let removed = tokio::time::timeout(Duration::from_secs(10), remove(&worker)).await;
+    removed.expect("it doesn't wait for the check").unwrap();
+    at(&worker, Step::Failed).await;
+    assert!(desk.folders().is_empty());
+}
+
 #[tokio::test]
 async fn an_update_that_is_stopped_leaves_what_was_there() {
     let desk = Desk::new();

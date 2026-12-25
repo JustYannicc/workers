@@ -344,7 +344,10 @@ impl Manager {
             // Nobody signs a script, as nearly every program from npm is one.
             // Its page says so.
             Some(signer) if program.npm.is_none() || !is_script(&new.files().join(command)) => {
-                match signer(new.files().join(command)).await? {
+                match run
+                    .unless_stopped(signer(new.files().join(command)))
+                    .await?
+                {
                     Some(name) => Some(name),
                     None => run
                         .unless_stopped(self.second_yes(run))
