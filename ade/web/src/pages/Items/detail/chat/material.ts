@@ -1,5 +1,5 @@
 import type { Cite, DiffLine } from '@/lib/cites/cite'
-import { MAX_QUOTE_CHARS } from '@/lib/cites/cite'
+import { MAX_COMMENT_CHARS, MAX_QUOTE_CHARS } from '@/lib/cites/cite'
 import type {
   ItemAnswer,
   ItemText,
@@ -93,6 +93,9 @@ export function linesOf(
   lines: string,
   comment: string,
 ): Cite {
+  const words = comment.trim()
+  // All of it stays in its box beside the code.
+  const isLong = words.length > MAX_COMMENT_CHARS
   const at = (
     added?: number | null,
     removed?: number | null,
@@ -106,7 +109,11 @@ export function linesOf(
   return {
     version: 1,
     text: cut(lines),
-    ...(comment.trim() ? { comment: comment.trim() } : {}),
+    ...(words
+      ? {
+          comment: isLong ? `${words.slice(0, MAX_COMMENT_CHARS - 1)}…` : words,
+        }
+      : {}),
     source: {
       kind: 'diff',
       path,
