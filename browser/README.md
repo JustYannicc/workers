@@ -1559,18 +1559,20 @@ What is inside a frame of another site or a closed shadow root cannot be
 checked, and the card says so; neither can anything in Lightpanda or Obscura.
 An MCP client's call belongs to no chat, so "Approve always" never covers it.
 
-A page can mark a control that a person should decide about:
-`<button data-agent-confirm="Deletes the bucket and its files">`. The
-describer then answers with that sentence as `needs_human`, for a click by ref
-or by coordinates, a choice, a drag of it or onto it, Enter in a field of the form
-the button submits, and the arrow keys in a list, a radio group and a slider. A gate that asks with `check: true` before a call learns this
-without the page being scrolled, and without the call being kept when there is
-no mark. If the mark appears after that, the worker tells `approval::evaluate`
-the sentence and goes on only if the call is allowed all the same. An agent's
-`browser::run` stops before such a control. The sentence is the page's own
-text: one plain line, cut, without addresses. Any website can set it, so it
-only ever adds a question. This doesn't hold for code an agent runs in the
-page, and a mark in another site's frame isn't seen.
+A page can mark a control that a person should decide about: `<button
+data-agent-confirm="Deletes the bucket and its files">`. The describer then
+answers with that sentence as `needs_human`, for a click by ref or by
+coordinates, a choice, a drag of it or onto it, Enter in a field of the form
+the button submits, and the arrow keys in a list, a radio group and a slider. A
+gate that asks with `check: true` before a call learns this without the page
+being scrolled, and without the call being kept when there is no mark.
+`within_ms` says how long the gate waits: a call whose answer takes longer
+isn't kept, since no card shows it. If the mark appears after that, the worker
+tells `approval::evaluate` the sentence and goes on only if the call is allowed
+all the same. An agent's `browser::run` stops before such a control. The
+sentence is the page's own text: one plain line, cut, without addresses. Any
+website can set it, so it only ever adds a question. This doesn't hold for code
+an agent runs in the page, and a mark in another site's frame isn't seen.
 
 ## Element picking
 

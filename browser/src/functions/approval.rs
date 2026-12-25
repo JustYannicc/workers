@@ -9,6 +9,7 @@
 //! refused.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
@@ -68,6 +69,18 @@ pub struct DescribeInput {
     /// card's as well.
     #[serde(default)]
     pub check: bool,
+    /// How long the gate waits for this answer. One that takes longer is on no
+    /// card, so the call is not remembered.
+    #[serde(default)]
+    pub within_ms: Option<u64>,
+}
+
+impl DescribeInput {
+    /// Whether the gate still waits for an answer it asked for at `asked_at`.
+    fn in_time(&self, asked_at: Instant) -> bool {
+        self.within_ms
+            .is_none_or(|most| asked_at.elapsed() < Duration::from_millis(most))
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -417,6 +430,7 @@ async fn now(sessions: &Sessions, req: &ActInput, check: bool) -> Option<Asked> 
 fn say(
     sessions: &Sessions,
     input: &DescribeInput,
+    asked_at: Instant,
     call: String,
     current: Option<Asked>,
     line: impl Fn(&Asked) -> DescribeOutput,
@@ -436,8 +450,9 @@ fn say(
     }
     let said = line(&current);
     // A call that needs nobody is not kept: it would be refused because the
-    // page moved on in the meantime, and nobody was told anything.
-    if !input.check || said.needs_human.is_some() {
+    // page moved on in the meantime, and nobody was told anything. Nor is one
+    // whose answer comes too late to be on the card.
+    if input.in_time(asked_at) && (!input.check || said.needs_human.is_some()) {
         asked.put(call, current);
     }
     said
@@ -448,6 +463,7 @@ async fn describe(
     function_id: &str,
     input: DescribeInput,
 ) -> Result<DescribeOutput, String> {
+    let asked_at = Instant::now();
     let arguments = &input.arguments;
     let tab = arguments.get("session_id").and_then(Value::as_str);
     if tab.is_some_and(|id| sessions.is_the_persons(id)) {
@@ -462,26 +478,43 @@ async fn describe(
                     .into());
             }
             let current = now(sessions, &req, input.check).await;
-            say(sessions, &input, key(function_id, &req), current, |asked| {
-                DescribeOutput {
+            say(
+                sessions,
+                &input,
+                asked_at,
+                key(function_id, &req),
+                current,
+                |asked| DescribeOutput {
                     summary: act_summary(&req, asked),
                     needs_human: asked.needs_human(&req),
-                }
-            })
+                },
+            )
         }
         super::SESSIONS_STOP_ID => {
             let req: StopInput = read(arguments)?;
             let current = whole_tab(sessions, &req.session_id).await;
-            say(sessions, &input, key(function_id, &req), current, |asked| {
-                format!("Close the tab on {}", site(&asked.url)).into()
-            })
+            say(
+                sessions,
+                &input,
+                asked_at,
+                key(function_id, &req),
+                current,
+                |asked| format!("Close the tab on {}", site(&asked.url)).into(),
+            )
         }
         super::CLEAR_DATA_ID => {
             let req: ClearDataInput = read(arguments)?;
             let current = whole_tab(sessions, &req.session_id).await;
-            say(sessions, &input, key(function_id, &req), current, |asked| {
-                format!("Sign out of {} and delete what it stored", site(&asked.url)).into()
-            })
+            say(
+                sessions,
+                &input,
+                asked_at,
+                key(function_id, &req),
+                current,
+                |asked| {
+                    format!("Sign out of {} and delete what it stored", site(&asked.url)).into()
+                },
+            )
         }
         super::CLEAR_BROWSER_DATA_ID if sessions.any_tab_is_the_persons() => {
             "A tab of iii's browser is waiting for you. Allowing this will do nothing; the agent \
@@ -792,6 +825,19 @@ mod tests {
         };
         assert_eq!(drag.needs_human(&onto).as_deref(), Some("Deletes it"));
         assert_eq!(drag.needs_human(&click()), None);
+    }
+
+    #[test]
+    fn an_answer_nobody_waits_for_is_too_late() {
+        let asked = |within_ms: Option<u64>| DescribeInput {
+            arguments: json!({}),
+            again: false,
+            check: false,
+            within_ms,
+        };
+        let now = Instant::now();
+        assert!(asked(None).in_time(now) && asked(Some(60_000)).in_time(now));
+        assert!(!asked(Some(0)).in_time(now));
     }
 
     #[test]

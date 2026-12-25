@@ -19,21 +19,31 @@ const ALWAYS: Record<string, string> = {
   'browser::download::remove': EACH_TIME,
 }
 
-const summarySchema = z.object({ summary: z.string() })
+const answerSchema = z.object({ summary: z.string(), needs_human: z.string().optional() })
+
+/** What the call would do, and the sentence of a page that marked the control. */
+export function Told({ summary, needs_human }: z.infer<typeof answerSchema>) {
+  return (
+    <>
+      <p className="br-ui-approval-what">{summary}</p>
+      {needs_human ? <p className="br-ui-approval-says">The page says: “{needs_human}”</p> : null}
+    </>
+  )
+}
 
 function ApprovalView({ host, message }: { host: Host; message: FunctionCallMessage }) {
   const { functionId, input } = message
-  const [summary, setSummary] = useState('Reading the page…')
+  const [told, setTold] = useState<z.infer<typeof answerSchema>>({ summary: 'Reading the page…' })
   const leaf = functionId.replace('browser::', '').replaceAll('::', '-')
   useEffect(() => {
     let shown = true
     host.iii
       .call<unknown>(`browser::approval::${leaf}`, { arguments: input, again: true })
       .then((answer) => {
-        if (shown) setSummary(summarySchema.parse(answer).summary)
+        if (shown) setTold(answerSchema.parse(answer))
       })
       .catch(() => {
-        if (shown) setSummary("iii can't say which page this is for. Look at the tab before you allow it.")
+        if (shown) setTold({ summary: "iii can't say which page this is for. Look at the tab before you allow it." })
       })
     return () => {
       shown = false
@@ -41,7 +51,7 @@ function ApprovalView({ host, message }: { host: Host; message: FunctionCallMess
   }, [host, input, leaf])
   return (
     <div className="br-ui-approval">
-      <p className="br-ui-approval-what">{summary}</p>
+      <Told {...told} />
       <p>{ALWAYS[functionId]}</p>
       <JsonHighlight code={JSON.stringify(input, null, 2) ?? 'null'} />
     </div>

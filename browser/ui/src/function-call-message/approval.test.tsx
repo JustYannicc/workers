@@ -1,7 +1,7 @@
 import type { FunctionCallMessage, Host } from '@iii-dev/console-ui'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { renderApproval } from './approval'
+import { renderApproval, Told } from './approval'
 
 vi.mock('@iii-dev/console-ui', () => ({
   JsonHighlight: ({ code }: { code: string }) => <pre>{code}</pre>,
@@ -31,6 +31,13 @@ describe('a browser call that waits for a person', () => {
       expect(render(id)).toContain('may allow just this one call')
       expect(render(id)).not.toContain('It ends when')
     }
+  })
+
+  it("shows a marked control's sentence as the page's words, below what the click does", () => {
+    const summary = 'Click “Delete” (button) on shop.example'
+    const html = renderToStaticMarkup(<Told summary={summary} needs_human="Deletes the bucket" />)
+    expect(html.indexOf('The page says: “Deletes the bucket”')).toBeGreaterThan(html.indexOf(summary))
+    expect(renderToStaticMarkup(<Told summary={summary} />)).not.toContain('The page says')
   })
 
   it("leaves the console's own card for other calls and for calls that ran", () => {

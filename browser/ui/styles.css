@@ -1727,6 +1727,9 @@
   font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
+[data-iii-ui="browser"] .br-ui-approval-says {
+  overflow-wrap: anywhere;
+}
 [data-iii-ui="browser"] .br-ui-call-head {
   display: flex;
   align-items: center;
