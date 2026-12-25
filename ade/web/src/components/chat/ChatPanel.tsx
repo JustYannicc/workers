@@ -19,8 +19,10 @@ import { NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { useConversationsWithLimitWaits } from '@/hooks/use-conversations-with-limit-waits'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
+import { useLimitWaits } from '@/hooks/use-limit-waits'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   needsAreKnown,
@@ -707,12 +709,16 @@ export function ChatPanel({
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
   // Snoozing has to know what waits on the person with the list out of sight too.
-  const needs = useNeedsYou(
-    backend,
-    showList || (!pinned && snoozing.available),
-  )
+  const joinsState = showList || (!pinned && snoozing.available)
+  const needs = useNeedsYou(backend, joinsState)
+  // One that goes on by itself didn't fail, so its snooze holds. An archived
+  // chat doesn't go on, whatever it waits for.
+  const limitWaits = useLimitWaits(joinsState)
   const listedConversations = useConversationsWithNeeds(
-    useConversationsWithWaiting(conversations, observerWaiting),
+    useConversationsWithWaiting(
+      useConversationsWithLimitWaits(conversations, limitWaits),
+      observerWaiting,
+    ),
     needs,
   )
   const archivedChats = useConversationsWithNeeds(

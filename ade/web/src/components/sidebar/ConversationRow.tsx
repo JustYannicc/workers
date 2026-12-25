@@ -37,11 +37,13 @@ import {
 } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useClockValue } from '@/hooks/use-clock-value'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import { snoozedUntilText } from '@/lib/snooze-times'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
@@ -198,7 +200,15 @@ export function ConversationRow({
     runningSubagentCount: view.runningSubagentCount,
   })
   const activity = rowActivity(conversation, { depth, finishedUnseen })
-  const activityLabel = rowActivityLabel(activity, conversation)
+  const carriesOnAt =
+    activity === 'limit-wait' ? conversation.carriesOn?.untilMs : undefined
+  // The time in it is worded by the clock ("tomorrow 09:00", "at 09:00").
+  const waitLine = useClockValue((now) =>
+    carriesOnAt === undefined
+      ? ''
+      : limitWaitRowWords(carriesOnAt, { now }).long,
+  )
+  const activityLabel = waitLine || rowActivityLabel(activity, conversation)
   // A failure that was looked at rests, as a finish does.
   const status =
     activity === 'error' && failureSeen ? null : rowStatus(activity)

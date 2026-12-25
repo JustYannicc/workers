@@ -1,4 +1,5 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
+import type { CarriesOn } from '@/hooks/use-limit-waits'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { ChatGroup } from '@/lib/chat-groups'
 import type { ChatSnooze } from '@/lib/chat-snooze'
@@ -853,6 +854,11 @@ export interface Conversation {
   /** Since when it waits on the person (epoch ms), when the harness said it:
    *  the newest of what it waits for. */
   needsYouSince?: number
+  /**
+   * It stands at its usage limit and goes on by itself (`harness::limits::list`).
+   * Joined onto the list by the chat panel; absent when it doesn't.
+   */
+  carriesOn?: CarriesOn
   /**
    * The person put it to sleep (`session::snooze`), also once its time has
    * come. Joined onto the list; absent on an engine without snooze.

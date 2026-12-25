@@ -89,6 +89,14 @@ function runOf(
         runtime: runtime('idle'),
         latestRun: { status: 'completed', completedAt: since },
       }
+    case 'limit-wait':
+      return {
+        ...rest,
+        runtime: {
+          ...runtime('idle'),
+          carriesOnAt: isoOrNull(conversation.carriesOn?.untilMs),
+        },
+      }
     // It stays until the chat goes on: opening it doesn't give the plan back.
     case 'limited':
       return {

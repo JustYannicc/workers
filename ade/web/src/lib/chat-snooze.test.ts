@@ -111,6 +111,16 @@ describe('who is asleep', () => {
     expect(asleep(chat('a', { snoozed, status: 'done' }))).toEqual(['a'])
     expect(failed(AT - 1)).toEqual(['a'])
     expect(failed(AT + 1)).toEqual([])
+    // At a limit it goes on after by itself nothing failed.
+    const waits = { status: 'error', carriesOn: { untilMs: LATER } } as const
+    const heard = AT + 1
+    const waiting = chat('a', {
+      snoozed,
+      ...waits,
+      statusSince: { status: 'error', since: heard, reasonSince: heard },
+      serverStatusUpdatedAt: heard,
+    })
+    expect(asleep(waiting)).toEqual(['a'])
   })
 })
 
