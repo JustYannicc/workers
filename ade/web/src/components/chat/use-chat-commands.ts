@@ -9,6 +9,7 @@ import {
   type OwnCommand,
   parseOwnCommand,
   type SlashCommand,
+  USAGE_LIMITS_COMMAND,
 } from '@/lib/slash-commands'
 import { findListedWorkerCommand } from '@/lib/slash-lists'
 import {
@@ -41,7 +42,7 @@ function setsGoal({ entry, rest }: OwnCommand, typed: Typed): boolean {
 
 /** Not in the menu; typed all the same, it is no message for an agent. */
 const NO_LIMITS: SlashCommand = {
-  command: '/usage-limits',
+  command: USAGE_LIMITS_COMMAND,
   description: '',
   disabled: 'Nobody here knows how much of the plan this chat has used.',
   alone: true,
@@ -168,7 +169,7 @@ export function useChatCommands(host: ChatCommandsHost): {
       ...(openUsageLimits || limitsNotYet
         ? [
             {
-              command: '/usage-limits',
+              command: USAGE_LIMITS_COMMAND,
               description:
                 'Show how much of the plan is used, and when it is back',
               disabled: limitsNotYet,
