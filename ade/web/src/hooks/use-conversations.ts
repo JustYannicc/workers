@@ -41,6 +41,7 @@ import {
   type SystemPromptAddon,
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
+import { createDraftSync, type DraftSync } from '@/hooks/lib/draft-sync'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
@@ -51,7 +52,6 @@ import {
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
-  saveDraftWithFiles,
 } from '@/lib/attachments/draft-attachments'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
@@ -1851,7 +1851,7 @@ export function withoutUnsentMessage(
   }
 }
 
-export interface ConversationsApi {
+export interface ConversationsApi extends DraftSync {
   /** The sidebar's conversations (an archived conversation's sessions left
    * out, chat-archive §7). */
   conversations: Conversation[]
@@ -2015,9 +2015,9 @@ export interface ConversationsApi {
   getDraftAttachments: (id: string) => Attachment[] | undefined
   /**
    * Resolves once every draft on this page, with its files, is with its
-   * session. Rejects, with why, when one can't be.
+   * session (only `chat`'s, if given). Rejects, with why, when one can't be.
    */
-  saveDrafts: () => Promise<void>
+  saveDrafts: (chat?: string) => Promise<void>
 }
 
 /**
@@ -2592,6 +2592,20 @@ export function useConversations(
   const storedAgainRef = useRef(new Set<string>())
   /** Saves that failed, until one gets through: what the session may lack. */
   const unsavedDraftsRef = useRef(new Map<string, PendingDraft>())
+  /** Saves sent since, not confirmed: the session may hold any of them. */
+  const sentDraftsRef = useRef(new Map<string, SavedDraft[]>())
+  /** The session's draft as the page read it, before the first change here. */
+  const noteReadDraft = useCallback((id: string) => {
+    const conv = conversationsRef.current.find((c) => c.id === id)
+    const touched =
+      draftTextsRef.current.has(id) ||
+      draftAttachmentsRef.current.get(id) !== undefined
+    if (!conv || touched) return
+    lastSavedDraftRef.current.set(id, {
+      text: conv.draftText ?? '',
+      attachmentIds: draftAttachmentIds(conv.draftAttachments ?? []),
+    })
+  }, [])
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -2604,6 +2618,29 @@ export function useConversations(
       setConversations((list) => list.map((c) => (c.id === id ? patch(c) : c)))
     },
     [],
+  )
+
+  const serverEnabledRef = useRef(serverEnabled)
+  serverEnabledRef.current = serverEnabled
+  /** Save what the store has for a chat now; set further down. */
+  const saveDraftNowRef = useRef((_id: string) => {})
+  const draftSync = useMemo(
+    () =>
+      createDraftSync({
+        shared: () => serverEnabledRef.current === true,
+        conversation: (id) => conversationsRef.current.find((c) => c.id === id),
+        patch: patchConversation,
+        texts: draftTextsRef.current,
+        attachments: draftAttachmentsRef.current,
+        lastSaved: lastSavedDraftRef.current,
+        sent: sentDraftsRef.current,
+        failed: unsavedDraftsRef.current,
+        cancel: (id) => {
+          if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
+        },
+        save: (id) => saveDraftNowRef.current(id),
+      }),
+    [patchConversation],
   )
 
   // A metadata event does not say whether the session's updated_at moved
@@ -3371,9 +3408,7 @@ export function useConversations(
           setConversations((list) =>
             list.filter((c) => c.id !== event.session_id),
           )
-          unsavedDraftsRef.current.delete(event.session_id)
-          if (pendingDraftRef.current?.id === event.session_id)
-            pendingDraftRef.current = null
+          draftSync.forgetDraft(event.session_id)
           revisionsRef.current.delete(event.session_id)
           setActiveId((current) =>
             current === event.session_id ? null : current,
@@ -3390,6 +3425,7 @@ export function useConversations(
     }
   }, [
     serverEnabled,
+    draftSync,
     clearConversationMissing,
     markConversationMissing,
     patchConversation,
@@ -4242,13 +4278,8 @@ export function useConversations(
         if (retryTimer) clearTimeout(retryTimer)
         hydrationRetryTimersRef.current.delete(deletedId)
         revisionsRef.current.delete(deletedId)
-        draftTextsRef.current.delete(deletedId)
-        draftAttachmentsRef.current.delete(deletedId)
+        draftSync.forgetDraft(deletedId)
         draftUploadChainRef.current.delete(deletedId)
-        lastSavedDraftRef.current.delete(deletedId)
-        unsavedDraftsRef.current.delete(deletedId)
-        if (pendingDraftRef.current?.id === deletedId)
-          pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
           pendingSelectIdRef.current = null
         // Deletion is confirmed; release only claims for the reported subtree.
@@ -4260,6 +4291,7 @@ export function useConversations(
     },
     [
       serverEnabled,
+      draftSync,
       invalidateSessionMetaLookup,
       markConversationMissing,
       forgetNewChatDraft,
@@ -4775,53 +4807,33 @@ export function useConversations(
     pendingDraftRef.current = null
     if (!pending) return
     const chain = draftSaveChainRef.current
-    const unsaved = unsavedDraftsRef.current
-    // A list of files whose own save failed still has to get there.
-    const files = () =>
-      pending.attachmentIds ?? unsaved.get(pending.id)?.attachmentIds
-    // Only while no save runs: what it leaves there is not what was saved last
-    // (sending empties the draft while its words are still on their way).
-    if (
-      !chain.has(pending.id) &&
+    // Only while none is on its way or lost: what it leaves there is not what
+    // was saved last (sending empties the draft while its words are still on
+    // their way).
+    const isSaved = () =>
+      !sentDraftsRef.current.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    )
-      return
+    if (!chain.has(pending.id) && isSaved()) return
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
         // value already. The saved-marker moves only AFTER the RPC resolves —
-        // a failed save stays eligible for retry on the next flush.
-        const saved = lastSavedDraftRef.current.get(pending.id)
-        if (draftSaveIsRedundant(saved, pending)) return
-        const attachmentIds = files()
-        const { refused } = await saveDraftWithFiles(
-          pending.id,
-          pending.text,
-          attachmentIds,
-        )
-        unsaved.delete(pending.id)
-        lastSavedDraftRef.current.set(pending.id, {
-          text: pending.text,
-          // A text-only save leaves the server's list as it was.
-          attachmentIds:
-            refused === undefined
-              ? (attachmentIds ?? saved?.attachmentIds)
-              : undefined,
-        })
+        // a failed save stays eligible for retry on the next flush. A chat
+        // whose session is not read is not saved: that would go over what is
+        // there. All of it is saved once it is joined.
+        if (isSaved() || draftSync.isUnread(pending.id)) return
+        const refused = await draftSync.saveDraft(pending.id, pending)
         if (refused) storeAgainRef.current(pending.id, refused)
-        else if (refused === undefined)
+        else if (refused === undefined) {
+          const there = lastSavedDraftRef.current.get(pending.id)?.attachmentIds
           for (const chip of draftAttachmentsRef.current.get(pending.id) ?? [])
-            if (chip.attachmentId && attachmentIds?.includes(chip.attachmentId))
+            if (chip.attachmentId && there?.includes(chip.attachmentId))
               storedAgainRef.current.delete(chip.id)
+        }
       })
       .catch((err) => {
-        // It may have landed all the same: nobody knows what is saved now, so
-        // the next save goes, whatever it carries.
-        lastSavedDraftRef.current.delete(pending.id)
-        // A deleted chat has no draft to save.
-        if (errText(err).includes('session/not_found'))
-          unsaved.delete(pending.id)
-        else unsaved.set(pending.id, { ...pending, attachmentIds: files() })
+        // It may have landed all the same: nobody knows what is saved now
+        // (`draft-sync`), so the next save goes, whatever it carries.
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4830,7 +4842,7 @@ export function useConversations(
         if (chain.get(pending.id) === tail) chain.delete(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [draftSync])
 
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
@@ -4839,6 +4851,8 @@ export function useConversations(
       back to back and must land in ONE `set-draft` that empties both. */
   const queueDraftSave = useCallback(
     (id: string, patch: { text?: string; attachmentIds?: string[] }) => {
+      // Also a file of theirs that is stored only now, its words long saved.
+      draftSync.draftChanged(id)
       const pending = pendingDraftRef.current
       if (pending && pending.id !== id) flushDraft()
       const carried = pending?.id === id ? pending : undefined
@@ -4857,11 +4871,14 @@ export function useConversations(
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
       draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DEBOUNCE_MS)
     },
-    [flushDraft],
+    [draftSync, flushDraft],
   )
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
+      noteReadDraft(id)
+      // Here and not only with the save: without sessions none is queued.
+      draftSync.draftChanged(id)
       draftTextsRef.current.set(id, text)
       const conv = conversationsRef.current.find((c) => c.id === id)
       // Local drafts have no session yet; their text lives in the ref map so
@@ -4875,7 +4892,7 @@ export function useConversations(
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, draftSync, noteReadDraft, queueDraftSave],
   )
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -4977,6 +4994,7 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
+      noteReadDraft(id)
       const next = draftAttachmentsRef.current.set(id, attachments)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
@@ -4991,10 +5009,16 @@ export function useConversations(
       if (!conv || conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
+      draftSync.draftChanged(id)
       // The copies go: the list saved last is no longer one the session can
       // have, also when an undo brings the same one back.
-      if (removedStoredAttachmentIds(previous, next, change.reason).length > 0)
-        lastSavedDraftRef.current.delete(id)
+      if (
+        removedStoredAttachmentIds(previous, next, change.reason).length > 0
+      ) {
+        const saved = lastSavedDraftRef.current.get(id)
+        const sent = sentDraftsRef.current.get(id) ?? []
+        if (saved) sentDraftsRef.current.set(id, [...sent, saved])
+      }
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
@@ -5002,7 +5026,14 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      draftSync,
+      noteReadDraft,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+    ],
   )
 
   const getDraftAttachments = useCallback(
@@ -5016,45 +5047,93 @@ export function useConversations(
     [],
   )
 
-  const saveDrafts = useCallback(async () => {
-    const uploads = draftUploadChainRef.current
-    const saves = draftSaveChainRef.current
-    const unsaved = unsavedDraftsRef.current
-    do {
-      await Promise.allSettled(uploads.values())
-      const only = conversationsRef.current.find((c) =>
-        hasUnstoredDraftAttachments(
-          draftAttachmentsRef.current.get(c.id) ?? [],
-        ),
-      )
-      if (only)
-        throw new Error(
-          `a file in “${only.title || 'New chat'}” is not stored yet. Send it or remove it first.`,
-        )
+  const saveDraftNow = useCallback(
+    (id: string) => {
+      const chips = draftAttachmentsRef.current.get(id)
+      if (chips && hasUnstoredDraftAttachments(chips)) storeDraftAttachments(id)
+      queueDraftSave(id, {
+        text: draftTextsRef.current.get(id),
+        attachmentIds: chips && draftAttachmentIds(chips),
+      })
       flushDraft()
-      await Promise.all(saves.values())
-      // What failed before gets one more try, now that it counts.
-      for (const [id, { text }] of [...unsaved]) {
-        queueDraftSave(id, { text: draftTextsRef.current.get(id) ?? text })
-        flushDraft()
-      }
-      await Promise.all(saves.values())
-      if (unsaved.size > 0) throw new Error('your draft could not be saved.')
-      // Again for whatever was written meanwhile.
-    } while (uploads.size > 0 || saves.size > 0 || pendingDraftRef.current)
-  }, [flushDraft, queueDraftSave])
+    },
+    [storeDraftAttachments, queueDraftSave, flushDraft],
+  )
+  saveDraftNowRef.current = saveDraftNow
 
-  /* A hidden tab may be a refresh in progress — flush the pending save so
-     the debounce window doesn't swallow the last keystrokes. */
+  const saveDrafts = useCallback(
+    async (chat?: string) => {
+      if (chat !== undefined && !serverEnabledRef.current)
+        throw new Error('the sessions are away.')
+      const uploads = draftUploadChainRef.current
+      const saves = draftSaveChainRef.current
+      const running = (chains: Map<string, Promise<void>>) =>
+        [...chains].flatMap(([id, chain]) =>
+          chat === undefined || id === chat ? [chain] : [],
+        )
+      const chats = () =>
+        conversationsRef.current.filter(
+          ({ id }) => chat === undefined || id === chat,
+        )
+      do {
+        await Promise.allSettled(running(uploads))
+        const only = chats().find((c) =>
+          hasUnstoredDraftAttachments(
+            draftAttachmentsRef.current.get(c.id) ?? [],
+          ),
+        )
+        if (only)
+          throw new Error(
+            `a file in “${only.title || 'New chat'}” is not stored yet. Send it or remove it first.`,
+          )
+        flushDraft()
+        await Promise.all(running(saves))
+        // What failed before gets one more try, now that it counts.
+        for (const id of draftSync.unsavedChats()) {
+          if (chat !== undefined && id !== chat) continue
+          await draftSync.lookFirst(id)
+          saveDraftNow(id)
+        }
+        await Promise.all(running(saves))
+        // One of a chat deleted meanwhile has nowhere to go.
+        if (chats().some((c) => unsavedDraftsRef.current.has(c.id)))
+          throw new Error('your draft could not be saved.')
+        // Again for whatever was written meanwhile.
+      } while (
+        running(uploads).length > 0 ||
+        running(saves).length > 0 ||
+        (pendingDraftRef.current &&
+          (chat === undefined || pendingDraftRef.current.id === chat))
+      )
+    },
+    [draftSync, flushDraft, saveDraftNow],
+  )
+
+  /* A hidden tab may be a refresh in progress — save what is not yet, so
+     the debounce window doesn't swallow the last keystrokes. A window that
+     loses the focus may lose it to another one with the same chat. */
   useEffect(() => {
     if (!serverEnabled || typeof document === 'undefined') return
+    const saveAll = () => {
+      flushDraft()
+      draftSync.retryDrafts()
+    }
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') flushDraft()
+      if (document.visibilityState === 'hidden') saveAll()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
-    return () =>
+    window.addEventListener('blur', saveAll)
+    return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
-  }, [serverEnabled, flushDraft])
+      window.removeEventListener('blur', saveAll)
+    }
+  }, [serverEnabled, flushDraft, draftSync])
+  // The sessions are there, or there again: what waited for them goes on.
+  useEffect(() => {
+    if (!serverEnabled || connectionState !== 'connected') return
+    draftSync.retryDrafts()
+    return draftSync.stopRetries
+  }, [serverEnabled, connectionState, draftSync])
 
   return {
     conversations: listedConversations,
@@ -5103,6 +5182,10 @@ export function useConversations(
     setDraftAttachments,
     getDraftAttachments,
     saveDrafts,
+    connectDrafts: draftSync.connectDrafts,
+    heardDraft: draftSync.heardDraft,
+    readDraft: draftSync.readDraft,
+    leaveDrafts: draftSync.leaveDrafts,
   }
 }
 
