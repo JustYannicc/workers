@@ -355,3 +355,19 @@ it('a usage limit stands in the row with its buttons', async () => {
     'The harness did not answer.',
   )
 })
+
+// Prevents: the same approval twice at the end of the chat, as a card and as a line that
+// only opens the sub-agent's chat with that card.
+it('says nothing of an approval whose card stands in the chat', async () => {
+  const needs = (kind: WaitingEntry['kind']) =>
+    entry({ id: kind, kind, state: 'needs_you', title: 'Ask', sessionId: 's2' })
+  has(needs('approval'))
+  await show()
+  expect(lines()[0]).toContain('A sub-agent needs your approval')
+  await show({ approvalsHere: new Set(['s2']) })
+  expect(host.textContent).toBe('')
+  has(needs('question'))
+  await act(async () => ring())
+  await pass()
+  expect(lines()[0]).toContain('A sub-agent asks you')
+})
