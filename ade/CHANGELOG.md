@@ -62,6 +62,10 @@
   address with the email in it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
+- **Traces asks the engine for nothing while its pane is covered.** Behind another tab of its pane,
+  or in a phone's hidden column, it went on reading the list, the strip and the open trace up to
+  once a second. It keeps what it shows, and catches up once it is back if anything changed. The
+  open trace is no longer read in a hidden browser tab either.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
