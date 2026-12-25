@@ -3,11 +3,23 @@
 export const SECTION = 'Agents from the registry'
 export const SECTION_ABOUT =
   'The ACP registry is a public list of coding agents. iii shows what would come and from where before it installs one.'
-export const ADD = 'Add an agent'
+export const ADD_AGENT = 'Add an agent'
 
-export const SEARCH = 'Search agents…'
+/** The one dialog for everything one can add. */
+export const ADD = 'Add an agent or a provider'
+export const WAITING = 'On this computer, not ready yet'
+export const AGENTS = 'Agents'
+export const PROVIDERS = 'Model providers, for iii’s own chats'
+export const OWN_PROVIDERS = 'Those you have'
+export const REST = 'More agents'
+export function showRest(count: number): string {
+  return `Show ${count} more from the ACP registry`
+}
+
+export const SEARCH = 'Search agents and providers…'
+export const SEARCH_LABEL = 'Search agents and model providers'
 export const SEARCHING = 'Reading the registry…'
-export const NONE_TITLE = 'No agent fits'
+export const NONE_TITLE = 'Nothing fits'
 export const NONE_BODY = 'Try fewer or other words.'
 export function more(count: number): string {
   return count === 1

@@ -1,6 +1,6 @@
 import { Ellipsis } from '@iii-workers/icons'
 import { useState } from 'react'
-import { AddAgentDialog } from '@/components/agent-registry/AddAgentDialog'
+import { AddDialog } from '@/components/agent-registry/AddDialog'
 import type { Opened } from '@/components/agent-registry/AgentPage'
 import {
   isRunning,
@@ -45,7 +45,7 @@ export function RegistryAgentsSection({
   onChanged: () => void
   onSignIn: (row: AcpAgentRow) => void
 }) {
-  const store = useInstalledAgents()
+  const store = useInstalledAgents(true)
   const chats = useConversationsCtxOptional()?.conversations ?? []
   const [open, setOpen] = useState<{ start: Opened | null } | null>(null)
   const [busy, setBusy] = useState<Record<string, boolean>>({})
@@ -144,14 +144,14 @@ export function RegistryAgentsSection({
           description="Search the registry by name, or look through all of it."
           action={
             <Button type="button" variant="outline" onClick={() => show(null)}>
-              {W.ADD}
+              {W.ADD_AGENT}
             </Button>
           }
         />
       </SettingsList>
       {dialog}
       {open ? (
-        <AddAgentDialog
+        <AddDialog
           store={store}
           start={open.start}
           onUsed={changed}

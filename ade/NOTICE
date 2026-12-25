@@ -39,8 +39,8 @@ web/src/components/chat/model-picker comes from T3 Code as well (commit
 the options of a model, changed to read this console's data.
 
 web/src/components/agent-registry comes from T3 Code as well (commit
-8bc81712db50) and is under the same license: the search for an agent in the
-registry, changed to read this console's data.
+8bc81712db50) and is under the same license: the dialog for adding a provider
+and the search in the ACP registry, changed to read this console's data.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

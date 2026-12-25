@@ -11,6 +11,7 @@ import {
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
+import { requestModelLibrary } from '@/lib/model-library/open'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
@@ -31,7 +32,6 @@ import { ProviderIcon } from './ProviderIcon'
 export type LibraryView =
   | { kind: 'providers' }
   | { kind: 'provider'; id: string }
-  | { kind: 'add-provider' }
 
 interface ModelLibraryDialogProps {
   open: boolean
@@ -78,8 +78,8 @@ function providerCards(options: ModelOption[], providers: ProviderListEntry[]) {
 }
 
 /**
- * The providers of iii's own loop: which there are, the settings of each, and
- * how to add one. Models are picked and starred in the model picker alone.
+ * The providers of iii's own loop: which there are, and the settings of each.
+ * Its search finds those to add as well. Models are picked and starred in the model picker alone.
  */
 export function ModelLibraryDialog({
   open,
@@ -124,6 +124,13 @@ export function ModelLibraryDialog({
   const cards = providerCards(options, providers).filter(({ id, label }) =>
     words.every((word) => `${label} ${id}`.toLowerCase().includes(word)),
   )
+
+  // Of a provider's settings.
+  const title =
+    view.kind === 'provider'
+      ? (providerName(view.id, providerById.get(view.id)?.display_name) ??
+        view.id)
+      : ''
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -206,7 +213,7 @@ export function ModelLibraryDialog({
                   variant="secondary"
                   aria-label="Add a provider"
                   disabled={addBusy}
-                  onClick={() => setView({ kind: 'add-provider' })}
+                  onClick={() => requestModelLibrary({ view: 'add-provider' })}
                   className="bg-transparent"
                 >
                   <Plus aria-hidden className="text-ink-faint" />
@@ -288,50 +295,26 @@ export function ModelLibraryDialog({
               >
                 <ArrowLeft className="size-4" aria-hidden />
               </IconButton>
-              {view.kind === 'provider' ? (
-                <ProviderIcon
-                  iconSvg={providerById.get(view.id)?.icon_svg}
-                  label={
-                    providerName(
-                      view.id,
-                      providerById.get(view.id)?.display_name,
-                    ) ?? view.id
-                  }
-                  providerId={view.id}
-                  className="size-6"
-                />
-              ) : null}
+              <ProviderIcon
+                iconSvg={providerById.get(view.id)?.icon_svg}
+                label={title}
+                providerId={view.id}
+                className="size-6"
+              />
               <div className="min-w-0 flex-1">
                 <DialogTitle className="text-lg font-semibold">
-                  {view.kind === 'provider'
-                    ? (providerName(
-                        view.id,
-                        providerById.get(view.id)?.display_name,
-                      ) ?? view.id)
-                    : 'Add a provider'}
+                  {title}
                 </DialogTitle>
                 <DialogDescription className="text-body text-ink-faint">
-                  {view.kind === 'provider'
-                    ? 'Credentials and provider-specific settings.'
-                    : 'Provider workers from the workers registry.'}
+                  Credentials and provider-specific settings.
                 </DialogDescription>
               </div>
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {view.kind === 'provider' ? (
-                <ProviderConfigurationPanel
-                  providerId={view.id}
-                  onDirtyChange={guard.setDirty}
-                />
-              ) : (
-                <AddProviderPanel
-                  {...discovery}
-                  onBusyChange={setAddBusy}
-                  onConfigureProvider={(id) =>
-                    setView({ kind: 'provider', id })
-                  }
-                />
-              )}
+              <ProviderConfigurationPanel
+                providerId={view.id}
+                onDirtyChange={guard.setDirty}
+              />
             </div>
           </div>
         )}

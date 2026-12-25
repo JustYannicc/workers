@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { AcpAgentRow } from '@/lib/backend/acp-sign-in'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { setHarnessCatalogForTests } from '@/lib/harnesses'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -145,11 +147,25 @@ async function click(name: string, role?: string) {
   })
   await settle(50)
 }
+/** The dialog, with all agents of the list. */
+async function openAll() {
+  await click('Add an agent')
+  await settle(50)
+  const more = [...document.querySelectorAll('button')].find((b) =>
+    b.textContent?.endsWith('more from the ACP registry'),
+  )
+  if (more) await click(more.textContent ?? '')
+}
 const called = (name: string) =>
   engine.calls.filter(([fn]) => fn === name).map(([, payload]) => payload)
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
+  setChatCapabilitiesForTests({
+    harnesses: true,
+    agentSignIn: true,
+    agentRegistry: true,
+  })
   engine.calls = []
   engine.answers = {
     installed: { agents: [], installs: [] },
@@ -165,12 +181,14 @@ afterEach(async () => {
   document.body.innerHTML = ''
   vi.useRealTimers()
   vi.clearAllMocks()
+  setChatCapabilitiesForTests(null)
+  setHarnessCatalogForTests(null)
 })
 
 describe('adding an agent', () => {
   it('shows what would come and from where, and installs exactly that', async () => {
     await render()
-    await click('Add an agent')
+    await openAll()
     expect(called('show')).toEqual([])
     await click('Add ONE')
     for (const fact of [
@@ -233,7 +251,7 @@ describe('adding an agent', () => {
     engine.answers.list = { agents: [row('one', { npm: true })] }
     engine.answers.show = () => new Promise(() => {})
     await render()
-    await click('Add an agent')
+    await openAll()
     await click('Add ONE')
     expect(text()).toContain('Looking inside the package, nothing is started.')
     expect(find('Install 1.3.0')).toBeUndefined()
@@ -255,7 +273,7 @@ describe('adding an agent', () => {
       installs: [],
     }
     await render()
-    await click('Add an agent')
+    await openAll()
     expect(text()).toContain('Its publisher names no checksum.')
     expect(text()).toContain('It is away. This is the list of')
     expect(text()).toContain('2 more fit.')
@@ -275,7 +293,7 @@ describe('adding an agent', () => {
   ])('offers no install for a page with %s', async (_, hole) => {
     engine.answers.show = { ...PAGE, ...hole }
     await render()
-    await click('Add an agent')
+    await openAll()
     await click('Add ONE')
     expect(text()).toContain('something the ADE cannot read')
     expect(find('Install 1.3.0')).toBeUndefined()
@@ -284,7 +302,7 @@ describe('adding an agent', () => {
   it('looks again when the page is another one by then', async () => {
     engine.answers.install = new Error('Something about this agent changed.')
     await render()
-    await click('Add an agent')
+    await openAll()
     await click('Add ONE')
     await click('Install 1.3.0')
     expect(text()).toContain('Something about this agent changed.')
@@ -429,7 +447,7 @@ describe('an install that runs', () => {
     await click('Show the install of ONE')
     await click('Stop')
     await click('Close')
-    await click('Add an agent')
+    await openAll()
     await click('Add TWO')
     await act(async () => answer({ ...INSTALL, step: 'failed', stopped: true }))
     await settle(50)

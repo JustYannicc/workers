@@ -38,6 +38,10 @@
   where, install exactly that, then say when chats may use it. An update goes through the same page
   and never comes by itself; one click goes back to the version before, and Remove takes iii's copy
   away. The search is T3 Code's.
+- **One dialog for everything one can add.** The model picker's +, ⌘K, Settings and the Providers
+  dialog open the same one, as in T3 Code: agents on this computer that wait for a sign-in, the main
+  agents, model providers, and the rest of the ACP registry, with one search over all of it. On a
+  phone it takes the place of the provider pages in the chat settings.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

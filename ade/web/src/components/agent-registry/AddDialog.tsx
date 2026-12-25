@@ -2,10 +2,14 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { Dialog } from '@/components/shadcn/dialog'
 import { FormDialogContent, FormDialogTitle } from '@/components/ui/FormDialog'
 import * as W from '@/lib/agent-registry-words'
-import type { AcpAgentRow } from '@/lib/backend/acp-sign-in'
+import { getDefaultBackend } from '@/lib/backend'
+import { type AcpAgentRow, listAcpAgents } from '@/lib/backend/acp-sign-in'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { DEFAULT_HARNESS_ID, useHarnessCatalog } from '@/lib/harnesses'
+import { requestModelLibrary } from '@/lib/model-library/open'
+import { AddStep, type Waiting } from './AddStep'
 import { AgentPage, type Opened } from './AgentPage'
 import { InstallView } from './InstallView'
-import { RegistrySearchStep } from './RegistrySearchStep'
 import { UseView } from './UseView'
 import type { InstalledAgentsStore } from './use-installed-agents'
 import { useRegistrySearch } from './use-registry-search'
@@ -21,12 +25,13 @@ interface Props {
 }
 
 /**
- * Adds an agent of the public registry: T3 Code's search, then a page about
- * the agent, its install, and the yes to use it in chats. Closing it stops
- * nothing: the install goes on, and its row in Settings opens it again.
+ * T3 Code's one dialog for everything one can add: what waits on this
+ * computer, agents and model providers. An agent of the registry then has a
+ * page about it, its install, and the yes to use it in chats. Closing it
+ * stops nothing: the install goes on, and its row in Settings opens it again.
  * Mounted while it is open, so it always starts anew.
  */
-export function AddAgentDialog(props: Props) {
+export function AddDialog(props: Props) {
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <FormDialogContent className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col overflow-hidden [--dialog-max-width:38rem]">
@@ -36,8 +41,40 @@ export function AddAgentDialog(props: Props) {
   )
 }
 
+/** The harnesses this computer has that can't run a chat yet. */
+function useWaiting(active: boolean): Waiting[] {
+  const caps = useChatCapabilities(getDefaultBackend().id === 'real')
+  const catalog = useHarnessCatalog(active && caps.harnesses)
+  const [agents, setAgents] = useState<AcpAgentRow[]>([])
+  const asks = active && caps.agentSignIn
+  useEffect(() => {
+    if (!asks) return
+    let over = false
+    listAcpAgents().then(
+      (rows) => !over && setAgents(rows),
+      () => {},
+    )
+    return () => {
+      over = true
+    }
+  }, [asks])
+  if (!active || !caps.harnesses) return []
+  return catalog.harnesses
+    .map((harness) => ({
+      harness,
+      agent: agents.find((agent) => agent.harness === harness.id),
+    }))
+    .filter(
+      ({ harness, agent }) =>
+        harness.id !== DEFAULT_HARNESS_ID &&
+        (harness.state !== 'ready' || agent?.canSignIn),
+    )
+}
+
 function Views({ store, start, onUsed, onSignIn, onClose }: Props) {
-  const search = useRegistrySearch(start === null)
+  const caps = useChatCapabilities(getDefaultBackend().id === 'real')
+  const search = useRegistrySearch(start === null && caps.agentRegistry)
+  const waiting = useWaiting(start === null)
   const { list } = search
   const { again } = store
   // The worker knows the list now, and with it the new versions.
@@ -51,12 +88,23 @@ function Views({ store, start, onUsed, onSignIn, onClose }: Props) {
   if (!opened) {
     return (
       <View title={W.ADD}>
-        <RegistrySearchStep
+        <AddStep
           search={search}
+          agents={caps.agentRegistry}
+          waiting={waiting}
           added={new Set(store.agents.map((agent) => agent.id))}
           onPick={({ id, name, npm }) =>
             setOpened({ id, name, npm, now: null })
           }
+          onSignIn={onSignIn}
+          onConfigureProvider={(providerId) => {
+            onClose()
+            requestModelLibrary({ view: 'provider', providerId })
+          }}
+          onProviders={() => {
+            onClose()
+            requestModelLibrary()
+          }}
         />
       </View>
     )

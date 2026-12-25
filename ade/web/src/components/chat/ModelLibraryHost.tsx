@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { AddHost } from '@/components/agent-registry/AddHost'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import {
   type ModelLibraryRequest,
@@ -7,8 +8,8 @@ import {
 import { type LibraryView, ModelLibraryDialog } from './ModelLibraryDialog'
 
 /**
- * The Providers dialog for whoever asks (⌘K, the model picker's +, Settings),
- * opened on the page the request names.
+ * The Providers dialog for whoever asks (⌘K, Settings), opened on the page the
+ * request names, and the one for everything one can add (the model picker's +).
  */
 export function ModelLibraryHost() {
   const { modelOptions, presentProviders } = useConversationsCtx()
@@ -19,23 +20,26 @@ export function ModelLibraryHost() {
     if (request?.view === 'provider') {
       return { kind: 'provider', id: request.providerId }
     }
-    if (request?.view === 'add-provider') return { kind: 'add-provider' }
     return undefined
   }, [request])
 
+  const adds = request?.view === 'add-provider'
   return (
-    <ModelLibraryDialog
-      open={request !== null}
-      onOpenChange={(next) => {
-        if (!next) setRequest(null)
-      }}
-      options={modelOptions}
-      providers={presentProviders}
-      initialView={initialView}
-      registryWorkers={
-        request?.view === 'library' ? request.registryWorkers : undefined
-      }
-      initialQuery={request?.view === 'library' ? request.query : undefined}
-    />
+    <>
+      <ModelLibraryDialog
+        open={request !== null && !adds}
+        onOpenChange={(next) => {
+          if (!next) setRequest(null)
+        }}
+        options={modelOptions}
+        providers={presentProviders}
+        initialView={initialView}
+        registryWorkers={
+          request?.view === 'library' ? request.registryWorkers : undefined
+        }
+        initialQuery={request?.view === 'library' ? request.query : undefined}
+      />
+      <AddHost open={adds} onClose={() => setRequest(null)} />
+    </>
   )
 }

@@ -25,9 +25,10 @@ export function isRunning(install: Install): boolean {
  * The agents a person installed, and the installs that run or failed, also
  * ones another window began. The worker's word counts; this page itself only
  * remembers one that the worker forgot when it started anew, and one that is
- * done until its version is in use.
+ * done until its version is in use. Not `active`: the engine has no worker
+ * that installs agents, so nothing is asked.
  */
-export function useInstalledAgents() {
+export function useInstalledAgents(active: boolean) {
   const [agents, setAgents] = useState<InstalledAgent[]>([])
   const [installs, setInstalls] = useState<Record<string, Install>>({})
   const [problem, setProblem] = useState<{ text: string } | null>(null)
@@ -64,7 +65,9 @@ export function useInstalledAgents() {
     }
   }, [])
   const again = useCallback(() => void reload().catch(() => {}), [reload])
-  useEffect(again, [again])
+  useEffect(() => {
+    if (active) again()
+  }, [active, again])
   useEffect(() => {
     if (!problem) return
     const timer = setTimeout(again, RETRY_MS)

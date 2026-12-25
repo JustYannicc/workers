@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AcpSignInDialog } from '@/components/chat/AcpSignInDialog'
+import { useAgentSignIns } from '@/components/chat/agent-sign-ins'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { HarnessModelsDialog } from '@/components/chat/HarnessModelsDialog'
 import { Button } from '@/components/shadcn/button'
@@ -54,12 +54,6 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const caps = useChatCapabilities(getDefaultBackend().id === 'real')
   const catalog = useHarnessCatalog(caps.harnesses)
   const [agents, setAgents] = useState<AcpAgentRow[]>([])
-  // By agent, and kept after the window closes: each dialog reads on until
-  // its sign-in ends.
-  const [signIns, setSignIns] = useState<
-    Record<string, { agent: string; name: string }>
-  >({})
-  const [signInShown, setSignInShown] = useState<string | null>(null)
   // Per agent: two sign-outs can run at once.
   const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
   const [signOutErrors, setSignOutErrors] = useState<
@@ -87,6 +81,17 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     },
     [caps.agentSignIn],
   )
+  const { signIn, dialogs: signIns } = useAgentSignIns((agent, done) => {
+    setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
+    reload(true)
+    // Not done: the worker probes the agent now, and the read above may come
+    // first. The probe call waits for that one.
+    if (!done)
+      probeAcpAgent(agent).then(
+        () => reload(true),
+        () => {},
+      )
+  })
   useEffect(() => {
     if (caps.harnesses) reload()
   }, [caps.harnesses, reload])
@@ -115,11 +120,6 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
       setSigningOut((s) => ({ ...s, [agent]: false }))
       reload(true)
     }
-  }
-
-  const signIn = (agent: string, name: string) => {
-    setSignIns((s) => ({ ...s, [agent]: { agent, name } }))
-    setSignInShown(agent)
   }
 
   const harnesses = (
@@ -252,25 +252,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         />
       ) : null}
       {/* Not under the capability: a worker restart must not unmount it. */}
-      {Object.values(signIns).map((target) => (
-        <AcpSignInDialog
-          key={target.agent}
-          target={target}
-          open={signInShown === target.agent}
-          onOpenChange={(open) => setSignInShown(open ? target.agent : null)}
-          onEnded={(done) => {
-            setSignOutErrors((e) => ({ ...e, [target.agent]: undefined }))
-            reload(true)
-            // Not done: the worker probes the agent now, and the read above
-            // may come first. The probe call waits for that one.
-            if (!done)
-              probeAcpAgent(target.agent).then(
-                () => reload(true),
-                () => {},
-              )
-          }}
-        />
-      ))}
+      {signIns}
     </SettingsSection>
   )
   return (

@@ -106,6 +106,11 @@ export interface AddProviderPanelProps {
    */
   query?: string
   /**
+   * As plain rows in a list of the host's own, which scrolls: no scroll area
+   * or footnote here, and with a `query` only the rows that match.
+   */
+  flow?: boolean
+  /**
    * How many registry providers match `query` (`null` while the registry
    * loads); the dialog's empty state reads it.
    */
@@ -135,6 +140,7 @@ export function AddProviderPanel({
   installedWorkerNames,
   onConfigureProvider,
   query,
+  flow = false,
   onMatchCount,
   onBusyChange,
   disabled,
@@ -238,9 +244,10 @@ export function AddProviderPanel({
   ])
   const everythingInstalled =
     (registry.workers?.length ?? 0) > 0 && rows.length === 0
-  const searchMode = query !== undefined
+  const searchMode = query !== undefined && !flow
   const words = (query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const shownRows = searchMode
+  const filters = searchMode || (flow && words.length > 0)
+  const shownRows = filters
     ? rows.filter((row) => {
         const haystack = `${row.label} ${row.worker.name}`.toLowerCase()
         return (
@@ -250,11 +257,7 @@ export function AddProviderPanel({
     : rows
   // Unknown until a read succeeds: a failed read is not "no providers".
   const matchCount =
-    registry.workers === null || registry.error
-      ? null
-      : searchMode
-        ? shownRows.length
-        : rows.length
+    registry.workers === null || registry.error ? null : shownRows.length
   useEffect(() => {
     onMatchCount?.(matchCount)
   }, [matchCount, onMatchCount])
@@ -466,7 +469,9 @@ export function AddProviderPanel({
       <div
         className={cn(
           'min-w-0',
-          searchMode ? 'col-span-full' : 'min-h-0 flex-1 overflow-y-auto',
+          searchMode
+            ? 'col-span-full'
+            : !flow && 'min-h-0 flex-1 overflow-y-auto',
           className,
         )}
       >
@@ -582,8 +587,10 @@ export function AddProviderPanel({
   }
 
   return (
-    <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+    <div className={cn(!flow && 'flex min-h-0 flex-1 flex-col', className)}>
+      <div
+        className={flow ? '-mx-2' : 'min-h-0 flex-1 overflow-y-auto px-3 pb-3'}
+      >
         {registry.result}
         {registry.workers === null ? (
           <div
@@ -633,10 +640,12 @@ export function AddProviderPanel({
           providerList
         )}
       </div>
-      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-body text-pretty text-ink-faint">
-        Adds the provider as a worker in your project. Set its credentials once
-        it&apos;s added.
-      </p>
+      {flow ? null : (
+        <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-body text-pretty text-ink-faint">
+          Adds the provider as a worker in your project. Set its credentials
+          once it&apos;s added.
+        </p>
+      )}
     </div>
   )
 }

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { onModelLibraryRequest } from '@/lib/model-library/open'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 
 const readSetting = vi.hoisted(() => vi.fn(async () => 'automatic'))
@@ -172,11 +173,11 @@ describe('ModelLibraryDialog', () => {
         'button[aria-label="Add a provider"]',
       )
       if (!add) throw new Error('add provider missing')
+      const asked = vi.fn()
+      const off = onModelLibraryRequest(asked)
       act(() => add.click())
-      expect(document.body.textContent).toContain('Add a provider')
-      expect(
-        document.body.querySelector('input[aria-label="search providers"]'),
-      ).toBeNull()
+      off()
+      expect(asked).toHaveBeenCalledWith({ view: 'add-provider' })
     } finally {
       view.cleanup()
     }

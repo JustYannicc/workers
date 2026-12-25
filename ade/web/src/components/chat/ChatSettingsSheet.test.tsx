@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
+import { onModelLibraryRequest } from '@/lib/model-library/open'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 
 const provider = (id: string, display_name: string) => ({
@@ -21,13 +22,6 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     refreshModels: async () => {},
   }),
 }))
-vi.mock('./AddProviderPanel', () => ({ AddProviderPanel: () => null }))
-vi.mock('./ProviderConfigurationPanel', () => ({
-  ProviderConfigurationPanel: (props: { className?: string }) => (
-    <div data-provider-page className={props.className} />
-  ),
-}))
-
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 Element.prototype.scrollIntoView = () => {}
 Element.prototype.scrollTo = () => {}
@@ -96,27 +90,14 @@ afterEach(async () => {
   host.remove()
 })
 
-it('lists iii’s own providers, also in an agent’s chat', async () => {
+it('closes for the one dialog that adds agents and providers', async () => {
+  const asked = vi.fn()
+  const off = onModelLibraryRequest(asked)
   await click(MODEL)
   await click('[aria-label="Add provider"], [aria-label="Add a provider"]')
-  expect(document.body.textContent).toContain('Anthropic')
-  expect(document.body.textContent).not.toContain('One Cloud')
-})
-
-it('keeps a provider’s page as wide as the sheet, whatever it says', async () => {
-  await click(MODEL)
-  await click('[aria-label="Add provider"], [aria-label="Add a provider"]')
-  const row = [...document.querySelectorAll('button')].find((one) =>
-    one.textContent?.includes('Anthropic'),
-  )
-  await act(async () => row?.click())
-  // A save error is one line: a flex item that may not get narrower than it
-  // pushes Reset and Save changes out of the sheet.
-  expect(
-    document
-      .querySelector('[data-provider-page]')
-      ?.classList.contains('min-w-0'),
-  ).toBe(true)
+  off()
+  expect(asked).toHaveBeenCalledWith({ view: 'add-provider' })
+  expect(document.querySelector('[data-model-picker-sidebar]')).toBeNull()
 })
 
 it('opens on its first page again after a pick that asked', async () => {
