@@ -213,6 +213,7 @@ import {
   SectionMover,
   ShowMore,
 } from './context-panel-parts'
+import { DismissedPullRequests } from './DismissedPullRequests'
 import type { ReadPullRequest } from './LinkItemDialog'
 import {
   LinkedItemMenu,
@@ -276,6 +277,8 @@ interface ChatContextPanelProps {
   onMoveToWorktree?: () => void
   /** Open a new chat, in a worktree of its own, with `text` left unsent. */
   onNewChatWith?: (text: string) => void
+  /** List a dismissed pull request again (`repo#number`). */
+  onRestorePullRequest?: (key: string) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -420,6 +423,7 @@ export function ChatContextPanel({
   onAskAgent,
   onNewChatHere,
   onNewChatWith,
+  onRestorePullRequest,
   onMoveToWorktree,
   onDismissPullRequest,
   onAutoFixChange,
@@ -827,6 +831,12 @@ export function ChatContextPanel({
     ...pullRequests,
     ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
   ].filter(shown)
+  const dismissedPrs = [...dismissed].flatMap((key) => {
+    const row = [...pullRequests, ...engineRows].find(
+      (pr) => pullRequestKey(pr) === key,
+    )
+    return row && shown(row) ? [] : [{ key, title: row?.title }]
+  })
   // Issues, tickets, and the pull requests nobody read above.
   const listedPrIds = new Set(listedPrs.map(githubPullRequestId))
   // In the order of the read ones, so that no row jumps once it is read.
@@ -1642,7 +1652,8 @@ export function ChatContextPanel({
       </Section>
     ) : null,
     prs:
-      listedPrs.length + otherLinked.length > 0 || canLink ? (
+      listedPrs.length + otherLinked.length + dismissedPrs.length > 0 ||
+      canLink ? (
         <Section
           id="prs"
           label="Pull requests and issues"
@@ -1839,7 +1850,11 @@ export function ChatContextPanel({
             cap={SECTION_CAP}
             onToggle={() => toggle('linked')}
           />
-          {listedPrs.length + otherLinked.length === 0 ? (
+          <DismissedPullRequests
+            dismissed={dismissedPrs}
+            onRestore={onRestorePullRequest}
+          />
+          {listedPrs.length + otherLinked.length + dismissedPrs.length === 0 ? (
             <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
               Nothing linked yet.
             </p>
@@ -2376,9 +2391,12 @@ export function ChatContextPanel({
     ...PROJECT_ITEMS.map(({ id }) => id).filter((id) => emptyRows[id]),
     ...(workingDir ? [] : ['project']),
     ...(tracking.items.length > 0 ? [] : ['tracking']),
-    // Servers may show other chats' alone.
+    // Servers may show other chats' alone, Pull requests dismissed ones.
     ...COMMON_SECTIONS.filter(
-      (id) => id !== 'servers' && commonCounts[id] === 0,
+      (id) =>
+        id !== 'servers' &&
+        !(id === 'prs' && dismissedPrs.length > 0) &&
+        commonCounts[id] === 0,
     ),
     ...emptyWorkerSections,
     ...order.map(({ id }) => id).filter((id) => !groups[id]),

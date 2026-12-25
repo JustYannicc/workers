@@ -76,6 +76,7 @@ import { ChatContextPanel } from './ChatContextPanel'
 
 const ask = vi.fn()
 const newChat = vi.fn()
+const restore = vi.fn()
 let root: Root | null = null
 let view: HTMLElement
 
@@ -122,6 +123,7 @@ async function render({
           onAskAgent={ask}
           onNewChatWith={newChat}
           onDismissPullRequest={() => {}}
+          onRestorePullRequest={restore}
           onAutoFixChange={() => {}}
         />
       </TooltipProvider>,
@@ -177,6 +179,7 @@ beforeEach(() => {
   resetFoldedGroups()
   ask.mockReset()
   newChat.mockReset()
+  restore.mockReset()
   Object.assign(github, {
     pr: {
       number: 9,
@@ -419,5 +422,24 @@ describe('Merge', () => {
     await act(async () => confirm()?.click())
     await settle()
     expect(question()?.textContent).toContain('Base branch was modified')
+  })
+})
+
+describe('dismissed pull requests', () => {
+  it('can be brought back one by one', async () => {
+    await render({
+      metadata: { context_dismissed_prs: ['o/r#9', 'o/other#3'] },
+    })
+    expect(section()?.textContent).not.toContain('Fix the till')
+    expect(view.textContent).not.toContain('Nothing gathered yet')
+    await press('Show dismissed · 2')
+    expect(section()?.textContent).toContain('Fix the till')
+    await press('Show o/other#3 again')
+    expect(restore).toHaveBeenCalledExactlyOnceWith('o/other#3')
+  })
+
+  it('are not mentioned while there are none', async () => {
+    await render()
+    expect(section()?.textContent).not.toContain('dismissed')
   })
 })
