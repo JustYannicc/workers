@@ -148,8 +148,7 @@ function putWords(
             ? rewriteBlocks(editor, next, blocks, dictation)
             : writeWords(editor, next, at, sharedMarks(doc, at), dictation)
       words.release()
-      const over =
-        line && blocks ? { from: blocks.from + 1, to: at.to } : blocks
+      const over = line && blocks ? { from: blocks.from, to: at.to } : blocks
       words = followWords(editor, over ?? at, () =>
         keepingSelection(editor, swap),
       )

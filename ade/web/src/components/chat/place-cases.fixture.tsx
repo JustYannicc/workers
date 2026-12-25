@@ -931,6 +931,48 @@ export function describePlaces(
       expect(draft()?.replace(/\s+/g, ' ')).toBe('uh milk and bread Check now')
     })
 
+    it.each([
+      ['a line', 'Check now', 0, 'One.\n\nTwo. ', 'one two '],
+      ['a list in front', 'Check now', 0, '- milk\n- bread', 'uh milk '],
+      ['an item', '1. a\n2. b\n3. c', 2, 'One.\n\nTwo. ', 'one two '],
+      ['a task', '- [x] a\n- [ ] b', 0, 'One.\n\nTwo. ', 'one two '],
+      ['an empty box', '', 0, '- milk\n- bread', 'uh milk and bread'],
+    ])(
+      'at the start of %s, through undo and back',
+      async (_name, text, at, tidied, raw) => {
+        await open(text)
+        await select(at)
+        const words = await dictate(tidied)
+        const first = draft()
+        await swap(words, raw)
+        const second = draft()
+        await run(() => driver.undo(box()))
+        expect([draft(), words.text()]).toEqual([first, tidied])
+        await swap(words, raw)
+        expect([draft(), words.text()]).toEqual([second, raw])
+        await swap(words, tidied)
+        await run(() => driver.undo(box()))
+        expect([draft(), words.text()]).toEqual([second, raw])
+      },
+    )
+
+    it('lines beside bold words, with the caret elsewhere by then', async () => {
+      await open('Please read **this file** today')
+      await caretBefore('this file')
+      const place = await hold()
+      await select(0)
+      let words: PlacedWords | undefined
+      const text = 'One.\n\nTwo. '
+      await run(() => {
+        place.insert(text, { heard: text, placed: (each) => (words = each) })
+      })
+      expect(words?.text()).toBe(text)
+      await swap(words as PlacedWords, 'one two ')
+      expect(draft()?.replaceAll('*', '')).toBe(
+        'Please read one two this file today',
+      )
+    })
+
     it.runIf(driver.bold)('keeps the style they were given since', async () => {
       await open('Check now')
       await select(6)

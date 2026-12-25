@@ -119,6 +119,10 @@ describe('capitals', () => {
     ['Login with Google |', 'Fehler beim Start.', 'Login with Google Fehler beim Start.'],
     ['Deploy is |', 'Freitag geplant.', 'Deploy is Freitag geplant.'],
     ['Ik denk dat |', 'Jan is ziek.', 'Ik denk dat Jan is ziek.'],
+    ['Ik kom niet, want |', 'Jan is ziek.', 'Ik kom niet, want Jan is ziek.'],
+    ['Has visto a |', 'Ana en la calle.', 'Has visto a Ana en la calle.'],
+    ['Dove sono i |', 'Rossi?', 'Dove sono i Rossi?'],
+    ['Il a un but, |', 'Marie aussi.', 'Il a un but, Marie aussi.'],
     ['Je crois que |', 'Marie, on y va.', 'Je crois que Marie, on y va.'],
     ['Creo que |', 'Ana no me ha visto, he ido.', 'Creo que Ana no me ha visto, he ido.'],
   ])('leaves other languages as they were written: %j', (draft, heard, text) => {

@@ -12,7 +12,10 @@ import type { Mapping } from '@tiptap/pm/transform'
 import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
-import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
+import {
+  isPasteTransaction,
+  markAsClipboardEdit,
+} from '@/lib/composer-editor/undo-grouping'
 import type { Dictation, PlaceAround } from '@/lib/composer-place'
 
 /** Marked stretches of the draft, by number; a caret is an empty one. */
@@ -62,9 +65,10 @@ export const ComposerPlacesExtension = Extension.create({
               // What is typed at the caret stays before the place.
               const start = tr.mapping.map(from, 1)
               const end = from === to ? start : tr.mapping.map(to, -1)
-              if (placed && start >= end) {
-                const wide = tr.mapping.map(from, -1)
-                return [id, { from: wide, to: tr.mapping.map(to), words: true }]
+              // Gone: what came in their place, as an undo does, is theirs.
+              if (placed && (start >= end || !words(tr.doc, start, end))) {
+                const range = writtenRange(tr.mapping, { from, to })
+                return [id, { ...range, words: true }]
               }
               return [
                 id,
@@ -231,11 +235,16 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
     transaction,
     appendedTransactions,
   }: EditorEvents['transaction']) => {
-    for (const { mapping, docChanged } of [
-      transaction,
-      ...appendedTransactions,
-    ]) {
-      if (docChanged && !written) {
+    // The caret goes there first, and Markdown can show itself for it.
+    if (!written && !isPasteTransaction(transaction)) {
+      if (transaction.docChanged) {
+        start = editor.state.selection.from
+        end = editor.state.selection.to
+      }
+      return
+    }
+    for (const { mapping } of [transaction, ...appendedTransactions]) {
+      if (!written) {
         written = true
         const range = writtenRange(mapping, { from: start, to: end })
         start = range.from
