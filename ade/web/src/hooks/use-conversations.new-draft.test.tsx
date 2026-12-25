@@ -2,12 +2,18 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  backgroundNotices,
+  dismissBackgroundNotice,
+} from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
 import {
   forgetPageForTests,
   heldMessages,
   holdMessage,
+  holdOn,
+  returnMessage,
 } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import { placeWasChosen } from '@/lib/new-chat-places'
@@ -93,6 +99,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  for (const { chatId } of backgroundNotices()) dismissBackgroundNotice(chatId)
   if (root) await act(async () => root?.unmount())
   root = null
 })
@@ -366,6 +373,38 @@ describe('the new chat across a browser restart', () => {
       model: 'b::two',
       workingDir: '/w/acme',
     })
+  })
+
+  it('lets go of a message once a chat read from the engine has saved it', async () => {
+    hold('c-held', 'Go')
+    holdOn('c-held')
+    vi.mocked(listSessions).mockResolvedValue([
+      {
+        session_id: 'c-held',
+        title: 'Go',
+        description: '',
+        status: 'idle',
+        metadata: {},
+        created_at: 1,
+        updated_at: 1,
+        message_count: 0,
+      },
+    ])
+    await boot()
+    await vi.waitFor(() => expect(api.hasConversation('c-held')).toBe(true))
+    // As opening it does, after the reload.
+    returnMessage('c-held')
+    await act(async () => api.setDraftText('c-held', 'Go'))
+    await vi.waitFor(() => expect(heldMessages(true)).toEqual([]))
+  })
+
+  it('says which message was stopped, but for the one it opens on', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    // A chat from the engine: not in the list yet, so the page opens on another.
+    localStorage.setItem('iii-chat-active', 'c-from-the-engine')
+    await boot()
+    expect(backgroundNotices().map(({ chatId }) => chatId)).toEqual(['c-two'])
   })
 
   it('keeps the project of a held message after a chat without one', async () => {

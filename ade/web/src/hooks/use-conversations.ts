@@ -4989,8 +4989,9 @@ export function useConversations(
     if (!whole) return
     settleStashedIn(id)
     if (!isReturned(id) || isChatStarting(id)) return
-    if (conversationsRef.current.find((c) => c.id === id)?.draft === false)
-      releaseMessage(id)
+    // One read from the engine has no such mark at all.
+    const chat = conversationsRef.current.find((c) => c.id === id)
+    if (chat && !chat.draft) releaseMessage(id)
   }, [])
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
@@ -5209,7 +5210,11 @@ export function useConversations(
   // unless a new chat has that slot.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
-    const shown = loadActiveId() ?? conversationsRef.current[0]?.id
+    // A chat from the engine isn't here yet: then the page opens on the first.
+    const shown = (
+      conversationsRef.current.find((c) => c.id === loadActiveId()) ??
+      conversationsRef.current[0]
+    )?.id
     void forgetOldFiles().catch(() => undefined)
     for (const { chatId, text, returned } of heldMessages()) {
       const chat = conversationsRef.current.find((c) => c.id === chatId)

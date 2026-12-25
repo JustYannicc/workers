@@ -633,7 +633,7 @@ describe('a message that a reload left on its way', () => {
     expect(await takeHeldMessage('a', async () => true)).toBeNull()
     expect(heldMessages(true)).toEqual([])
     left('b')
-    await noticeInterruptedSends(null, async () => true)
+    await noticeInterruptedSends(async () => true)
     expect(backgroundNotices()).toEqual([])
     expect(heldMessages(true)).toEqual([])
   })
@@ -641,7 +641,7 @@ describe('a message that a reload left on its way', () => {
   it('is nothing to speak of while this page sends it', async () => {
     holdMessage(chat({ id: 'a' }), 'fix the build', [])
     holdSent('a', 'e_1')
-    await noticeInterruptedSends(null, async () => false)
+    await noticeInterruptedSends(async () => false)
     expect(backgroundNotices()).toEqual([])
     releaseMessage('a')
   })
@@ -661,7 +661,7 @@ describe('a message that a reload left on its way', () => {
 
   it('says so when it has not, and when nobody knows', async () => {
     left('a')
-    await noticeInterruptedSends(null, async () => false)
+    await noticeInterruptedSends(async () => false)
     expect(backgroundNotices().map((n) => n.chatId)).toEqual(['a'])
     dismissBackgroundNotice('a')
     expect(await takeHeldMessage('a', async () => false)).toMatchObject({
@@ -670,7 +670,7 @@ describe('a message that a reload left on its way', () => {
     })
     releaseMessage('a')
     left('b')
-    await noticeInterruptedSends(null, async () => undefined)
+    await noticeInterruptedSends(async () => undefined)
     expect(backgroundNotices()).toMatchObject([{ chatId: 'b', unsure: true }])
     dismissBackgroundNotice('b')
     expect(await takeHeldMessage('b', async () => undefined)).toMatchObject({

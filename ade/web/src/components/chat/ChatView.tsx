@@ -116,7 +116,10 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
-import { noticeBackgroundStart } from '@/lib/background-notices'
+import {
+  dismissBackgroundNotice,
+  noticeBackgroundStart,
+} from '@/lib/background-notices'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
@@ -2885,6 +2888,8 @@ export function ChatView({
   )
   const takeBack = useCallback(
     (message: HeldBack) => {
+      // It is here now, which says more than the notice.
+      dismissBackgroundNotice(conversation.id)
       // The session may have had the words in its draft already.
       const known = conversationsCtx?.getDraftText(conversation.id)
       restoreDraft(

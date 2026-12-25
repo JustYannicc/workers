@@ -323,12 +323,11 @@ async function startOne(
  * session. Opening the chat puts one that did not arrive into its composer.
  */
 export async function noticeInterruptedSends(
-  shownId: string | null | undefined,
   hasMessage?: HasMessage,
 ): Promise<void> {
   for (const held of heldMessages(true)) {
     // One that this page sends, or knows of, needs no such word.
-    if (held.chatId === shownId || isOurs(held.chatId)) continue
+    if (isOurs(held.chatId)) continue
     const arrived = await heldArrived(held, hasMessage)
     // Opened meanwhile, it says so itself.
     if (arrived || !isMessageHeld(held.chatId) || isOurs(held.chatId)) continue

@@ -497,7 +497,7 @@ export function ChatPanel({
   )
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
-    if (!pinned) void noticeInterruptedSends(displayedId, backend.hasMessage)
+    if (!pinned) void noticeInterruptedSends(backend.hasMessage)
   }, [])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
