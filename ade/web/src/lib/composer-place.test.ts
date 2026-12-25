@@ -110,7 +110,112 @@ it('keeps a file at its words when the numbers behind the place grow', () => {
   expect(text.slice(0, places.get('a1'))).toBe('8. Check one\n9. two now ')
 })
 
-it('says so when words waited in a chat that was deleted', () => {
+it('keeps a file behind the text of a draft that was put together anew', () => {
+  const written = vi.fn()
+  undo.push(
+    connectStoredDrafts({
+      text: () => 'message',
+      places: () => new Map([['a1', 9]]),
+      write: written,
+    }),
+  )
+  const { leave } = box('b', 'one', 'Check now')
+  const place = holdComposerPlace()
+  leave()
+  expect(place?.insert(' the log')).toBe(true)
+  expect(written.mock.calls[0].slice(1)).toEqual([
+    'message the log',
+    new Map([['a1', 7]]),
+  ])
+})
+
+it('keeps words that waited apart from a message put back meanwhile', async () => {
+  const written = vi.fn()
+  undo.push(
+    connectStoredDrafts({
+      text: () => 'first',
+      places: () => undefined,
+      write: written,
+    }),
+  )
+  const { state, leave } = box('b', 'one', '')
+  const place = holdComposerPlace()
+  state.subject = 'queued'
+  expect(place?.insert('The log.')).toBe(true)
+  leave()
+  await vi.waitFor(() => expect(written).toHaveBeenCalledOnce())
+  expect(written.mock.calls[0][1]).toBe('first The log.')
+})
+
+it.each([
+  ['```\nnpm test\n```', '```\nnpm test\n```\nThe log.'],
+  ['look:\n```\nnpm test', 'look:\n```\nnpm test The log.'],
+])('writes below a code block that ends the draft (%j)', (text, want) => {
+  const written = vi.fn()
+  undo.push(
+    connectStoredDrafts({
+      text: () => text,
+      places: () => undefined,
+      write: written,
+    }),
+  )
+  const { leave } = box('b', 'one', 'Check now')
+  const place = holdComposerPlace()
+  leave()
+  expect(place?.insert(' The log.')).toBe(true)
+  expect(written.mock.calls[0][1]).toBe(want)
+})
+
+it('leaves a file in front that a message put back moved there', () => {
+  const written = vi.fn()
+  const saved = { before: 'Check ', after: 'now see it ' }
+  const text = 'message\n\nCheck now see it '
+  undo.push(
+    connectStoredDrafts({
+      text: () => text,
+      places: () => new Map([['a1', 9]]),
+      write: written,
+    }),
+  )
+  const { leave, keeper } = box('b', 'one', 'Check now see it ')
+  const hold = keeper.hold
+  keeper.hold = () => ({
+    ...(hold() as EditorPlace),
+    saved: () => ({
+      text: 'Check now see it ',
+      start: saved,
+      end: saved,
+      behind: new Set(['a1']),
+    }),
+  })
+  const place = holdComposerPlace()
+  leave()
+  expect(place?.insert('the log ')).toBe(true)
+  expect(written.mock.calls[0].slice(1)).toEqual([
+    'message\n\nCheck the log now see it ',
+    new Map([['a1', 9]]),
+  ])
+})
+
+it('asks for the box in focus when what is near stands beside several', () => {
+  const near = document.createElement('button')
+  const boxes = ['a', 'b'].map((id) => {
+    const element = document.createElement('div')
+    element.tabIndex = 0
+    document.body.append(element)
+    const { keeper } = box(id, id, `Check ${id}`)
+    keeper.element = () => element
+    return element
+  })
+  document.body.append(near)
+  boxes[1].focus()
+  holdComposerPlace(near)?.insert(' it')
+  const at = holdComposerPlace(near)
+  expect(at?.around()).toMatchObject({ before: 'Check', after: ' it b' })
+  document.body.innerHTML = ''
+})
+
+it('says so when words waited in a chat that was deleted', async () => {
   undo.push(
     connectStoredDrafts({
       text: () => null,
@@ -126,7 +231,7 @@ it('says so when words waited in a chat that was deleted', () => {
   expect(state.text).toBe('')
   expect(lost).not.toHaveBeenCalled()
   leave()
-  expect(lost).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce())
 })
 
 it('says so when the editor refuses the words, and gives the place up', () => {

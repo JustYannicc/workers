@@ -37,7 +37,7 @@ export interface Change {
 }
 
 /** A paste or the like, an undo or redo, an IME, any other edit, dictation. */
-export type ChangedBy = 'insert' | 'undo' | 'ime' | 'edit' | { heard: string }
+export type ChangedBy = 'insert' | 'undo' | 'ime' | 'edit' | { heard?: string }
 
 /** The one place where two texts differ. */
 export function difference(before: string, after: string): Change {
@@ -143,7 +143,9 @@ export function carryOn(
       ),
       heard: piece.heard,
     })),
-    ...(typeof by === 'object' ? [{ text: added, heard: by.heard }] : []),
+    ...(typeof by === 'object'
+      ? [{ text: added, heard: by.heard ?? added }]
+      : []),
   ].filter((piece) => isTelling(piece.text))
 
   let isForeign = by === 'insert'
@@ -162,7 +164,7 @@ export function carryOn(
   let spoken = around(old.spoken, change)
   if (isForeign) foreign.push({ start, end: newEnd })
   else if (typeof by === 'object') {
-    spoken.push({ start, end: newEnd, heard: by.heard })
+    spoken.push({ start, end: newEnd, heard: by.heard ?? added })
   } else {
     const typed = wordsTouched(text, change, removed)
     spoken = around(spoken, {

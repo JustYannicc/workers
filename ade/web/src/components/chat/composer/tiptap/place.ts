@@ -17,6 +17,7 @@ import {
   markAsClipboardEdit,
 } from '@/lib/composer-editor/undo-grouping'
 import type { Dictation, PlaceAround } from '@/lib/composer-place'
+import { inlineAt, lettersIn, sameLines, words } from './place-lines'
 
 /** Marked stretches of the draft, by number; a caret is an empty one. */
 export type Places = ReadonlyMap<
@@ -60,8 +61,19 @@ export const ComposerPlacesExtension = Extension.create({
           const set: Places | undefined = tr.getMeta(PLACES)
           if (set) return set
           if (!tr.docChanged || places.size === 0) return places
+          const nested = sameLines(tr)
           return new Map(
             [...places].map(([id, { from, to, words: placed }]) => {
+              if (nested) {
+                return [
+                  id,
+                  {
+                    from: nested(from),
+                    to: nested(to),
+                    ...(placed ? { words: true } : {}),
+                  },
+                ]
+              }
               // What is typed at the caret stays before the place.
               const start = tr.mapping.map(from, 1)
               const end = from === to ? start : tr.mapping.map(to, -1)
@@ -85,16 +97,6 @@ export const ComposerPlacesExtension = Extension.create({
     }),
   ],
 })
-
-/** A chip or a mention counts as one letter. */
-const words = (doc: ProseMirrorNode, from: number, to: number) =>
-  doc.textBetween(from, to, '\n', '\uFFFC')
-
-/** `pos`, or the nearest place in a line: a place can end up between two. */
-export function inlineAt(doc: ProseMirrorNode, pos: number): number {
-  const $pos = doc.resolve(Math.min(pos, doc.content.size))
-  return $pos.parent.inlineContent ? $pos.pos : Selection.near($pos, -1).from
-}
 
 let numbered = 0
 
@@ -148,6 +150,7 @@ export function markPlace(
   const id = numbered
   changePlaces(editor, (places) => places.set(id, range))
   const kept = whole ? '' : taken
+  const unmarked = whole ? '' : lettersIn(doc)(from, to)
   const now = (): Range => {
     const { doc: current } = editor.state
     const at = placesOf(editor.state).get(id)
@@ -163,7 +166,11 @@ export function markPlace(
   }
   const rangeNow = (): Range => {
     const at = now()
-    const same = words(editor.state.doc, at.from, at.to) === kept
+    const { doc: current } = editor.state
+    const same =
+      words(current, at.from, at.to) === kept ||
+      // The marks of a bold word are shown or not, by where the caret is.
+      (unmarked !== '' && lettersIn(current)(at.from, at.to) === unmarked)
     return same ? at : { from: at.to, to: at.to }
   }
   return {
@@ -210,17 +217,19 @@ export function markPlace(
 function writtenRange(mapping: Mapping, { from, to }: Range): Range {
   let [start, end] = [from, to]
   for (const map of mapping.maps) {
-    const next = { start: map.map(start, -1), end: map.map(end, 1) }
+    // One step can write several pieces side by side, as an undo does.
+    const starts: number[] = []
+    const ends: number[] = []
     map.forEach((oldStart, oldEnd, newStart, newEnd) => {
       if (oldStart <= start && start <= oldEnd) {
-        next.start = Math.min(newStart + start - oldStart, newEnd)
+        starts.push(Math.min(newStart + start - oldStart, newEnd))
       }
       if (oldStart <= end && end <= oldEnd) {
-        next.end = Math.max(newEnd - (oldEnd - end), newStart)
+        ends.push(Math.max(newEnd - (oldEnd - end), newStart))
       }
     })
-    start = next.start
-    end = next.end
+    start = starts.length > 0 ? Math.min(...starts) : map.map(start, -1)
+    end = ends.length > 0 ? Math.max(...ends) : map.map(end, 1)
   }
   return { from: start, to: end }
 }
@@ -235,17 +244,19 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
     transaction,
     appendedTransactions,
   }: EditorEvents['transaction']) => {
-    // The caret goes there first, and Markdown can show itself for it.
-    if (!written && !isPasteTransaction(transaction)) {
-      if (transaction.docChanged) {
+    const all = [transaction, ...appendedTransactions]
+    // The caret goes there first, and Markdown can show or hide itself for it.
+    if (!written && !all.some(isPasteTransaction)) {
+      if (all.some(({ docChanged }) => docChanged)) {
         start = editor.state.selection.from
         end = editor.state.selection.to
       }
       return
     }
-    for (const { mapping } of [transaction, ...appendedTransactions]) {
+    for (const each of all) {
+      const { mapping } = each
       if (!written) {
-        written = true
+        written = isPasteTransaction(each)
         const range = writtenRange(mapping, { from: start, to: end })
         start = range.from
         end = range.to
@@ -279,10 +290,17 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
   }
   return {
     range,
-    /** As the box shows it, a line each. */
-    shown(): string | null {
+    /** What the box shows, a line each, and as what: a list, code. */
+    look(): { text: string; kinds: string } | null {
       const at = range()
-      return at && words(editor.state.doc, at.from, at.to)
+      if (!at) return null
+      const { doc } = editor.state
+      const kinds: string[] = []
+      doc.nodesBetween(at.from, at.to, (node, _pos, parent) => {
+        if (node.isTextblock)
+          kinds.push(`${parent?.type.name}>${node.type.name}`)
+      })
+      return { text: words(doc, at.from, at.to), kinds: kinds.join() }
     },
     release: () => changePlaces(editor, (places) => places.delete(id)),
   }
@@ -402,7 +420,8 @@ export function insertLines(
       const { $from, $to } = tr.selection
       const joined = itemAt(tr.selection) !== null && !$from.sameParent($to)
       const item = joined ? $from.node(-1) : null
-      tr.deleteSelection()
+      // `deleteSelection` would take a list whose items are all in it.
+      tr.delete($from.pos, $to.pos)
       restoreItem(tr, item)
       return true
     })

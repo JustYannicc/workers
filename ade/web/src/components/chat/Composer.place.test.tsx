@@ -8,7 +8,7 @@ import {
   UNDO_COMMAND,
 } from 'lexical'
 import { Composer } from './Composer'
-import { $selectedLetters, $selectLetters } from './lexical/place'
+import { $selectedLetters, $selectLetters } from './lexical/letters'
 import { describePlaces } from './place-cases.fixture'
 
 // Lexical scrolls the caret into view; jsdom has no layout.

@@ -70,6 +70,9 @@
 
 ### Added
 
+- **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
+  keeps the place while the person types on, sends or opens another chat, and puts the text there in
+  one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
 - **Say it, and the skill comes along** (rich text composer). "babysit this PR" lights up when a
   skill lists `babysit` as a phrase, and the message takes the skill with it, as if you had picked
   it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
