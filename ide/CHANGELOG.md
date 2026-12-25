@@ -4,6 +4,46 @@
 
 ### Added
 
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never its agent, terminal or iii (`also_ends` has the
+  ports of others that end with it);
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only. Linux and macOS.
+- **A job says when a person stopped it.** `shell::status` and
+  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
+  doesn't take it for a crash and start it again.
+- **A command carries the chat it was started from.** `shell::exec`,
+  `shell::exec_bg` and terminals set `III_STARTED_FROM_SESSION` to the iii
+  session id of their chat, and everything they start inherits it: a server
+  that outlives the command can still be shown with its chat. The worker alone
+  sets it; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out.
+- **Terminals belong to their chat.** A terminal remembers the chat it was
+  opened from: the one the harness made the call for, else `conversation_id` on
+  `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's
+  shell). Close the IDE pane, and when the terminal dock of that chat opens
+  again with no terminals of its own, in any pane or browser, those no pane
+  shows come back with their output instead of a new shell starting, ended ones
+  with their exit. One on screen in another pane or another browser stays there.
+  `shell::pty::sessions` returns `conversation_id`, `opened_at_ms` and
+  `exited`, and lists one chat's terminals with `{ conversation_id }`; a call
+  from a chat gets no other chat's id. The chat decides what is shown, never
+  what is allowed. At the limit of 16, the oldest ended terminal nobody shows
+  makes room; without one, the message says how many terminals there are in
+  this chat, in others and in none.
+- **A terminal whose browser crashed can be taken back.** It read as attached
+  for ever. The worker now lets go of it a minute after the engine sees the
+  browser's connection end, unless the page is back by then. Only the IDE
+  page's terminals: other workers' pages may not attach again after a drop.
+  `shell::pty::adopt` takes a `request_id`, and a refused adoption no longer
+  resizes the terminal of whoever has it on screen.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
