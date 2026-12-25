@@ -83,6 +83,7 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
+import { useWatches } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -233,6 +234,7 @@ import { ServersSection, serversOfChat } from './ServersSection'
 import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { useMergeWhenReady } from './use-merge-when-ready'
 import { usePullRequestTasks } from './use-pull-request-tasks'
+import { WatchRow } from './WatchRow'
 import { WorktreeOf } from './WorktreeOf'
 
 /** Sub-agents are what people come here for; every other section shows less. */
@@ -1174,6 +1176,12 @@ export function ChatContextPanel({
       })
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
+  const watches = useWatches(observerListing.rows, {
+    sessionId: conversation.id,
+    live: observerListing.live,
+    active: active && connectionState === 'connected',
+    reread: `${observerEvents.length} ${conversation.status} ${focusTick}`,
+  })
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
   // selected wash, so the person sees which one they are looking at.
@@ -1220,11 +1228,7 @@ export function ChatContextPanel({
     }
   }
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
-  const observerRows = capRows(
-    observerListing.rows,
-    SECTION_CAP,
-    !!expanded.observers,
-  )
+  const observerRows = capRows(watches.rows, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
   const imageRows = capRows(images, IMAGE_CAP, !!expanded.images)
   const fileRows = capRows(files, SECTION_CAP, !!expanded.files)
@@ -2191,7 +2195,7 @@ export function ChatContextPanel({
         <Section
           id="observers"
           label="Observers"
-          count={observerListing.rows.length}
+          count={watches.rows.length}
           brief={
             <span className="truncate font-mono text-ink-ghost">
               {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
@@ -2201,6 +2205,16 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
+            const watch = watches.byRow.get(observer.id)
+            if (watch)
+              return (
+                <WatchRow
+                  key={watch.key}
+                  watch={watch}
+                  onOpen={() => setOpenObserverId(observer.id)}
+                  onTurnOff={watches.turnOff}
+                />
+              )
             const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
@@ -2268,7 +2282,7 @@ export function ChatContextPanel({
           <ShowMore
             hidden={observerRows.hidden}
             expanded={!!expanded.observers}
-            total={observerListing.rows.length}
+            total={watches.rows.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('observers')}
           />
