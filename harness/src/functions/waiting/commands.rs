@@ -45,6 +45,8 @@ struct Background {
     started_at_ms: i64,
     #[serde(default)]
     deadline_ms: Option<i64>,
+    #[serde(default)]
+    stop_error: Option<String>,
     /// Its process groups, as `shell::servers::list` names them.
     #[serde(default)]
     groups: Vec<String>,
@@ -109,7 +111,10 @@ impl Running {
     ) -> Vec<Entry> {
         let awaited = awaited_jobs(session_id, bindings);
         let mut entries = jobs(session_id, self.jobs, &self.servers, &awaited, observers);
-        entries.extend(background(self.background, &self.servers, children));
+        // A command nobody can tell from a server is not said to be waited for.
+        let told_apart = !self.unread.iter().any(|(part, _)| *part == Part::Servers);
+        let commands = background(self.background, &self.servers, told_apart, children);
+        entries.extend(commands);
         entries
     }
 
@@ -122,11 +127,15 @@ impl Running {
 }
 
 /// The background jobs of iii's own agent, by shell: a job started with `namespace`
-/// runs under that namespace's shell. An older shell cannot name them.
+/// runs under that namespace's shell. An older shell cannot name them: they are missing,
+/// as they were everywhere before, and that is not said in every chat.
 async fn shell_jobs(
     deps: &Deps,
     sessions: &[&str],
 ) -> Vec<(Option<String>, Result<Vec<Job>, HarnessError>)> {
+    if deps.function_known_absent(SESSION_JOBS).await {
+        return Vec::new();
+    }
     let own = resolve_namespace(SESSION_JOBS, None);
     let shells: BTreeSet<Option<String>> = deps
         .functions()
@@ -136,13 +145,7 @@ async fn shell_jobs(
         .filter(|f| f.function_id == "shell::exec_bg")
         .map(|f| Some(f.namespace.clone()).filter(|namespace| *namespace != own))
         .collect();
-    // Not called: the engine reports each call of a function that isn't there.
-    let older = deps.function_known_absent(SESSION_JOBS).await;
     let read = |namespace: Option<String>| async move {
-        if older {
-            let error = "the shell worker is too old to name a chat's commands";
-            return (namespace, Err(HarnessError::Dependency(error.into())));
-        }
         let payload = json!({ "session_ids": sessions });
         let answer = ask(
             deps,
@@ -257,6 +260,7 @@ fn jobs(
 fn background(
     items: Vec<(String, Background)>,
     servers: &[Server],
+    told_apart: bool,
     children: &[Entry],
 ) -> Vec<Entry> {
     let own = |(_, item): &(String, Background)| {
@@ -277,7 +281,8 @@ fn background(
         let (kind, state) = match (&*item.kind, server) {
             (_, Some(_)) => (Kind::Server, State::Running),
             ("monitor", None) => (Kind::Monitor, State::Running),
-            _ => (Kind::Command, State::Waiting),
+            _ if told_apart => (Kind::Command, State::Waiting),
+            _ => (Kind::Command, State::Running),
         };
         let id = format!("command:{}", item.id);
         let end = End::Background {
@@ -291,6 +296,7 @@ fn background(
                 .or_else(|| server.map(|server| server.name.clone())),
             since_ms: Some(item.started_at_ms),
             until_ms: item.deadline_ms,
+            stop_error: item.stop_error,
             server_id: server.map(|server| server.id.clone()),
             ask_first: server.is_some_and(|server| server.ask_first),
             ..Entry::new(id, kind, state, Some(end))
@@ -452,7 +458,8 @@ mod tests {
         ];
         let children = subagents("s", &[], &[child("a", "working")]);
 
-        let entries = background(items, &[server(json!({ "group": "42-1" }))], &children);
+        let servers = [server(json!({ "group": "42-1" }))];
+        let entries = background(items, &servers, true, &children);
 
         assert_eq!(
             states(&entries),
@@ -467,6 +474,25 @@ mod tests {
         assert_eq!(titles, [Some("Run the tests"), Some("vite"), None, None]);
         assert_eq!(entries[1].server_id.as_deref(), Some("42-1:5173"));
         assert!(!serde_json::to_string(&entries).unwrap().contains("s3cret"));
+    }
+
+    // Prevents: a dev server that keeps the chat "waiting" for good where the ports of the
+    // machine can't be read.
+    #[test]
+    fn without_the_ports_a_command_only_runs_along() {
+        let item = json!({ "id": "b1", "kind": "shell", "state": "running",
+            "started_at_ms": NOW, "stop_error": "no process found" });
+        let item: Background = serde_json::from_value(item).unwrap();
+        let running = Running {
+            background: vec![("claude-code".into(), item)],
+            unread: vec![(Part::Servers, HarnessError::Dependency("no ports".into()))],
+            ..Default::default()
+        };
+
+        let entries = running.entries("s", &[], &[], &mut Vec::new());
+
+        assert_eq!(states(&entries), [("command:b1", State::Running)]);
+        assert_eq!(entries[0].stop_error.as_deref(), Some("no process found"));
     }
 
     // Prevents: an answer of another shape taken for "nothing runs", or a panic on it.
