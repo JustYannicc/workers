@@ -8,8 +8,9 @@ import {
 import { useEffect } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { subscribeObserved } from '@/lib/observe-events'
-import type { ItemKind, ItemsChanged, Source } from '../types'
+import type { ItemAnswer, ItemKind, ItemsChanged, Source } from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
+import { reading, wantFresh } from './fresh'
 import type { ListPage } from './merge-lists'
 import { idsOf } from './read-list'
 
@@ -85,6 +86,38 @@ export function useItemSources(
   })
 }
 
+export const itemKey = (worker: string, id: string) => [
+  ROOT,
+  'item',
+  worker,
+  id,
+]
+
+const LIVE_STATES = new Set(['open', 'draft'])
+
+/** One item. A merged or closed one asks nothing more by itself. */
+export function useItem(worker: string, id: string, visible: boolean) {
+  const queryKey = itemKey(worker, id)
+  return useQuery({
+    queryKey,
+    queryFn: () =>
+      reading(queryKey, (how) =>
+        callWorker<ItemAnswer>(worker, 'read', { id, ...how }),
+      ),
+    enabled: visible,
+    refetchInterval: ({ state }) =>
+      visible && state.data && LIVE_STATES.has(state.data.item.state.category)
+        ? Math.max(state.data.refresh_after_ms, 15_000)
+        : false,
+    refetchOnWindowFocus: ({ state }) =>
+      !state.data ||
+      state.isInvalidated ||
+      LIVE_STATES.has(state.data.item.state.category),
+    staleTime: 15_000,
+    retry: false,
+  })
+}
+
 /** Reads again what a worker says has changed. */
 export function useItemsChange(
   kind: ItemKind,
@@ -106,10 +139,20 @@ export function useItemsChange(
       const refetchType = focusManager.isFocused() ? 'active' : 'none'
       void queries.invalidateQueries({
         refetchType,
-        queryKey: [ROOT, 'list'],
-        predicate: ({ queryKey, state }) =>
-          Object.keys(queryKey[3] as object).length === 0 ||
-          isIn(state.data as ListPage | undefined),
+        predicate: ({ queryKey, queryHash, state }) => {
+          const [root, what, , id] = queryKey
+          if (root !== ROOT) return false
+          if (what === 'list')
+            return (
+              Object.keys(id as object).length === 0 ||
+              isIn(state.data as ListPage | undefined)
+            )
+          const isIt =
+            what === 'item' && (changed.has('') || changed.has(String(id)))
+          // The worker may still have what it read a minute ago.
+          if (isIt) wantFresh(queryHash)
+          return isIt
+        },
       })
       changed.clear()
     }

@@ -1,11 +1,12 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import type { WorkerSource } from '../api/queries'
 import { useItemList } from '../api/use-item-list'
 import type { ItemKind, ItemRow, Problem } from '../types'
+import { itemAt, type OpenItem } from './address'
 import { EmptyList, ListGhost } from './EmptyList'
 import { placeNames } from './FiltersMenu'
 import { ItemGroups } from './ItemGroups'
@@ -14,7 +15,7 @@ import { ListToolbar } from './ListToolbar'
 import { PlacePicker } from './PlacePicker'
 import { ProblemStrip } from './ProblemStrip'
 import { parseQuery } from './query'
-import { type Group, groupRows, narrowRows, sortRows } from './rows'
+import { findRow, type Group, groupRows, narrowRows, sortRows } from './rows'
 import { NOTHING_SEEN, remember } from './seen'
 import { useSettled } from './use-settled'
 import {
@@ -34,12 +35,19 @@ import {
   unsupportedLines,
 } from './words'
 
+const openRow = (row: ItemRow): OpenItem => ({
+  worker: row.worker,
+  id: row.id,
+  row,
+})
+
 export function ItemsList({
   kind,
   workers,
   sources,
   sourceProblems,
   visible,
+  selectedId,
   onSelect,
 }: {
   kind: ItemKind
@@ -48,7 +56,8 @@ export function ItemsList({
   /** The workers whose accounts couldn't be read. */
   sourceProblems: readonly (Problem & { worker: string })[]
   visible: boolean
-  onSelect: (row: ItemRow) => void
+  selectedId: string | null
+  onSelect: (item: OpenItem) => void
 }) {
   const [view, setView] = useKeptView(kind)
   const typed = parseQuery(view.query)
@@ -129,6 +138,10 @@ export function ItemsList({
     return its ? sourceName(its, sources) : row.host
   }
 
+  const openThis = useCallback(
+    (row: ItemRow) => onSelect(openRow(row)),
+    [onSelect],
+  )
   const clear = () => setView(cleared(kind, view))
 
   return (
@@ -143,6 +156,12 @@ export function ItemsList({
           sources={sources}
           asked={asked}
           onChange={setView}
+          onOpen={(text) => {
+            const row = findRow(list.rows, text)
+            const found = row ? openRow(row) : itemAt(text, sources)
+            if (found) onSelect(found)
+            return found !== null
+          }}
         />
         <ProblemStrip lines={lines} />
         {left.map((line) => (
@@ -164,8 +183,9 @@ export function ItemsList({
             <ItemGroups
               groups={groups}
               text={typed.text}
+              selectedId={selectedId}
               serviceOf={serviceOf}
-              onSelect={onSelect}
+              onSelect={openThis}
             />
             {hasMore ? (
               <div className="flex flex-col items-center gap-1.5 px-3 pt-4 text-xs text-ink-faint">
