@@ -51,7 +51,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -83,11 +83,6 @@
 
 ### Fixed
 
-- **The model picker keeps its size.** Opening "All models", "Add provider" or a provider's settings
-  made the box taller and moved its top edge, a model without effort levels opened a shorter one, and
-  in a new chat's dialog the box slid sideways with each effort. It now has one height on every page,
-  the lists scroll inside it, and it stays where it opened. So does the model page of the phone's chat
-  settings.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -105,11 +100,6 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
