@@ -110,6 +110,7 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 |---|---|
 | `action` | `comment`, `review`, `approve`, `merge`, `close`, `labels` and so on. One that does not exist for this service, account or state is not listed |
 | `function_id`, `input` | The worker's own function, and the part of its input that is fixed. For a merge that is the commit **and** the base that were read |
+| `queues?` | True for a merge that goes into the merge queue of its branch, which merges it later |
 | `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
 | `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]`. A choice can have `needs` of its own |

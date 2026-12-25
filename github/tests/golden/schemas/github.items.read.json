@@ -89,6 +89,13 @@
               "array",
               "null"
             ]
+          },
+          "queues": {
+            "description": "True for a merge that goes into the merge queue of its branch, which merges it later.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [

@@ -27,6 +27,10 @@ pub struct Action {
     pub input: Map<String, Value>,
     /// True when a page asks the person first, and only for what they saw.
     pub asks: bool,
+    /// True for a merge that goes into the merge queue of its branch, which
+    /// merges it later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queues: Option<bool>,
     /// It exists, and cannot be done now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Blocked>,
@@ -96,6 +100,7 @@ impl Action {
             function_id: function_id.into(),
             input: Map::new(),
             asks: false,
+            queues: None,
             blocked: None,
             choices: None,
             needs: None,
@@ -330,6 +335,7 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
     let merge = |action: &str| {
         let merge = to(action, pr::MERGE_ID).with(seen.clone()).asks();
         let mut merge = merge.one_of("method", "How", true, &methods);
+        merge.queues = pull.queue.then_some(true);
         // A rebase makes no commit of its own, and a merge queue writes its own
         // message.
         for method in ["squash", "merge"].iter().filter(|_| !pull.queue) {

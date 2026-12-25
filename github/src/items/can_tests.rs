@@ -366,6 +366,9 @@ async fn it_leaves_the_queue_while_it_is_in_it() {
             .iter()
             .any(|a| a.action == "leave_queue")
     );
+    assert_eq!(action(&got, "merge").queues, Some(true));
+    let without = opened(&Day::new().await, PULL).await;
+    assert_eq!(action(&without, "merge").queues, None);
 }
 
 /// Only what somebody wrote themselves, with the text it has now.
