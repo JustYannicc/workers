@@ -2281,6 +2281,55 @@
     var(--color-panel-raised);
 }
 
+/* See-through menus (Settings, Appearance), off unless somebody turns them on:
+   `lib/theme/glass.ts` sets `data-glass`, the share that shines through and
+   the text colours that read on it whatever lies behind. The names the
+   console's own classes use are worked out on `:root`, so they are said again
+   here. Approvals, dialogs and everything one types a message into have no
+   `glass` and stay solid. */
+@supports (backdrop-filter: blur(1px)) {
+  [data-glass] .glass {
+    --foreground: var(--glass-foreground);
+    --popover-foreground: var(--glass-popover-foreground);
+    --accent-foreground: var(--glass-accent-foreground);
+    --muted-foreground: var(--glass-muted-foreground);
+    --ink-ghost: var(--glass-ink-ghost);
+    --accent-ink: var(--glass-accent-ink);
+    --destructive: var(--glass-destructive);
+    --warning: var(--glass-warning);
+    --success: var(--glass-success);
+    --skill: var(--glass-skill);
+    --color-foreground: var(--foreground);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-warning: var(--warning);
+    --color-success: var(--success);
+    --color-ink: var(--foreground);
+    --color-ink-faint: var(--muted-foreground);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-call-running: var(--muted-foreground);
+    --color-ink-ghost: var(--ink-ghost);
+    --color-accent-ink: var(--accent-ink);
+    --color-alert: var(--destructive);
+    --color-alert-strong: var(--destructive);
+    --color-warn: var(--warning);
+    --color-warn-strong: var(--warning);
+    --color-ok: var(--success);
+    --color-ok-strong: var(--success);
+    --color-skill: var(--skill);
+    background-color: color-mix(
+      in srgb,
+      var(--popover) calc(100% - var(--glass)),
+      transparent
+    );
+    backdrop-filter: blur(12px);
+  }
+  [data-glass][data-theme="dark"] .glass {
+    backdrop-filter: blur(12px) brightness(0.6);
+  }
+}
+
 /* lexical editor surface — keep it boring so it inherits the rest of the system */
 .composer-editor[data-composer-height-ready] {
   height: var(--composer-editor-height);

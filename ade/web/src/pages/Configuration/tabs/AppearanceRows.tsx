@@ -18,6 +18,7 @@ import {
   useAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import { MAX_GLASS } from '@/lib/theme/glass'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 
@@ -35,6 +36,7 @@ const CHAT_WIDTHS: { value: ChatWidth; label: string }[] = [
 ]
 
 const speedText = (ms: number) => (ms === 0 ? 'Off' : `${ms} ms`)
+const glassText = (share: number) => (share === 0 ? 'Solid' : `${share} %`)
 
 /** Back to iii's own value; there only while something else is chosen. */
 function ResetButton({
@@ -106,9 +108,65 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
   )
 }
 
-/** Contrast, chat width and panel speed: this device's, like the theme. */
+function SliderRow({
+  field,
+  label,
+  description,
+  max,
+  step,
+  value,
+  text,
+}: {
+  field: 'panelMs' | 'glass'
+  label: string
+  description: string
+  max: number
+  step: number
+  value: number
+  /** The value in words. */
+  text: (value: number) => string
+}) {
+  return (
+    <SettingsRow
+      id={GENERAL_ANCHOR[field === 'glass' ? 'glass' : 'panelSpeed']}
+      label={label}
+      description={description}
+      control={
+        <div className="flex items-center gap-2">
+          <ResetButton
+            label={label.toLowerCase()}
+            field={field}
+            value={value}
+          />
+          {/* The slider fills its place, whatever width it is given. */}
+          <div className="w-32 shrink-0">
+            <Slider
+              aria-label={label}
+              value={[value]}
+              min={0}
+              max={max}
+              step={step}
+              largeStep={step * 5}
+              getAriaValueText={(_, now) => text(now)}
+              onValueChange={(next) =>
+                writeAppearance({
+                  [field]: Array.isArray(next) ? next[0] : next,
+                })
+              }
+            />
+          </div>
+          <output className="w-14 text-right text-sm tabular-nums text-muted-foreground">
+            {text(value)}
+          </output>
+        </div>
+      }
+    />
+  )
+}
+
+/** Contrast, chat width, panel speed and glass: this device's, like the theme. */
 export function AppearanceRows() {
-  const [{ chatWidth, contrast, panelMs }] = useAppearance()
+  const [{ chatWidth, contrast, panelMs, glass }] = useAppearance()
   return (
     <>
       <ChoiceRow
@@ -125,39 +183,23 @@ export function AppearanceRows() {
         items={CHAT_WIDTHS}
         value={chatWidth}
       />
-      <SettingsRow
-        id={GENERAL_ANCHOR.panelSpeed}
+      <SliderRow
+        field="panelMs"
         label="Panel animation"
         description="How long panels take to open. Always off when your device asks for less motion."
-        control={
-          <div className="flex items-center gap-2">
-            <ResetButton
-              label="panel animation"
-              field="panelMs"
-              value={panelMs}
-            />
-            {/* The slider fills its place, whatever width it is given. */}
-            <div className="w-32 shrink-0">
-              <Slider
-                aria-label="Panel animation"
-                value={[panelMs]}
-                min={0}
-                max={MAX_PANEL_MS}
-                step={PANEL_MS_STEP}
-                largeStep={PANEL_MS_STEP * 5}
-                getAriaValueText={(_, ms) => speedText(ms)}
-                onValueChange={(next) =>
-                  writeAppearance({
-                    panelMs: Array.isArray(next) ? next[0] : next,
-                  })
-                }
-              />
-            </div>
-            <output className="w-14 text-right text-sm tabular-nums text-muted-foreground">
-              {speedText(panelMs)}
-            </output>
-          </div>
-        }
+        max={MAX_PANEL_MS}
+        step={PANEL_MS_STEP}
+        value={panelMs}
+        text={speedText}
+      />
+      <SliderRow
+        field="glass"
+        label="See-through menus"
+        description="How much of the page shines through a menu. Always solid with more contrast, or when your device asks for less transparency."
+        max={MAX_GLASS}
+        step={5}
+        value={glass}
+        text={glassText}
       />
     </>
   )

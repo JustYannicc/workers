@@ -40,6 +40,10 @@
 - **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
   theme's page, in the theme's own code colours where it brings some and in iii's otherwise, made
   readable there.
+- **See-through menus.** Settings, Appearance has a slider from solid, which stays the default, to 30 %.
+  The text in a menu is measured over black and over white and moved where it wouldn't read, so it reads
+  whatever lies behind. Dialogs, approvals and the composer stay solid, and so do menus with more
+  contrast or when the device asks for less transparency.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and

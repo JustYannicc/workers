@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   deviceWantsMoreContrast,
   drawnContrast,
+  drawnGlass,
   readAppearance,
 } from '@/lib/appearance-prefs'
 import { onScreen } from '@/lib/theme/chosen'
+import { paintGlass } from '@/lib/theme/glass'
 import {
   paintTheme as paintPalette,
   showTheme as showPalette,
@@ -103,13 +105,26 @@ export function applyDocumentTheme(theme: Theme): void {
   document
     .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     ?.setAttribute('content', palette?.sidebar ?? CHROME_COLORS[theme])
+  // Last: it measures the colours that are on the page now.
+  paintMenus(theme)
+}
+
+let menus = 0
+function paintMenus(theme: Theme): void {
+  const through = drawnGlass(readAppearance())
+  if (through > 0 || menus > 0) paintGlass(theme, through)
+  menus = through
 }
 
 /** Draw the page's theme again if another one was chosen, or its contrast. A
  *  change of the chat's width is none: every editor on the page would set up
  *  its colours again. */
 export function repaintTheme(): void {
-  if (JSON.stringify(whatToPaint()) === painted) return
+  if (JSON.stringify(whatToPaint()) === painted) {
+    // The glass alone is no change of theme: the editors stay as they are.
+    if (drawnGlass(readAppearance()) !== menus) paintMenus(readTheme())
+    return
+  }
   applyDocumentTheme(readTheme())
 }
 

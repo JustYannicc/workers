@@ -15,6 +15,7 @@ export const GENERAL_ANCHOR = {
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
+  glass: 'settings-general-glass',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -115,6 +116,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How long panels take to open.',
     keywords: ['motion', 'speed', 'slide', 'duration', 'sidebar'],
     anchor: A.panelSpeed,
+  },
+  {
+    key: 'glass',
+    label: 'See-through menus',
+    trail: ['Appearance'],
+    description: 'How much of the page shines through a menu.',
+    keywords: ['glass', 'transparency', 'opacity', 'blur', 'solid', 'popover'],
+    anchor: A.glass,
   },
   {
     key: 'date',

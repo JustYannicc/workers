@@ -1,4 +1,5 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { MAX_GLASS } from './theme/glass'
 import { type AddedTheme, isBuiltIn, parseTheme } from './theme/library'
 import { isThemeId, OWN_LOOK } from './theme/themes'
 
@@ -24,6 +25,8 @@ export interface AppearancePrefs {
   contrast: Contrast
   /** How long a panel takes to open or close, in milliseconds; 0 is at once. */
   panelMs: number
+  /** How much of the page shines through a menu, in percent; 0 is solid. */
+  glass: number
   /** The theme for light and the one for dark, by id. */
   lightTheme: string
   darkTheme: string
@@ -51,6 +54,7 @@ export const DEFAULT_APPEARANCE: AppearancePrefs = {
   chatWidth: 'comfortable',
   contrast: 'system',
   panelMs: 220,
+  glass: 0,
   lightTheme: OWN_LOOK,
   darkTheme: OWN_LOOK,
   agentLook: null,
@@ -62,6 +66,7 @@ export const PANEL_MS_STEP = 20
 
 export const APPEARANCE_KEY = 'iii-appearance'
 export const MORE_CONTRAST_QUERY = '(prefers-contrast: more)'
+export const LESS_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce)'
 
 const CHAT_WIDTHS: readonly unknown[] = ['comfortable', 'wide', 'full']
 const CONTRASTS: readonly unknown[] = ['system', 'softer', 'standard', 'more']
@@ -71,6 +76,11 @@ function parsePanelMs(value: unknown): number {
     return DEFAULT_APPEARANCE.panelMs
   }
   return Math.min(MAX_PANEL_MS, Math.max(0, Math.round(value)))
+}
+
+function parseGlass(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+  return Math.min(MAX_GLASS, Math.max(0, Math.round(value)))
 }
 
 function parseAgentLook(value: unknown): AgentLook | null {
@@ -99,6 +109,7 @@ const store = createPrefStore<AppearancePrefs>({
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
     panelMs: parsePanelMs(value.panelMs),
+    glass: parseGlass(value.glass),
     // One this browser doesn't know stays chosen: it may come back.
     lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
     darkTheme: isThemeId(value.darkTheme) ? value.darkTheme : OWN_LOOK,
@@ -141,6 +152,16 @@ export function drawnContrast(
 export const deviceWantsMoreContrast = (): boolean =>
   window.matchMedia?.(MORE_CONTRAST_QUERY).matches ?? false
 
+/** What shines through a menu right now: nothing where the device or the
+ *  person asks for the opposite. */
+export function drawnGlass({
+  glass,
+  contrast,
+}: Pick<AppearancePrefs, 'glass' | 'contrast'>): number {
+  if (drawnContrast(contrast, deviceWantsMoreContrast()) === 'more') return 0
+  return window.matchMedia?.(LESS_TRANSPARENCY_QUERY).matches ? 0 : glass
+}
+
 function setOrRemove(name: string, value: string | null): void {
   const root = document.documentElement
   if (value === null) root.removeAttribute(name)
@@ -164,7 +185,7 @@ export function applyAppearance(prefs: AppearancePrefs): void {
 
 /**
  * Draw the stored choice and follow it: a change here or in another tab, and
- * the device's wish for more contrast. Called once, before the app renders;
+ * the device's wish for more contrast or less transparency. Called once, before the app renders;
  * `repaint` draws the theme again, which depends on both.
  */
 export function startAppearance(repaint?: () => void): () => void {
@@ -173,11 +194,13 @@ export function startAppearance(repaint?: () => void): () => void {
     repaint?.()
   }
   apply()
-  const media = window.matchMedia?.(MORE_CONTRAST_QUERY)
+  const wishes = [MORE_CONTRAST_QUERY, LESS_TRANSPARENCY_QUERY].map((query) =>
+    window.matchMedia?.(query),
+  )
   const unsubscribe = store.subscribe(apply)
-  media?.addEventListener('change', apply)
+  for (const wish of wishes) wish?.addEventListener('change', apply)
   return () => {
     unsubscribe()
-    media?.removeEventListener('change', apply)
+    for (const wish of wishes) wish?.removeEventListener('change', apply)
   }
 }
