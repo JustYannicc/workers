@@ -27,7 +27,7 @@ const SAMPLE = [
   '┌──────────────┬───────────────┐',
   '│ box drawing  │ renders sharp │',
   '├──────────────┼───────────────┤',
-  '│ ╭─ rounded   │ ║ heavy  ═══   │',
+  '│ ╭─ rounded   │ ║ heavy  ═══  │',
   '└──────────────┴───────────────┘',
   '',
   `${CSI}32m~/src/workers${CSI}0m ${CSI}36m(main)${CSI}0m $ echo 'select me, copy with ⌘C, paste with ⌘V'`,

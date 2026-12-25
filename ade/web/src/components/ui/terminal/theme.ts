@@ -18,6 +18,10 @@ function unpack(hex: number): GhosttyColor {
   return { r: hex >> 16, g: (hex >> 8) & 0xff, b: hex & 0xff }
 }
 
+function rgbString({ r, g, b }: GhosttyColor): string {
+  return `rgb(${r}, ${g}, ${b})`
+}
+
 /** Reads a computed `rgb(…)` or `color(srgb …)`; null for anything else. */
 export function parseComputedColor(value: string): GhosttyColor | null {
   const match = /^(rgba?|color)\((?:srgb )?([^)]*)\)$/.exec(value.trim())
@@ -45,12 +49,18 @@ function toRgb(element: HTMLElement, color: string): GhosttyColor | null {
   return parseComputedColor(mixed)
 }
 
-/** The terminal's colours: the element's own background and text colour, and
-    the ANSI set that is legible on that background. */
+/**
+ * The terminal's colours, all from the page so it follows the app theme live
+ * (the IDE's terminal reads the same tokens, ide/ui terminal-session.ts): the
+ * element's own background and text colour, the cursor on the text colour, the
+ * selection on `--color-surface-active`, and the 16 ANSI colours in the light
+ * or dark set that stays legible on that background.
+ */
 export function readTerminalTheme(element: HTMLElement): GhosttyTheme {
   const styles = getComputedStyle(element)
   const background = toRgb(element, styles.backgroundColor) ?? unpack(0x1a1b1e)
   const foreground = toRgb(element, styles.color) ?? unpack(0xe6e6e6)
+  const selection = toRgb(element, 'var(--color-surface-active)')
   const { r, g, b } = background
   const light = (r * 299 + g * 587 + b * 114) / 1000 > 140
   return {
@@ -58,5 +68,6 @@ export function readTerminalTheme(element: HTMLElement): GhosttyTheme {
     foreground,
     cursor: foreground,
     palette: light ? LIGHT_ANSI : DARK_ANSI,
+    ...(selection ? { selectionBackground: rgbString(selection) } : {}),
   }
 }

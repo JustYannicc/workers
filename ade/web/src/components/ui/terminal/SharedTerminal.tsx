@@ -254,7 +254,10 @@ export function SharedTerminal({
       ref={mountRef}
       style={SCROLLBAR}
       className={cn(
-        'size-full min-h-0 overflow-hidden bg-terminal font-mono text-terminal-ink',
+        // The page's own background and text, so the terminal follows the app
+        // theme (`readTerminalTheme` reads these off the element); a caller
+        // that wants another terminal colour overrides with `className`.
+        'size-full min-h-0 overflow-hidden bg-bg font-mono text-ink',
         className,
       )}
     />
