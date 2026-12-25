@@ -833,6 +833,7 @@ impl Worker {
         if running && let Some(bg_id) = &bg_id {
             if !ended_commands.is_empty() {
                 tracing::info!(session = %id, count = ended_commands.len(), "the restart ends the session's background shells and monitors");
+                self.with(id, |s| s.background.stopping(now_ms()));
             }
             self.set_pane(id, None);
             // A Stop while Claude Code stops ends the turn cancelled at
@@ -1228,6 +1229,8 @@ impl Worker {
                 commands: if running { ended_commands } else { Vec::new() },
                 ..Default::default()
             });
+        // Not when a stop before this start broke off: that one named nothing.
+        let names_tasks = !ended.commands.is_empty();
         // A move to another account says so, and what ended with it (D391).
         let moved_to = match (&claude, moving) {
             (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
@@ -1271,6 +1274,9 @@ impl Worker {
                 self.notice(id, &format!("{words}{ended}")).await
             }
             None => self.notice(id, &line).await,
+        }
+        if names_tasks {
+            self.with(id, |s| s.background.told());
         }
         let pane = self
             .attach(id, &new_bg)

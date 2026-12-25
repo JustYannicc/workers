@@ -589,6 +589,73 @@ async fn a_lost_task_is_said_once_in_its_chat() {
     );
 }
 
+/// The notes Claude Code writes as it starts again, one for each task.
+fn left_behind(w: &Arc<Worker>) {
+    for (id, kind) in [("b1", "shell command"), ("m1", "monitor")] {
+        let text = format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<status>stopped</status>\n<summary>Background {kind} \"x\" didn't finish before the previous session ended</summary>\n</task-notification>"
+        );
+        let entry = json!({ "type": "user", "message": { "role": "user", "content": text } });
+        w.bg_entry("s1", &entry);
+    }
+}
+
+/// A conversation with a command and a monitor that run.
+fn two_tasks(dir: &Path) -> Arc<Worker> {
+    let w = worker(dir);
+    let mut t = running(Kind::Shell, "b1", None);
+    t.items.extend(running(Kind::Monitor, "m1", None).items);
+    t.items[0].description = Some("Wait for the build".into());
+    with_conversation(&w, "s1", t);
+    crate::cli::worker::tests_support::record_calls(&w);
+    w
+}
+
+const LEFT: &str = "Claude Code was started again. Ended with its last process: “Wait for the build” and a monitor.";
+
+// Prevents: a task that ended with a crash of Claude Code gone without a word, because the
+// person wrote before it counted as lost.
+#[tokio::test]
+async fn what_ended_with_the_last_process_is_said_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = two_tasks(dir.path());
+
+    left_behind(&w);
+    assert_eq!(w.bg_due(), ["s1"]);
+    w.bg_tick("s1").await;
+    w.bg_tick("s1").await;
+
+    assert_eq!(crate::cli::worker::tests_support::notices(&w), [LEFT]);
+}
+
+// Prevents: a task said again that the notice of a restart named, and one never said
+// because that restart broke off before its notice.
+#[tokio::test]
+async fn a_planned_stop_speaks_for_what_it_ended_only_when_it_spoke() {
+    for told in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let w = two_tasks(dir.path());
+        w.with("s1", |s| s.background.stopping(now_ms()));
+        left_behind(&w);
+        w.bg_tick("s1").await;
+        let said = || crate::cli::worker::tests_support::notices(&w);
+        assert!(said().is_empty(), "the notice of the stop comes first");
+
+        if told {
+            w.with("s1", |s| s.background.told());
+        }
+        // Later.
+        w.with("s1", |s| {
+            for item in &mut s.background.items {
+                item.rt.stop_until_ms = 1;
+            }
+        });
+        w.bg_tick("s1").await;
+
+        assert_eq!(said(), if told { vec![] } else { vec![LEFT] });
+    }
+}
+
 fn read(id: &str, after: Option<u64>, limit: Option<u64>) -> BackgroundReadRequest {
     BackgroundReadRequest {
         session_id: "s1".into(),

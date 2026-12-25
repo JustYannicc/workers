@@ -56,6 +56,8 @@ const STOP_SETTLE_MS: u64 = 15_000;
 /// No ending this long after a monitor's deadline (or a shell with no writer,
 /// or a file gone): the item is lost.
 const LOST_GRACE_MS: u64 = 30_000;
+/// How long a line about a task waits for the notice of the stop that ends it.
+const STOP_NOTICE_MS: u64 = 5 * 60_000;
 /// A shell quiet for this long is checked for a process that still writes
 /// its file, and again this often.
 const QUIET_CHECK_MS: u64 = 30_000;
@@ -241,6 +243,22 @@ struct Runtime {
     /// Read the file to its end once, however long ago the item ended (it
     /// was restored, or learnt of while the worker was away).
     catch_up: bool,
+    /// Claude Code is being stopped, and the notice of that names what ends with it: until
+    /// then nothing is said of this one.
+    stop_until_ms: u64,
+    /// That notice named it.
+    told: bool,
+    /// How it ended, while the Chat has not been told.
+    unsaid: Option<Unsaid>,
+}
+
+/// An end of a task that nobody else tells the person of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsaid {
+    /// Nobody saw it.
+    Lost,
+    /// It was over when Claude Code started again.
+    Left,
 }
 
 /// One background shell or monitor of a conversation.
@@ -1158,6 +1176,31 @@ impl Tracker {
             .collect()
     }
 
+    /// Claude Code is about to be stopped: what runs now ends with it. Its notice names it
+    /// ([`Tracker::told`]), or nobody does and each is said for itself after a while.
+    pub fn stopping(&mut self, now: u64) {
+        for item in self.items.iter_mut().filter(|i| i.state.is_live()) {
+            // Not longer for each try.
+            if now >= item.rt.stop_until_ms {
+                item.rt.stop_until_ms = now.saturating_add(STOP_NOTICE_MS);
+            }
+        }
+    }
+
+    /// The Chat has the notice of the stop.
+    pub fn told(&mut self) {
+        for item in self.items.iter_mut().filter(|i| i.rt.stop_until_ms > 0) {
+            item.rt.told = true;
+            item.rt.unsaid = None;
+        }
+    }
+
+    /// What runs, for a line of the Chat ([`named`]).
+    pub fn live_names(&self) -> Option<String> {
+        let live = self.items.iter().filter(|i| i.state.is_live());
+        named(live).map(|(names, _)| names)
+    }
+
     fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|i| i.id == id)
     }
@@ -1166,7 +1209,7 @@ impl Tracker {
     pub fn needs_tick(&self, now: u64) -> bool {
         self.items
             .iter()
-            .any(|i| i.state.is_live() || i.wants_file(now) || i.rt.dirty)
+            .any(|i| i.state.is_live() || i.wants_file(now) || i.rt.dirty || i.rt.unsaid.is_some())
     }
 
     fn remember_dir(&mut self, output: &Path) {
@@ -1345,7 +1388,12 @@ impl Tracker {
             Some("killed" | "stopped" | "cancelled") => Finish::Killed,
             _ => return Vec::new(),
         };
+        let left = n.summary.as_deref().is_some_and(restart_summary);
         if item.finish(how, ctx.now, ctx.base) {
+            // The notes come one by one: the next tick says them together.
+            if left && !item.stopped_from_chat() {
+                item.rt.unsaid = Some(Unsaid::Left);
+            }
             vec![(id, "state")]
         } else {
             Vec::new()
@@ -2069,21 +2117,32 @@ impl Worker {
                 }
             }
             let save = !changes.is_empty();
-            let items = &s.background.items;
-            let now_lost =
-                |i: &&Item| i.state == State::Lost && changes.iter().any(|(id, _)| id == &i.id);
-            let lost = lost_line(items.iter().filter(now_lost));
+            let items = &mut s.background.items;
+            for item in items.iter_mut() {
+                if item.state == State::Lost && changes.iter().any(|(id, _)| id == &item.id) {
+                    item.rt.unsaid = Some(Unsaid::Lost);
+                }
+                if item.rt.told {
+                    item.rt.unsaid = None;
+                }
+            }
+            let due = |i: &&Item, how| i.rt.unsaid == Some(how) && now >= i.rt.stop_until_ms;
+            let left = left_line(items.iter().filter(|i| due(i, Unsaid::Left)));
+            let lost = lost_line(items.iter().filter(|i| due(i, Unsaid::Lost)));
+            for item in items.iter_mut().filter(|i| now >= i.rt.stop_until_ms) {
+                item.rt.unsaid = None;
+            }
             let notices = notices_for(&mut s.background, root, changes, now);
-            (notices, save, lost)
+            (notices, save, [left, lost])
         });
-        let Some((notices, save, lost)) = result else {
+        let Some((notices, save, lines)) = result else {
             return;
         };
         if save {
             self.save_state();
         }
         self.bg_emit(notices);
-        if let Some(line) = lost {
+        for line in lines.into_iter().flatten() {
             self.notice(root, &line).await;
         }
     }
@@ -2390,9 +2449,9 @@ impl Worker {
     }
 }
 
-/// What the Chat says of tasks that were lost: nobody else tells the person. By the
-/// agent's description, never by the command, which can hold a password.
-fn lost_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
+/// Tasks in a line of the Chat, and whether they are several. By the agent's description,
+/// never by the command, which can hold a password.
+fn named<'a>(items: impl Iterator<Item = &'a Item>) -> Option<(String, bool)> {
     let names: Vec<String> = items
         .map(|item| match &item.description {
             Some(name) => format!("“{}”", single_line(name, LABEL_CHARS)),
@@ -2404,14 +2463,27 @@ fn lost_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
         .collect();
     let (last, before) = names.split_last()?;
     Some(match before {
-        [] => format!(
-            "Claude Code lost track of {last} in the background. How it ended is not known."
-        ),
-        _ => format!(
-            "Claude Code lost track of {} and {last} in the background. How they ended is not known.",
-            before.join(", ")
-        ),
+        [] => (last.clone(), false),
+        _ => (format!("{} and {last}", before.join(", ")), true),
     })
+}
+
+/// What the Chat says of tasks that were lost: nobody else tells the person.
+fn lost_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let (names, several) = named(items)?;
+    let they = if several { "they" } else { "it" };
+    Some(format!(
+        "Claude Code lost track of {names} in the background. How {they} ended is not known."
+    ))
+}
+
+/// And of those Claude Code did not find again after its last process ended, a crash
+/// for one.
+fn left_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let (names, _) = named(items)?;
+    Some(format!(
+        "Claude Code was started again. Ended with its last process: {names}."
+    ))
 }
 
 /// The notices of `changes` (an item once, its first change; then an output
