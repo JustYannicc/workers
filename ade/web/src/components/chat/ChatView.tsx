@@ -389,7 +389,9 @@ import {
   missingFromComposer,
   pullBackQueued,
   pulledBackNotice,
+  QUEUE_NOT_CHECKED,
   type QueuedRow,
+  unsureNotice,
 } from './stop-queued'
 import {
   agentIdForSend,
@@ -572,6 +574,12 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/**
+ * Queued messages the person is removing, by entry id, until the harness has
+ * answered. Not per view: a Stop in another one must not take them back.
+ */
+const removals = new Map<string, Promise<unknown>>()
+
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
 /** How long it waits for the draft to be saved. */
@@ -613,6 +621,17 @@ const unsureCopies = new Map<
   string,
   QueuedRow & { attachments: Attachment[] }
 >()
+
+function rememberUnsure(row: QueuedRow & { attachments?: Attachment[] }): void {
+  unsureCopies.set(row.id, {
+    id: row.id,
+    text: row.text,
+    // Deleting a file from the draft deletes what was stored of it.
+    attachments: (row.attachments ?? []).map(({ attachmentId, ...a }) =>
+      a.file ? a : { ...a, attachmentId },
+    ),
+  })
+}
 
 /**
  * Remount the composers of each chat's open views, also for a draft that a
@@ -1555,6 +1574,10 @@ export function ChatView({
     ),
   })
   const heldQueued = queuedEdits.held
+  // Rows taken out by the strip's Remove, hidden while the harness answers.
+  const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
 
   // Safety flush: the turn ended (the harness's finalize drain already
   // appended any leftovers server-side), so surviving drafts become
@@ -1563,11 +1586,14 @@ export function ChatView({
   // taken out of the queue and never drained: its row stays until the edit
   // settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
-  // one flushes here once the answer lands.
+  // one flushes here once the answer lands. So does one being removed.
   useEffect(() => {
     if (streamingIndicator) return
     const leaving = queuedDrafts.filter(
-      (d) => !heldQueued.has(d.id) && !pendingQueueIds.has(d.id),
+      (d) =>
+        !heldQueued.has(d.id) &&
+        !pendingQueueIds.has(d.id) &&
+        !removingQueued.has(d.id),
     )
     if (leaving.length === 0) return
     const flushed = new Set(leaving.map((d) => d.id))
@@ -1578,6 +1604,7 @@ export function ChatView({
     queuedDrafts,
     heldQueued,
     pendingQueueIds,
+    removingQueued,
     conversation.id,
     onAppendMessage,
   ])
@@ -1786,10 +1813,6 @@ export function ChatView({
     return [...drafts, ...server]
   }, [queuedDrafts, serverQueued, conversation.messages, typedText])
 
-  // Rows taken out by the strip's Remove, hidden while the harness answers.
-  const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  )
   // The order the person last arranged (drag, send next), by id; rows it
   // does not name keep their place after the ones it does.
   const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
@@ -1851,22 +1874,29 @@ export function ChatView({
     async (id: string) => {
       if (!removeQueued) return
       const conversationId = conversation.id
-      const settle = () =>
+      const settle = () => {
+        removals.delete(id)
         setRemovingQueued((current) => {
           if (!current.has(id)) return current
           const next = new Set(current)
           next.delete(id)
           return next
         })
+      }
       setRemovingQueued((current) => new Set(current).add(id))
       let removed = false
+      const removal = removeQueued(conversationId, id)
+      removals.set(id, removal)
       try {
-        removed = await removeQueued(conversationId, id)
+        removed = await removal
       } catch {
         settle()
         onAppendMessage(
           conversationId,
-          makeSystemNotice('could not remove that queued message', 'warn'),
+          makeSystemNotice(
+            'could not tell whether that queued message was removed',
+            'warn',
+          ),
         )
         return
       }
@@ -3413,14 +3443,7 @@ export function ChatView({
         })
         const copy = restoreDraft(payload)
         if (unsure && copy) {
-          unsureCopies.set(userMsg.id, {
-            ...copy,
-            id: userMsg.id,
-            // Deleting a file from the draft deletes what was stored of it.
-            attachments: copy.attachments.map(({ attachmentId, ...a }) =>
-              a.file ? a : { ...a, attachmentId },
-            ),
-          })
+          rememberUnsure({ ...copy, id: userMsg.id })
         } else {
           backInComposer.add(userMsg.id)
         }
@@ -4385,12 +4408,16 @@ export function ChatView({
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
     // the chat as a message nothing will answer.
-    const queued = stopPullBackRef.current
+    // What is being removed is not taken back, but the stop waits until it is
+    // out of the queue, for the same reason.
+    const inStrip = stopPullBackRef.current
+    const queued = inStrip.filter((row) => !removals.has(row.id))
+    const removing = inStrip.flatMap((row) => removals.get(row.id) ?? [])
     const listQueued = queueKnownRef.current ? undefined : backend.listQueued
     if (
       !removeQueued ||
       !conversationsCtx ||
-      (queued.length === 0 && !listQueued)
+      (inStrip.length === 0 && !listQueued)
     ) {
       stopServer()
       return
@@ -4427,19 +4454,28 @@ export function ChatView({
     // What the console does not know of, after an outage: read now, but Stop
     // does not wait long for it once it can go out itself. A message being
     // edited is the composer's.
-    const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
+    const known = [...inStrip, ...queuedDraftsRef.current].map((row) => row.id)
     const takeBackUnknown = async () => {
       await online
       const rows = await Promise.race([
-        listQueued?.(conversationId).catch(() => []),
+        listQueued?.(conversationId).catch(() => undefined),
         new Promise<undefined>((resolve) =>
           setTimeout(resolve, STOP_READS_QUEUE_MS),
         ),
       ])
+      if (!rows) {
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(QUEUE_NOT_CHECKED, 'warn'),
+        )
+      }
       const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
       return takeBack(
         (rows ?? []).filter(
-          (row) => isPersonQueuedRow(row) && !seen.has(row.id),
+          (row) =>
+            isPersonQueuedRow(row) &&
+            !seen.has(row.id) &&
+            !removals.has(row.id),
         ),
       )
     }
@@ -4457,12 +4493,16 @@ export function ChatView({
         const outcome = {
           restored: parts.flatMap((part) => part.restored),
           kept: parts.flatMap((part) => part.kept),
+          unsure: parts.flatMap((part) => part.unsure),
         }
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter(
           (row) => !isBack(row) && !unsureCopies.has(row.id),
         )
-        const back = outcome.restored.filter((row) => !isBack(row))
+        const back = [...outcome.restored, ...outcome.unsure].filter(
+          (row) => !isBack(row),
+        )
+        const unsure = outcome.unsure.filter((row) => !isBack(row))
         let typed = conversationsCtx.getDraftText(conversationId) ?? ''
         const attached = [
           ...(conversationsCtx.getDraftAttachments(conversationId) ?? []),
@@ -4475,7 +4515,8 @@ export function ChatView({
           ...back.filter((r) => unsureCopies.has(r.id)),
         ]) {
           const copy = unsureCopies.get(row.id)
-          unsureCopies.delete(row.id)
+          // It may still wait in the queue: the next Stop finds it there.
+          if (!copy && unsure.includes(row)) rememberUnsure(row)
           const missing = copy
             ? missingFromComposer(copy, typed, attached)
             : row
@@ -4488,18 +4529,32 @@ export function ChatView({
         for (const row of kept) {
           if (row.draft) onAppendMessage(conversationId, row.draft)
         }
-        for (const row of back) backInComposer.add(row.id)
+        for (const row of back) {
+          if (unsure.includes(row)) continue
+          backInComposer.add(row.id)
+          unsureCopies.delete(row.id)
+        }
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)
           refillComposers(conversationId)
         }
-        onAppendMessage(
-          conversationId,
-          makeSystemNotice(pulledBackNotice(back.length)),
-        )
+        const sure = back.length - unsure.length
+        if (sure > 0) {
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(pulledBackNotice(sure)),
+          )
+        }
+        if (unsure.length > 0) {
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(unsureNotice(unsure.length), 'warn'),
+          )
+        }
       })
-      .finally(() => {
+      .finally(async () => {
+        await Promise.allSettled(removing)
         stopServer()
         endStop(conversationId)
       })
