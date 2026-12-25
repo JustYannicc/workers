@@ -27,6 +27,7 @@ export type Allow =
   | 'sensitive_files'
   | 'new_address'
   | 'others_commits'
+  | 'unexpected_files'
 
 export interface Stop {
   /** One of `Allow`, or `diverged`, `changed_meanwhile`, `hook_failed`… */

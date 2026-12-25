@@ -458,6 +458,42 @@ describe('what is asked beforehand', () => {
     expect(published()[0]?.seen).not.toHaveProperty('opens_into.scope')
   })
 
+  it('names what a hook put into the commit, and pushes it only after a yes', async () => {
+    const stop = {
+      code: 'unexpected_files',
+      message: 'What would be pushed has files in it that nobody chose: .env.',
+      files: ['.env'],
+    }
+    ide.next = next({ next: 'push_open', ahead: 1, stops: [stop] })
+    await render()
+    await press('Push & open PR')
+    expect(published()).toEqual([])
+    expect(dialog()?.querySelector('li')?.textContent).toBe('.env')
+    expect(button('Push & open PR', dialog() ?? undefined)?.disabled).toBe(true)
+    await choose('Push them all the same')
+    await inDialog('Push & open PR')
+    expect(published()[0]).toMatchObject({
+      steps: ['push', 'open'],
+      allow: ['unexpected_files'],
+    })
+  })
+
+  it('no longer asks once those files are out of the commit', async () => {
+    ide.next = next({ next: 'push_open', ahead: 1 })
+    ide.status = run({
+      state: 'stopped',
+      stop: {
+        code: 'unexpected_files',
+        message: 'It holds .env',
+        files: ['.env'],
+      },
+    })
+    await render()
+    await press('Push & open PR')
+    expect(dialog()).toBeNull()
+    expect(published()[0]?.allow).toBeUndefined()
+  })
+
   const secret = next({
     changes: { ...next().changes, count: 3, files: ['.env', 'a.ts', 'b.ts'] },
     stops: [

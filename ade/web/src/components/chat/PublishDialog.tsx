@@ -73,7 +73,9 @@ export function PublishDialog({
   const withSecret = secrets.some((file) => picked.has(file)) || !allNamed
   // Named or picked, a secret goes in only after its own yes.
   const needsSecretYes = asksForSecrets && commits(next) && withSecret
-  const ticks = (['new_address', 'others_commits'] as const).flatMap((code) => {
+  const ticks = (
+    ['new_address', 'others_commits', 'unexpected_files'] as const
+  ).flatMap((code) => {
     const asked = stop(code)
     return asked && applies(asked, next, newBranch) ? [{ code, asked }] : []
   })
@@ -163,13 +165,7 @@ export function PublishDialog({
           ) : null}
           {asksForSecrets && commits(next) && (!full || withSecret) ? (
             <Question text={stop('sensitive_files')?.message ?? ''}>
-              {full ? null : (
-                <ul className="list-disc pl-5 font-mono text-xs break-all">
-                  {secrets.map((file) => (
-                    <li key={file}>{file}</li>
-                  ))}
-                </ul>
-              )}
+              {full ? null : <Names files={secrets} />}
               {canLeaveOut && !full ? (
                 <Choice
                   label="These files"
@@ -195,6 +191,9 @@ export function PublishDialog({
           ) : null}
           {ticks.map(({ code, asked }) => (
             <Question key={code} text={asked.message}>
+              {code === 'unexpected_files' ? (
+                <Names files={asked.files ?? []} />
+              ) : null}
               <Checkbox
                 checked={yes.has(code)}
                 onChange={(event) => {
@@ -204,9 +203,11 @@ export function PublishDialog({
                   setYes(now)
                 }}
                 label={
-                  code === 'new_address'
-                    ? `Push to ${asked.address ?? 'this address'}`
-                    : 'Push on top of them'
+                  {
+                    new_address: `Push to ${asked.address ?? 'this address'}`,
+                    others_commits: 'Push on top of them',
+                    unexpected_files: 'Push them all the same',
+                  }[code]
                 }
               />
             </Question>
@@ -258,6 +259,16 @@ function Question({ text, children }: { text: string; children: ReactNode }) {
       <p className="break-words text-ink">{text}</p>
       {children}
     </div>
+  )
+}
+
+function Names({ files }: { files: readonly string[] }) {
+  return (
+    <ul className="max-h-48 list-disc overflow-y-auto pl-5 font-mono text-xs break-all">
+      {files.map((file) => (
+        <li key={file}>{file}</li>
+      ))}
+    </ul>
   )
 }
 

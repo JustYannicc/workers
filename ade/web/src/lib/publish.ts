@@ -34,12 +34,17 @@ export const STEP_LABEL: Record<PublishStep, string> = {
 
 export const STILL_WORKING = 'The agent is still working here.'
 
-const ASKED: readonly string[] = [
+/** Only a run asks the remote, so `next` may not know these yet. */
+const FROM_THE_REMOTE: readonly string[] = [
   'default_branch',
-  'sensitive_files',
   'new_address',
   'others_commits',
 ] satisfies Allow[]
+const ASKED: readonly string[] = [
+  ...FROM_THE_REMOTE,
+  'sensitive_files',
+  'unexpected_files',
+]
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -47,8 +52,7 @@ export const commits = (next: PublishNext): boolean =>
   next.next.startsWith('commit')
 
 /**
- * The stops to ask about before it starts. The last run can know one that
- * `next` doesn't, since only a run asks the remote.
+ * The stops to ask about before it starts, with what only the last run knew.
  */
 export function questionsOf(
   next: PublishNext,
@@ -57,7 +61,7 @@ export function questionsOf(
   const asked = next.stops.filter(({ code }) => ASKED.includes(code))
   const late = last?.state === 'stopped' ? last.stop : undefined
   return late &&
-    ASKED.includes(late.code) &&
+    FROM_THE_REMOTE.includes(late.code) &&
     !asked.some(({ code }) => code === late.code)
     ? [...asked, late]
     : asked
