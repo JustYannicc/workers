@@ -42,6 +42,7 @@ pub enum StopCode {
     NoRemote,
     NothingToDo,
     MergeRunning,
+    BranchExists,
     ChangedMeanwhile,
     HookFailed,
     PushFailed,
@@ -108,12 +109,13 @@ pub struct RemoteInfo {
 }
 
 /// Where a pull request goes: for a fork, the original.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OpensInto {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The repository on its host, such as `owner/name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// Left out when it isn't known: the host then takes its default branch.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Left out when it isn't known here: the default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
 }
 
@@ -165,6 +167,10 @@ pub struct NextResponse {
     /// address than `remote`'s: with `new_branch`, this is `seen.address`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_branch_address: Option<String>,
+    /// Where a pull request of a new branch made from here would go, when that
+    /// is elsewhere: with `new_branch`, this is `seen.opens_into`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_branch_opens_into: Option<OpensInto>,
     /// Commits the remote's branch doesn't have, as of the last fetch or push.
     pub ahead: u32,
     /// Commits only the remote's branch has, as of the last fetch or push.
@@ -189,10 +195,14 @@ pub struct Seen {
     /// `changes.fingerprint` of `shell::scm::next`.
     pub fingerprint: String,
     /// `remote.address` of `shell::scm::next`, or `new_branch_address` when
-    /// there is one and `new_branch` is passed. An agent has to pass it when
-    /// something is pushed, and so has whoever allows `new_address`.
+    /// there is one and `new_branch` is passed. Needed when something is
+    /// pushed.
     #[serde(default)]
     pub address: Option<String>,
+    /// `opens_into` of `shell::scm::next`, or `new_branch_opens_into` in the
+    /// same way. Needed when a pull request can be opened.
+    #[serde(default)]
+    pub opens_into: Option<OpensInto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -268,7 +278,7 @@ pub struct StatusRequest {
     pub fs_scope: Option<FsScope>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Running,
@@ -279,7 +289,7 @@ pub enum State {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Doing {
     Check,

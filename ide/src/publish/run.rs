@@ -3,17 +3,20 @@
 //! It looks first and writes then: everything a person has to decide, and every
 //! text, comes before the first thing that stays. What is done stays done.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::act::{self, failed};
 use super::address::clean;
 use super::changes::{Changed, File};
 use super::checkout::{Checkout, Of, Place};
+use super::commit::commit;
 use super::forge::{Forge, Found};
-use super::plan::Situation;
+use super::git::log;
+use super::plan::{Look, Situation};
 use super::runs::Report;
 use super::settings::Remote;
-use super::sync::sync;
+use super::sync::{heads, sync};
 use super::texts::{Material, Writer, branch_name, subject};
 use super::wire::{Allow, Doing, Opened, PublishRequest, PullRequest, Seen, Step, Stop, StopCode};
 use super::workers::Workers;
@@ -60,6 +63,10 @@ impl Job {
         {
             return Err(Box::new(stop));
         }
+        let taken = self.taken(&situation.place).await?;
+        if let Some(name) = typed(&self.request.new_branch) {
+            is_free(&taken, &name)?;
+        }
         let existing = situation.pull_request.clone().filter(PullRequest::is_open);
         self.report
             .did(Doing::Check, |run| {
@@ -80,12 +87,12 @@ impl Job {
 
         let mut place = situation.place;
         if place.of == Of::New {
-            let name = self.make_branch(&place, &words).await?;
+            let name = self.make_branch(&place, &taken, &words).await?;
             place.branch = Some(name);
         }
         if let (true, Some(message)) = (commits, &words.message) {
             self.report.starts(Doing::Commit).await;
-            let commit = act::commit(&self.checkout, &place, &files, message).await?;
+            let commit = commit(&self.checkout, &place, &files, message).await?;
             place.head = Some(commit.id.clone());
             self.report
                 .did(Doing::Commit, |run| run.commit = Some(commit))
@@ -132,7 +139,8 @@ impl Job {
                 Err(why) => tracing::info!(why = %clean(&why), "the remote couldn't be asked"),
             }
         }
-        Ok(Situation::read(&self.checkout, self.workers.as_ref(), place, changed).await)
+        let workers = self.workers.as_ref();
+        Ok(Situation::read(&self.checkout, workers, place, changed, Look::Last).await)
     }
 
     fn is_seen(&self, branch: Option<&str>, place: &Place, changed: &Changed) -> Run<()> {
@@ -153,10 +161,38 @@ impl Job {
                 "A push would go to {} now. Nothing was done.",
                 push.address()
             )
+        } else if self.wants(Step::Open)
+            && seen.opens_into.is_some()
+            && seen.opens_into != place.opens_into()
+        {
+            format!("{} Nothing was done.", would_open(place))
         } else {
             return Ok(());
         };
         Err(Box::new(Stop::new(StopCode::ChangedMeanwhile, said)))
+    }
+
+    /// The names a new branch can't have, also those that only the remote
+    /// knows: a push to one of them would move somebody's branch. Empty when no
+    /// new one is made.
+    async fn taken(&self, place: &Place) -> Run<BTreeSet<String>> {
+        let there = match &place.push {
+            _ if place.of != Of::New => return Ok(BTreeSet::new()),
+            Some(push) => match heads(&self.checkout, push).await {
+                Err(why) if self.wants(Step::Push) => {
+                    return Err(failed(
+                        StopCode::PushFailed,
+                        &format!("{} can't be asked which branches it has", push.address()),
+                        &why,
+                    ));
+                }
+                there => there.unwrap_or_default(),
+            },
+            None => BTreeSet::new(),
+        };
+        act::taken(&self.checkout, place, there)
+            .await
+            .map_err(no_look)
     }
 
     async fn is_still(&self, before: &Changed) -> Run<()> {
@@ -235,7 +271,12 @@ impl Job {
         Ok(words)
     }
 
-    async fn make_branch(&self, place: &Place, words: &Words) -> Run<String> {
+    async fn make_branch(
+        &self,
+        place: &Place,
+        taken: &BTreeSet<String>,
+        words: &Words,
+    ) -> Run<String> {
         self.report.starts(Doing::Branch).await;
         let name = match typed(&self.request.new_branch) {
             Some(name) => name,
@@ -244,9 +285,8 @@ impl Job {
                     Some(message) => subject(message),
                     None => self.last_subject().await,
                 };
-                act::free_name(&self.checkout, place, &branch_name(&after))
-                    .await
-                    .map_err(no_look)?
+                let name = branch_name(&after);
+                act::free_name(taken, &name).ok_or_else(|| exists(&name))?
             }
         };
         act::branch(&self.checkout, place, &name).await?;
@@ -257,9 +297,9 @@ impl Job {
     }
 
     async fn last_subject(&self) -> String {
-        let last = ["log", "--max-count=1", "--format=%s"];
-        let last = self.checkout.git.value(&last).await;
-        last.ok().flatten().unwrap_or_default()
+        let last = log(&["--max-count=1", "--format=%s"]);
+        let last = self.checkout.git.read(last).await;
+        last.map(|last| last.line()).unwrap_or_default()
     }
 
     async fn push(&self, place: &Place, push: &Remote) -> Run<()> {
@@ -279,6 +319,23 @@ impl Job {
             stop.address = Some(now);
             return Err(Box::new(stop));
         }
+        // Texts and hooks took their time, and the remote may not have answered
+        // before: a branch there that this clone doesn't know isn't ours.
+        if let (None, Some(name)) = (&place.remote_head, &place.branch) {
+            let there = heads(&self.checkout, push).await;
+            let there = there.map_err(|why| act::not_pushed(&now, &why))?;
+            if let Some(other) = act::in_the_way(&there, name) {
+                let mut stop = Stop::new(
+                    StopCode::BranchExists,
+                    format!(
+                        "{now} has a branch {other} that this clone doesn't know. Nothing was \
+                         pushed. Fetch it first, or give this one another name."
+                    ),
+                );
+                stop.address = Some(now);
+                return Err(Box::new(stop));
+            }
+        }
         let pushed = act::push(&self.checkout, place, push).await?;
         self.report
             .did(Doing::Push, |run| run.pushed = Some(pushed))
@@ -289,6 +346,13 @@ impl Job {
     async fn open(&self, place: &Place, forge: &Forge, words: (String, String)) -> Run<()> {
         self.report.starts(Doing::Open).await;
         let workers = self.workers.as_ref();
+        let now = Place::aim(&self.checkout, Of::Here)
+            .await
+            .map_err(no_look)?;
+        if now.opens_into() != place.opens_into() {
+            let said = format!("{} Nothing was opened.", would_open(&now));
+            return Err(Box::new(Stop::new(StopCode::ChangedMeanwhile, said)));
+        }
         // Somebody may have opened one meanwhile.
         let (open, pull_request) = match forge.find(workers, &self.checkout, place).await {
             Found::One(one) if one.is_open() => (Opened::Existing, Some(one)),
@@ -329,6 +393,34 @@ impl Job {
             .await;
         Ok(())
     }
+}
+
+/// Where a pull request would go now, as a sentence.
+fn would_open(place: &Place) -> String {
+    let into = place.opens_into();
+    let scope = into.as_ref().and_then(|into| into.scope.as_deref());
+    let branch = into.as_ref().and_then(|into| into.branch.as_deref());
+    match (scope, branch) {
+        (Some(scope), Some(branch)) => {
+            format!("A pull request would go into {branch} of {scope} now.")
+        }
+        (Some(scope), None) => format!("A pull request would go into {scope} now."),
+        _ => "A pull request would go elsewhere now.".to_string(),
+    }
+}
+
+fn is_free(taken: &BTreeSet<String>, name: &str) -> Run<()> {
+    match act::in_the_way(taken, name) {
+        Some(other) => Err(exists(other)),
+        None => Ok(()),
+    }
+}
+
+fn exists(name: &str) -> Box<Stop> {
+    Box::new(Stop::new(
+        StopCode::BranchExists,
+        format!("There is a branch {name} already. Name another one."),
+    ))
 }
 
 /// What somebody typed, unless it is blank.

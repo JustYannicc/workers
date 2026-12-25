@@ -43,6 +43,15 @@ impl Settings {
             .then_some((remote, merge.strip_prefix("refs/heads/")?))
     }
 
+    /// What `gh repo set-default` wrote down: the remote it chose, and `base`
+    /// or the repository's own name.
+    pub fn resolved(&self) -> Option<(&str, &str)> {
+        self.0.iter().find_map(|(key, value)| {
+            let remote = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
+            (!value.is_empty()).then_some((remote, value.as_str()))
+        })
+    }
+
     /// Where git would push to. A branch that follows another name, such as
     /// `upstream/main`, was made from it: that is where it comes from and not
     /// where it goes.
@@ -86,6 +95,10 @@ impl Remote {
         shown.join(", ")
     }
 
+    pub fn addresses(&self) -> &[Address] {
+        &self.addresses
+    }
+
     pub fn first(&self) -> Option<&Address> {
         self.addresses.first()
     }
@@ -102,6 +115,11 @@ impl Remote {
 /// The setting that says where this worker pushed to last.
 pub(super) fn pushed_to(remote: &str) -> String {
     format!("remote.{remote}.iiipushedto")
+}
+
+/// The setting that says which remote a branch's pull request goes to.
+pub(super) fn base_remote(branch: &str) -> String {
+    format!("branch.{branch}.iiibaseremote")
 }
 
 #[cfg(test)]

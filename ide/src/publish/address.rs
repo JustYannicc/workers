@@ -23,7 +23,8 @@ pub(super) fn clean(text: &str) -> String {
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// It has no `Debug`, which would print the sign-in.
+#[derive(Clone)]
 pub(super) struct Address {
     /// As git has it. Never shown, logged or sent.
     raw: String,
@@ -112,13 +113,29 @@ impl Address {
         clean(&text)
     }
 
-    /// Whether both name a repository on the same host, and not the same one.
-    pub fn is_sibling_of(&self, other: &Self) -> bool {
+    /// As git needs it, with its sign-in. Only for git's environment, where
+    /// nobody else reads it.
+    pub fn for_git(&self) -> &str {
+        &self.raw
+    }
+
+    /// Whether both name a repository on the same host.
+    pub fn is_beside(&self, other: &Self) -> bool {
         self.host.is_some()
             && self.host == other.host
             && self.scope.is_some()
             && other.scope.is_some()
-            && self.scope != other.scope
+    }
+
+    /// Whether both lead to the same repository, over whichever protocol.
+    pub fn is_same_place(&self, other: &Self) -> bool {
+        self.shown == other.shown
+            || (self.is_beside(other)
+                && self
+                    .scope
+                    .iter()
+                    .zip(&other.scope)
+                    .all(|(here, there)| here.eq_ignore_ascii_case(there)))
     }
 }
 
@@ -298,11 +315,20 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_is_a_sibling_on_the_same_host() {
+    fn a_place_is_the_same_over_another_protocol() {
         let fork = Address::read("git@github.com:mona/shop.git");
-        assert!(fork.is_sibling_of(&Address::read("https://github.com/acme/shop")));
-        assert!(!fork.is_sibling_of(&Address::read("https://github.com/mona/shop")));
-        assert!(!fork.is_sibling_of(&Address::read("https://gitlab.com/acme/shop")));
-        assert!(!fork.is_sibling_of(&Address::read("/srv/shop.git")));
+        for same in [
+            "https://github.com/mona/shop",
+            "https://token@github.com/Mona/Shop.git",
+            "ssh://git@ssh.github.com:443/mona/shop.git",
+        ] {
+            assert!(fork.is_same_place(&Address::read(same)), "{same}");
+        }
+        let original = Address::read("https://github.com/acme/shop");
+        assert!(fork.is_beside(&original) && !fork.is_same_place(&original));
+        for other in ["https://gitlab.com/mona/shop", "/srv/mona/shop.git"] {
+            let other = Address::read(other);
+            assert!(!fork.is_beside(&other) && !fork.is_same_place(&other));
+        }
     }
 }

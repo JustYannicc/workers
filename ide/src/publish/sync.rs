@@ -4,11 +4,14 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use super::address::Address;
 use super::checkout::{Checkout, Of, Place};
 use super::git::git;
 use super::settings::Remote;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(180);
+/// A remote that only one command knows, by its environment.
+const ASKED: &str = "iii-publish";
 
 /// Reads `place` again with what its remotes have now: this branch, the one it
 /// goes into, and which is the default.
@@ -20,7 +23,11 @@ pub(super) async fn sync(checkout: &Checkout, place: &Place) -> Result<Place, St
     {
         let mut wanted: BTreeSet<&str> = BTreeSet::new();
         wanted.extend(place.branch.as_deref());
-        if !place.is_fork() {
+        if place
+            .base
+            .as_ref()
+            .is_some_and(|base| base.name == push.name)
+        {
             wanted.extend(place.base_branch.as_deref());
         }
         let there = fetch(checkout, push, &wanted).await?;
@@ -29,7 +36,10 @@ pub(super) async fn sync(checkout: &Checkout, place: &Place) -> Result<Place, St
         }
     }
     if let Some(base) = &place.base
-        && place.is_fork()
+        && place
+            .push
+            .as_ref()
+            .is_some_and(|push| base.name != push.name)
     {
         let wanted = place.base_branch.as_deref().into_iter().collect();
         fetch(checkout, base, &wanted).await?;
@@ -43,7 +53,32 @@ async fn reads_where_it_pushes(checkout: &Checkout, remote: &Remote) -> Result<b
         .read(git(&["remote", "get-url", "--", &remote.name]))
         .await?
         .line();
-    Ok(super::address::Address::read(&from).shown == remote.address())
+    let from = Address::read(&from);
+    Ok(remote.addresses().iter().all(|to| to.is_same_place(&from)))
+}
+
+/// Every branch there is where a push goes, whatever this clone knows of it.
+pub(super) async fn heads(checkout: &Checkout, push: &Remote) -> Result<BTreeSet<String>, String> {
+    let mut heads = BTreeSet::new();
+    for address in push.addresses() {
+        // Not as an argument, which every user of the machine can read.
+        let ask = git(&["ls-remote", "--heads", "--", ASKED])
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", format!("remote.{ASKED}.url"))
+            .env("GIT_CONFIG_VALUE_0", address.for_git())
+            .timeout(FETCH_TIMEOUT);
+        let output = checkout.git.run(ask).await?;
+        if !output.ok() {
+            return Err(push.clean(&output.why()));
+        }
+        let list = output.text();
+        heads.extend(
+            list.lines()
+                .filter_map(|line| line.split_once("\trefs/heads/"))
+                .map(|(_, branch)| branch.to_string()),
+        );
+    }
+    Ok(heads)
 }
 
 /// Fetches those of `wanted` that the remote has, and gives their names.
@@ -97,6 +132,9 @@ async fn fetch(
         "--no-tags",
         "--no-recurse-submodules",
         "--no-write-fetch-head",
+        // Else git also does what the clone's own settings say about these
+        // branches, which can be to overwrite the local ones.
+        "--refmap=",
         "--",
         &remote.name,
     ];

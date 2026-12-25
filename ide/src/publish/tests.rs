@@ -17,14 +17,21 @@ mod hosts;
 mod steps;
 mod stops;
 mod surface;
+mod untouched;
+
+/// A git that means the same on every machine, as the worker's does in a test.
+pub(super) fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    git
+}
 
 /// Runs git the way a person would, and gives what it says.
 pub(super) fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
+    let output = command(dir, args).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -146,7 +153,10 @@ impl World {
         let at = root.join("hosts").display().to_string();
         script(
             &root.join("ssh.sh"),
-            &format!("for last; do :; done\ncd '{at}' || exit 1\nexec sh -c \"$last\""),
+            &format!(
+                "for last; do :; done\ncd '{at}' || exit 1\n\
+                 exec sh -c \"$(printf '%s' \"$last\" | sed \"s# '/# '#\")\""
+            ),
         );
         let (others, told) = (Arc::new(Others::default()), Arc::new(Told::default()));
         let world = Self {
@@ -195,6 +205,23 @@ impl World {
         git(shop, &["push", "--quiet", "-u", "origin", "main"]);
         git(shop, &["remote", "set-head", "origin", "main"]);
         git(shop, &["switch", "--quiet", "-c", "feat/x"]);
+        self.pushed_before("origin");
+    }
+
+    /// As if this worker had pushed to `remote` before.
+    pub fn pushed_before(&self, remote: &str) {
+        let shop = &self.shop;
+        let to = git(shop, &["remote", "get-url", "--push", remote]);
+        let to = address::Address::read(&to).shown;
+        git(shop, &["config", &settings::pushed_to(remote), &to]);
+    }
+
+    /// What is staged, and what of it differs from the last commit.
+    pub fn index(&self) -> (String, String) {
+        (
+            git(&self.shop, &["ls-files", "--stage"]),
+            git(&self.shop, &["diff", "--cached"]),
+        )
     }
 
     /// Somebody else commits to `branch` on `acme/shop`.
@@ -246,6 +273,7 @@ impl World {
                 head: seen.head,
                 fingerprint: seen.changes.fingerprint,
                 address: seen.remote.map(|remote| remote.address),
+                opens_into: seen.opens_into,
             }),
             steps: None,
             files: None,
@@ -284,6 +312,12 @@ impl World {
         git(&self.shop, &["rev-parse", "HEAD"])
     }
 
+    /// Commits what is there by hand.
+    pub fn commits(&self, message: &str) {
+        git(&self.shop, &["add", "--all"]);
+        git(&self.shop, &["commit", "--quiet", "-m", message]);
+    }
+
     /// The commit `branch` has on `scope`, if it is there.
     pub fn there(&self, scope: &str, branch: &str) -> Option<String> {
         let name = format!("refs/heads/{branch}");
@@ -301,6 +335,14 @@ pub(super) fn cfg() -> Arc<ShellConfig> {
 
 pub(super) fn codes(stops: &[Stop]) -> Vec<StopCode> {
     stops.iter().map(|stop| stop.code).collect()
+}
+
+/// Lines of a script that wait for a file, but not for ever.
+pub(super) fn until(file: &Path) -> String {
+    format!(
+        "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+        file.display()
+    )
 }
 
 /// The stop a run ended with.

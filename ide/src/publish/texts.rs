@@ -5,6 +5,7 @@
 //! `shell::scm::commit-message` writes the commit message, and a pull request
 //! gets the subjects of its commits.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,8 +16,9 @@ use serde_json::{Value, json};
 use super::address::clean;
 use super::changes::File;
 use super::checkout::{Checkout, Place};
-use super::git::git;
+use super::git::{git, log};
 use super::scratch::Scratch;
+use super::secrets::named_like_a_secret;
 use super::workers::{Workers, is_missing, words};
 use crate::config::CommitMessagesConfig;
 use crate::functions::scm::{
@@ -27,6 +29,8 @@ const DRAFT_FN_ID: &str = "writing::draft";
 /// `writing` ends by itself within 105 seconds.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TEMPLATE: u64 = 32 * 1024;
+/// Files to leave out by name. With more, only the list of files is shown.
+const MAX_LEFT_OUT: usize = 200;
 
 const COMMIT_RULES: &str = "Write a git commit message for the change.
 First line: an imperative summary of at most 72 characters.
@@ -50,8 +54,9 @@ pub(super) struct Material {
 }
 
 impl Material {
-    /// `files` are the ones to commit. What one of them holds that looks like
-    /// a secret goes to no model, whatever the person allowed.
+    /// `files` are the ones to commit. A file that looks like it holds a secret
+    /// is only named, whatever the person allowed, and also when an earlier
+    /// commit has it.
     pub async fn read(
         checkout: &Checkout,
         place: &Place,
@@ -73,37 +78,47 @@ impl Material {
             None => checkout.empty_tree().await?,
         };
         if !shown.is_empty() {
-            let add = git_with(&["add", "--all"]).files(shown.iter().map(|file| &file.raw[..]));
+            // Exactly these files, also one that is ignored and was added all
+            // the same.
+            let args = [
+                "update-index",
+                "--add",
+                "--remove",
+                "--replace",
+                "-z",
+                "--stdin",
+            ];
+            let add = git_with(&args).names(shown.iter().map(|file| file.raw.as_slice()));
             checkout.git.read(add).await?;
         }
-        let diff = |since: String| {
-            git_with(&[
+        let diff = |since: &str, without: &[String]| {
+            let mut args = vec![
                 "diff",
                 "--cached",
                 "--stat=100",
-                "--patch",
                 "--find-renames",
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
-                &since,
-                "--",
-            ])
-            .only_start()
+            ];
+            if without.len() <= MAX_LEFT_OUT {
+                args.push("--patch");
+            }
+            args.extend([since, "--"]);
+            args.extend(without.iter().take(MAX_LEFT_OUT).map(String::as_str));
+            git_with(&args).only_start()
         };
-        let mut change = checkout.git.read(diff(since.clone())).await?.text();
-        let kept_back: Vec<&str> = files
+        let mut change = checkout.git.read(diff(&since, &[])).await?.text();
+        let mut kept_back: BTreeSet<String> = files
             .iter()
             .filter(|file| !file.is_plain())
-            .map(|file| file.name.as_str())
+            .map(|file| file.name.clone())
             .collect();
-        let kept_back = match kept_back.as_slice() {
-            [] => String::new(),
-            names => format!("\nAlso changed, not shown here: {}\n", names.join(", ")),
-        };
-        change.push_str(&kept_back);
+        change.push_str(&not_shown(&kept_back));
         let recent_subjects = match &place.head {
-            Some(head) => log(checkout, &["--max-count=10", "--format=%s", head, "--"]).await?,
+            Some(head) => {
+                messages(checkout, &["--max-count=10", "--format=%s", head, "--"]).await?
+            }
             None => Vec::new(),
         };
         let mut material = Self {
@@ -119,10 +134,31 @@ impl Material {
                 .value(&["merge-base", base, head])
                 .await?
                 .unwrap_or(since);
-            material.whole = checkout.git.read(diff(start.clone())).await?.text();
-            material.whole.push_str(&kept_back);
+            // The commits it already has can hold a secret as well.
+            let names = git_with(&[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                &start,
+                "--",
+            ]);
+            let names = checkout.git.read(names).await?.text();
+            kept_back.extend(
+                names
+                    .split('\0')
+                    .filter(|name| named_like_a_secret(name))
+                    .map(str::to_string),
+            );
+            let without: Vec<String> = kept_back
+                .iter()
+                .map(|name| format!(":(top,exclude,literal){name}"))
+                .collect();
+            material.whole = checkout.git.read(diff(&start, &without)).await?.text();
+            material.whole.push_str(&not_shown(&kept_back));
             let not = format!("^{start}");
-            material.commits = log(
+            material.commits = messages(
                 checkout,
                 &[
                     "--reverse",
@@ -143,10 +179,19 @@ impl Material {
     }
 }
 
-async fn log(checkout: &Checkout, args: &[&str]) -> Result<Vec<String>, String> {
-    let mut all = vec!["log", "-z"];
+fn not_shown(names: &BTreeSet<String>) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    format!("\nAlso changed, not shown here: {}\n", names.join(", "))
+}
+
+/// What a `git log` with these arguments prints for each commit.
+async fn messages(checkout: &Checkout, args: &[&str]) -> Result<Vec<String>, String> {
+    let mut all = vec!["-z"];
     all.extend(args);
-    let list = checkout.git.read(git(&all)).await?.text();
+    let list = checkout.git.read(log(&all)).await?.text();
     Ok(list
         .split('\0')
         .map(|entry| entry.trim().to_string())
@@ -242,7 +287,14 @@ impl Writer<'_> {
                 }
                 both => Ok(both),
             },
-            None => Ok(from_commits(&commits, material.template.as_deref())),
+            None => {
+                let (title, text) = from_commits(&commits, material.template.as_deref());
+                let last = material.recent_subjects.first();
+                match last.filter(|_| title.is_empty()) {
+                    Some(last) => Ok((last.clone(), text)),
+                    None => Ok((title, text)),
+                }
+            }
         }
     }
 

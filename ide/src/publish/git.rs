@@ -31,7 +31,7 @@ const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 const START_OF_OUTPUT: usize = 512 * 1024;
 /// As in the page (`git-actions.ts`): other editors and agents run git here
 /// too, and their locks last milliseconds.
-const LOCK_RETRY_MS: [u64; 4] = [150, 300, 600, 1_500];
+pub(super) const LOCK_RETRY_MS: [u64; 4] = [150, 300, 600, 1_500];
 
 /// What would lead git to another repository than the folder's.
 const NOT_INHERITED: [&str; 7] = [
@@ -100,7 +100,22 @@ pub(super) fn look(args: &[&str]) -> Command {
     command
 }
 
+/// A `git log`. Checking signatures runs a program that the repository's
+/// configuration names, and puts what it says before the commit.
+pub(super) fn log(args: &[&str]) -> Command {
+    let mut command = git(&["log", "--no-show-signature"]);
+    command.args.extend(args.iter().map(|arg| arg.to_string()));
+    command
+}
+
 impl Command {
+    /// Names on stdin as they are, for `git update-index -z --stdin`.
+    pub fn names<'a>(mut self, names: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let names: Vec<&[u8]> = names.into_iter().collect();
+        self.stdin = Some([names.join(&0u8), vec![0]].concat());
+        self
+    }
+
     /// Its pathspecs: exactly these files, named from the checkout's top.
     pub fn files<'a>(mut self, files: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let mut names = Vec::new();
@@ -176,7 +191,7 @@ impl Output {
         }
     }
 
-    fn is_locked(&self) -> bool {
+    pub fn is_locked(&self) -> bool {
         !self.ended_well
             && [
                 "index.lock",
@@ -206,6 +221,12 @@ impl Git {
             cmd.env_remove(key);
         }
         cmd.envs(QUIET);
+        // A test means the same on every machine.
+        #[cfg(test)]
+        cmd.envs([
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ]);
         cmd.envs(command.env);
         cmd.stdin(if command.stdin.is_some() {
             Stdio::piped()

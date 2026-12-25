@@ -49,15 +49,15 @@ pub(super) enum Found {
 impl Forge {
     /// `None` when the branch goes to no host, such as a folder.
     pub async fn of(workers: &dyn Workers, place: &Place) -> Option<Self> {
-        let from = place.push.as_ref()?.first()?.clone();
-        let into = place.base.as_ref()?.first()?.clone();
+        let from = place.push_address()?.clone();
+        let into = place.base_address()?.clone();
         let (host, scope) = (into.host.clone()?, into.scope.clone()?);
         from.scope.as_ref()?;
         let kind = if host == "github.com" {
             Some(Kind::GitHub { repo: scope })
         } else if let Some(account) = gitlab_account(workers, &host).await {
             Some(Kind::GitLab { account })
-        } else if host.contains("github") || host.starts_with("ghe.") {
+        } else if looks_like(&host, &["github", "ghe."]) {
             let repo = format!("{host}/{scope}");
             Some(Kind::GitHub { repo })
         } else {
@@ -130,7 +130,7 @@ impl Forge {
         let list = answer["stdout"].as_str().unwrap_or_default();
         let list: Vec<Value> = serde_json::from_str(list)
             .map_err(|_| Found::Unknown("the answer can't be read".to_string()))?;
-        let owner = self.from_owner();
+        let owner = self.head_owner();
         Ok(list
             .iter()
             // Another fork can have a branch of that name.
@@ -209,7 +209,7 @@ impl Forge {
         let (function, payload) = match &self.kind {
             Some(Kind::GitHub { repo }) => {
                 let head = if place.is_fork() {
-                    format!("{}:{branch}", self.from_owner())
+                    format!("{}:{branch}", self.head_owner())
                 } else {
                     branch.to_string()
                 };
@@ -269,13 +269,13 @@ impl Forge {
         let host = self.into.host.as_deref()?;
         let (from, into) = (self.from.scope.as_deref()?, self.into.scope.as_deref()?);
         let mut page = Url::parse(&format!("https://{host}/")).ok()?;
-        if matches!(self.kind, Some(Kind::GitLab { .. })) || host.contains("gitlab") {
+        if matches!(self.kind, Some(Kind::GitLab { .. })) || looks_like(host, &["gitlab"]) {
             page.set_path(&format!("{from}/-/merge_requests/new"));
             page.query_pairs_mut()
                 .append_pair("merge_request[source_branch]", branch);
         } else if matches!(self.kind, Some(Kind::GitHub { .. })) {
             let head = if place.is_fork() {
-                format!("{}:{branch}", self.from_owner())
+                format!("{}:{branch}", self.head_owner())
             } else {
                 branch.to_string()
             };
@@ -294,7 +294,7 @@ impl Forge {
         Some(page.into())
     }
 
-    fn from_owner(&self) -> &str {
+    fn head_owner(&self) -> &str {
         let scope = self.from.scope.as_deref().unwrap_or_default();
         scope.split('/').next().unwrap_or_default()
     }
@@ -335,6 +335,12 @@ impl Candidate {
             })
         })?
     }
+}
+
+/// Whether a host's name says what runs there. One without a dot is an alias
+/// from somebody's ssh settings, and no worker knows it.
+fn looks_like(host: &str, names: &[&str]) -> bool {
+    host.contains('.') && names.iter().any(|name| host.contains(name))
 }
 
 /// Whether `commit` is one that `head` stands on.

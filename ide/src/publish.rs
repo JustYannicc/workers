@@ -31,15 +31,19 @@ mod address;
 mod caller;
 mod changes;
 mod checkout;
+mod commit;
 mod forge;
 mod git;
+mod lines;
 mod plan;
 mod run;
 mod runs;
 mod scratch;
+mod secrets;
 mod settings;
 mod sync;
 mod texts;
+mod trace;
 mod wire;
 mod workers;
 
@@ -51,13 +55,13 @@ use crate::exec::error::ExecError;
 use crate::telemetry::record_call;
 use changes::Changed;
 use checkout::{Checkout, Of, Place};
-use plan::Situation;
+use plan::{Look, Situation};
 use run::Job;
 use runs::{Listener, Report, Runs};
 use settings::Remote;
 use wire::{
-    Allow, Doing, NextRequest, NextResponse, OpensInto, PublishChanged, PublishRequest,
-    PublishResponse, PublishStatus, RemoteInfo, State, StatusRequest, Step,
+    Allow, Doing, NextRequest, NextResponse, PublishChanged, PublishRequest, PublishResponse,
+    PublishStatus, RemoteInfo, State, StatusRequest, Step,
 };
 use workers::Workers;
 
@@ -89,22 +93,23 @@ impl Publisher {
         req: NextRequest,
     ) -> Result<NextResponse, ExecError> {
         let checkout = Checkout::open(&cfg, &req.path, req.fs_scope.as_ref()).await?;
-        let (place, changed) =
-            tokio::try_join!(Place::read(&checkout, Of::Here), Changed::read(&checkout))
-                .map_err(unreadable)?;
-        let situation = Situation::read(&checkout, self.workers.as_ref(), place, changed).await;
+        let (place, of_a_new_one, changed) = tokio::try_join!(
+            Place::read(&checkout, Of::Here),
+            Place::aim(&checkout, Of::New),
+            Changed::read(&checkout)
+        )
+        .map_err(unreadable)?;
+        let workers = self.workers.as_ref();
+        let situation = Situation::read(&checkout, workers, place, changed, Look::Ahead).await;
         let files: Vec<_> = situation.changed.files.iter().collect();
         let steps = situation.left(files.len(), None);
         let next = situation.next(&steps);
         let stops = situation.stops(&steps, &files, None);
         let place = &situation.place;
-        let settings = checkout.settings().await.map_err(unreadable)?;
         let address = place.push.as_ref().map(Remote::address);
-        let of_a_new_one = checkout.push_remote(&settings, None).await;
-        let of_a_new_one = of_a_new_one.map_err(unreadable)?;
-        let new_branch_address = of_a_new_one
-            .map(|push| push.address())
-            .filter(|there| Some(there) != address.as_ref());
+        let opens_into = place.opens_into();
+        let elsewhere = of_a_new_one.push.as_ref().map(Remote::address);
+        let into_elsewhere = of_a_new_one.opens_into();
         let changes = situation
             .changed
             .wire(place.branch.as_deref(), place.head.as_deref());
@@ -119,11 +124,10 @@ impl Publisher {
                 host: push.first().and_then(|address| address.host.clone()),
                 scope: push.first().and_then(|address| address.scope.clone()),
             }),
-            opens_into: place.base.as_ref().map(|base| OpensInto {
-                scope: base.first().and_then(|address| address.scope.clone()),
-                branch: place.base_branch.clone(),
-            }),
-            new_branch_address,
+            new_branch_address: elsewhere.filter(|there| Some(there) != address.as_ref()),
+            new_branch_opens_into: into_elsewhere
+                .filter(|there| Some(there) != opens_into.as_ref()),
+            opens_into,
             ahead: place.ahead,
             behind: place.behind,
             changes,
@@ -151,25 +155,35 @@ impl Publisher {
             return Err(ExecError::new(
                 "seen_missing",
                 "seen is missing: call shell::scm::next and pass its branch, head, \
-                 changes.fingerprint and remote.address as seen",
+                 changes.fingerprint, remote.address and opens_into as seen",
             ));
         };
         let checkout = Checkout::open(&cfg, &req.path, req.fs_scope.as_ref()).await?;
-        let has_to_name_it = by_agent || req.allow.contains(&Allow::NewAddress);
-        let pushes = req
-            .steps
-            .as_ref()
-            .is_none_or(|steps| steps.contains(&Step::Push));
-        if has_to_name_it && pushes && seen.address.is_none() {
-            let settings = checkout.settings().await.map_err(unreadable)?;
-            let push = checkout.push_remote(&settings, seen.branch.as_deref());
-            if push.await.map_err(unreadable)?.is_some() {
-                return Err(ExecError::new(
-                    "address_missing",
-                    "seen.address is missing: pass remote.address of shell::scm::next, so that \
-                     whoever says yes sees where the push goes",
-                ));
-            }
+        let of = match req.new_branch {
+            Some(_) => Of::New,
+            None => Of::Here,
+        };
+        let place = Place::aim(&checkout, of).await.map_err(unreadable)?;
+        let wants = |step| req.steps.as_ref().is_none_or(|steps| steps.contains(&step));
+        if wants(Step::Push) && place.push.is_some() && seen.address.is_none() {
+            return Err(ExecError::new(
+                "address_missing",
+                "seen.address is missing: pass remote.address of shell::scm::next, or \
+                 new_branch_address when there is one and new_branch is passed, so that whoever \
+                 says yes sees where the push goes",
+            ));
+        }
+        let can_be_opened = place.on_default != Some(true)
+            && place
+                .base_address()
+                .is_some_and(|base| base.host.is_some() && base.scope.is_some());
+        if wants(Step::Open) && can_be_opened && seen.opens_into.is_none() {
+            return Err(ExecError::new(
+                "opens_into_missing",
+                "seen.opens_into is missing: pass opens_into of shell::scm::next, or \
+                 new_branch_opens_into when there is one and new_branch is passed, so that \
+                 whoever says yes sees where the pull request goes",
+            ));
         }
         if let Some(name) = req.new_branch.as_deref().map(str::trim)
             && !name.is_empty()
@@ -364,7 +378,8 @@ pub fn register(iii: &IIIClient, state: &AppState, resolver: ResolverCell) {
                 "What is left to do with the git checkout `path` is in, to commit, push and open \
                  a pull request: { next } is commit_push_open, commit_push, commit, push_open, \
                  push, open, pull or none, with branch, head, remote (its address without any \
-                 sign-in), opens_into, ahead, behind, changes (files, added, removed, \
+                 sign-in), opens_into, new_branch_address and new_branch_opens_into when a new \
+                 branch would go elsewhere, ahead, behind, changes (files, added, removed, \
                  fingerprint), the branch's pull_request, and stops: what shell::scm::publish \
                  would stop at. Writes nothing and doesn't ask the git remote, so ahead and \
                  behind are of the last fetch or push. Errors return { code, message }: \
@@ -392,16 +407,16 @@ pub fn register(iii: &IIIClient, state: &AppState, resolver: ResolverCell) {
             .description(
                 "Commit, push and open a pull request in one go: everything shell::scm::next says \
                  is left, or only `steps`. Pass what it said as `seen` { branch, head, \
-                 fingerprint, address }; anything else there by now stops it. Returns { id } at \
+                 fingerprint, address, opens_into }; anything else there by now stops it. Returns { id } at \
                  once and goes on by itself: observe shell::scm::on-publish-changed or ask \
                  shell::scm::publish-status. Without message, title and body they are written \
                  from the changes. new_branch makes a branch from here first (empty: named after \
-                 the changes). It never forces a push and skips no hook. It stops before the \
+                 the changes), never one that the remote has already. It never forces a push and skips no hook. It stops before the \
                  step it is about, and what is done stays done: default_branch, sensitive_files, \
                  new_address and others_commits go on when `allow` names them, of which an agent \
                  can only pass default_branch. One run per checkout: a second call gets the \
                  running one's id. Errors return { code, message }: seen_missing, \
-                 address_missing, not_for_agents, bad_branch_name, branch_exists, \
+                 address_missing, opens_into_missing, not_for_agents, bad_branch_name, branch_exists, \
                  not_a_repository, S211, S215/S220, S216.",
             ),
         );
@@ -453,8 +468,9 @@ fn register_changed(iii: &IIIClient, resolver: ResolverCell) {
             .response_format(schema::<PublishChanged>())
             .description(
                 "Called each time a shell::scm::publish gets further or ends, with { id, path, \
-                 state, step }: ask shell::scm::publish-status for the rest. Observe with args { path } naming any folder \
-                 in a checkout, or without for every checkout (INVALID_PATH when it is in none).",
+                 state, step }: ask shell::scm::publish-status for the rest. Observe with args \
+                 { path } naming any folder in a checkout, or without for every checkout \
+                 (INVALID_PATH when it is in none).",
             )
             .args_format::<PublishChangedArgs>()
             .private(),

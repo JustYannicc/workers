@@ -1,6 +1,6 @@
 //! What is left to do in a checkout, and what stops it.
 
-use super::changes::{Changed, File, sensitive};
+use super::changes::{Changed, File, sensitive, tangled};
 use super::checkout::{Checkout, Of, Place};
 use super::forge::{Forge, Found};
 use super::wire::{Next, PullRequest, Step, Stop, StopCode};
@@ -14,6 +14,16 @@ pub(super) struct Situation {
     pub forge: Option<Forge>,
     /// The branch's open pull request, or the one merged with this commit.
     pub pull_request: Option<PullRequest>,
+    look: Look,
+}
+
+/// Who wants to know.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    /// `next`, from what this clone knows.
+    Ahead,
+    /// A run, after it asked the remote.
+    Last,
 }
 
 impl Situation {
@@ -22,6 +32,7 @@ impl Situation {
         workers: &dyn Workers,
         place: Place,
         changed: Changed,
+        look: Look,
     ) -> Self {
         let forge = Forge::of(workers, &place)
             .await
@@ -32,18 +43,29 @@ impl Situation {
             changed,
             forge,
             pull_request: None,
+            look,
         };
         let place = &situation.place;
         // Without a branch on the remote there is nothing to ask about. When the
         // host doesn't answer, a run asks again before it opens one.
         if let Some(forge) = &situation.forge
-            && place.on_default == Some(false)
+            && situation.is_beside_the_default()
             && place.remote_head.is_some()
             && let Found::One(one) = forge.find(workers, checkout, place).await
         {
             situation.pull_request = Some(one);
         }
         situation
+    }
+
+    /// Whether it is another branch than the default one. When this clone doesn't
+    /// know which that is, a run will find out and stop if it has to, so `next`
+    /// asks nobody about it.
+    fn is_beside_the_default(&self) -> bool {
+        match self.place.on_default {
+            Some(on_default) => !on_default,
+            None => self.look == Look::Ahead,
+        }
     }
 
     /// The steps that are left, or those of them that are `wanted`.
@@ -57,7 +79,7 @@ impl Situation {
             .as_ref()
             .is_some_and(|one| one.is_open() || !(commit || place.ahead > 0));
         let open = self.forge.is_some()
-            && place.on_default == Some(false)
+            && self.is_beside_the_default()
             && !has_one
             && (push || (place.remote_head.is_some() && place.own > 0))
             && wants(Step::Open);
@@ -106,6 +128,7 @@ impl Situation {
         let mut stops = Vec::new();
         self.stops_of_the_checkout(steps, wanted, &mut stops);
         if steps.contains(&Step::Commit) {
+            stops.extend(tangled(files, &self.changed.files));
             stops.extend(sensitive(files.iter().copied()));
         }
         if steps.contains(&Step::Push) {
@@ -122,11 +145,13 @@ impl Situation {
     ) {
         let place = &self.place;
         if self.is_busy() {
-            let what = self.in_the_middle_of.unwrap_or("merge");
-            stops.push(Stop::new(
-                StopCode::MergeRunning,
-                format!("A {what} isn't finished here. Finish it or give it up first."),
-            ));
+            let said = match self.in_the_middle_of {
+                Some(what) => {
+                    format!("A {what} isn't finished here. Finish it or give it up first.")
+                }
+                None => "Some files here are in conflict. Settle that first.".to_string(),
+            };
+            stops.push(Stop::new(StopCode::MergeRunning, said));
         }
         if place.branch.is_none() && place.of != Of::New {
             stops.push(Stop::new(
@@ -150,7 +175,7 @@ impl Situation {
         let branch = place.branch.as_deref().unwrap_or("The new branch");
         match (place.behind, &place.push) {
             (behind @ 1.., Some(push)) => format!(
-                "{} of {} has {} that isn't here yet. Pull first.",
+                "{} of {} has {} to pull first.",
                 branch,
                 push.name,
                 commits(behind)
@@ -169,22 +194,20 @@ impl Situation {
         };
         let branch = place.branch.as_deref().unwrap_or_default();
         if place.behind > 0 {
-            let here = if place.ahead > 0 {
-                commits(place.ahead)
-            } else {
-                "changes".to_string()
-            };
-            stops.push(Stop::new(
-                StopCode::Diverged,
+            let there = commits(place.behind);
+            let said = if place.ahead > 0 {
                 format!(
-                    "Both have something new: {branch} here has {here}, and on {} it has {}. \
+                    "Both have something new: {branch} here has {}, and on {} it has {there}. \
                      Bring them together first. Nothing is pushed by force.",
+                    commits(place.ahead),
                     push.name,
-                    commits(place.behind)
-                ),
-            ));
+                )
+            } else {
+                format!("{branch} on {} has {there} to pull first.", push.name)
+            };
+            stops.push(Stop::new(StopCode::Diverged, said));
         }
-        if place.on_default != Some(false) {
+        if !self.is_beside_the_default() {
             let verb = if steps.contains(&Step::Commit) {
                 "commit to it and push it"
             } else {
@@ -204,7 +227,7 @@ impl Situation {
             let address = push.address();
             let mut stop = Stop::new(
                 StopCode::NewAddress,
-                format!("Nobody has pushed from here to {address} yet."),
+                format!("iii hasn't pushed from here to {address} yet."),
             );
             stop.address = Some(address);
             stops.push(stop);

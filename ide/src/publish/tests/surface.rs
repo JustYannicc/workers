@@ -79,11 +79,19 @@ async fn an_agent_says_what_it_saw_and_cannot_say_yes_for_the_person() {
     let mut req = good.clone();
     req.seen = None;
     assert_eq!(refused(&world, req, true).await, "seen_missing");
-    let mut req = good.clone();
-    req.seen.as_mut().unwrap().address = None;
-    assert_eq!(refused(&world, req.clone(), true).await, "address_missing");
-    req.allow = vec![Allow::NewAddress];
-    assert_eq!(refused(&world, req, false).await, "address_missing");
+    for by_agent in [true, false] {
+        let mut req = good.clone();
+        req.seen.as_mut().unwrap().address = None;
+        assert_eq!(refused(&world, req, by_agent).await, "address_missing");
+        let mut req = good.clone();
+        req.seen.as_mut().unwrap().opens_into = None;
+        assert_eq!(
+            refused(&world, req.clone(), by_agent).await,
+            "opens_into_missing"
+        );
+        req.steps = Some(vec![Step::Open]);
+        assert_eq!(refused(&world, req, by_agent).await, "opens_into_missing");
+    }
     for yes in [
         Allow::SensitiveFiles,
         Allow::NewAddress,

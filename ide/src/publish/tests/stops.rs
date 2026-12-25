@@ -59,7 +59,8 @@ async fn a_default_branch_nobody_knows_is_looked_up() {
     write(&world.shop, "a.txt", "two\n");
     let next = world.next().await;
     assert_eq!(next.default_branch, None);
-    assert_eq!(codes(&next.stops), [StopCode::DefaultBranch]);
+    // Nothing to ask about yet: the run finds out.
+    assert!(next.stops.is_empty());
     let stop = stops_at(&world, world.request().await, StopCode::DefaultBranch).await;
     assert!(stop.message.starts_with("main is the default branch."));
     assert_eq!(world.next().await.default_branch.as_deref(), Some("main"));
@@ -90,20 +91,28 @@ async fn a_secret_and_a_huge_file_stop_before_the_commit() {
 }
 
 #[tokio::test]
-async fn an_address_nobody_pushed_to_asks_once() {
+async fn an_address_asks_once_in_every_clone() {
     let world = World::new();
+    // Pushed by hand, and by this worker never.
+    let noted = settings::pushed_to("origin");
+    git(&world.shop, &["config", "--unset", &noted]);
+    write(&world.shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    req.steps = Some(vec![Step::Commit, Step::Push]);
+    let stop = stops_at(&world, req.clone(), StopCode::NewAddress).await;
+    let ours = "github.com:acme/shop.git";
+    assert_eq!(
+        stop.message,
+        format!("iii hasn't pushed from here to {ours} yet.")
+    );
+    req.allow = vec![Allow::NewAddress];
+    assert_eq!(world.run(req).await.state, State::Done);
+
     world.bare("stranger/shop");
     let theirs = "git@github.com:stranger/shop.git";
     git(&world.shop, &["remote", "set-url", "origin", theirs]);
-    // As in a fresh clone, from which nobody has pushed.
-    git(
-        &world.shop,
-        &["update-ref", "-d", "refs/remotes/origin/main"],
-    );
-    write(&world.shop, "a.txt", "two\n");
+    write(&world.shop, "a.txt", "three\n");
     let mut req = world.request().await;
-    // An empty repository has no default branch yet.
-    req.allow = vec![Allow::DefaultBranch];
     let stop = stops_at(&world, req.clone(), StopCode::NewAddress).await;
     assert_eq!(
         stop.address.as_deref(),
@@ -120,7 +129,7 @@ async fn an_address_nobody_pushed_to_asks_once() {
     // And again when it changes.
     let ours = "git@github.com:acme/shop.git";
     git(&world.shop, &["remote", "set-url", "origin", ours]);
-    write(&world.shop, "a.txt", "three\n");
+    write(&world.shop, "a.txt", "four\n");
     let stops = codes(&world.next().await.stops);
     assert!(stops.contains(&StopCode::NewAddress), "{stops:?}");
 }
@@ -160,9 +169,10 @@ async fn a_branch_that_moved_apart_is_never_forced() {
         Allow::NewAddress,
         Allow::OthersCommits,
     ];
-    stops_at(&world, req, StopCode::Diverged).await;
+    let stop = stops_at(&world, req, StopCode::Diverged).await;
+    assert_eq!(stop.message, "feat/x on origin has 1 commit to pull first.");
 
-    // And where it can't be asked, git says no.
+    // And where the push goes elsewhere than the fetch, git says no.
     let theirs = world.there("acme/shop", "feat/x");
     let folder = world.hosted("acme/shop").display().to_string();
     git(
@@ -171,7 +181,7 @@ async fn a_branch_that_moved_apart_is_never_forced() {
     );
     git(
         &world.shop,
-        &["update-ref", "-d", "refs/remotes/origin/feat/x"],
+        &["update-ref", "refs/remotes/origin/feat/x", "main"],
     );
     let mut req = world.request().await;
     req.allow = vec![Allow::NewAddress];
@@ -277,15 +287,22 @@ async fn an_unfinished_merge_and_no_branch_stop_it() {
     git(&world.shop, &["switch", "--quiet", "-c", "other", "main"]);
     write(&world.shop, "a.txt", "three\n");
     git(&world.shop, &["commit", "--quiet", "-am", "three"]);
-    let merge = Command::new("git")
-        .current_dir(&world.shop)
-        .args(["merge", "--quiet", "feat/x"])
-        .output()
-        .unwrap();
-    assert!(!merge.status.success());
+    let merge = command(&world.shop, &["merge", "--quiet", "feat/x"]).output();
+    assert!(!merge.unwrap().status.success());
     assert_eq!(world.next().await.next, Next::None);
     let stop = stops_at(&world, world.request().await, StopCode::MergeRunning).await;
     assert!(stop.message.starts_with("A merge isn't finished here."));
+
+    // Taking back a stash leaves conflicts too, and no merge.
+    git(&world.shop, &["merge", "--abort"]);
+    write(&world.shop, "a.txt", "four\n");
+    git(&world.shop, &["stash", "push", "--quiet"]);
+    write(&world.shop, "a.txt", "five\n");
+    git(&world.shop, &["commit", "--quiet", "-am", "five"]);
+    let pop = command(&world.shop, &["stash", "pop", "--quiet"]).output();
+    assert!(!pop.unwrap().status.success());
+    let stop = stops_at(&world, world.request().await, StopCode::MergeRunning).await;
+    assert!(stop.message.starts_with("Some files here are in conflict."));
 }
 
 #[tokio::test]
@@ -294,4 +311,82 @@ async fn without_anything_left_it_says_so() {
     stops_at(&world, world.request().await, StopCode::NothingToDo).await;
     git(&world.shop, &["remote", "remove", "origin"]);
     assert_eq!(codes(&world.next().await.stops), [StopCode::NoRemote]);
+}
+
+/// The remote is asked for the name, whatever this clone knows.
+#[tokio::test]
+async fn a_new_branch_never_takes_a_name_the_remote_has() {
+    let world = World::new();
+    // On the way to this commit, so git would just move them.
+    let bare = world.hosted("acme/shop");
+    git(&bare, &["branch", "staging", "main"]);
+    git(&bare, &["branch", "feat/totals-with-tax", "main"]);
+    git(&world.shop, &["branch", "--quiet", "-D", "main"]);
+    let staging = world.there("acme/shop", "staging");
+    write(&world.shop, "a.txt", "two\n");
+    for name in ["staging", "main", "staging/two"] {
+        let mut req = world.request().await;
+        req.new_branch = Some(name.to_string());
+        let stop = stops_at(&world, req, StopCode::BranchExists).await;
+        assert!(stop.message.starts_with("There is a branch "), "{stop:?}");
+        let here = git(&world.shop, &["branch", "--format=%(refname:short)"]);
+        assert_eq!(here, "feat/x", "{name}");
+    }
+    assert_eq!(world.there("acme/shop", "staging"), staging);
+
+    let mut req = world.request().await;
+    req.new_branch = Some(String::new());
+    let status = world.run(req).await;
+    assert_eq!(status.branch.as_deref(), Some("feat/totals-with-tax-2"));
+    assert_eq!(status.state, State::Done, "{status:?}");
+}
+
+/// Somebody makes it while the hook runs.
+#[tokio::test]
+async fn a_name_that_is_taken_meanwhile_is_not_pushed_to() {
+    let world = World::new();
+    let bare = world.hosted("acme/shop").display().to_string();
+    script(
+        &world.shop.join(".git/hooks/pre-commit"),
+        &format!("git --git-dir='{bare}' branch feat/y main"),
+    );
+    let main = world.there("acme/shop", "main");
+    write(&world.shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    req.new_branch = Some("feat/y".to_string());
+    let status = world.run(req).await;
+    assert_eq!(stop_of(&status).code, StopCode::BranchExists, "{status:?}");
+    assert_eq!(status.done, [Doing::Check, Doing::Branch, Doing::Commit]);
+    assert_eq!(world.there("acme/shop", "feat/y"), main);
+}
+
+/// Over ssh and over https it is the same place, so it is asked.
+#[tokio::test]
+async fn another_address_of_the_same_place_is_asked_too() {
+    let world = World::new();
+    git(&world.shop, &["push", "--quiet", "origin", "feat/x"]);
+    world.ada_pushes("feat/x", "hers.txt");
+    let other = "ssh://git@github.com/acme/shop.git";
+    git(
+        &world.shop,
+        &["remote", "set-url", "--push", "origin", other],
+    );
+    world.pushed_before("origin");
+    write(&world.shop, "a.txt", "two\n");
+    stops_at(&world, world.request().await, StopCode::Diverged).await;
+}
+
+/// The person's commits stay theirs when a `.mailmap` gives them another name.
+#[tokio::test]
+async fn a_mailmap_makes_nobody_somebody_else() {
+    let world = World::new();
+    write(
+        &world.shop,
+        ".mailmap",
+        "Mona Lisa <mona@work.invalid> <mona@example.invalid>\n",
+    );
+    world.commits("names");
+    git(&world.shop, &["push", "--quiet", "origin", "feat/x"]);
+    write(&world.shop, "a.txt", "two\n");
+    assert!(world.next().await.stops.is_empty());
 }

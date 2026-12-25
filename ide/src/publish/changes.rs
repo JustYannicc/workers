@@ -1,7 +1,7 @@
 //! What would be committed: the changed files, one name for exactly this state
 //! of them, and those among them that nobody meant to commit.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -9,7 +9,8 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 
 use super::checkout::{Checkout, status};
-use super::git::look;
+use super::lines::Lines;
+use super::secrets::{holds_a_secret, named_like_a_secret};
 use super::wire::{Changes, Stop, StopCode};
 
 /// Names in an answer. The count is always the full one.
@@ -24,14 +25,36 @@ pub(super) struct File {
     pub raw: Vec<u8>,
     /// The same to show, and to name it in a call.
     pub name: String,
-    untracked: bool,
+    how: How,
     concern: Option<Concern>,
+    hurdle: Option<Hurdle>,
+}
+
+/// How git lists a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Changed,
+    /// It is staged that the file goes.
+    Removed,
+    InConflict,
+    /// git doesn't know it yet.
+    New,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Concern {
     Secret,
     Large,
+}
+
+/// What a commit of some files can't express, so that it would do something
+/// else than what is there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hurdle {
+    /// Staged to be removed, but still there: it would be added again.
+    Kept,
+    /// It was a file and is a folder, or the other way round.
+    Swapped,
 }
 
 pub(super) struct Changed {
@@ -46,22 +69,28 @@ pub(super) struct Changed {
 
 impl Changed {
     pub async fn read(checkout: &Checkout) -> Result<Self, String> {
-        let (files, conflicts) = listed(&status(checkout).await?);
+        let mut files = listed(&status(checkout).await?);
+        let conflicts = files.iter().any(|file| file.how == How::InConflict);
+        let lines = if files.iter().any(|file| !file.is_new()) {
+            Lines::since_last_commit(checkout).await?
+        } else {
+            Lines::default()
+        };
+        // What is only staged, while the file itself is as in the last commit,
+        // is nothing that a commit of the file would hold.
+        files.retain(|file| {
+            matches!(file.how, How::New | How::InConflict) || lines.files.contains(&file.raw)
+        });
         let top = checkout.top.clone();
         let (files, state, new_lines) = tokio::task::spawn_blocking(move || examined(&top, files))
             .await
             .map_err(|error| format!("the changed files can't be read: {error}"))?;
-        let (added, removed) = if files.iter().any(|file| !file.untracked) {
-            tracked_lines(checkout).await?
-        } else {
-            (0, 0)
-        };
         Ok(Self {
             files,
             conflicts,
             state,
-            added: added + new_lines,
-            removed,
+            added: lines.added + new_lines,
+            removed: lines.removed,
         })
     }
 
@@ -142,7 +171,54 @@ pub(super) fn sensitive<'a>(files: impl IntoIterator<Item = &'a File>) -> Option
     Some(stop)
 }
 
+/// The stop for those of `files` that a commit can't express. `all` are all the
+/// changed ones: a file in a folder that was a file takes that one with it.
+pub(super) fn tangled(files: &[&File], all: &[File]) -> Option<Stop> {
+    let is_under = |file: &File, folder: &File| {
+        file.raw
+            .strip_prefix(folder.raw.as_slice())
+            .is_some_and(|rest| rest.starts_with(b"/"))
+    };
+    let named = |hurdle: Hurdle| -> Vec<String> {
+        all.iter()
+            .filter(|one| one.hurdle == Some(hurdle))
+            .filter(|one| {
+                files.iter().any(|file| {
+                    file.raw == one.raw || (hurdle == Hurdle::Swapped && is_under(file, one))
+                })
+            })
+            .map(|one| one.name.clone())
+            .collect()
+    };
+    let (swapped, kept) = (named(Hurdle::Swapped), named(Hurdle::Kept));
+    let mut said = Vec::new();
+    if !swapped.is_empty() {
+        said.push(format!(
+            "A file and a folder took each other's place: {}.",
+            some(&swapped)
+        ));
+    }
+    if !kept.is_empty() {
+        said.push(format!(
+            "Staged to be removed, but still there: {}.",
+            some(&kept)
+        ));
+    }
+    if said.is_empty() {
+        return None;
+    }
+    said.push("Commit that by hand first.".to_string());
+    let mut stop = Stop::new(StopCode::CommitFailed, said.join(" "));
+    stop.files = [swapped, kept].concat();
+    Some(stop)
+}
+
 impl File {
+    /// Whether git has to be told of it before it can be committed.
+    pub fn is_new(&self) -> bool {
+        self.how == How::New
+    }
+
     /// Whether its content may be shown to a model. One that is removed has
     /// no concern any more, and still a content.
     pub fn is_plain(&self) -> bool {
@@ -160,23 +236,20 @@ pub(super) fn some(names: &[String]) -> String {
     }
 }
 
-/// The files in `git status --porcelain=v2 -z`, and whether some are in
-/// conflict. A folder in it is another repository inside this one, such as a
-/// worktree: never something to commit from here.
-fn listed(status: &[u8]) -> (Vec<File>, bool) {
-    let mut conflicts = false;
+/// The files in `git status --porcelain=v2 -z`. A folder in it is another
+/// repository inside this one, such as a worktree: never something to commit
+/// from here.
+fn listed(status: &[u8]) -> Vec<File> {
     let mut files: Vec<File> = status
         .split(|byte| *byte == 0)
         .filter_map(|entry| {
-            let (fields, untracked) = match entry.first()? {
+            let (fields, how) = match (entry.first()?, entry.get(2..4)) {
                 // Added and removed again: nothing that a commit would hold.
-                b'1' if entry.get(2..4) == Some(b"AD".as_slice()) => return None,
-                b'1' => (8, false),
-                b'u' => {
-                    conflicts = true;
-                    (10, false)
-                }
-                b'?' => (1, true),
+                (b'1', Some(b"AD")) => return None,
+                (b'1', Some([b'D', _])) => (8, How::Removed),
+                (b'1', _) => (8, How::Changed),
+                (b'u', _) => (10, How::InConflict),
+                (b'?', _) => (1, How::New),
                 _ => return None,
             };
             let raw = entry
@@ -186,13 +259,17 @@ fn listed(status: &[u8]) -> (Vec<File>, bool) {
             (!raw.ends_with(b"/")).then(|| File {
                 name: String::from_utf8_lossy(&raw).into_owned(),
                 raw,
-                untracked,
+                how,
                 concern: None,
+                hurdle: None,
             })
         })
         .collect();
     files.sort_by(|a, b| a.raw.cmp(&b.raw));
-    (files, conflicts)
+    // git lists one that is staged to be removed and still there twice, the new
+    // one last.
+    files.dedup_by(|later, first| later.raw == first.raw);
+    files
 }
 
 /// Looks at every file once: what it holds goes into the state, a new one's
@@ -201,6 +278,12 @@ fn listed(status: &[u8]) -> (Vec<File>, bool) {
 fn examined(top: &Path, mut files: Vec<File>) -> (Vec<File>, String, u64) {
     let mut hash = Sha256::new();
     let mut new_lines = 0;
+    let folders: HashSet<Vec<u8>> = files
+        .iter()
+        .filter(|file| !file.is_new())
+        .flat_map(|file| folders_of(&file.raw))
+        .map(<[u8]>::to_vec)
+        .collect();
     for file in &mut files {
         put(&mut hash, &file.raw);
         let path = top.join(os_name(&file.raw));
@@ -208,6 +291,12 @@ fn examined(top: &Path, mut files: Vec<File>) -> (Vec<File>, String, u64) {
             put(&mut hash, b"gone");
             continue;
         };
+        if file.how == How::Removed {
+            file.hurdle = Some(Hurdle::Kept);
+        }
+        if file.is_new() && folders.contains(&file.raw) {
+            file.hurdle = Some(Hurdle::Swapped);
+        }
         if meta.is_symlink() {
             // git commits where it points to, not what is there.
             let target = std::fs::read_link(&path).unwrap_or_default();
@@ -216,6 +305,9 @@ fn examined(top: &Path, mut files: Vec<File>) -> (Vec<File>, String, u64) {
             continue;
         }
         if meta.is_dir() {
+            if !path.join(".git").exists() {
+                file.hurdle = Some(Hurdle::Swapped);
+            }
             put(&mut hash, b"repository");
             put(&mut hash, checked_out(&path).as_bytes());
             continue;
@@ -233,24 +325,24 @@ fn examined(top: &Path, mut files: Vec<File>) -> (Vec<File>, String, u64) {
             put(&mut hash, format!("{} {changed}", meta.len()).as_bytes());
             None
         };
-        if file.untracked {
+        if file.is_new() {
             new_lines += seen.as_ref().map_or(0, |seen| seen.lines);
         }
-        file.concern =
-            if named_like_a_secret(&file.name) || seen.is_some_and(|seen| seen.private_key) {
-                Some(Concern::Secret)
-            } else if meta.len() > LARGE {
-                Some(Concern::Large)
-            } else {
-                None
-            };
+        file.concern = if named_like_a_secret(&file.name) || seen.is_some_and(|seen| seen.is_secret)
+        {
+            Some(Concern::Secret)
+        } else if meta.len() > LARGE {
+            Some(Concern::Large)
+        } else {
+            None
+        };
     }
     (files, short(hash), new_lines)
 }
 
 struct Seen {
     lines: u64,
-    private_key: bool,
+    is_secret: bool,
 }
 
 fn read(path: &Path, hash: &mut Sha256) -> Option<Seen> {
@@ -271,49 +363,16 @@ fn read(path: &Path, hash: &mut Sha256) -> Option<Seen> {
     };
     Some(Seen {
         lines,
-        private_key: starts_a_private_key(start),
+        is_secret: holds_a_secret(start),
     })
 }
 
-fn starts_a_private_key(start: &[u8]) -> bool {
-    let start = String::from_utf8_lossy(start);
-    let first = start.trim_start().lines().next().unwrap_or_default();
-    (first.starts_with("-----BEGIN ") && first.contains("PRIVATE KEY"))
-        || first.starts_with("PuTTY-User-Key-File")
-}
-
-/// By its name alone. A template that shows which settings there are is none.
-fn named_like_a_secret(name: &str) -> bool {
-    let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
-    let last = name.rsplit('.').next().unwrap_or_default();
-    if ["example", "sample", "template", "tmpl", "dist", "pub"].contains(&last) {
-        return false;
-    }
-    name == ".env"
-        || name.starts_with(".env.")
-        || name.ends_with(".env")
-        || [
-            "id_rsa",
-            "id_dsa",
-            "id_ecdsa",
-            "id_ed25519",
-            ".netrc",
-            "_netrc",
-            ".pgpass",
-            ".pypirc",
-            ".htpasswd",
-            ".git-credentials",
-            "credentials",
-            "credentials.json",
-            "credentials.yml",
-            "credentials.yaml",
-        ]
-        .contains(&name.as_str())
-        || (name.contains('.')
-            && [
-                "pem", "key", "p12", "pfx", "p8", "ppk", "jks", "keystore", "kdbx",
-            ]
-            .contains(&last))
+/// The folders a file is in, by their names from the checkout's top.
+fn folders_of(raw: &[u8]) -> impl Iterator<Item = &[u8]> {
+    raw.iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'/')
+        .map(move |(at, _)| &raw[..at])
 }
 
 /// The commit of a repository inside this one.
@@ -326,41 +385,6 @@ fn checked_out(folder: &Path) -> String {
         Some(branch) => std::fs::read_to_string(layout.common_dir.join(branch)).unwrap_or(head),
         None => head,
     }
-}
-
-async fn tracked_lines(checkout: &Checkout) -> Result<(u64, u64), String> {
-    let since = match checkout.commit("HEAD").await? {
-        Some(head) => head,
-        None => checkout.empty_tree().await?,
-    };
-    let counts = checkout
-        .git
-        .read(look(&[
-            "diff",
-            "--numstat",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=dirty",
-            &since,
-            "--",
-        ]))
-        .await?;
-    let (mut added, mut removed) = (0, 0);
-    for entry in counts.text().split('\0') {
-        let mut fields = entry.splitn(3, '\t');
-        // A binary file has `-` for both.
-        let mut next = || {
-            fields
-                .next()
-                .and_then(|field| field.trim().parse::<u64>().ok())
-                .unwrap_or(0)
-        };
-        added += next();
-        removed += next();
-    }
-    Ok((added, removed))
 }
 
 /// With its length, so that two parts can't be read as others.
@@ -401,55 +425,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_secret_is_known_by_its_name() {
-        for name in [
-            ".env",
-            "app/.env.production",
-            "prod.env",
-            "keys/id_ed25519",
-            "tls/server.KEY",
-            "store.p12",
-            ".git-credentials",
-            "credentials.json",
-        ] {
-            assert!(named_like_a_secret(name), "{name}");
-        }
-        for name in [
-            ".env.example",
-            ".env.production.sample",
-            "id_ed25519.pub",
-            "src/environment.rs",
-            "docs/credentials.md",
-            "key",
-            "src/key.rs",
-        ] {
-            assert!(!named_like_a_secret(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_private_key_is_known_by_its_first_line() {
-        let key = |kind: &str| format!("\n-----BEGIN {kind}-----\nabc\n");
-        for kind in ["PRIVATE KEY", "RSA PRIVATE KEY", "OPENSSH PRIVATE KEY"] {
-            assert!(starts_a_private_key(key(kind).as_bytes()), "{kind}");
-        }
-        assert!(!starts_a_private_key(key("CERTIFICATE").as_bytes()));
-        let told = format!("How a key looks:{}", key("PRIVATE KEY"));
-        assert!(!starts_a_private_key(told.as_bytes()));
-        assert!(!starts_a_private_key(b"\xff\xfe\0"));
-    }
-
-    #[test]
     fn a_status_is_read_by_its_fields() {
         let status = b"1 .M N... 100644 100644 100644 aa bb a b.txt\0\
             1 AD N... 000000 100644 000000 aa bb never\0\
             u UU N... 100644 100644 100644 100644 aa bb cc both\0\
             ? -lead\0? new\nline\0? other/checkout/\0";
-        let (files, conflicts) = listed(status);
+        let files = listed(status);
         let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
         assert_eq!(names, ["-lead", "a b.txt", "both", "new\nline"]);
-        assert!(conflicts);
-        assert_eq!(files.iter().filter(|file| file.untracked).count(), 2);
+        assert!(files[2].how == How::InConflict);
+        assert_eq!(files.iter().filter(|file| file.is_new()).count(), 2);
+        // Staged to be removed, and still there.
+        let twice = b"1 D. N... 100644 000000 000000 aa bb kept\0? kept\0";
+        let files = listed(twice);
+        assert!(files.len() == 1 && files[0].how == How::Removed);
+    }
+
+    #[test]
+    fn a_file_is_in_all_its_folders() {
+        let folders: Vec<&[u8]> = folders_of(b"a/b c/d").collect();
+        assert_eq!(folders, [b"a".as_slice(), b"a/b c"]);
+        assert_eq!(folders_of(b"a").count(), 0);
     }
 
     #[test]

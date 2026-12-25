@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::address::Address;
-use super::git::{Git, git, look};
-use super::settings::{Remote, Settings, pushed_to};
+use super::git::{Git, git, log, look};
+use super::settings::{Remote, Settings, base_remote, pushed_to};
+use super::wire::OpensInto;
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
 use crate::exec::policy::{ExecOverrides, build_overrides};
@@ -129,6 +130,32 @@ impl Checkout {
         }
     }
 
+    /// A remote by where it is read from: one that nobody may push to often has
+    /// no push address that means anything.
+    async fn source(&self, name: &str) -> Result<Remote, String> {
+        let address = self.git.read(git(&["remote", "get-url", "--", name]));
+        let address = Address::read(&address.await?.line());
+        Ok(Remote::new(name, vec![address]))
+    }
+
+    /// The remote that `gh repo set-default` chose.
+    async fn resolved(&self, settings: &Settings) -> Result<Option<String>, String> {
+        let Some((remote, chosen)) = settings.resolved() else {
+            return Ok(None);
+        };
+        if chosen == "base" {
+            return Ok(Some(remote.to_string()));
+        }
+        for name in settings.remotes() {
+            let source = self.source(name).await?;
+            let scope = source.first().and_then(|address| address.scope.as_deref());
+            if scope.is_some_and(|scope| scope.eq_ignore_ascii_case(chosen)) {
+                return Ok(Some(name.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
     async fn default_of(&self, remote: &str) -> Result<Option<String>, String> {
         let head = format!("refs/remotes/{remote}/HEAD");
         let target = self.git.value(&["symbolic-ref", "-q", &head]).await?;
@@ -187,6 +214,8 @@ pub(super) struct Place {
     pub base_branch: Option<String>,
     base_commit: Option<String>,
     pub default_branch: Option<String>,
+    /// The default branch where the push goes, of a fork its own.
+    pub push_default: Option<String>,
     /// `None`: nobody here knows the default branch.
     pub on_default: Option<bool>,
     /// The remote's commit of this branch.
@@ -195,7 +224,7 @@ pub(super) struct Place {
     pub behind: u32,
     /// Commits that the branch it goes into doesn't have.
     pub own: u32,
-    /// Nobody has pushed to this address from here.
+    /// This worker didn't push to this address from here the last time.
     pub new_address: bool,
     /// Who else has commits in the remote's branch.
     pub others: Vec<String>,
@@ -203,32 +232,45 @@ pub(super) struct Place {
 
 impl Place {
     pub async fn read(checkout: &Checkout, of: Of) -> Result<Self, String> {
+        let mut place = Self::aim(checkout, of).await?;
+        if place.push.is_some() {
+            place.read_commits(checkout).await?;
+        }
+        Ok(place)
+    }
+
+    /// Only where it goes, without looking at its commits.
+    pub async fn aim(checkout: &Checkout, of: Of) -> Result<Self, String> {
         let settings = checkout.settings().await?;
         let here = checkout.branch().await?;
-        let branch = here.filter(|_| of != Of::New);
-        let head = checkout.commit("HEAD").await?;
+        let branch = here.clone().filter(|_| of != Of::New);
         let push = checkout.push_remote(&settings, branch.as_deref()).await?;
+        // git's own notes say that something was pushed, but not where to.
+        let new_address = push.as_ref().is_some_and(|push| {
+            settings.get(&pushed_to(&push.name)) != Some(push.address().as_str())
+        });
         let mut place = Self {
             of,
             branch,
-            head,
+            head: checkout.commit("HEAD").await?,
             push,
             base: None,
             base_branch: None,
             base_commit: None,
             default_branch: None,
+            push_default: None,
             on_default: None,
             remote_head: None,
             ahead: 0,
             behind: 0,
             own: 0,
-            new_address: false,
+            new_address,
             others: Vec::new(),
         };
         if let Some(push) = place.push.clone() {
-            place.read_base(checkout, &settings, &push).await?;
-            place.read_commits(checkout).await?;
-            place.new_address = is_new_address(checkout, &settings, &push).await?;
+            // A new branch goes where the one it is made from would.
+            let base = base_of(checkout, &settings, &push, here.as_deref()).await?;
+            place.read_base(checkout, &settings, &push, base).await?;
         }
         Ok(place)
     }
@@ -240,30 +282,16 @@ impl Place {
         checkout: &Checkout,
         settings: &Settings,
         push: &Remote,
+        base: Remote,
     ) -> Result<(), String> {
-        let upstream = self.branch.as_deref().and_then(|b| settings.upstream(b));
-        let candidates = [upstream.map(|(remote, _)| remote), Some("upstream")];
-        let mut base = push.clone();
-        for name in candidates.into_iter().flatten() {
-            if !settings.remotes().contains(name) {
-                continue;
-            }
-            let other = checkout.remote(name).await?;
-            if let (Some(original), Some(fork)) = (other.first(), push.first())
-                && original.is_sibling_of(fork)
-            {
-                base = other;
-                break;
-            }
-        }
         self.default_branch = checkout.default_of(&base.name).await?;
-        let push_default = if base.name == push.name {
+        self.push_default = if base.name == push.name {
             self.default_branch.clone()
         } else {
             checkout.default_of(&push.name).await?
         };
         let branch = self.branch.as_deref();
-        self.on_default = match (self.of, &push_default, &self.default_branch) {
+        self.on_default = match (self.of, &self.push_default, &self.default_branch) {
             (Of::New, _, _) => Some(false),
             (_, Some(there), Some(goes_into)) => {
                 Some(branch == Some(there.as_str()) || branch == Some(goes_into.as_str()))
@@ -271,7 +299,8 @@ impl Place {
             _ => None,
         };
         let said = branch.and_then(|b| settings.get(&format!("branch.{b}.gh-merge-base")));
-        let followed = upstream
+        let followed = branch
+            .and_then(|b| settings.upstream(b))
             .filter(|(remote, name)| *remote == base.name && Some(*name) != branch)
             .map(|(_, name)| name);
         self.base_branch = said
@@ -332,35 +361,64 @@ impl Place {
 
     /// Whether the pull request goes into another repository.
     pub fn is_fork(&self) -> bool {
-        match (&self.push, &self.base) {
-            (Some(push), Some(base)) => push.name != base.name,
+        match (self.push_address(), self.base_address()) {
+            (Some(push), Some(base)) => !push.is_same_place(base),
             _ => false,
         }
     }
+
+    pub fn push_address(&self) -> Option<&Address> {
+        self.push.as_ref()?.first()
+    }
+
+    pub fn base_address(&self) -> Option<&Address> {
+        self.base.as_ref()?.first()
+    }
+
+    /// Where a pull request of it goes, `None` without a remote.
+    pub fn opens_into(&self) -> Option<OpensInto> {
+        self.base.as_ref().map(|base| OpensInto {
+            scope: base.first().and_then(|address| address.scope.clone()),
+            branch: self.base_branch.clone(),
+        })
+    }
 }
 
-async fn is_new_address(
+/// The remote a pull request goes to. In this order: what was noted when the
+/// branch was pushed, what `gh repo set-default` chose, and the remote the
+/// branch follows. Only when nothing says anything, one called `upstream`.
+async fn base_of(
     checkout: &Checkout,
     settings: &Settings,
     push: &Remote,
-) -> Result<bool, String> {
-    if let Some(last) = settings.get(&pushed_to(&push.name)) {
-        return Ok(last != push.address());
+    from: Option<&str>,
+) -> Result<Remote, String> {
+    let noted = from.and_then(|branch| settings.get(&base_remote(branch)));
+    let resolved = checkout.resolved(settings).await?;
+    let follows = from.and_then(|branch| settings.upstream(branch));
+    let by_name = match follows {
+        Some((remote, _)) => remote,
+        None => "upstream",
+    };
+    for name in [noted, resolved.as_deref(), Some(by_name)]
+        .into_iter()
+        .flatten()
+    {
+        if name == push.name {
+            break;
+        }
+        if !settings.remotes().contains(name) {
+            continue;
+        }
+        let other = checkout.source(name).await?;
+        // A pull request stays on its host.
+        if let (Some(there), Some(here)) = (other.first(), push.first())
+            && there.is_beside(here)
+        {
+            return Ok(other);
+        }
     }
-    let of = format!("--glob=refs/remotes/{}", push.name);
-    let pushes = checkout
-        .git
-        .read(git(&[
-            "log",
-            "--walk-reflogs",
-            "--max-count=1",
-            "--format=%gs",
-            "--grep-reflog=^update by push",
-            &of,
-            "--",
-        ]))
-        .await?;
-    Ok(pushes.text().trim().is_empty())
+    Ok(push.clone())
 }
 
 /// The names of those who wrote commits in `remote_head` and aren't the person
@@ -379,15 +437,11 @@ async fn others(
             let (address, _) = rest.split_once('>')?;
             Some((name.to_string(), address.to_lowercase()))
         });
-    let mut args = vec![
-        "log",
-        "-z",
-        "--max-count=1000",
-        "--format=%aN%x00%aE",
-        remote_head,
-    ];
+    // As they stand in the commits: a `.mailmap` would rename them, and not the
+    // person here.
+    let mut args = vec!["-z", "--max-count=1000", "--format=%an%x00%ae", remote_head];
     args.extend(without);
-    let written = checkout.git.read(git(&args)).await?.text();
+    let written = checkout.git.read(log(&args)).await?.text();
     let mut fields = written.split('\0');
     let mut people = Vec::new();
     while let (Some(name), Some(address)) = (fields.next(), fields.next()) {

@@ -185,10 +185,7 @@ async fn it_goes_on_without_the_page() {
     let world = World::new();
     world.others.github(json!([]));
     let go = world.root.join("go");
-    script(
-        &world.shop.join(".git/hooks/pre-commit"),
-        &format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display()),
-    );
+    script(&world.shop.join(".git/hooks/pre-commit"), &until(&go));
     write(&world.shop, "a.txt", "two\n");
     let mut req = world.request().await;
     req.session_id = Some("chat-1".to_string());
@@ -244,9 +241,10 @@ async fn two_worktrees_run_side_by_side() {
     script(
         &world.shop.join(".git/hooks/pre-commit"),
         &format!(
-            "cd '{}' && touch \"$(git -C \"$OLDPWD\" symbolic-ref --short HEAD | tr / -)\"\n\
-             while [ ! -e feat-x ] || [ ! -e side-b ]; do sleep 0.05; done",
-            world.root.display()
+            "touch '{}'/\"$(git symbolic-ref --short HEAD | tr / -)\"\n{}\n{}",
+            world.root.display(),
+            until(&world.root.join("feat-x")),
+            until(&world.root.join("side-b")),
         ),
     );
     git(&side, &["branch", "--quiet", "-m", "side-b"]);
@@ -325,4 +323,69 @@ async fn a_text_nobody_can_write_stops_it_before_the_commit() {
     assert_eq!(status.done, [Doing::Check]);
     assert_eq!(world.head(), before);
     assert_eq!(git(&world.shop, &["diff", "--cached", "--name-only"]), "");
+}
+
+/// It was never fetched, so nobody here knows its base's commits.
+#[tokio::test]
+async fn a_pull_request_always_has_a_title() {
+    let world = World::new();
+    world.others.github(json!([]));
+    git(
+        &world.shop,
+        &["config", "branch.feat/x.gh-merge-base", "gone"],
+    );
+    write(&world.shop, "a.txt", "two\n");
+    world.commits("fix: two");
+    git(&world.shop, &["push", "--quiet", "origin", "feat/x"]);
+    let mut req = world.request().await;
+    (req.title, req.body) = (None, None);
+    assert_eq!(world.run(req).await.state, State::Done);
+    let opened = &world.others.asked("github::pr::create")[0];
+    assert_eq!(
+        (&opened["title"], &opened["base"]),
+        (&json!("fix: two"), &json!("gone"))
+    );
+}
+
+/// Nor what an earlier commit of the branch holds, and no mail address of a
+/// signature.
+#[tokio::test]
+async fn an_earlier_secret_goes_to_no_model() {
+    let world = World::new();
+    world.others.github(json!([]));
+    world.others.on("writing::draft", |_| {
+        Ok(json!({ "text": "Count the tax\n\nIt was missing.", "model": "m" }))
+    });
+    write(&world.shop, ".env", "TOKEN=hunter2\n");
+    write(&world.shop, "b.txt", "plain\n");
+    world.commits("feat: settings");
+    write(&world.shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    (req.title, req.body) = (None, None);
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Done, "{status:?}");
+    let asked = &world.others.asked("writing::draft")[0];
+    let text = asked["text"].as_str().unwrap();
+    assert!(text.contains("+plain") && text.contains("+two"), "{text}");
+    assert!(text.contains("not shown here: .env"), "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+}
+
+#[tokio::test]
+async fn a_submodule_is_committed_whatever_the_settings_hide() {
+    let world = World::new();
+    let sub = world.shop.join("sub");
+    let from = world.hosted("acme/shop").display().to_string();
+    git(&world.shop, &["clone", "--quiet", &from, "sub"]);
+    git(&world.shop, &["add", "sub"]);
+    git(&world.shop, &["commit", "--quiet", "-m", "sub"]);
+    git(&world.shop, &["config", "diff.ignoreSubmodules", "all"]);
+    git(&sub, &["config", "user.name", "Mona"]);
+    git(&sub, &["config", "user.email", "mona@example.invalid"]);
+    git(&sub, &["commit", "--quiet", "--allow-empty", "-m", "newer"]);
+    let mut req = world.request().await;
+    req.steps = Some(vec![Step::Commit]);
+    assert_eq!(world.run(req).await.state, State::Done);
+    let held = git(&world.shop, &["rev-parse", "HEAD:sub"]);
+    assert_eq!(held, git(&sub, &["rev-parse", "HEAD"]));
 }

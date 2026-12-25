@@ -86,6 +86,7 @@ async fn a_fork_is_pushed_to_and_opened_against_the_original() {
     git(shop, &["push", "--quiet", "origin", "main"]);
     git(shop, &["remote", "set-head", "origin", "main"]);
     git(shop, &["branch", "--quiet", "-u", "upstream/main"]);
+    world.pushed_before("origin");
     write(shop, "a.txt", "two\n");
     let next = world.next().await;
     assert_eq!(next.next, Next::CommitPushOpen);
@@ -106,7 +107,10 @@ async fn a_fork_is_pushed_to_and_opened_against_the_original() {
     assert_eq!(next.remote.unwrap().scope.as_deref(), Some("acme/shop"));
     let mut req = world.request().await;
     req.new_branch = Some("fix/y".to_string());
-    req.seen.as_mut().unwrap().address = next.new_branch_address;
+    let seen = req.seen.as_mut().unwrap();
+    seen.address = next.new_branch_address;
+    // It goes where the branch it is made from comes from.
+    assert_eq!(next.new_branch_opens_into, None);
     let status = world.run(req).await;
     assert_eq!(status.state, State::Done, "{status:?}");
     assert_eq!(world.there("mona/shop", "fix/y"), Some(world.head()));
@@ -118,6 +122,7 @@ async fn a_merge_request_goes_through_the_account_of_that_gitlab() {
     let world = World::new();
     let address = "git@gitlab.example.com:acme/shop.git";
     git(&world.shop, &["remote", "set-url", "origin", address]);
+    world.pushed_before("origin");
     let account = |name: &str, site: &str, default: bool| {
         json!({
             "account": name, "site": site, "default": default,
@@ -167,11 +172,14 @@ async fn without_a_worker_for_the_host_its_page_is_given() {
         Some("https://github.com/acme/shop/compare/main...feat/x?expand=1")
     );
 
-    // A host nobody knows has no page to give.
-    let address = "git@git.example.com:acme/shop.git";
-    git(&world.shop, &["remote", "set-url", "origin", address]);
+    // A host nobody knows has no page to give, and neither has a name from
+    // somebody's ssh settings.
     write(&world.shop, "a.txt", "three\n");
-    assert_eq!(world.next().await.next, Next::CommitPush);
+    for host in ["git.example.com", "github-work"] {
+        let address = format!("git@{host}:acme/shop.git");
+        git(&world.shop, &["remote", "set-url", "origin", &address]);
+        assert_eq!(world.next().await.next, Next::CommitPush, "{host}");
+    }
 }
 
 /// Nobody listens at that address, so git fails and repeats it.
@@ -180,6 +188,7 @@ async fn a_password_in_an_address_shows_up_nowhere() {
     let world = World::new();
     let address = "http://mona-login:hunter2@127.0.0.1:1/acme/shop.git";
     git(&world.shop, &["remote", "set-url", "origin", address]);
+    world.pushed_before("origin");
     write(&world.shop, "a.txt", "two\n");
     let next = world.next().await;
     assert_eq!(
@@ -198,4 +207,72 @@ async fn a_password_in_an_address_shows_up_nowhere() {
         assert!(!text.contains("hunter2"), "{text}");
         assert!(!text.contains("mona-login"), "{text}");
     }
+}
+
+/// The original by any name: from the second click on, the branch follows the
+/// fork, and the pull request still goes to the original.
+#[tokio::test]
+async fn a_fork_remembers_its_original() {
+    let world = World::new();
+    world.others.github(json!([]));
+    world.bare("mona/shop");
+    let shop = &world.shop;
+    git(shop, &["remote", "rename", "origin", "acme"]);
+    git(
+        shop,
+        &["remote", "add", "origin", "git@github.com:mona/shop.git"],
+    );
+    git(shop, &["push", "--quiet", "origin", "main"]);
+    git(shop, &["remote", "set-head", "origin", "main"]);
+    git(shop, &["branch", "--quiet", "-u", "acme/main"]);
+    world.pushed_before("origin");
+    write(shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    req.steps = Some(vec![Step::Commit, Step::Push]);
+    assert_eq!(world.run(req).await.state, State::Done);
+    let follows = git(shop, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
+    assert_eq!(follows, "origin/feat/x");
+
+    let next = world.next().await;
+    assert_eq!(next.next, Next::Open);
+    assert_eq!(next.opens_into.unwrap().scope.as_deref(), Some("acme/shop"));
+    assert_eq!(world.run(world.request().await).await.state, State::Done);
+    let opened = &world.others.asked("github::pr::create")[0];
+    assert_eq!(opened["repo"], "acme/shop");
+    assert_eq!(opened["head"], "mona:feat/x");
+}
+
+/// Who works in a repository of their own isn't sent to the one it came from.
+#[tokio::test]
+async fn the_branch_and_gh_say_where_a_pull_request_goes() {
+    let world = World::new();
+    world.others.github(json!([]));
+    world.bare("first/shop");
+    let shop = &world.shop;
+    let first = "git@github.com:first/shop.git";
+    git(shop, &["remote", "add", "upstream", first]);
+    git(shop, &["push", "--quiet", "upstream", "main"]);
+    git(shop, &["remote", "set-head", "upstream", "main"]);
+    write(shop, "a.txt", "two\n");
+    let goes_to = |next: NextResponse| next.opens_into.unwrap().scope.unwrap();
+    // Nothing says anything but the name.
+    assert_eq!(goes_to(world.next().await), "first/shop");
+    git(shop, &["branch", "--quiet", "-u", "origin/main"]);
+    assert_eq!(goes_to(world.next().await), "acme/shop");
+    let seen = world.request().await;
+    for chosen in ["base", "first/shop"] {
+        git(shop, &["config", "remote.upstream.gh-resolved", chosen]);
+        assert_eq!(goes_to(world.next().await), "first/shop", "{chosen}");
+    }
+
+    // The person saw another one.
+    let before = world.head();
+    let status = world.run(seen).await;
+    let stop = stop_of(&status);
+    assert_eq!(stop.code, StopCode::ChangedMeanwhile);
+    assert_eq!(
+        stop.message,
+        "A pull request would go into main of first/shop now. Nothing was done."
+    );
+    assert_eq!(world.head(), before);
 }

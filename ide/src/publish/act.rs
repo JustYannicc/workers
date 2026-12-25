@@ -1,18 +1,14 @@
-//! The three things that write with git: a branch, a commit and a push.
+//! Making a branch and pushing it. The commit is in [`super::commit`].
 //!
-//! None of them is ever forced, and no hook is skipped.
+//! Neither is ever forced, and no hook is skipped.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use serde_json::Value;
-
-use super::changes::File;
 use super::checkout::{Checkout, Place};
-use super::git::{Command, HOOKS_TIMEOUT, Output, git};
-use super::scratch::Scratch;
-use super::settings::{Remote, pushed_to};
-use super::texts::subject;
-use super::wire::{Committed, Pushed, Stop, StopCode};
+use super::git::{HOOKS_TIMEOUT, Output, git};
+use super::settings::{Remote, base_remote, pushed_to};
+use super::trace::Trace;
+use super::wire::{Pushed, Stop, StopCode};
 
 const LAST_LINES: usize = 20;
 const LONGEST_LINE: usize = 500;
@@ -38,7 +34,7 @@ pub(super) fn failed(code: StopCode, what: &str, why: &str) -> Box<Stop> {
     Box::new(stop)
 }
 
-fn last_lines(said: &str) -> Option<String> {
+pub(super) fn last_lines(said: &str) -> Option<String> {
     let lines: Vec<String> = said
         .trim_end()
         .lines()
@@ -49,7 +45,7 @@ fn last_lines(said: &str) -> Option<String> {
 }
 
 /// `text` without a sign-in, whichever remote it is about.
-fn clean(place: &Place, text: &str) -> String {
+pub(super) fn clean(place: &Place, text: &str) -> String {
     match &place.push {
         Some(push) => push.clean(text),
         None => super::address::clean(text),
@@ -57,7 +53,7 @@ fn clean(place: &Place, text: &str) -> String {
 }
 
 /// Why it couldn't go on, when git itself didn't run.
-fn broken(code: StopCode, place: &Place) -> impl Fn(String) -> Box<Stop> {
+pub(super) fn broken(code: StopCode, place: &Place) -> impl Fn(String) -> Box<Stop> {
     move |why| failed(code, "git couldn't be used", &clean(place, &why))
 }
 
@@ -71,13 +67,13 @@ pub(super) async fn is_branch_name(checkout: &Checkout, name: &str) -> Result<bo
     Ok(said.as_deref() == Some(name) && name != "HEAD")
 }
 
-/// `wanted`, or with a number when there is one of that name here or on the
-/// remote. A branch `a` and a branch `a/b` can't both be.
-pub(super) async fn free_name(
+/// Every branch here and, as far as this clone knows, where a push goes, with
+/// those in `there`, which the remote named itself.
+pub(super) async fn taken(
     checkout: &Checkout,
     place: &Place,
-    wanted: &str,
-) -> Result<String, String> {
+    there: BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
     let list = checkout
         .git
         .read(git(&[
@@ -88,36 +84,49 @@ pub(super) async fn free_name(
         ]))
         .await?
         .text();
-    let there = place
+    let noted = place
         .push
         .as_ref()
         .map(|push| format!("refs/remotes/{}/", push.name));
-    let taken: BTreeSet<&str> = list
-        .lines()
-        .filter_map(|name| {
-            name.strip_prefix("refs/heads/")
-                .or_else(|| name.strip_prefix(there.as_deref()?))
-        })
-        .collect();
-    let is_free = |name: &str| {
-        let below = format!("{name}/");
-        !taken.iter().any(|taken| {
-            *taken == name
-                || taken.starts_with(&below)
-                || name
-                    .strip_prefix(*taken)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-    };
+    let mut taken = there;
+    taken.extend(
+        list.lines()
+            .filter_map(|name| {
+                name.strip_prefix("refs/heads/")
+                    .or_else(|| name.strip_prefix(noted.as_deref()?))
+            })
+            .map(str::to_string),
+    );
+    // Where nobody may go by a new name, whether it is there or not.
+    taken.extend(place.default_branch.clone());
+    taken.extend(place.push_default.clone());
+    Ok(taken)
+}
+
+/// The branch that keeps `name` from being a new one: itself, or because a
+/// branch `a` and a branch `a/b` can't both be.
+pub(super) fn in_the_way<'a>(taken: &'a BTreeSet<String>, name: &str) -> Option<&'a str> {
+    fn is_under(one: &str, other: &str) -> bool {
+        one.strip_prefix(other)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+    taken
+        .iter()
+        .map(String::as_str)
+        .find(|taken| *taken == name || is_under(taken, name) || is_under(name, taken))
+}
+
+/// `wanted`, or with a number when it is taken.
+pub(super) fn free_name(taken: &BTreeSet<String>, wanted: &str) -> Option<String> {
     let flat = wanted.replace('/', "-");
-    let numbered = (2..100).map(|n| format!("{wanted}-{n}"));
-    [wanted.to_string()]
-        .into_iter()
-        .chain(numbered)
-        .chain([flat.clone()])
-        .chain((2..100).map(|n| format!("{flat}-{n}")))
-        .find(|name| is_free(name))
-        .ok_or_else(|| format!("there are too many branches called {wanted}"))
+    let numbered = |name: String| {
+        [name.clone()]
+            .into_iter()
+            .chain((2..100).map(move |n| format!("{name}-{n}")))
+    };
+    numbered(wanted.to_string())
+        .chain(numbered(flat))
+        .find(|name| in_the_way(taken, name).is_none())
 }
 
 /// Makes a branch from here and goes there. The changes come along.
@@ -139,75 +148,6 @@ pub(super) async fn branch(
         &format!("The branch {name} couldn't be made"),
         &clean(place, &output.why()),
     ))
-}
-
-/// Commits exactly `files`, whatever else is staged.
-pub(super) async fn commit(
-    checkout: &Checkout,
-    place: &Place,
-    files: &[&File],
-    message: &str,
-) -> Result<Committed, Box<Stop>> {
-    let no_git = broken(StopCode::CommitFailed, place);
-    let names = || files.iter().map(|file| file.raw.as_slice());
-    let added = checkout
-        .git
-        .write(|| git(&["add", "--all"]).files(names()))
-        .await
-        .map_err(&no_git)?;
-    if !added.ok() {
-        let why = clean(place, &added.why());
-        return Err(failed(
-            StopCode::CommitFailed,
-            "The files couldn't be added",
-            &why,
-        ));
-    }
-    // A file that is as it was before isn't one git can commit.
-    let staged = checkout
-        .git
-        .read(git(&[
-            "diff",
-            "--cached",
-            "--name-only",
-            "-z",
-            "--no-renames",
-        ]))
-        .await
-        .map_err(&no_git)?;
-    let staged: BTreeSet<&[u8]> = staged.stdout.split(|byte| *byte == 0).collect();
-    if !names().any(|name| staged.contains(name)) {
-        return Err(Box::new(Stop::new(
-            StopCode::NothingToDo,
-            "These files are as they were in the last commit.",
-        )));
-    }
-
-    let trace = Trace::new(checkout);
-    let output = checkout
-        .git
-        .write(|| {
-            let commit = git(&["commit", "--quiet", "--only"])
-                .files(names().filter(|name| staged.contains(name)))
-                .message(message)
-                .timeout(HOOKS_TIMEOUT);
-            trace.on(commit)
-        })
-        .await
-        .map_err(&no_git)?;
-    if !output.ok() {
-        return Err(trace
-            .refused(place, &output, "the commit")
-            .unwrap_or_else(|| {
-                let why = clean(place, &output.why());
-                failed(StopCode::CommitFailed, "git couldn't commit", &why)
-            }));
-    }
-    let id = checkout.commit("HEAD").await.map_err(&no_git)?;
-    Ok(Committed {
-        id: id.unwrap_or_default(),
-        subject: subject(message),
-    })
 }
 
 /// Pushes the commit `place` stands on to the branch's own name on `push`, and
@@ -239,7 +179,7 @@ pub(super) async fn push(
     if !output.ok() {
         return Err(trace
             .refused(place, &output, "the push")
-            .unwrap_or_else(|| not_pushed(place, &address, &output)));
+            .unwrap_or_else(|| refused(place, &address, &output)));
     }
     // It is pushed. What can't be noted down here is no reason to say no.
     if let Err(why) = note(checkout, place, push, branch, head).await {
@@ -253,7 +193,7 @@ pub(super) async fn push(
     })
 }
 
-fn not_pushed(place: &Place, address: &str, output: &Output) -> Box<Stop> {
+fn refused(place: &Place, address: &str, output: &Output) -> Box<Stop> {
     let said = clean(place, &output.why());
     // `! <from>:<to> [rejected] (fetch first)`: git wouldn't without force.
     if said
@@ -271,6 +211,12 @@ fn not_pushed(place: &Place, address: &str, output: &Output) -> Box<Stop> {
         stop.address = Some(address.to_string());
         return Box::new(stop);
     }
+    not_pushed(address, &said)
+}
+
+/// The stop when a push went wrong, or what comes right before it. `said` may be
+/// shown.
+pub(super) fn not_pushed(address: &str, said: &str) -> Box<Stop> {
     let no_sign_in = [
         "could not read Username",
         "could not read Password",
@@ -285,7 +231,7 @@ fn not_pushed(place: &Place, address: &str, output: &Output) -> Box<Stop> {
     } else {
         format!("The push to {address} failed")
     };
-    let mut stop = failed(StopCode::PushFailed, &what, &said);
+    let mut stop = failed(StopCode::PushFailed, &what, said);
     stop.address = Some(address.to_string());
     stop
 }
@@ -315,9 +261,13 @@ async fn note(
     let settings = checkout.settings().await?;
     let own = (push.name.as_str(), branch);
     let mut set = Vec::new();
+    // First where the pull request goes: from now on the branch follows the
+    // push, and nothing else says it.
+    if let Some(base) = &place.base {
+        set.push((base_remote(branch), base.name.clone()));
+    }
     if settings.upstream(branch) != Some(own) {
-        // Where it comes from is about to be forgotten, and the pull request
-        // still has to go there. `gh` reads the same setting.
+        // `gh` reads this one too.
         if let Some(base) = &place.base_branch
             && place.default_branch.as_ref() != Some(base)
         {
@@ -329,10 +279,8 @@ async fn note(
             format!("refs/heads/{branch}"),
         ));
     }
-    let pushed_to = pushed_to(&push.name);
-    if settings.get(&pushed_to) != Some(push.address().as_str()) {
-        set.push((pushed_to, push.address()));
-    }
+    set.push((pushed_to(&push.name), push.address()));
+    set.retain(|(key, value)| settings.get(key) != Some(value.as_str()));
     for (key, value) in set {
         let output = checkout
             .git
@@ -345,92 +293,27 @@ async fn note(
     Ok(())
 }
 
-/// git's own account of what it started, which says when a hook refused.
-struct Trace(Option<Scratch>);
-
-impl Trace {
-    fn new(checkout: &Checkout) -> Self {
-        Self(Scratch::private(&checkout.git_dir, "trace").ok())
-    }
-
-    fn on(&self, command: Command) -> Command {
-        match &self.0 {
-            Some(file) => command.env("GIT_TRACE2_EVENT", file.path()),
-            None => command,
-        }
-    }
-
-    /// The stop when a hook ended with an error.
-    fn refused(&self, place: &Place, output: &Output, what: &str) -> Option<Box<Stop>> {
-        let trace = std::fs::read_to_string(self.0.as_ref()?.path()).ok()?;
-        let hook = refusing_hook(&trace)?;
-        let mut stop = Stop::new(
-            StopCode::HookFailed,
-            format!("The {hook} hook refused {what}."),
-        );
-        stop.output = last_lines(&clean(place, &output.said()));
-        Some(Box::new(stop))
-    }
-}
-
-/// The hook that ended with an error in a trace of git.
-fn refusing_hook(trace: &str) -> Option<String> {
-    let mut hooks = BTreeMap::new();
-    for line in trace.lines() {
-        let Ok(event) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        // What a hook runs itself writes here too, under a longer id.
-        if event["sid"].as_str().is_none_or(|sid| sid.contains('/')) {
-            continue;
-        }
-        let child = event["child_id"].as_i64();
-        match event["event"].as_str() {
-            Some("child_start") if event["child_class"] == "hook" => {
-                let name = event["hook_name"].as_str().unwrap_or("git");
-                hooks.insert(child, name.to_string());
-            }
-            Some("child_exit") if event["code"].as_i64() != Some(0) => {
-                if let Some(name) = hooks.remove(&child) {
-                    return Some(name);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_hook_is_named_by_gits_trace() {
-        let start = |sid: &str, id: u8, class: &str, name: &str| {
-            format!(
-                r#"{{"event":"child_start","sid":"{sid}","child_id":{id},"child_class":"{class}","hook_name":"{name}"}}"#
-            )
-        };
-        let exit = |sid: &str, id: u8, code: u8| {
-            format!(r#"{{"event":"child_exit","sid":"{sid}","child_id":{id},"code":{code}}}"#)
-        };
-        let refused = [
-            start("a", 0, "hook", "pre-commit"),
-            // Inside the hook.
-            start("a/b", 1, "hook", "post-checkout"),
-            exit("a/b", 1, 1),
-            exit("a", 0, 0),
-            "not json".to_string(),
-            start("a", 1, "hook", "commit-msg"),
-            exit("a", 1, 3),
-        ];
-        assert_eq!(
-            refusing_hook(&refused.join("\n")).as_deref(),
-            Some("commit-msg")
-        );
-        let editor = [start("a", 0, "editor", ""), exit("a", 0, 1)];
-        assert_eq!(refusing_hook(&editor.join("\n")), None);
+    fn a_new_name_is_free_here_and_there() {
+        let taken: BTreeSet<String> = ["fix", "feat/a", "feat/a-2", "x/y/z"]
+            .map(String::from)
+            .into();
+        for (name, other) in [
+            ("feat/a", Some("feat/a")),
+            ("fix/b", Some("fix")),
+            ("x/y", Some("x/y/z")),
+            ("feat/b", None),
+            ("fixes", None),
+        ] {
+            assert_eq!(in_the_way(&taken, name), other, "{name}");
+        }
+        for (wanted, free) in [("feat/a", "feat/a-3"), ("fix/b", "fix-b"), ("y", "y")] {
+            assert_eq!(free_name(&taken, wanted).as_deref(), Some(free));
+        }
     }
 
     #[test]
