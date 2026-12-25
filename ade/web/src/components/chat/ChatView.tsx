@@ -45,6 +45,7 @@ import {
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
 import { useLimitWaitEntry } from '@/hooks/use-limit-wait-entry'
+import { useLimitWait } from '@/hooks/use-limit-waits'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -164,6 +165,7 @@ import {
   lastTurnFailure,
   limitCardModel,
   limitDismissed,
+  WaitingFailureContext,
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -1124,7 +1126,8 @@ export function ChatView({
     onWaitingChanged: backend.onWaitingChanged,
     stopWaiting: backend.stopWaiting,
   })
-  const limitWait = useLimitWaitEntry(conversation.id, realBackend)
+  const limitRecord = useLimitWait(conversation.id, realBackend)
+  const limitWait = useLimitWaitEntry(limitRecord)
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
   // covers the gap before the first status event lands.
@@ -1834,9 +1837,19 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
-        told: limitWait !== null,
+        record: limitRecord,
       })
     : null
+  /** At its limit, but it carries on by itself: no failure, and no error. */
+  const waitsForLimit = limitWait?.waits === true
+  const waitingFailure = waitsForLimit ? (lastFailure?.id ?? null) : null
+  const shownStatus = streamingIndicator
+    ? 'working'
+    : waitsForLimit
+      ? 'waiting'
+      : conversation.status === 'error'
+        ? 'error'
+        : 'ready'
   const limitCard =
     limitModel && !readOnly && !limitDismissed(conversation.id, limitModel.key)
       ? limitModel
@@ -4807,30 +4820,26 @@ export function ChatView({
                       <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
                         <StatusDot
                           tone={
-                            conversation.status === 'error'
+                            shownStatus === 'error'
                               ? 'alert'
-                              : streamingIndicator
+                              : shownStatus === 'working'
                                 ? 'accent'
-                                : 'ok'
+                                : shownStatus === 'waiting'
+                                  ? 'ghost'
+                                  : 'ok'
                           }
                           pulse={streamingIndicator}
                         />
                         <span role="status" className="sr-only">
-                          {streamingIndicator
-                            ? 'working'
-                            : conversation.status === 'error'
-                              ? 'error'
-                              : 'ready'}
+                          {shownStatus}
                         </span>
                       </div>
                     }
                   />
                   <TooltipContent side="bottom">
-                    {conversation.status === 'error'
-                      ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
-                      : streamingIndicator
-                        ? 'working'
-                        : 'ready'}
+                    {shownStatus === 'error' && conversation.statusReason
+                      ? `error — ${conversation.statusReason}`
+                      : (limitWait?.waits && limitWait.line) || shownStatus}
                   </TooltipContent>
                 </Tooltip>
               </div>
@@ -5030,116 +5039,120 @@ export function ChatView({
             <SideChatMarksContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
-                  <LockedAccountContext.Provider value={lockedAccount}>
-                    <ReplyHarnessContext.Provider value={replyHarness}>
-                      <BackgroundStoreContext.Provider value={backgroundStore}>
-                        <MessageList
-                          messages={shownMessages}
-                          now={
-                            showsWaiting || limitWait ? (
-                              <WaitingRow
-                                key={conversation.id}
-                                conversationId={conversation.id}
-                                waiting={waiting}
-                                limit={limitWait}
-                                running={streamingIndicator}
-                                readOnly={readOnly}
-                                onOpenSession={
-                                  conversationsCtx?.openConversationInPanel
-                                }
-                                background={backgroundStore}
-                              />
-                            ) : undefined
-                          }
-                          nowSummary={waitingSummary(
-                            waiting,
-                            conversation.id,
-                            streamingIndicator,
-                          )}
-                          header={
-                            side && shownMessages.length === 0
-                              ? side.empty
-                              : continuedEmpty
-                                ? continuedLine
+                  <WaitingFailureContext.Provider value={waitingFailure}>
+                    <LockedAccountContext.Provider value={lockedAccount}>
+                      <ReplyHarnessContext.Provider value={replyHarness}>
+                        <BackgroundStoreContext.Provider
+                          value={backgroundStore}
+                        >
+                          <MessageList
+                            messages={shownMessages}
+                            now={
+                              showsWaiting || limitWait ? (
+                                <WaitingRow
+                                  key={conversation.id}
+                                  conversationId={conversation.id}
+                                  waiting={waiting}
+                                  limit={limitWait}
+                                  running={streamingIndicator}
+                                  readOnly={readOnly}
+                                  onOpenSession={
+                                    conversationsCtx?.openConversationInPanel
+                                  }
+                                  background={backgroundStore}
+                                />
+                              ) : undefined
+                            }
+                            nowSummary={waitingSummary(
+                              waiting,
+                              conversation.id,
+                              streamingIndicator,
+                            )}
+                            header={
+                              side && shownMessages.length === 0
+                                ? side.empty
+                                : continuedEmpty
+                                  ? continuedLine
+                                  : undefined
+                            }
+                            agentName={conversation.agentProfile?.name}
+                            composer={
+                              readOnly
+                                ? undefined
+                                : {
+                                    // The chat's own, also before the engine
+                                    // lists its harnesses and in a side chat.
+                                    agent: conversation.harness ?? harnessId,
+                                    model:
+                                      effectiveModel ??
+                                      side?.locked?.model ??
+                                      null,
+                                  }
+                            }
+                            sessionId={conversation.id}
+                            spawnContext={{
+                              title: conversation.title,
+                              model: effectiveModel,
+                              appearance: conversation.subagentAppearance && {
+                                ...conversation.subagentAppearance,
+                                name:
+                                  subagentName(conversation) ??
+                                  conversation.subagentAppearance.name,
+                              },
+                            }}
+                            transcriptHydrated={conversation.hydrated !== false}
+                            isThinking={isThinking || showWaitingOnAnswer}
+                            waitingOnPerson={showWaitingOnAnswer}
+                            turnVisualPhase={turnVisualState.phase}
+                            turnKey={turnVisualState.turnKey}
+                            thinkingDetail={
+                              showWaitingOnAnswer
+                                ? WAITING_ON_ANSWER_LABEL
+                                : conversation.status === 'working' &&
+                                    conversation.statusReason
+                                  ? conversation.statusReason
+                                  : (phaseDetail ?? waitingFallback)
+                            }
+                            density={density}
+                            onResolveApproval={resolveApproval}
+                            onAlwaysAllow={handleAlwaysAllow}
+                            onResolveFilesystemAccess={handleFilesystemResolve}
+                            onManageFilesystemAccess={
+                              handleManageFilesystemAccess
+                            }
+                            onConfigureProvider={handleConfigureProvider}
+                            ownModelList={ownModelList}
+                            workingDir={conversation.workingDir ?? null}
+                            onWorkingDirChange={
+                              workingDirEnabled
+                                ? handleWorkingDirChange
                                 : undefined
-                          }
-                          agentName={conversation.agentProfile?.name}
-                          composer={
-                            readOnly
-                              ? undefined
-                              : {
-                                  // The chat's own, also before the engine
-                                  // lists its harnesses and in a side chat.
-                                  agent: conversation.harness ?? harnessId,
-                                  model:
-                                    effectiveModel ??
-                                    side?.locked?.model ??
-                                    null,
-                                }
-                          }
-                          sessionId={conversation.id}
-                          spawnContext={{
-                            title: conversation.title,
-                            model: effectiveModel,
-                            appearance: conversation.subagentAppearance && {
-                              ...conversation.subagentAppearance,
-                              name:
-                                subagentName(conversation) ??
-                                conversation.subagentAppearance.name,
-                            },
-                          }}
-                          transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
-                          waitingOnPerson={showWaitingOnAnswer}
-                          turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
-                          thinkingDetail={
-                            showWaitingOnAnswer
-                              ? WAITING_ON_ANSWER_LABEL
-                              : conversation.status === 'working' &&
-                                  conversation.statusReason
-                                ? conversation.statusReason
-                                : (phaseDetail ?? waitingFallback)
-                          }
-                          density={density}
-                          onResolveApproval={resolveApproval}
-                          onAlwaysAllow={handleAlwaysAllow}
-                          onResolveFilesystemAccess={handleFilesystemResolve}
-                          onManageFilesystemAccess={
-                            handleManageFilesystemAccess
-                          }
-                          onConfigureProvider={handleConfigureProvider}
-                          ownModelList={ownModelList}
-                          workingDir={conversation.workingDir ?? null}
-                          onWorkingDirChange={
-                            workingDirEnabled
-                              ? handleWorkingDirChange
-                              : undefined
-                          }
-                          defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
-                          observersById={observersById}
-                          awaitingQuestionIds={awaitingQuestionIds}
-                          onQuestionsOffscreen={handleQuestionsOffscreen}
-                          focusMessageId={quoteFocusId ?? focusMessageId}
-                          onFocusMessageHandled={() => {
-                            setQuoteFocusId(null)
-                            handleFocusMessageHandled()
-                          }}
-                          history={side ? undefined : conversation.history}
-                          onLoadOlder={side ? undefined : handleLoadOlder}
-                          onLoadActivityEntries={handleLoadActivityEntries}
-                          onShowObservers={
-                            asideEnabled ? showObservers : undefined
-                          }
-                        />
-                      </BackgroundStoreContext.Provider>
-                    </ReplyHarnessContext.Provider>
-                  </LockedAccountContext.Provider>
+                            }
+                            defaultWorkingDir={defaultWorkingDir}
+                            worktreePicker={
+                              worktreeEnabled
+                                ? { enabled: true, onPick: handlePickWorktree }
+                                : undefined
+                            }
+                            observersById={observersById}
+                            awaitingQuestionIds={awaitingQuestionIds}
+                            onQuestionsOffscreen={handleQuestionsOffscreen}
+                            focusMessageId={quoteFocusId ?? focusMessageId}
+                            onFocusMessageHandled={() => {
+                              setQuoteFocusId(null)
+                              handleFocusMessageHandled()
+                            }}
+                            history={side ? undefined : conversation.history}
+                            onLoadOlder={side ? undefined : handleLoadOlder}
+                            onLoadActivityEntries={handleLoadActivityEntries}
+                            onShowObservers={
+                              asideEnabled ? showObservers : undefined
+                            }
+                          />
+                        </BackgroundStoreContext.Provider>
+                      </ReplyHarnessContext.Provider>
+                    </LockedAccountContext.Provider>
+                  </WaitingFailureContext.Provider>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
             </SideChatMarksContext.Provider>

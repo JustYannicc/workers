@@ -119,11 +119,19 @@ describe('useLimitWait', () => {
     expect([shown.get('a'), due('b')]).toEqual([null, 9])
   })
 
-  it('keeps the last answer when a list fails', async () => {
+  it('keeps the last answer when a list fails, and asks again', async () => {
     await open()
+    vi.useFakeTimers()
     answer = async () => Promise.reject(new Error('timeout'))
     await act(async () => connection('connected'))
     expect(due('a')).toBe(1)
+    // Nothing else would ask before the next connection.
+    answer = async () => ({ waits: [raw('a', 7)] })
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect(due('a')).toBe(7)
+    const calls = call.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(call.mock.calls).toHaveLength(calls)
   })
 
   it('asks nothing of an engine without it', async () => {
@@ -187,5 +195,9 @@ describe('useWordsNow', () => {
     expect(new Set(times)).toEqual(new Set([0]))
     await act(async () => vi.advanceTimersByTimeAsync(1_000))
     expect(times.at(-1)).toBe(60_000)
+    // The computer slept for hours: no timer ran, somebody looks again.
+    vi.setSystemTime(start + 10 * 3_600_000)
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect(times.at(-1)).toBe(10 * 3_600_000)
   })
 })

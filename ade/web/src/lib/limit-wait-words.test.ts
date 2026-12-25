@@ -88,6 +88,9 @@ describe('limitWaitWords', () => {
       'The limit is back since Thu 09:00',
       'Try now',
     ])
+    // The time it was given last has come: that is what counts now.
+    const back = says({ state: 'gave_up', lastTriedAtMs, resetsAtMs: now - 1 })
+    expect(back?.[0]).toBe('The limit is back')
     // Longer ago than a week: the weekday alone would be another one.
     expect(says({ state: 'late', resetsAtMs: at('10T09:00') })?.[0]).toBe(
       'The limit is back since Dec 10 09:00',

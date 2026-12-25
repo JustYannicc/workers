@@ -113,24 +113,36 @@ describe('limitCardModel', () => {
     })
   })
 
-  it('leaves the time to the chat where that says it, and goes once the limit is back', () => {
-    const at = (resetsAtMs: number, told: boolean) =>
+  it('asks the harness record, where there is one, whether the limit is back', () => {
+    const at = (
+      failedUntil: number,
+      record: { trying: boolean; resetsAtMs: number | null } | null,
+    ) =>
       limitCardModel({
         ...base,
-        told,
+        record,
         failure: failure({
-          usageLimit: { window: 'week', resetsAtMs, account: 'personal' },
+          usageLimit: {
+            window: 'week',
+            resetsAtMs: failedUntil,
+            account: 'personal',
+          },
         }),
       })
-    expect(at(NOW + HOUR, true)).toMatchObject({ kind: 'failed', told: true })
-    expect(at(NOW, true)).toBeNull()
-    expect(at(NOW, false)).toMatchObject({ reset: true, told: false })
-    // A full reading of an idle chat is no failure the chat tells of.
-    const reading = limitCardModel({
-      ...base,
-      resolved: 'personal',
+    const stands = { trying: false, resetsAtMs: NOW + HOUR }
+    expect(at(NOW + HOUR, stands)).toMatchObject({ kind: 'failed', told: true })
+    expect(at(NOW + HOUR, { ...stands, resetsAtMs: NOW })).toBeNull()
+    // The answer starts: no card for the moment before the chat says so.
+    expect(at(NOW + HOUR, { ...stands, trying: true })).toBeNull()
+    // The failure named a time that was wrong, and the limit still holds: the
+    // other accounts are needed most then.
+    expect(at(NOW, { ...stands, resetsAtMs: null })).toMatchObject({
       told: true,
+      reset: false,
     })
+    expect(at(NOW, null)).toMatchObject({ told: false, reset: true })
+    // A full reading of an idle chat is no failure the chat tells of.
+    const reading = limitCardModel({ ...base, resolved: 'personal' })
     expect(reading).toMatchObject({ kind: 'reading', told: false })
   })
 

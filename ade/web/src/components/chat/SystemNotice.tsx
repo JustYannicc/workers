@@ -30,7 +30,8 @@ import {
 } from '@/components/ui/CollapsibleCard'
 import { Fact, FactList } from '@/components/ui/FactCard'
 import { Card, CardHighlight } from '@/components/ui/Surface'
-import { LockedAccountContext } from '@/lib/limit-card'
+import { LockedAccountContext, WaitingFailureContext } from '@/lib/limit-card'
+import { CARRIES_ON_LATER } from '@/lib/limit-wait-words'
 import { rememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
 import {
@@ -193,6 +194,9 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         undefined)
       : undefined,
   })
+  const waits =
+    useContext(WaitingFailureContext) === message.id &&
+    presentation.category === 'usage-limit'
   const failure = message.failure
   const Icon = CATEGORY_ICON[presentation.category]
   // A transient failure is amber (it will pass); anything someone has to fix
@@ -255,7 +259,11 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
               aria-hidden
               className={cn(
                 'mt-0.5 size-4 shrink-0',
-                severity === 'warn' ? 'text-warn' : 'text-alert',
+                waits
+                  ? 'text-ink-faint'
+                  : severity === 'warn'
+                    ? 'text-warn'
+                    : 'text-alert',
               )}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -279,16 +287,18 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
                 </div>
               ) : null}
             </div>
-            <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
-              {presentation.ownerLabel}
-            </Chip>
+            {waits ? null : (
+              <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
+                {presentation.ownerLabel}
+              </Chip>
+            )}
           </header>
 
           <p
             data-failure-ownership
             className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
           >
-            {presentation.ownership}
+            {waits ? CARRIES_ON_LATER : presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
@@ -309,10 +319,12 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             </ul>
           ) : null}
 
-          <FailureSteps
-            actions={presentation.actions}
-            note={presentation.providerNote}
-          />
+          {waits ? null : (
+            <FailureSteps
+              actions={presentation.actions}
+              note={presentation.providerNote}
+            />
+          )}
         </div>
 
         {rows.length > 0 ? <FailureDetails rows={rows} /> : null}

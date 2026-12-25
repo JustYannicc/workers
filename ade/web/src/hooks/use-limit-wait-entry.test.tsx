@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { retryTurn } from '@/lib/backend/claude-accounts'
 import { carryOn, dontWait, type LimitWait } from '@/lib/limit-waits'
 import { type LimitWaitEntry, useLimitWaitEntry } from './use-limit-wait-entry'
-import {
-  resetLimitWaitsForTests,
-  seedLimitWaitsForTests,
-} from './use-limit-waits'
+import { readLimitWaitsAgain } from './use-limit-waits'
 
 vi.mock('@/lib/limit-waits', () => ({ carryOn: vi.fn(), dontWait: vi.fn() }))
 vi.mock('@/lib/backend/claude-accounts', () => ({ retryTurn: vi.fn() }))
+vi.mock('./use-limit-waits', async (original) => ({
+  ...(await original<typeof import('./use-limit-waits')>()),
+  readLimitWaitsAgain: vi.fn(async () => {}),
+}))
 
 const HOUR = 3_600_000
 const waiting = (patch: Partial<LimitWait> = {}): LimitWait => ({
@@ -29,23 +30,34 @@ const waiting = (patch: Partial<LimitWait> = {}): LimitWait => ({
 
 let entry: LimitWaitEntry | null
 let root: Root
-function Row() {
-  entry = useLimitWaitEntry('s1')
+function Row({ wait }: { wait: LimitWait | null }) {
+  entry = useLimitWaitEntry(wait)
   return null
 }
-const say = (wait: LimitWait) => act(async () => seedLimitWaitsForTests([wait]))
+const say = (wait: LimitWait | null) =>
+  act(async () => root.render(<Row wait={wait} />))
+/** The harness's answer to "how does it stand now" waits for the test. */
+function readsWhen() {
+  let read = () => {}
+  vi.mocked(readLimitWaitsAgain).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        read = resolve
+      }),
+  )
+  return () => act(async () => read())
+}
 const press = (action: 'dont-wait' | 'carry-on' | 'try-now') =>
-  act(async () => entry?.press(action))
+  act(async () => void entry?.press(action))
 const offered = () => entry?.actions.map(({ action }) => action)
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   root = createRoot(document.createElement('div'))
-  await act(async () => root.render(<Row />))
+  await say(null)
 })
 afterEach(async () => {
   await act(async () => root.unmount())
-  resetLimitWaitsForTests()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
@@ -56,6 +68,7 @@ describe('useLimitWaitEntry', () => {
     const wait = waiting()
     await say(wait)
     const line = entry?.line
+    const read = readsWhen()
     expect([entry?.untilMs, entry?.waits]).toEqual([wait.dueAtMs, true])
     await press('dont-wait')
     expect(dontWait).toHaveBeenCalledWith(wait)
@@ -65,6 +78,7 @@ describe('useLimitWaitEntry', () => {
 
     const off = waiting({ state: 'off', dueAtMs: null })
     await say(off)
+    await read()
     expect([entry?.untilMs, entry?.waits, entry?.busy]).toEqual([
       null,
       false,
@@ -86,13 +100,20 @@ describe('useLimitWaitEntry', () => {
     expect(entry?.error).toBeNull()
   })
 
-  it('says nothing of a press that came second: the record shows who won', async () => {
-    const late = Object.assign(new Error('changed'), { code: 'limit_changed' })
-    vi.mocked(dontWait).mockRejectedValueOnce(late)
-    await say(waiting())
-    await press('dont-wait')
-    expect([entry?.error, entry?.busy]).toEqual([null, true])
-  })
+  it.each(['limit_changed', 'limit_is_back', 'busy', 'nothing_to_retry'])(
+    'says nothing of a press that came second (%s), and asks how it stands',
+    async (code) => {
+      const late = Object.assign(new Error('late'), { code })
+      vi.mocked(dontWait).mockRejectedValueOnce(late)
+      await say(waiting())
+      const read = readsWhen()
+      await press('dont-wait')
+      expect([entry?.error, entry?.busy]).toEqual([null, true])
+      // Not every refusal changes the record: the buttons are on again anyway.
+      await read()
+      expect([entry?.error, entry?.busy]).toEqual([null, false])
+    },
+  )
 
   it('is gone while an answer runs, and offers nothing it could not keep', async () => {
     await say(waiting({ trying: true }))

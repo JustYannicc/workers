@@ -11,9 +11,11 @@
  * A failed card whose window has reset since stays, `reset`: "The limit has
  * reset" and "Try again"; a reading's card goes once its reset passed.
  *
- * Where the end of the chat already says when the limit is back and offers to
- * try again (`told`, a harness with `harness::limits::*`), a failed card keeps
- * to what only it can do, the other accounts, and goes once the limit is back.
+ * Where the harness keeps a record of the chat's limit (`harness::limits::*`),
+ * the end of the chat says when the limit is back and offers to try again. A
+ * failed card then keeps to what only it can do, the other accounts (`told`),
+ * and goes while an answer tries the limit and once the record says that it is
+ * back: the failure's own time may have been wrong.
  */
 import { createContext } from 'react'
 import {
@@ -25,6 +27,7 @@ import {
   type LockedAccount,
   limitHit,
 } from '@/lib/claude-accounts-words'
+import type { LimitWait } from '@/lib/limit-waits'
 import type { Message, SystemMessage } from '@/types/chat'
 
 /**
@@ -33,6 +36,12 @@ import type { Message, SystemMessage } from '@/types/chat'
  * and the account notices in the transcript say so too.
  */
 export const LockedAccountContext = createContext<LockedAccount>(null)
+
+/**
+ * The failure row of a chat that carries on by itself when its limit is back:
+ * nothing failed for good there, and nobody has to do anything.
+ */
+export const WaitingFailureContext = createContext<string | null>(null)
 
 /** The last turn's failure: a `turn-failure` row with nothing but notices after it. */
 export function lastTurnFailure(
@@ -72,10 +81,10 @@ export function limitCardModel(input: {
   account: (id: string | null | undefined) => ClaudeAccount | null
   /** The clock the reset is read against. */
   now: number
-  /** The end of the chat says when the limit is back, and offers to try again. */
-  told?: boolean
+  /** What the harness says of the chat's limit; null without a record. */
+  record?: Pick<LimitWait, 'trying' | 'resetsAtMs'> | null
 }): LimitCardModel | null {
-  const { sessionId, failure, told = false } = input
+  const { sessionId, failure, record } = input
   // A turn on its way (the retry "Continue in" started) puts it away.
   if (!input.idle) return null
   // Another provider's limit (the turn before a switch to Claude Code) is no
@@ -91,15 +100,15 @@ export function limitCardModel(input: {
     const hit = limitHit(input.account(account))
     const window = usage.window ?? hit?.window ?? null
     const resetsAtMs = usage.resetsAtMs ?? hit?.limit.resetsAtMs ?? null
-    const reset = resetsAtMs !== null && resetsAtMs <= input.now
-    if (told && reset) return null
+    const passed = (at: number | null) => at !== null && at <= input.now
+    if (record && (record.trying || passed(record.resetsAtMs))) return null
     return {
       kind: 'failed',
       account,
       window,
       resetsAtMs,
-      reset,
-      told,
+      reset: !record && passed(resetsAtMs),
+      told: Boolean(record),
       key: [
         sessionId,
         failure?.id,

@@ -2,12 +2,13 @@
  * What a chat at its usage limit says, and what the person can do about it,
  * without any looks: for the row or card that shows it.
  *
- * A press changes nothing by itself: `busy` holds until the harness's record
- * changes, so a view never says "stopped" while the chat starts underneath.
+ * A press changes nothing by itself: `busy` holds until the harness has said
+ * how the chat stands now, so a view never says "stopped" while the chat
+ * starts underneath.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
 import { useState } from 'react'
-import { useLimitWait, useWordsNow } from '@/hooks/use-limit-waits'
+import { readLimitWaitsAgain, useWordsNow } from '@/hooks/use-limit-waits'
 import { retryTurn } from '@/lib/backend/claude-accounts'
 import { errText } from '@/lib/errors'
 import {
@@ -17,7 +18,7 @@ import {
 } from '@/lib/limit-wait-words'
 import { carryOn, dontWait, type LimitWait } from '@/lib/limit-waits'
 
-/** The harness refused because the record changed first: the new one says it. */
+/** Somebody or something was faster: no error, the harness's record says how it stands. */
 const OVERTAKEN: ReadonlySet<unknown> = new Set([
   'limit_changed',
   'limit_is_back',
@@ -37,10 +38,8 @@ export interface LimitWaitEntry extends LimitWaitWords {
 
 /** Null when the chat stands at no limit, or while an answer tries it. */
 export function useLimitWaitEntry(
-  sessionId: string | null | undefined,
-  enabled = true,
+  wait: LimitWait | null,
 ): LimitWaitEntry | null {
-  const wait = useLimitWait(sessionId, enabled)
   const now = useWordsNow(wait)
   /** The record a button was pressed on; a new one turns the buttons on. */
   const [pressed, setPressed] = useState<LimitWait | null>(null)
@@ -57,10 +56,16 @@ export function useLimitWaitEntry(
       else if (action === 'carry-on') await carryOn(wait)
       else await retryTurn(wait.sessionId)
     } catch (err) {
-      if (OVERTAKEN.has(errorCode(err))) return
-      setPressed(null)
-      setFailed({ on: wait, text: errText(err) })
+      if (!OVERTAKEN.has(errorCode(err))) {
+        setPressed(null)
+        setFailed({ on: wait, text: errText(err) })
+        return
+      }
     }
+    // Read, not only heard: a refusal changes no record, and an event can get
+    // lost. The buttons would stay off for good.
+    await readLimitWaitsAgain()
+    setPressed(null)
   }
 
   return {

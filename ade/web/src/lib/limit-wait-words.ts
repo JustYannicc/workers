@@ -18,6 +18,10 @@ export const CARRY_ON_TITLE = 'Carry on after a usage limit'
 export const CARRY_ON_DESCRIPTION =
   'A chat that hit its limit goes on by itself once the limit is back, also while you are away.'
 
+/** Under the failure in the transcript, while its chat waits. */
+export const CARRIES_ON_LATER =
+  'The chat carries on by itself once the limit is back.'
+
 export const DONT_WAIT = "Don't wait"
 export const TRY_NOW = 'Try now'
 
@@ -77,16 +81,16 @@ export function limitWaitWords(
   const ahead = resetsAtMs !== null && resetsAtMs > style.now
   let line = REACHED
   if (ahead) line = `${REACHED}. Back ${until(resetsAtMs, style)}`
-  else if (wait.state === 'gave_up')
-    line =
-      lastTriedAtMs === null
-        ? 'The limit still holds'
-        : `The limit still holds. Last tried at ${past(lastTriedAtMs, style)}`
   else if (resetsAtMs !== null)
     line =
       wait.state === 'late'
         ? `${IS_BACK} since ${past(resetsAtMs, style)}`
         : IS_BACK
+  else if (wait.state === 'gave_up')
+    line =
+      lastTriedAtMs === null
+        ? 'The limit still holds'
+        : `The limit still holds. Last tried at ${past(lastTriedAtMs, style)}`
   // A button that couldn't keep its promise is worse than none.
   if (!canCarryOn) return { line, actions: [], waits: false }
   return {

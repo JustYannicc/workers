@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { LockedAccountContext } from '@/lib/limit-card'
+import { LockedAccountContext, WaitingFailureContext } from '@/lib/limit-card'
 import { rememberProviderList } from '@/lib/models-catalog'
 import type { SystemMessage } from '@/types/chat'
 import { Message } from './Message'
@@ -387,6 +387,22 @@ describe('SystemNotice · a Claude Code usage limit', () => {
     expect(out).toContain(
       'Switch accounts from the card above the composer, or wait for the reset.',
     )
+  })
+
+  it('is no failure that needs anybody while its chat carries on by itself', () => {
+    const waitingFor = (id: string) =>
+      renderToStaticMarkup(
+        <WaitingFailureContext.Provider value={id}>
+          <SystemNotice message={limit} />
+        </WaitingFailureContext.Provider>,
+      )
+    const calm = waitingFor(limit.id)
+    expect(calm).toContain('The chat carries on by itself')
+    expect(calm).not.toContain('Action needed')
+    expect(calm).not.toContain('Switch accounts')
+    expect(calm).not.toContain('text-alert')
+    // An older failure of the same chat stays what it was.
+    expect(waitingFor('another')).toBe(html(limit))
   })
 
   const inLocked = (
