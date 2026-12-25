@@ -23,7 +23,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { unsentDraft } from '@/hooks/use-conversations'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { hasDesktopPointer, useMediaQuery } from '@/hooks/use-media-query'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -491,7 +491,8 @@ export function ChatPanel({
       const next = begun && written(begun.id) ? begun : draftLike(from)
       if (next !== begun) addDraft(next)
       handleSelect(next.id)
-      requestComposerFocus()
+      // Not on a phone: its keyboard would come up over the notice.
+      if (hasDesktopPointer()) requestComposerFocus()
     },
     [addDraft, handleSelect, conversations, getDraftText, getDraftAttachments],
   )
