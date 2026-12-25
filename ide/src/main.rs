@@ -22,6 +22,7 @@ mod jobs;
 mod observed;
 mod path;
 mod pty;
+mod publish;
 mod scode;
 mod target;
 mod telemetry;
@@ -478,6 +479,7 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
+    publish::register(&iii, &state, watch_resolver.clone());
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.

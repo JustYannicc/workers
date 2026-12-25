@@ -207,8 +207,11 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::sed` | Regex find-and-replace across one file or many. |
 | `shell::fs::write` | Write a file. Simplest form passes inline string `content` (host target only): `{ path, content: "file text" }`, with `mode` (octal, default `"0644"`) and `parents: true` to create parents. A `ContentRef` object in `content` instead streams large/staged payloads through an SDK channel (temp file + atomic rename) and is **required** for sandbox targets — an inline string on a sandbox target returns `S210`. Batch form: pass `files: [{ path, content, mode?, parents? }, ...]` (host, inline per file) to write several files in one call; the response then carries per-file `files: [{ path, bytes_written }]`. A single-file write leaves `files` empty and returns `{ bytes_written, path }`. Supplying both single `path`/`content` and `files` returns `S210`. |
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
-| `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscmcommit-message). |
+| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscmcommit-message). |
+| `shell::scm::next` | What is left to do with a git checkout to commit, push and open a pull request, and what would stop it. Writes nothing. See [Commit, push and open a pull request](#commit-push-and-open-a-pull-request). |
+| `shell::scm::publish` | Commit, push and open a pull request as one action: `{ path, seen, … }` → `{ id }`. It goes on without the caller and stops where a person has to decide. |
+| `shell::scm::publish-status` | How far a `shell::scm::publish` is, or how it ended: `{ id }` or `{ path }`. |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -327,7 +330,7 @@ last sequence number, replayable frames and bytes, and current output target.
 No credentials: it exists to separate a terminal that shows nothing because
 no output arrived from one whose frames the browser dropped.
 
-## Commit messages (`shell::scm::*`)
+## Commit messages (`shell::scm::commit-message`)
 
 The Commit panel's **Generate** button writes a commit message with an LLM.
 The page runs git and prepares the diff text; this worker reads its live
@@ -364,6 +367,88 @@ Errors carry `{ code, message }`:
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
 | `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
 | `EMPTY_MESSAGE` | The model answered with no text. |
+
+## Commit, push and open a pull request
+
+`shell::scm::publish` does what is left to do with a checkout in one go, on this
+worker and not in a page: close the page and it is finished all the same, and
+every device sees how far it is.
+
+| Function | What it does |
+|---|---|
+| `shell::scm::next { path }` | Says what is left to do, and what would stop it. Writes nothing. |
+| `shell::scm::publish { path, seen, … }` | Starts a run, answers `{ id }` at once and goes on by itself. |
+| `shell::scm::publish-status { id }` or `{ path }` | How far a run is, or how it ended. By `path` the checkout's last one, `null` when there was none. |
+| `shell::scm::on-publish-changed` | Observe it, with args `{ path? }`: called with the same answer each time a run gets further. |
+
+`next` answers `{ root, branch?, head?, default_branch?, remote?, opens_into?,
+new_branch_address?, ahead, behind, changes, next, pull_request?, stops }`. The
+word in `next` is `commit_push_open`, `commit_push`, `commit` (there is no
+remote), `push_open`, `push`, `open`, `pull` or `none`. It doesn't ask the git
+remote, so `ahead` and `behind` are of the last fetch or push. It does ask the
+host's worker for the branch's pull request.
+
+`publish` takes:
+
+- `seen` (required): `{ branch, head, fingerprint, address }`, from `branch`,
+  `head`, `changes.fingerprint` and `remote.address` of `next`. When something
+  else is checked out, committed or changed by then, it stops before it writes.
+- `steps`: only some of `commit`, `push`, `open`. `files`: commit only these.
+- `message`, `title`, `body`: left out, they are written from the changes, by
+  the `writing` worker where it runs. Without it the message comes from
+  `shell::scm::commit-message` (`fallback_model` is the chat's model), and the
+  pull request gets its commits' subjects and the repository's template. A text
+  that can't be written stops it before the commit. What a file holds that looks
+  like a secret is sent to no model.
+- `new_branch`: make this branch from here and go on there. Empty: it is named
+  after the commit. A new branch can go to another address than the one that is
+  checked out, a fork for example; `next` then has it as `new_branch_address`,
+  and that is `seen.address`.
+- `allow`: the stops below that the person said yes to.
+- `session_id`: handed on in the status, so that the console can link the pull
+  request to the chat. It gives no right.
+
+It stops before the step it is about, with `stop: { code, message, files?,
+address?, people?, output? }`. What was done stays done, and `next` says what is
+left. `state` is `stopped` when a person has to decide and `failed` when a step
+went wrong.
+
+| Code | When | `allow` |
+|---|---|---|
+| `default_branch` | The branch is the default one, or nobody knows which one is. Pass `new_branch` instead to go on elsewhere. | yes |
+| `sensitive_files` | A file to commit looks like a secret, by its name or by the first line of a private key, or is over 10 MB. | yes |
+| `new_address` | Nobody has pushed from this clone to that remote, or its address isn't the one this worker pushed to last. | yes |
+| `others_commits` | The remote's branch has commits by somebody else, which the push would sit on. | yes |
+| `diverged` | Both have new commits. | never |
+| `changed_meanwhile` | It isn't what was `seen` any more. | no |
+| `merge_running`, `detached`, `no_remote`, `nothing_to_do` | As they say. | no |
+| `hook_failed` | A hook here refused. `output` has its last 20 lines. | no |
+| `commit_failed`, `push_failed`, `open_failed` | With git's or the host's own reason. | no |
+
+- **Nothing is ever pushed by force**, and no hook is skipped.
+- A push goes to the branch's own name on its push remote, and the branch
+  follows it there from then on. A branch that followed another one, such as
+  `origin/develop`, isn't pushed into that: it is where the pull request goes.
+  That is kept as `branch.<name>.gh-merge-base`, the setting `gh` uses too.
+- **Forks** have to be set up as remotes: the push goes to the fork, the pull
+  request to the original, which is the remote the branch follows or the one
+  called `upstream`.
+- **Pull requests** go through the `github` worker or, with an account of that
+  GitLab connected, the `gitlab` worker. An open one of the branch is the answer
+  (`open: "existing"`) instead of a second one. Without such a worker, and for a
+  fork on GitLab, it ends after the push with `open: "unsupported"` and the
+  host's own page in `open_at`.
+- No answer, event or error has a user name, password or token in an address.
+- git runs with this worker's `env` configuration, and nobody is there to answer
+  a question: a missing sign-in is an error. For a push over SSH with an agent,
+  `env.allow` needs `SSH_AUTH_SOCK`.
+- One run per checkout at a time; a second call gets the running one's id. Runs
+  are kept in memory, the last of each checkout, for a day. **A restart of the
+  worker loses them** (`no_such_run`), and `next` says what is left.
+- An agent may call `next` and `publish-status`. `publish` has to be approved,
+  needs `seen` with its address, and takes only `default_branch` in `allow`: the
+  other three are the person's to say (`not_for_agents`). A chat that may only
+  work in one folder can only publish a checkout that lies in it as a whole.
 
 ## Two surfaces, one contract
 

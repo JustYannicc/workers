@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod observed;
 pub mod path;
 pub mod pty;
+pub mod publish;
 pub mod scode;
 pub mod target;
 pub mod telemetry;

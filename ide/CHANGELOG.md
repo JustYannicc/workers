@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Commit, push and open a pull request in one go.** `shell::scm::publish`
+  does what is left to do with a checkout and goes on when the page is closed;
+  `shell::scm::next` says what that is, `shell::scm::publish-status` and the
+  observable `shell::scm::on-publish-changed` how far it is. It stops where a
+  person has to decide: before a push to the default branch, to an address
+  nobody pushed to from there or on top of somebody else's commits, and before
+  a commit with a secret or a huge file in it. Nothing is ever pushed by force.
+  An agent may ask `next` freely, and `publish` has to be approved. The README
+  has every field and stop.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

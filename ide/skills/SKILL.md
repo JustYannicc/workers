@@ -122,6 +122,15 @@ agents, pair with the `skills` worker.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.
+- `shell::scm::next`: what is left to do with the git checkout `path` is in, to
+  commit, push and open a pull request, and what would stop it. Read only.
+- `shell::scm::publish`: do that in one go. Pass `seen` with `branch`, `head`,
+  `changes.fingerprint` and `remote.address` of `shell::scm::next`; the person is
+  asked first. Write `message`, `title` and `body` yourself, since you know why
+  the change was made. It answers `{ id }` at once: follow it with
+  `shell::scm::publish-status`. When it ends with a `stop`, tell the person what
+  it says. `sensitive_files`, `new_address` and `others_commits` are theirs to
+  allow, and `diverged` is never pushed by force: bring both together first.
 - `shell::config-status` *(operator/automation only — not agent-callable)*:
   report the last hot-reload outcome — `last_outcome` (`applied`/`rejected`),
   `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or
