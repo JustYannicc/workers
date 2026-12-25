@@ -417,8 +417,8 @@ test.describe('sidebar window', () => {
       }
     }, ITEM)
     expect(shape.firstMargin).toBe('0px')
-    expect(shape.rowGap).toBe(4)
-    expect(shape.inset).toBe('20px')
+    expect(shape.rowGap).toBe(2)
+    expect(shape.inset).toBe('36px')
     // A project's section outruns the window: walk to the next heading.
     let margin: string | null = null
     for (let top = 400; top < 12000 && !margin; top += 400) {
