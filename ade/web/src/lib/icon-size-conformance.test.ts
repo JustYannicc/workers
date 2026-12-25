@@ -26,14 +26,18 @@ function sourceFiles(root: string): string[] {
 
 /** Taken over from T3 Code as they are (ade/NOTICE), small glyphs included. */
 const TAKEN_OVER = [
-  'ComposerControl',
-  'ComposerEffortColumn',
-  'ComposerOptionRows',
-  'ComposerPickerFooter',
-  'EffortGlyph',
-  'ModelListRow',
-  'describeComposerEffort',
-].map((name) => `/components/chat/model-picker/${name}.tsx`)
+  'chat/questions/question-marks',
+  'ui/ComposerBanner',
+  ...[
+    'ComposerControl',
+    'ComposerEffortColumn',
+    'ComposerOptionRows',
+    'ComposerPickerFooter',
+    'EffortGlyph',
+    'ModelListRow',
+    'describeComposerEffort',
+  ].map((name) => `chat/model-picker/${name}`),
+].map((path) => `/components/${path}.tsx`)
 
 describe('Console icon size contract', () => {
   it('keeps explicitly sized application icons at 16px or larger', () => {

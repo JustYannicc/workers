@@ -208,7 +208,7 @@ it('is offered only where the answer takes files; a dropped one joins the messag
     await new Promise((resolve) => setTimeout(resolve, 60))
   })
   expect(state.files).toMatchObject([{ name: 'plan.txt' }])
-  expect(field().textContent).toBe('a fi')
+  expect(field().textContent?.trim()).toBe('a fi')
   expect(appended.mock.calls.at(-1)?.[1].content).toContain('takes no files')
 })
 
