@@ -17,14 +17,19 @@ import {
 } from '@/lib/merge-when-ready'
 
 export function useMergeQuestion(
-  onMerged: () => void,
+  /** Reads it again: after a merge, and after a refusal, which is about how
+   * it stands by now. */
+  reread: (pr: PullRequestRef) => void,
   /** Why it is no longer right, as the panel sees it since. */
   whyNot: (pr: PullRequestRef, subject: MergeSubject) => string | null,
 ): {
   /** Opens the question; answers why there is none to ask, else null. */
   ask: (gh: GhRunner, pr: PullRequestRef) => Promise<string | null>
   dialog: ReactNode
+  /** The branch turned out to have a merge queue when a merge was asked about. */
+  hasQueue: (pr: PullRequestRef, base?: string) => boolean
 } {
+  const [queues, setQueues] = useState<ReadonlySet<string>>(new Set())
   const [asked, setAsked] = useState<{
     gh: GhRunner
     pr: PullRequestRef
@@ -52,6 +57,8 @@ export function useMergeQuestion(
       if ('problem' in subject) return subject.problem
       return 'problem' in rules ? rules.problem : subject.blocked
     }
+    if (rules.method === 'queue')
+      setQueues((known) => new Set(known).add(`${pr.repo}@${subject.base}`))
     setAsked({ gh, pr, subject, method: rules.method })
     return null
   }
@@ -76,10 +83,14 @@ export function useMergeQuestion(
         if (!asked) return
         const { gh, pr, subject, method } = asked
         const error = await mergeNow(gh, pr, subject, method)
+        reread(pr)
         if (error) throw new Error(error)
-        onMerged()
       }}
     />
   )
-  return { ask, dialog }
+  return {
+    ask,
+    dialog,
+    hasQueue: (pr, base) => queues.has(`${pr.repo}@${base}`),
+  }
 }

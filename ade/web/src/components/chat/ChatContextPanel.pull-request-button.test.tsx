@@ -9,6 +9,7 @@ import {
   setChatCapabilitiesForTests,
 } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { sureLabel } from '@/lib/merge-button'
 import type { Conversation } from '@/types/chat'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -17,6 +18,8 @@ import type { Conversation } from '@/types/chat'
 /** A made-up GitHub: nothing here reaches the real one. */
 const github = vi.hoisted(() => ({
   pr: {} as Record<string, unknown>,
+  /** Another one, named in the chat. */
+  below: null as Record<string, unknown> | null,
   /** Null: the read fails. */
   checks: [] as Record<string, unknown>[] | null,
   item: null as unknown,
@@ -63,7 +66,8 @@ vi.mock('@/lib/iii-client', () => ({
         value: { exit_code: 0, stdout: JSON.stringify(value), stderr: '' },
       })
       if (args[1] === 'list') return said([github.pr])
-      if (args[1] === 'view') return said(github.pr)
+      if (args[1] === 'view')
+        return said(args[2] === '8' ? github.below : github.pr)
       if (args[1] === 'checks') {
         if (!github.checks) throw new Error('no network')
         return github.checks.length > 0
@@ -118,7 +122,16 @@ async function render({
     id: 'main',
     title: 'main',
     model: null,
-    messages: [],
+    messages: github.below
+      ? [
+          {
+            id: 'm1',
+            role: 'assistant',
+            content: 'It needs https://github.com/o/r/pull/8 first.',
+            createdAt: 1,
+          },
+        ]
+      : [],
     createdAt: 1,
     updatedAt: 1,
     workingDir: '/work/repo',
@@ -190,6 +203,11 @@ const confirm = () =>
   [...(question()?.querySelectorAll('button') ?? [])].find((el) =>
     /^(Merge|Retry merge)$/.test(el.textContent ?? ''),
   )
+const mergeItem = () =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+    (el) => !el.textContent?.startsWith('Auto-fix'),
+  )
+const lists = () => github.calls.filter((call) => call.startsWith('pr list'))
 const wrote = () =>
   github.calls.filter((call) => /^pr (merge|ready)/.test(call))
 
@@ -223,6 +241,7 @@ beforeEach(() => {
       mergeStateStatus: 'CLEAN',
       reviewDecision: 'APPROVED',
     },
+    below: null,
     checks: PASSED,
     item: null,
     steps: [],
@@ -504,6 +523,74 @@ describe('Merge', () => {
     await act(async () => confirm()?.click())
     await settle()
     expect(question()?.textContent).toContain('Base branch was modified')
+  })
+})
+
+describe('"Merge when ready" beside the button', () => {
+  it('gives the same reason for one that builds on another', async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      title: 'Step one',
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'step-1',
+    }
+    for (const mergeStateStatus of ['CLEAN', 'BLOCKED']) {
+      Object.assign(github.pr, { baseRefName: 'step-1', mergeStateStatus })
+      await (root ? reread() : render())
+      const words = 'It builds on #8, which has to go in first.'
+      const reason = button('Merge #9')?.getAttribute('aria-describedby') ?? ''
+      expect(document.getElementById(reason)?.textContent).toBe(words)
+      await press('Actions for o/r#9')
+      expect(mergeItem()?.textContent).toContain(words)
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      await act(async () => mergeItem()?.click())
+      await act(async () => mergeItem()?.click())
+      await press('Actions for o/r#9')
+    }
+    expect(wrote()).toEqual([])
+  })
+
+  it('is about how it stands after the button was refused', async () => {
+    await render()
+    // A check nobody requires has failed since the list was read.
+    github.checks = FAILED
+    Object.assign(github.pr, { mergeStateStatus: 'UNSTABLE' })
+    await press('Merge #9')
+    expect(section()?.textContent).toContain('A check failed.')
+    expect(lists()).toHaveLength(2)
+    expect(next()).toEqual(['Fix #9'])
+    await press('Actions for o/r#9')
+    expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('is read again after a refusal in the question too', async () => {
+    github.refuse = 'GraphQL: Base branch was modified'
+    await render()
+    await press('Merge #9')
+    expect(lists()).toHaveLength(1)
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(lists()).toHaveLength(2)
+    expect(question()?.textContent).toContain('Base branch was modified')
+  })
+
+  it('speaks of the merge queue once the panel knows of it', async () => {
+    github.item = {
+      pull: { base: 'main', methods: ['squash'], queue: true },
+      can: { merge: true },
+    }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    await press('Cancel')
+    Object.assign(github.pr, { mergeStateStatus: 'BLOCKED' })
+    await reread()
+    await press('Actions for o/r#9')
+    await act(async () => mergeItem()?.click())
+    expect(mergeItem()?.getAttribute('aria-label')).toBe(
+      sureLabel('turn-on-auto-merge', 'c0ffee1', 'main', 'github', true),
+    )
+    expect(mergeItem()?.textContent).not.toContain('squashed')
   })
 })
 

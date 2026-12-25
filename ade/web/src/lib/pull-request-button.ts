@@ -95,6 +95,24 @@ export function changedSince(asked: AskedMerge, now: AskedMerge) {
 }
 
 /**
+ * Why it is no longer the merge that was asked about: one now, or one later.
+ * `gh` decides that by itself, so a question about later could merge now.
+ * `whyNot`: what is in the way, as it stands now.
+ */
+export function otherStep(
+  asked: Pick<MergeFacts, 'status'>,
+  now: Pick<MergeFacts, 'status'>,
+  whyNot: string | null,
+): string | null {
+  if (!now.status || now.status === 'UNKNOWN')
+    return 'GitHub is still working out whether something is missing. Nothing was merged. Try again in a moment.'
+  if (nothingMissing(now) === nothingMissing(asked)) return null
+  return nothingMissing(now)
+    ? 'Nothing is missing any more, so GitHub would have merged it at once. Nothing was merged. You can merge it now.'
+    : `${whyNot ?? 'Something it needs is missing now.'} Nothing was merged.`
+}
+
+/**
  * The same for a question about `asked`, as the row is by now. The question
  * reads anew, so a row that still names what it named at the click (`before`)
  * is the older of the two, not the newer.
@@ -117,13 +135,15 @@ export function whyNoLonger(
   )
 }
 
+export const buildsOn = (number: number) =>
+  `It builds on #${number}, which has to go in first.`
+
 /** What GitHub or its rules have against a merge now. */
 export function mergeBlocked(
   { status, review, base }: Pick<MergeFacts, 'status' | 'review' | 'base'>,
   onTopOf?: number,
 ): string | null {
-  if (onTopOf !== undefined)
-    return `It builds on #${onTopOf}, which has to go in first.`
+  if (onTopOf !== undefined) return buildsOn(onTopOf)
   if (status === 'BEHIND')
     return `Its branch is behind ${base} and has to be updated first.`
   if (nothingMissing({ status })) return null

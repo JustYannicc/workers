@@ -48,6 +48,7 @@ import {
 import { observerDisplayName } from '@/components/observer-activity/model'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { MergeWhenReadyItem } from '@/components/pull-request/MergeWhenReadyItem'
+import { useReadOnOpen } from '@/components/pull-request/use-read-on-open'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -840,6 +841,7 @@ export function ChatContextPanel({
       ) ?? null,
   })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
+  const { read: readOnePr, withRead, problemOf } = useReadOnOpen(withGh)
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -852,15 +854,17 @@ export function ChatContextPanel({
     linked.filter((item) => item.state).map((item) => item.id),
   )
   const listedPrs = [
-    ...pullRequests,
-    ...engineRows.filter(
-      (pr) =>
-        !readKeys.has(pullRequestKey(pr)) &&
-        !(
-          unknownState.has(pullRequestKey(pr)) &&
-          stateLinked.has(githubPullRequestId(pr))
-        ),
-    ),
+    ...pullRequests.map((pr) => (pr.merge ? pr : withRead(pr))),
+    ...engineRows
+      .filter(
+        (pr) =>
+          !readKeys.has(pullRequestKey(pr)) &&
+          !(
+            unknownState.has(pullRequestKey(pr)) &&
+            stateLinked.has(githubPullRequestId(pr))
+          ),
+      )
+      .map(withRead),
   ].filter(shown)
   const dismissedPrs = [...dismissed].flatMap((key) => {
     const row = [...pullRequests, ...engineRows].find(
@@ -879,6 +883,10 @@ export function ChatContextPanel({
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
   const rereadPrs = () => setPrTick((tick) => tick + 1)
+  const rereadPr = (pr: PullRequestRef) => {
+    rereadPrs()
+    if (!readKeys.has(pullRequestKey(pr))) void readOnePr(pr)
+  }
   /** How each row stood when a merge was last asked about. */
   const mergeAskedOn = useRef(new Map<string, PullRequestRow['merge']>())
   const { write: writeTask, notice: taskNotice } = usePullRequestTasks({
@@ -892,11 +900,14 @@ export function ChatContextPanel({
     busy(pr, true)
     setPrError(null)
     try {
-      // It opens its question, and reads the list again after a yes.
+      // It opens its question, which reads the list again after an answer.
       if (action === 'merge') {
         mergeAskedOn.current.set(pullRequestKey(pr), pr.merge)
         const problem = await askToMerge(gh, pr)
-        if (problem) setPrError(`#${pr.number}: ${problem}`)
+        if (problem) {
+          setPrError(`#${pr.number}: ${problem}`)
+          rereadPr(pr)
+        }
         return
       }
       const merges = action === 'merge-when-ready'
@@ -905,7 +916,7 @@ export function ChatContextPanel({
         : await runPullRequestAction(gh, pr, action)
       if (error) setPrError(`#${pr.number}: ${error}`)
       // A refused merge was about a row that may be old by now.
-      if (!error || merges) rereadPrs()
+      if (!error || merges) rereadPr(pr)
     } finally {
       busy(pr, false)
     }
@@ -928,19 +939,20 @@ export function ChatContextPanel({
     })
   // The question stays as it was asked; what the rows learn meanwhile can
   // only take the answer away.
-  const { ask: askToMerge, dialog: mergeDialog } = useMergeQuestion(
-    rereadPrs,
-    (asked, subject) => {
-      const key = pullRequestKey(asked)
-      const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
-      return whyNoLonger(
-        row,
-        subject,
-        mergeAskedOn.current.get(key),
-        row && builtOn(row, listedPrs),
-      )
-    },
-  )
+  const {
+    ask: askToMerge,
+    dialog: mergeDialog,
+    hasQueue,
+  } = useMergeQuestion(rereadPr, (asked, subject) => {
+    const key = pullRequestKey(asked)
+    const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
+    return whyNoLonger(
+      row,
+      subject,
+      mergeAskedOn.current.get(key),
+      row && builtOn(row, listedPrs),
+    )
+  })
   const writePrTask = async (
     pr: PullRequestRow,
     kind: PullRequestTask,
@@ -1894,7 +1906,14 @@ export function ChatContextPanel({
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
                     canMerge={next?.kind === 'merge' && !next.blocked}
+                    onTopOf={builtOn(pr, listedPrs)}
+                    queues={hasQueue(pr, pr.merge?.base)}
                     canWrite={ghVia !== null}
+                    problem={problemOf(pr)}
+                    onOpen={() => {
+                      const isRead = readKeys.has(pullRequestKey(pr))
+                      if (ghVia && !(isRead && pr.merge)) void readOnePr(pr)
+                    }}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
                       ghVia !== null && Boolean(onAutoFixChange && onAskAgent)
@@ -2885,6 +2904,10 @@ function PullRequestMenu({
   busy,
   canMerge,
   canWrite,
+  problem,
+  onTopOf,
+  queues,
+  onOpen,
   autoFix,
   autoFixAvailable,
   onViewChanges,
@@ -2909,6 +2932,13 @@ function PullRequestMenu({
   /** The row's button merges it now. */
   canMerge: boolean
   canWrite: boolean
+  /** Why nobody can say how it stands for a merge. */
+  problem?: string
+  /** The open pull request it is built on. */
+  onTopOf?: number
+  /** The branch it goes into has a merge queue. */
+  queues: boolean
+  onOpen: () => void
   autoFix: boolean
   autoFixAvailable: boolean
   onViewChanges: () => void
@@ -2931,7 +2961,13 @@ function PullRequestMenu({
   // The second click on "Merge when ready" closes it, not every click there.
   const [open, setOpen] = useState(false)
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) onOpen()
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
@@ -3000,6 +3036,9 @@ function PullRequestMenu({
               canWrite={canWrite}
               canMerge={canMerge}
               busy={busy}
+              problem={problem}
+              onTopOf={onTopOf}
+              queues={queues}
               onTurnOn={() => {
                 setOpen(false)
                 onAction('merge-when-ready')

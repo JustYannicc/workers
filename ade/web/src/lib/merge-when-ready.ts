@@ -11,6 +11,7 @@ import {
   changedSince,
   type MergeFacts,
   nothingMissing,
+  otherStep,
   whyNoMerge,
 } from '@/lib/pull-request-button'
 import {
@@ -24,6 +25,7 @@ import {
   autoMergeWaits,
   type MergeStep,
   methodLabel,
+  QUEUE_WAITS,
   refusal,
   sureLabel,
 } from './merge-button'
@@ -42,6 +44,8 @@ export interface MergeSubject {
   branch: string
   /** Null when GitHub did not say. */
   checks: MergeChecks | null
+  /** GitHub's mergeStateStatus. */
+  status: string
   /** Why it can't be merged now; null when it can. */
   blocked: string | null
 }
@@ -95,6 +99,7 @@ export async function readMergeSubject(
     base: now.baseRefName,
     branch: owner ? `${owner}:${branch}` : branch,
     checks: counted,
+    status: now.mergeStateStatus ?? '',
     blocked: whyNotNow(now, counted),
   }
 }
@@ -239,28 +244,40 @@ const stepOf = (facts: MergeFacts): MergeStep =>
 
 /** What is said before "Merge when ready" is turned on. ponytail: it
  * squashes, as these repositories do; one that forbids it says so. */
-export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
+export function mergeQuestion(
+  pr: PullRequestRef,
+  facts: MergeFacts,
+  /** The branch has a merge queue, which has its own way to merge. */
+  queues = false,
+) {
   const { head, base } = facts
   const does = stepOf(facts)
   const now = does === 'merge'
   const commit = head.slice(0, 7)
-  const how = now ? methodLabel('squash') : autoMergeLabel('squash')
-  const what = `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}.`
+  const how = !now
+    ? autoMergeLabel(queues ? null : 'squash')
+    : queues
+      ? 'Add to the merge queue'
+      : methodLabel('squash')
+  const waits = !now ? autoMergeWaits('github') : queues ? QUEUE_WAITS : ''
   return {
     /** What the second click does. */
-    question: sureLabel(does, head, base, 'github'),
+    question: sureLabel(does, head, base, 'github', queues),
     /** What the question leaves out. */
-    note: now
-      ? 'It is squashed and merged now.'
-      : `Now at ${commit}, squashed.`,
+    note: queues
+      ? `Now at ${commit}.`
+      : now
+        ? 'It is squashed and merged now.'
+        : `Now at ${commit}, squashed.`,
     /** All of it, before the first click too. */
-    what: now ? what : `${what} ${autoMergeWaits('github')}`,
+    what: `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}. ${waits}`.trim(),
   }
 }
 
 /**
  * Hand it over to GitHub, if it still is what the question showed; the error
- * text, or null when it went through.
+ * text, or null when it went through. GitHub merges at once what was meant
+ * for later: between this look and the merge a moment stays.
  */
 export async function mergeWhenReady(
   gh: GhRunner,
@@ -269,6 +286,8 @@ export async function mergeWhenReady(
 ): Promise<string | null> {
   const now = await readAgain(gh, pr, asked)
   if ('problem' in now) return now.problem
+  const other = otherStep(asked, now, now.blocked)
+  if (other) return other
   const does = stepOf(asked)
   const error = await runGh(gh, [
     'pr',
@@ -277,7 +296,8 @@ export async function mergeWhenReady(
     '-R',
     pr.repo,
     // Whoever was asked about a merge now didn't agree to one later, with
-    // whatever is pushed until then: GitHub refuses that one instead.
+    // whatever is pushed until then: without `--auto` GitHub refuses that one.
+    // Not where the branch has a merge queue: `gh` puts it in, now or later.
     ...(does === 'merge' ? [] : ['--auto']),
     '--squash',
     '--match-head-commit',

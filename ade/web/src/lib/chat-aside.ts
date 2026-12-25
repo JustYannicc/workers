@@ -1286,6 +1286,55 @@ export async function runGh(
   return out.stderr.trim() || out.stdout.trim() || 'gh failed.'
 }
 
+/** What a merge needs to know of a pull request. */
+export type PullRequestStanding = Pick<
+  PullRequestRow,
+  'state' | 'autoMerge' | 'headRefName' | 'merge'
+>
+
+function standing(pr: GhPullRequest): PullRequestStanding {
+  return {
+    state: prState(pr),
+    autoMerge: Boolean(pr.autoMergeRequest),
+    headRefName: pr.headRefName ?? null,
+    ...(pr.mergeable && pr.headRefOid
+      ? {
+          merge: {
+            mergeable: pr.mergeable,
+            status: pr.mergeStateStatus ?? '',
+            review: pr.reviewDecision ?? '',
+            base: pr.baseRefName ?? '',
+            head: pr.headRefOid,
+          },
+        }
+      : {}),
+  }
+}
+
+/** One pull request as GitHub has it now, or why nobody can say. */
+export async function readPullRequest(
+  gh: GhRunner,
+  pr: PullRequestRef,
+): Promise<PullRequestStanding | { problem: string }> {
+  const out = await gh([
+    'pr',
+    'view',
+    String(pr.number),
+    '-R',
+    pr.repo,
+    '--json',
+    PR_FIELDS,
+  ])
+  try {
+    const now = JSON.parse(out?.stdout ?? '') as GhPullRequest
+    if (now.state) return standing(now)
+  } catch {
+    // `gh` says why, in its own words.
+  }
+  const why = out ? out.stderr.trim().split('\n')[0] : 'gh could not run.'
+  return { problem: why || 'GitHub gave no answer.' }
+}
+
 /** Session metadata key: the PRs this chat's panel no longer lists. */
 export const DISMISSED_PRS_KEY = 'context_dismissed_prs'
 
@@ -1396,24 +1445,11 @@ export async function readPullRequests(
       number: pr.number,
       url: pr.url,
       title: pr.title,
-      state: prState(pr),
+      ...standing(pr),
       checks: null,
       counts: null,
       additions: typeof pr.additions === 'number' ? pr.additions : null,
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
-      autoMerge: Boolean(pr.autoMergeRequest),
-      headRefName: pr.headRefName ?? null,
-      ...(pr.mergeable && pr.headRefOid
-        ? {
-            merge: {
-              mergeable: pr.mergeable,
-              status: pr.mergeStateStatus ?? '',
-              review: pr.reviewDecision ?? '',
-              base: pr.baseRefName ?? '',
-              head: pr.headRefOid,
-            },
-          }
-        : {}),
       mentioned,
     })
   }
