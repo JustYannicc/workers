@@ -23,6 +23,12 @@ fn off(row: Option<&Model>) -> Option<String> {
     none.then(|| "none".to_string())
 }
 
+/// Whether the exact level of `options` says off.
+pub fn is_off(options: Option<&Value>) -> bool {
+    let named = options.and_then(|options| options.get("reasoning_effort")?.as_str());
+    named.is_some_and(|named| ["off", "none"].contains(&named.trim().to_ascii_lowercase().as_str()))
+}
+
 /// Whether `word`, from a worker's own table, may go out: `row` lists it, or
 /// lists nothing.
 pub fn takes(word: &str, row: Option<&Model>) -> bool {

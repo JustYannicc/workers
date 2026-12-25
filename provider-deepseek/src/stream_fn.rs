@@ -171,11 +171,13 @@ async fn run_stream_call(
         warnings
             .push("thinking_level ignored: provider_options.thinking is \"disabled\"".to_string());
     }
+    let options = input.provider_options.as_ref();
+    // `none` as the effort is the switch here, whether a row lists it or not.
+    let native = native.or_else(|| effort::is_off(options).then_some("disabled"));
     let ReasoningParams {
         thinking,
         reasoning_effort,
     } = resolve(input.thinking_level, reasoning, native);
-    let options = input.provider_options.as_ref();
     let exact = match effort::exact(input.thinking_level, options, model_meta.as_ref()) {
         Ok(exact) => exact.filter(|_| reasoning && thinking != Some("disabled")),
         Err(message) => {
@@ -186,13 +188,8 @@ async fn run_stream_call(
             return;
         }
     };
-    // The model's own word beats what the shared one comes nearest to. Its word
-    // for off is the switch here, not an effort.
-    let thinking = match exact.as_deref() {
-        Some("none") => Some("disabled"),
-        Some(_) => thinking.or(Some("enabled")),
-        None => thinking,
-    };
+    // The model's own word beats what the shared one comes nearest to.
+    let thinking = thinking.or(exact.as_ref().map(|_| "enabled"));
     let row = model_meta.as_ref();
     let reasoning_effort = exact.or_else(|| {
         // The table's word where the row has it, else the row's nearest.
@@ -202,7 +199,6 @@ async fn run_stream_call(
             false => effort::nearest(input.thinking_level?, row),
         }
     });
-    let reasoning_effort = reasoning_effort.filter(|_| thinking != Some("disabled"));
 
     let body = build_body(&BodyArgs {
         model: cfg.model.clone(),
