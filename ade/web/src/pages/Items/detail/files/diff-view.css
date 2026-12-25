@@ -195,13 +195,7 @@
 }
 
 [data-title] {
-  cursor: pointer;
-  transition: color 120ms ease;
   font-family: var(--font-sans);
-}
-
-[data-title]:hover {
-  color: color-mix(in srgb, var(--color-ink) 84%, var(--color-accent));
 }
 
 /* Expanding a file mounts its body all at once; easing it in matches the 200ms the app's

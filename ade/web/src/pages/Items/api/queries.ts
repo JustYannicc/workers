@@ -200,10 +200,7 @@ export function useReadThreads(
   )
 }
 
-/**
- * Reads again what a worker says has changed. Only `items::on-change`, which
- * is for pages: a watch's own events would count as a chat being there.
- */
+/** Reads again what a worker says has changed. */
 export function useItemsChange(
   kind: ItemKind,
   workers: readonly string[],

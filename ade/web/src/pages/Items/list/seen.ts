@@ -5,7 +5,6 @@ export type Choice = ChoicesAnswer['choices'][number]
 export interface Place {
   scope: string
   host: string
-  provider: string
 }
 
 /**
@@ -51,7 +50,7 @@ export function remember(seen: Seen, rows: readonly ItemRow[]): Seen {
   const next: Seen = {
     places: added(
       seen.places,
-      rows.map(({ scope, host, provider }) => ({ scope, host, provider })),
+      rows.map(({ scope, host }) => ({ scope, host })),
       ({ scope, host }) => `${scope}\n${host}`.toLowerCase(),
     ),
     author: added(

@@ -326,6 +326,21 @@ it('opens the row a pasted address means, and searches nothing', async () => {
   expect(paste.defaultPrevented).toBe(true)
 })
 
+it('lets go of a service that is gone', async () => {
+  keep({ source: { worker: 'gone', id: 'gone:1' } })
+  await show({ harbor: () => answer({ items: [item('1')] }) })
+  expect(host.textContent).not.toContain('Change 1')
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label^="Service:"]')?.click(),
+  )
+  await settle()
+  await act(async () =>
+    document.querySelector<HTMLElement>('[role=menuitemradio]')?.click(),
+  )
+  await settle()
+  expect(host.textContent).toContain('Change 1')
+})
+
 it('asks nothing while nobody sees it', async () => {
   await show({ harbor: () => answer() }, undefined, false)
   expect(calls).toEqual([])
