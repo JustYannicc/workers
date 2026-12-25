@@ -48,7 +48,8 @@ const LAYERS =
 const elements = (event: Event) =>
   event.composedPath().filter((target) => target instanceof Element)
 
-function isFree(event: Event): boolean {
+/** Whether the caret is nowhere: a key or a paste that nobody waits for. */
+export function goesNowhere(event: Event): boolean {
   if (event.defaultPrevented) return false
   const taken = `${FIELDS}, ${TAKES_KEYS}, ${PRIVATE}`
   if (elements(event).some((element) => element.matches(taken))) return false
@@ -90,14 +91,14 @@ function takeCaret(): HTMLElement | null {
 function onKeyDown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
   if (event.metaKey || event.ctrlKey || event.altKey) return
-  if (!/^.$/u.test(event.key) || !isFree(event) || isClaimed(event)) return
+  if (!/^.$/u.test(event.key) || !goesNowhere(event) || isClaimed(event)) return
   // The key itself is left alone: with the caret moved, the browser writes it.
   takeCaret()
 }
 
 function onPaste(event: ClipboardEvent): void {
   const { clipboardData } = event
-  if (!clipboardData || !isFree(event)) return
+  if (!clipboardData || !goesNowhere(event)) return
   if (!clipboardData.getData('text/plain') && clipboardData.files.length === 0)
     return
   const field = takeCaret()
@@ -113,19 +114,30 @@ function onPaste(event: ClipboardEvent): void {
   )
 }
 
-/** Listen on this page; returns the end of it. */
-export function typeToCompose(): () => void {
-  // Behind every other listener of the page, whenever it came: each event puts
-  // this one at the end of the line again.
+/**
+ * Hear a key behind every other listener of the page, whenever that came: each
+ * event puts this one at the end of the line again. Returns the end of it.
+ */
+export function onLastKeyDown(
+  listener: (event: KeyboardEvent) => void,
+): () => void {
   const last = () => {
-    window.removeEventListener('keydown', onKeyDown)
-    window.addEventListener('keydown', onKeyDown)
+    window.removeEventListener('keydown', listener)
+    window.addEventListener('keydown', listener)
   }
   window.addEventListener('keydown', last, true)
-  window.addEventListener('paste', onPaste)
   return () => {
     window.removeEventListener('keydown', last, true)
-    window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keydown', listener)
+  }
+}
+
+/** Listen on this page; returns the end of it. */
+export function typeToCompose(): () => void {
+  const off = onLastKeyDown(onKeyDown)
+  window.addEventListener('paste', onPaste)
+  return () => {
+    off()
     window.removeEventListener('paste', onPaste)
   }
 }

@@ -39,6 +39,8 @@ import {
 } from '../next-prompt/NextPromptHint'
 import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
 import { useSendLock } from '../send-lock/use-send-lock'
+import { StashBadge, StashList } from '../stash/StashList'
+import { useComposerStash } from '../stash/use-composer-stash'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -147,8 +149,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
 
+  const stash = useComposerStash(shellRef, chat.composerId, state)
+
   const { folder } = files
-  const tray = folder.shown || folder.pending
+  const picksFolder = folder.shown || folder.pending
   const oneRow = phone && chat.compact === true
 
   const draftEditor = (
@@ -221,24 +225,27 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {tray ? (
+      {picksFolder || stash.rows.length > 0 ? (
         <div className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint">
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            <DirectoryPicker
-              value={folder.value}
-              color={folder.color}
-              onChange={folder.onChange}
-              locked={false}
-              disabled={locked || folder.pending}
-              defaultDir={folder.fallback}
-              worktrees={folder.worktrees}
-              noProject={folder.noProject}
-              triggerAppearance="chip"
-              popoverAlign="start"
-              className="min-w-0 max-w-[55%] shrink-0"
-            />
-            {workers.projectControls}
-          </div>
+          {picksFolder ? (
+            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+              <DirectoryPicker
+                value={folder.value}
+                color={folder.color}
+                onChange={folder.onChange}
+                locked={false}
+                disabled={locked || folder.pending}
+                defaultDir={folder.fallback}
+                worktrees={folder.worktrees}
+                noProject={folder.noProject}
+                triggerAppearance="chip"
+                popoverAlign="start"
+                className="min-w-0 max-w-[55%] shrink-0"
+              />
+              {workers.projectControls}
+            </div>
+          ) : null}
+          <StashBadge stash={stash} />
         </div>
       ) : null}
       <div className="relative">
@@ -251,6 +258,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
+        {stash.open ? (
+          <StashList stash={stash} shellRef={shellRef} frameRef={cardRef} />
+        ) : null}
         <div
           ref={cardRef}
           className={cn(
@@ -428,6 +438,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           onWorkingDirChange={folder.onChange}
           onThinkingLevelChange={models.onThinkingLevelChange}
           onPermissionModeChange={options.permissions.onChange}
+          onStash={
+            state.blocked
+              ? undefined
+              : () => {
+                  setSettingsOpen(false)
+                  stash.press()
+                }
+          }
+          stashes={state.hasContent}
           attachDisabled={state.blocked}
           controls={workers.controls}
           agentOptions={options.agent}
