@@ -28,6 +28,9 @@ mod review_bots;
 mod review_bots_tests;
 pub mod setup;
 pub mod standing;
+mod start;
+#[cfg(test)]
+mod start_tests;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -76,6 +79,19 @@ pub enum Failure {
         "webhooks disabled or storage unavailable; enable and restart after configuring dependencies"
     )]
     Disabled,
+    /// The stored watches cannot be reached: why, and what to do about it.
+    #[error("{0}")]
+    Unopened(String),
+    /// Only for a worker without webhooks: why it cannot open a store at all.
+    #[error(
+        "the github worker cannot use its webhook settings, so it looks at no pull request ({0}). It reads them only when it starts: correct them, then restart it"
+    )]
+    Settings(String),
+    /// Somebody holds the lock of the store, whose path this is.
+    #[error(
+        "another github worker has {0} open, where this one keeps its watches too, so this one looks at no pull request. Stop the other worker, or give this one another webhooks.storage_path and restart it"
+    )]
+    InUse(String),
     #[error("watch not found")]
     NotFound,
     #[error("watch_id already watches something else")]
@@ -164,8 +180,9 @@ pub struct Service {
     config: WebhookConfig,
     /// Open from the start with webhooks, else from the first watch.
     store: OnceLock<Store>,
-    /// Why storage did not open while webhooks were enabled at startup.
-    storage_error: Option<String>,
+    /// Why the store does not open, as of the last try. It counts only while
+    /// `store` is empty.
+    storage_error: std::sync::Mutex<Option<String>>,
     operations: Mutex<()>,
     clock: Mutex<poll::Clock>,
     #[cfg(test)]
@@ -173,10 +190,10 @@ pub struct Service {
 }
 impl Service {
     pub fn store(&self) -> Result<&Store> {
-        self.store.get().ok_or(if self.polls() {
-            Failure::NotFound // Nothing was watched yet.
-        } else {
-            Failure::Disabled
+        self.store.get().ok_or_else(|| match self.storage_error() {
+            _ if !self.polls() => Failure::Disabled,
+            Some(why) => Failure::Unopened(why),
+            None => Failure::NotFound, // Nothing was watched yet.
         })
     }
     async fn invoke(&self, function_id: &str, payload: Value) -> Result<Value> {

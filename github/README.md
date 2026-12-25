@@ -167,7 +167,12 @@ only by webhook. Without webhooks:
   a failed one is not told: `health.last_error` says so. It also says when the
   login may not read a part, as with a token that has no access to checks.
 - The watch is kept in `webhooks.storage_path` and goes on after a restart.
-  That file is made with the first watch, not when the worker starts.
+  That file is made with the first watch, not when the worker starts. When it is
+  there and cannot be opened, nothing in it is changed: `github::pr::watch` and
+  `watch-status` fail with the cause and what to do, and
+  `github::setup::webhooks-status` has the same in `storage_error`. The worker
+  tries again every 30 seconds. Two workers cannot share the file: give each its
+  own `webhooks.storage_path`.
 
 ### What it tells
 
