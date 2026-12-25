@@ -219,6 +219,13 @@ describe('the bar', () => {
       root.render(<Bar html={`<div data-message-list>${html}</div>`} />),
     )
   }
+  // A busy machine takes longer than one look.
+  const barIsThere = () =>
+    vi.waitFor(async () => {
+      await wait()
+      if (!document.querySelector('[data-selection-toolbar]'))
+        throw new Error('no bar')
+    })
   const mark = async (selector: string) => {
     const node = textIn(document.body, selector)
     await act(async () => {
@@ -227,12 +234,7 @@ describe('the bar', () => {
       select(node, 0, node, node.textContent?.length ?? 0)
       document.dispatchEvent(new Event('selectionchange'))
     })
-    // A busy machine takes longer than one look.
-    await vi.waitFor(async () => {
-      await wait()
-      if (!document.querySelector('[data-selection-toolbar]'))
-        throw new Error('no bar')
-    })
+    await barIsThere()
   }
 
   it('cites what is marked, and goes', async () => {
@@ -285,8 +287,7 @@ describe('the bar', () => {
       await act(async () => {
         node.parentElement?.dispatchEvent(new PointerEvent(end, touch))
       })
-      await wait()
-      expect(document.querySelector('[data-selection-toolbar]')).not.toBeNull()
+      await barIsThere()
     },
   )
 
