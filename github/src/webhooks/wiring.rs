@@ -230,39 +230,13 @@ async fn deliver_notification(
 /// once something is watched, or was when the worker stopped.
 pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     let config = cell.read().await.webhooks.clone();
-    // Without webhooks a plain start opens nothing: only watches, or a last
-    // notification, that a previous process left behind.
-    let before = config.clone();
-    let watched_before = storage_task(async move {
-        let path = Path::new(&before.storage_path);
-        Ok(path.exists()
-            && Store::inspect(path).is_ok_and(|d| !d.watches.is_empty() || !d.jobs.is_empty()))
-    })
-    .await
-    .unwrap_or(false);
-    let (store, storage_error) = if config.enabled || watched_before {
-        let storage_config = config.clone();
-        match storage_task(async move {
-            validate_config(&storage_config)?;
-            Store::open(Path::new(&storage_config.storage_path))
-        })
-        .await
-        {
-            Ok(s) => (OnceLock::from(s), None),
-            Err(e) => {
-                tracing::error!(error = %e, "webhook storage unavailable; mutations disabled");
-                (OnceLock::new(), Some(e.to_string()))
-            }
-        }
-    } else {
-        (OnceLock::new(), None)
-    };
+    let (store, storage_error) = start::store_at_start(&config).await;
     let service = Arc::new(Service {
         iii: iii.clone(),
         cell: cell.clone(),
         config,
         store,
-        storage_error,
+        storage_error: storage_error.into(),
         operations: Mutex::new(()),
         clock: Default::default(),
         #[cfg(test)]
@@ -472,6 +446,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         tracing::info!(
             "webhook observers submitted; activation failures are logged and recorded in health"
         );
+    } else if service.polls() && service.storage_error().is_some() {
+        tokio::spawn(start::open_when_possible(service));
     }
 }
 #[derive(Deserialize, JsonSchema)]
@@ -637,6 +613,9 @@ async fn keep_observed(
                     );
                     record_activation_error(&s, Some(error), None).await;
                 }
+                if s.polls() && source.function_id() == "queue::on-message" {
+                    publish_again(s).await;
+                }
                 return;
             }
             Err(e) => e,
@@ -671,6 +650,22 @@ async fn keep_observed(
         let _ = handle.dispose().await;
         tokio::time::sleep(retry).await;
         retry = (retry * 2).min(std::time::Duration::from_secs(REOBSERVE_MAX_SECS));
+    }
+}
+
+/// Publish what is pending once more, now that the queue has a subscriber: what
+/// came before went to nobody, and its turn would come after a minute. A job
+/// that arrives twice is done once, as `process` finds it gone.
+async fn publish_again(s: Arc<Service>) {
+    let published = storage_task(async move {
+        s.store()?.change(|d| {
+            d.publications.clear();
+            Ok(())
+        })?;
+        s.publish_pending().await
+    });
+    if let Err(e) = published.await {
+        tracing::warn!(error = %e, "publishing again failed; durable jobs retained");
     }
 }
 
