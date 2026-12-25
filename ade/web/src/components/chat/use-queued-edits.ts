@@ -175,12 +175,11 @@ export function useQueuedEdits({
       id: string,
       payload: QueuedEditPayload,
       reason: KeptReason,
-      claim?: Hold,
+      stops: number,
     ) => {
-      // A Stop since browsing began: the person asked for nothing more to
-      // go out on its own, so the original waits in the composer instead.
-      const stoppedSince =
-        reason === 'original' && claim && claim.stops !== stopsRef.current
+      // A Stop since then: the person asked for nothing more to go out on
+      // its own, so it waits in the composer instead.
+      const stoppedSince = stops !== stopsRef.current
       if (!stoppedSince && canSend()) send(payload, reason, id)
       else keepAsDraft(conversationId, payload, reason)
     },
@@ -271,8 +270,14 @@ export function useQueuedEdits({
           if (original) {
             // An unclear unqueue may have left the original queued: it goes
             // to the draft, never out a second time.
-            if (outcome === 'removed') deliver(id, original, 'original', claim)
-            else keepAsDraft(conversationId, original, 'original')
+            if (outcome === 'removed') {
+              deliver(
+                id,
+                original,
+                'original',
+                claim?.stops ?? stopsRef.current,
+              )
+            } else keepAsDraft(conversationId, original, 'original')
           }
         }
         unhold(id, claim)
@@ -286,6 +291,8 @@ export function useQueuedEdits({
   const edit = useCallback(
     (id: string, payload: QueuedEditPayload | null) => {
       const claim = holdsRef.current.get(id)
+      // A Stop before this Enter does not count: the person sends it now.
+      const stops = stopsRef.current
       void take(id).then(async (reserved) => {
         // Enter before the reservation landed, or a reservation that said
         // no: the edit may go only once the original is confirmed out.
@@ -298,7 +305,7 @@ export function useQueuedEdits({
         unhold(id, claim)
         if (payload === null) return
         if (outcome === 'removed') {
-          deliver(id, payload, 'edit', claim)
+          deliver(id, payload, 'edit', stops)
           return
         }
         if (outcome === 'unknown') {
