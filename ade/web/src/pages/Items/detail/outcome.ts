@@ -166,6 +166,12 @@ export function outcomeOf({
       text: 'It goes into another branch now, so nothing was done. Look at it, then decide again.',
       problem,
     }
+  if (problem.code === 'half_done')
+    return {
+      became: 'refused',
+      text: `Only a part of it was done: ${problem.message}`,
+      problem,
+    }
   if (gotNoAnswer(failure))
     return shows
       ? { became: 'done', text: `${done} The answer got lost on the way.` }

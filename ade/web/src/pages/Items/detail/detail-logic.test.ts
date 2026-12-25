@@ -123,6 +123,16 @@ describe('what became of a write', () => {
     expect(became(closed, refusal).became).toBe('done')
   })
 
+  it('never takes half of it for done', () => {
+    const half = new Error(
+      'half_done: It is a draft now, the label is not set.',
+    )
+    expect(became(before, half)).toMatchObject({
+      became: 'refused',
+      text: 'Only a part of it was done: It is a draft now, the label is not set.',
+    })
+  })
+
   it('says which of a comment and the closing happened', () => {
     const failure = { code: 'invalid', message: 'The service said no.' }
     const body = { markup: 'markdown', value: 'Not needed' }

@@ -17,7 +17,7 @@ import type {
   Source,
 } from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
-import { takeFresh } from './fresh'
+import { takeFresh, wantFresh } from './fresh'
 import type { ListPage } from './merge-lists'
 import { idsOf } from './read-list'
 
@@ -155,12 +155,14 @@ export function useItemThreads(
   first: FilesAnswer | undefined,
   visible: boolean,
 ) {
+  const queryKey = [ROOT, 'threads', worker, id, headSha]
   return useQuery({
-    queryKey: [ROOT, 'threads', worker, id, headSha],
+    queryKey,
     queryFn: () =>
       callWorker<FilesAnswer>(worker, 'files', {
         id,
         ...(headSha ? { head_sha: headSha } : {}),
+        ...takeFresh(queryKey),
       }),
     initialData: first,
     enabled: visible && first !== undefined,
@@ -193,7 +195,7 @@ export function useItemsChange(
       const refetchType = focusManager.isFocused() ? 'active' : 'none'
       void queries.invalidateQueries({
         refetchType,
-        predicate: ({ queryKey, state }) => {
+        predicate: ({ queryKey, queryHash, state }) => {
           const [root, what, , id] = queryKey
           if (root !== ROOT) return false
           if (what === 'list')
@@ -202,10 +204,12 @@ export function useItemsChange(
               isIn(state.data as ListPage | undefined)
             )
           // The patches of a commit don't change; what is said about them does.
-          return (
+          const isIt =
             (what === 'item' || what === 'threads') &&
             (changed.has('') || changed.has(String(id)))
-          )
+          // The worker may still have what it read a minute ago.
+          if (isIt) wantFresh(queryHash)
+          return isIt
         },
       })
       changed.clear()

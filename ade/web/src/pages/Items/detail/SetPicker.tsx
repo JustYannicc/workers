@@ -1,9 +1,13 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { type ReactNode, useState } from 'react'
-import type { ChoicesRequest } from '../types'
+import type { ChoicesRequest, Need } from '../types'
 import { findAction } from './allowed-actions'
 import { type Choice, ChoicePicker } from './ChoicePicker'
 import { useItemActions } from './item-actions'
+
+// GitHub's worker has only the name so far.
+const takesAway = ({ removes, field }: Need) =>
+  removes ?? field.startsWith('remove')
 
 const FIELDS: Record<string, ChoicesRequest['field']> = {
   labels: 'label',
@@ -30,7 +34,6 @@ export function SetPicker({
   const [picks, setPicks] = useState<ReadonlyMap<string, boolean>>(new Map())
   const action = findAction(answer.can, name)
   if (!action) return null
-  const takesAway = ({ field }: { field: string }) => field.startsWith('remove')
   const add = action.needs?.find((need) => !takesAway(need))
   const remove = action.needs?.find(takesAway)
   const has = (id: string) => held.some((one) => one.id === id)
@@ -76,8 +79,8 @@ export function MilestonePicker() {
   const [pick, setPick] = useState<string | null | undefined>()
   const action = findAction(answer.can, 'milestone')
   if (!action) return null
-  const set = action.needs?.find(({ field }) => !field.startsWith('remove'))
-  const remove = action.needs?.find(({ field }) => field.startsWith('remove'))
+  const set = action.needs?.find((need) => !takesAway(need))
+  const remove = action.needs?.find(takesAway)
   const picked = pick === undefined ? (held?.id ?? null) : pick
   return (
     <ChoicePicker

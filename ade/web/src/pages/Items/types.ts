@@ -87,6 +87,8 @@ export type ProblemCode =
   | 'invalid'
   | 'head_moved'
   | 'base_moved'
+  /** The first of two steps was done, the second wasn't; `message` says. */
+  | 'half_done'
 
 export interface Problem {
   code: ProblemCode
@@ -180,6 +182,8 @@ export interface Need {
   name: string
   required: boolean
   values?: string[] | null
+  /** What is named here is taken away, not added. */
+  removes?: boolean | null
   /** `text` when missing. The last three are filled from `items::choices`. */
   of?:
     | 'text'
@@ -209,7 +213,8 @@ export interface ItemAction {
 /**
  * The lines a thread is about, and what a new comment on a line sends back as
  * it is: an added line has `new_line`, a removed one `old_line`, an unchanged
- * one both. `start_…` is the first of several lines, on the same side.
+ * one both. `start_…` is the first of several lines of one hunk; it may be on
+ * the other side.
  */
 export interface OnLines {
   path: string

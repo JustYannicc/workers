@@ -11,6 +11,9 @@ const wanted = new Set<string>()
 export const takeFresh = (key: QueryKey): { fresh?: true } =>
   wanted.delete(hashKey(key)) ? { fresh: true } : {}
 
+/** The next reading of this one asks the service. */
+export const wantFresh = (queryHash: string) => wanted.add(queryHash)
+
 /** Reads again what is on the screen under a key, from the service itself. */
 export async function lookAgain(
   queries: QueryClient,
@@ -19,6 +22,6 @@ export async function lookAgain(
   for (const query of queries
     .getQueryCache()
     .findAll({ queryKey, type: 'active' }))
-    wanted.add(query.queryHash)
+    wantFresh(query.queryHash)
   await queries.invalidateQueries({ queryKey })
 }
