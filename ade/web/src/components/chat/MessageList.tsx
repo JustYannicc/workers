@@ -97,6 +97,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { createRowHeights } from './row-heights'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -113,7 +114,6 @@ import {
 import { mergeThoughtRuns } from './thought-runs'
 import {
   agentMovedPast,
-  estimateRowSlot,
   type FlatTimelineRow,
   flattenTimelineRows,
   isHistoryPrepend,
@@ -834,20 +834,30 @@ export function MessageList({
           renderedRowKeysRef.current.includes(flat.key) ? [index] : [],
         )
       : null
+  // Guessed anew once the first rows were drawn, still behind the veil: a new
+  // key function makes the virtualizer ask for every height again.
+  const [rowHeights] = useState(createRowHeights)
+  const landed = tailState !== 'initializing'
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `landed` asks for the heights again, see above.
   const getRowKey = useCallback(
     (index: number) => flatRows[index]?.key ?? index,
-    [flatRows],
+    [flatRows, landed],
   )
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: windowed,
     count: flatRows.length,
     getScrollElement: () => containerRef.current,
     getItemKey: getRowKey,
-    estimateSize: estimateRowSlot,
+    estimateSize: (index) => rowHeights.guess(flatRows[index]),
     overscan: WINDOW_OVERSCAN_ROWS,
     initialRect: { width: 0, height: windowed ? window.innerHeight : 0 },
     observeElementRect: observeNonEmptyRect,
-    measureElement: measureRowSlot,
+    measureElement: (element, entry, instance) => {
+      const slot = measureRowSlot(element, entry, instance)
+      const flat = flatRows[instance.indexFromElement(element)]
+      if (flat) rowHeights.learn(flat, slot, element.offsetWidth)
+      return slot
+    },
     // Recorded so a correction is not read as the reader scrolling up.
     scrollToFn: (offset, { adjustments = 0 }) => {
       const container = containerRef.current
@@ -1204,12 +1214,14 @@ export function MessageList({
     writeScrollTop(container, tailScrollTarget(container))
     if (!transcriptHydrated) return
     didInitialScrollRef.current = true
+    rowHeights.forget()
     transitionTailState('following')
   }, [
     cancelTailAnimation,
     hasScrollableContent,
     isThinking,
     messages,
+    rowHeights,
     transcriptHydrated,
     transitionTailState,
     writeScrollTop,
