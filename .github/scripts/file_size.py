@@ -138,8 +138,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", default="HEAD")
+    parser.add_argument("--over", choices=("warn", "fail"), default="fail",
+                        help="when a new or shorter file goes over the limit (default: fail)")
     parser.add_argument("--growth", choices=("warn", "fail"), default="fail",
-                        help="what a file that was too long already and grew is (default: fail)")
+                        help="when a file that was over it already grows (default: fail)")
     args = parser.parse_args()
     os.chdir(git("rev-parse", "--show-toplevel").decode().strip())
     exceptions = pathlib.Path(EXCEPTIONS)
@@ -148,7 +150,7 @@ def main() -> int:
     failed = False
     found = [(change, text) for change in changes(args.base, args.head) if (text := problem(change, allowed))]
     for change, text in found:
-        warns = args.growth == "warn" and grew(change)
+        warns = (args.growth if grew(change) else args.over) == "warn"
         failed |= not warns
         print(f"::{'warning' if warns else 'error'} file={change.path}::{change.path} {text}.")
     if found:

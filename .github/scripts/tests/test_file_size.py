@@ -77,14 +77,18 @@ def test_what_may_stay_passes(repo, files) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_long_file_that_grows_can_be_only_a_warning(repo) -> None:
+@pytest.mark.parametrize(("part", "other", "files"), [
+    ("--growth", "--over", {"w/src/long.rs": code(601)}),
+    ("--over", "--growth", {"w/src/new.rs": code(501)}),
+    ("--over", "--growth", {"w/src/short.rs": code(501)}),
+])
+def test_each_part_can_only_warn(repo, part, other, files) -> None:
     root, commit = repo
-    commit({"w/src/long.rs": code(601)})
-    result = check(root, "--growth", "warn")
+    commit(files)
+    result = check(root, part, "warn")
     assert result.returncode == 0
-    assert "::warning file=w/src/long.rs::" in result.stdout
-    commit({"w/src/new.rs": code(501)})
-    assert check(root, "--growth", "warn").returncode == 1
+    assert f"::warning file={next(iter(files))}::" in result.stdout
+    assert check(root, other, "warn").returncode == 1
 
 
 def test_inline_rust_tests_do_not_count() -> None:
