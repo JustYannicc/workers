@@ -649,7 +649,8 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
-| `github::repo::templates` | `repo` for private repositories, none for public ones | Contents: read, also of the owner's `.github` |
+| `github::repo::file`, `github::commit::files` | `repo` for private repositories, none for public ones | Contents: read |
+| `github::repo::templates` | the same | Contents: read, also of the owner's `.github` |
 | `github::pr::close`, `github::pr::reopen`, `github::pr::ready`, `github::pr::draft`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve`, `github::pr::leave-queue` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::comment::edit`, `github::comment::delete`, `github::comment::react` | the same | Issues or Pull requests: write, by where the comment is |
 | `github::comment::read`, `github::comment::reactions` | `repo` for private repositories, none for public ones | Issues and Pull requests: read |
@@ -804,7 +805,8 @@ older one refuses it and nothing is closed.
 ## The reads behind the native UI
 
 Read-only and allowed by `iii-permissions.yaml`. Each keeps its last answer
-for a short time, answers it again with `late` when GitHub does not give a new
+for a short time (not `github::repo::file` and `github::commit::files`, which
+read what never changes), answers it again with `late` when GitHub does not give a new
 one (`rate_limited`, `offline`, `timeout`, `github_error`), and takes
 `fresh: true` to ask anyway. The account that asked is part of what is kept:
 after a change of login nothing of the one before is answered. What a person
@@ -818,6 +820,17 @@ counted in its `more`; and a text that was cut says `cut: true`. When GitHub's
 own answer is over 24 MB, the worker asks for it again in smaller parts, and
 fails with `too_big` only when one of those is as large.
 
+gh writes the characters that control a terminal in another way in every answer
+of GitHub's, `^[` for an escape, also where a text only spells one out
+(`\u001b`). So such a character in a comment, a patch, a commit message or a
+template is not what somebody wrote. `github::repo::file` reads a file with one
+again in a way that gh leaves alone.
+
+A commit is found through any repository that shares it: GitHub keeps those of a
+fork and of its parent together, as a pull request from a fork needs. That
+`github::repo::file` or `github::commit::files` has one is no sign that it is on
+a branch of that repository.
+
 | Function | Asks | Answers |
 |---|---|---|
 | `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. GitHub only works out whether a pull request merges once it is asked: the page waits a few seconds for that, and what is still missing then counts in `left_out`, with an `unsettled` in `problems`. `refresh_ms` says when to ask again: slower as the hour's points go |
@@ -826,7 +839,9 @@ fails with `too_big` only when one of those is as large.
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
 | `github::repo::options` | `{}` | The same, as the choices of a widget's form |
 | `github::repo::choices` | `{ repo }` | Its labels, people and milestones |
-| `github::pr::files` | `{ repo, number, path?, patches? }` | The files with their patches, the threads on their lines, and which the person has read |
+| `github::pr::files` | `{ repo, number, path?, patches?, after? }` | The files with their patches, the threads on their lines, and which the person has read. 300 at a time: `next`, sent back as `after`, gives the ones after them. With 100 files or more they take several requests. When a commit arrives between two of them, or another branch becomes the base, it is another list: `head_moved` or `base_moved`, begin again. With fewer that is not noticed, and `head_sha` is then the older commit. The threads of all parts come with the first; `more_threads` says how many are missing past the first 100 |
+| `github::repo::file` | `{ repo, commit, path }` | A file as it is at a commit. `kind` is `text`, with all of it in `text` up to 1 MB, byte for byte, or says why there is none: `binary`, `other_encoding` (no UTF-8), `too_big`, `lfs` (with the size of the real one), `submodule` (with its repository and commit), `folder`. Of a `link`, `text` is where it points |
+| `github::commit::files` | `{ repo, commit, page?, path? }` | What one commit changes, 100 files a page, with their patches, and its message. `next_page` leads on; `more` says that GitHub's list ends at 3,000 files and the commit may not; `path` gives the patch of one that was `too_big` for the page |
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |

@@ -1,8 +1,8 @@
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    headRefOid changedFiles
+    headRefOid baseRefName changedFiles
     files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
-    reviewThreads(first: 100) { ...Threads }
+    reviewThreads(first: 100) { totalCount ...Threads }
   } }
 }
 fragment Who on Actor { __typename login ... on User { name } }

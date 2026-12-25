@@ -644,7 +644,7 @@ class Graph:
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
-            'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
+            'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
         }
 
     def branches(self, repo):
@@ -663,7 +663,7 @@ class Graph:
             return demo_work.folder(self, repo, expression.split(':', 1)[1])
         found = self.branches(repo)
         at = expression if expression in found.values() else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
-        return at and {'__typename': 'Commit', 'oid': at}
+        return at and {'__typename': 'Commit', 'oid': at, '__call__': True, 'file': lambda path: demo_work.entry_at(self, repo, path)}
 
     def create_ref(self, given):
         repo, name = given['repositoryId'].removeprefix('R_'), given['name'].removeprefix('refs/heads/')
@@ -868,8 +868,9 @@ def carry_out(graph, query, variables, host='github.com'):
         elif 'first' in args:
             before = int(args['after']) + 1 if args.get('after') else 0
             rows = rows[before:before + args['first']]
+        # The cursor of a page's end is that of its last row.
         return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'issueCount': graph.s.get('found', total),
-                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + args['first'], 'endCursor': str(before + len(rows) - 1)},
+                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + args['first'], 'endCursor': str(before + len(rows) - 1) if rows else None},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
     def merge(into, new):
@@ -897,7 +898,7 @@ def carry_out(graph, query, variables, host='github.com'):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'node') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'node', 'file') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -1100,7 +1101,7 @@ def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
     try:
-        answer = demo_work.rest(graph, now, comment, path, method, stdin)
+        answer = demo_work.rest(graph, now, comment, plain[0], method, stdin)
     except demo_work.Refusal as e:
         refuse(*e.args)
     if answer is not None:
@@ -1132,8 +1133,12 @@ def rest(state, graph, now, args, stdin):
     what = m[3]
     url = f"https://github.com/acme/{item['repo']}/pull/{item['number']}"
     if what == 'files':
+        size, page = (int(re.search(rf'[?&]{key}=(\d+)', plain[0])[1]) for key in ('per_page', 'page'))
         print(json.dumps([{'filename': p, 'status': s, 'additions': sum(x.startswith('+') for x in d.split('\n')), 'deletions': sum(x.startswith('-') for x in d.split('\n')),
-                           'patch': d, 'sha': item['sha']} for p, s, d in item['files']]))
+                           'patch': d, 'sha': item['sha']} for p, s, d in item['files'][(page - 1) * size:page * size]]))
+        if page == item.get('pushed_after'):
+            # Somebody pushes while the rest is still being read.
+            item['sha'] = 'eeeeeee'
     elif what == 'artifacts' or re.fullmatch(r'artifacts/\d+', what):
         def card(a, v):
             at, commit, body = v
@@ -1180,6 +1185,8 @@ def rest(state, graph, now, args, stdin):
 
 def command(state, graph, now, argv, stdin):
     verb, args = ' '.join(argv[:2]), argv[2:]
+    if argv[0] == 'api':
+        sys.stdout = demo_work.Rewritten(sys.stdout)
     if verb == 'auth token':
         print(os.environ['GH_TOKEN'])
         return

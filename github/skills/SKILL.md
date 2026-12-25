@@ -93,6 +93,8 @@ an address: another host is refused unless a person listed it in
   `github::items::list`. Read `problems`, `late` and `unsupported` before saying
   that there is nothing. One of them: `github::items::read` with its `id`, where
   `can` has the calls that fit it now, with the commit that was read.
+- Read a file without a checkout, as it is at the commit you are looking at:
+  `github::repo::file`. What a single commit changes: `github::commit::files`.
 - Read why a run failed without downloading its log: `github::run::failed-log`.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.
@@ -175,7 +177,8 @@ an address: another host is refused unless a person listed it in
   one comment or the reactions, by the `node_id` that `github::item` gives.
   `was` is the text it has now: of one that is `cut`, read the whole first.
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
-  people and milestones), templates (what a new issue should begin with).
+  people and milestones), templates (what a new issue should begin with), file.
+- `github::commit::*` — create, files.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.

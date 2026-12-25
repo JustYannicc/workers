@@ -305,6 +305,9 @@ impl Worker {
             if id == "github::pr::update-branch" {
                 least.insert("head_sha".into(), json!(SHA));
             }
+            if ["github::repo::file", "github::commit::files"].contains(&id.as_str()) {
+                least.insert("commit".into(), json!(SHA));
+            }
             if id == "github::comment::reactions" {
                 least.insert("node_ids".into(), json!(["x"]));
             }
@@ -579,6 +582,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             ("status", "completed"),
             ("commit_sha", SHA),
             ("head_sha", SHA),
+            ("commit", SHA),
         ] {
             if full[name].is_string() {
                 full[name] = json!(like);
@@ -605,6 +609,14 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             own.remove("url");
             // Not the one that was read for `pr::artifact`, which it would lend.
             own.insert("artifact".into(), json!(3));
+        }
+        if id == "github::pr::files" {
+            // Only what an answer gave goes there.
+            own.remove("after");
+        }
+        if id == "github::commit::files" {
+            // That server's commits change nothing.
+            own.remove("path");
         }
         match id {
             // A path is written or deleted, not both.

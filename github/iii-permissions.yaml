@@ -71,6 +71,8 @@ rules:
   - github::comment::read
   - github::comment::reactions
   - github::repo::templates
+  - github::repo::file
+  - github::commit::files
   # What a page for pull requests or issues reads (src/items).
   - github::items::sources
   - github::items::list

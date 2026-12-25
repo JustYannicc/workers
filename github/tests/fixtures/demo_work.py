@@ -1,6 +1,10 @@
 """What demo-gh.py answers when somebody works on one pull request or issue:
 the REST writes and the GraphQL nodes and mutations behind them."""
+import base64
+import hashlib
 import json
+import re
+from urllib.parse import parse_qs
 
 
 class Refused(Exception):
@@ -148,9 +152,35 @@ def file_at(graph, repo, path):
     return graph.s.get('code', {}).get(repo, {}).get(path)
 
 
+# Where GitHub's GraphQL ends a text.
+CUT = 512_000
+
+
+def raw(given):
+    """The bytes of a file: a text, `{'text': …, 'mode': …}` with maybe an `encoding`, or `{'bytes': n}` for what is no text."""
+    if isinstance(given, str):
+        return given.encode()
+    return given['text'].encode(given.get('encoding', 'utf-8')) if 'text' in given else b'\0' * given.get('bytes', 0)
+
+
 def blob(given):
-    text = given if isinstance(given, str) else given.get('text')
-    return {'__typename': 'Blob', 'text': text, 'isTruncated': False}
+    """What GraphQL says of one: in UTF-8 whatever it is written in, and with an end. `unsure`: it can't tell what it is."""
+    all_of_it, more = raw(given), {} if isinstance(given, str) else given
+    text = given if isinstance(given, str) else None if 'unsure' in more else more.get('text')
+    return {'__typename': 'Blob', 'oid': hashlib.sha1(all_of_it).hexdigest(), 'byteSize': len(all_of_it),
+            'isBinary': None if 'unsure' in more else text is None,
+            'text': text and text[:CUT], 'isTruncated': text is not None and len(text.encode()) > CUT}
+
+
+def entry_at(graph, repo, path):
+    """What a commit has at a path: here every commit has the same files."""
+    found = file_at(graph, repo, path)
+    entry = {'__typename': 'TreeEntry', 'type': 'blob', 'mode': 0o100644, 'submodule': None, 'object': None}
+    if found is None:
+        return {**entry, 'type': 'tree', 'mode': 0o040000, 'object': {'__typename': 'Tree'}} if folder(graph, repo, path) else None
+    if 'submodule' in found and not isinstance(found, str):
+        return {**entry, 'type': 'commit', 'mode': 0o160000, 'submodule': found['submodule']}
+    return {**entry, 'mode': 0o100644 if isinstance(found, str) else found.get('mode', 0o100644), 'object': blob(found)}
 
 
 def folder(graph, repo, path):
@@ -229,9 +259,29 @@ def update(item, given):
     return {'message': 'Updating pull request branch.', 'url': url_of(item)}
 
 
+def commit(graph, sha, query):
+    """One of `diffs` in the state: its files, with who wrote it and when."""
+    given = graph.s.get('diffs', {}).get(sha)
+    if given is None:
+        raise Refusal(422, f'No commit found for SHA: {sha}')
+    size, page = int(query['per_page'][0]), int(query['page'][0])
+    return {'sha': sha, 'commit': {'message': given['message'], 'author': {'name': 'Ana'}, 'committer': {'date': '2026-12-18T17:26:00Z'}},
+            'author': {'login': 'ana'}, 'parents': [{'sha': '1' * 40}], 'stats': {'additions': len(given['files']), 'deletions': 0},
+            'files': given['files'][(page - 1) * size:page * size]}
+
+
 def rest(graph, now, comment, path, method, stdin):
     """The answer, or nothing when it is not one of these."""
+    path, _, query = path.partition('?')
     parts = path.split('/')
+    if parts[:2] == ['repos', 'acme'] and parts[3:4] == ['commits'] and len(parts) == 5:
+        return commit(graph, parts[4], parse_qs(query))
+    if parts[:2] == ['repos', 'acme'] and parts[3:5] == ['git', 'blobs']:
+        for given in graph.s.get('code', {}).get(parts[2], {}).values():
+            if blob(given)['oid'] == parts[5]:
+                all_of_it = raw(given)
+                return {'sha': parts[5], 'size': len(all_of_it), 'encoding': 'base64', 'content': base64.encodebytes(all_of_it).decode()}
+        raise Refusal(404, 'Not Found')
     if parts[:2] != ['repos', 'acme'] or len(parts) < 5 or not parts[4].isdigit():
         return None
     item, what = graph.find(parts[2], int(parts[4])), '/'.join(parts[5:])
@@ -256,6 +306,30 @@ def rest(graph, now, comment, path, method, stdin):
 
 
 # ---- gh ----
+
+def as_gh_writes(text):
+    """gh 2.108 rewrites what controls a terminal in every JSON answer, also what a file only spells out."""
+    def caret(m):
+        before, code = m[1], int(m[2], 16)
+        if code in (9, 10, 11, 13) or 0x20 <= code < 0x80 or code > 0x9f:
+            return m[0]
+        # After an odd number of them the caret would make no JSON.
+        return before + '\\' * (len(before) % 2) + '^' + chr(code % 0x80 + 64)
+    return re.sub(r'(\\*)\\u00([0-9a-fA-F]{2})', caret, text)
+
+
+class Rewritten:
+    """The stdout of `gh api`."""
+
+    def __init__(self, out):
+        self.out = out
+
+    def write(self, text):
+        return self.out.write(as_gh_writes(text))
+
+    def flush(self):
+        self.out.flush()
+
 
 def ready(item, undo, fail, warn):
     """`gh pr ready` as 2.108 says it."""

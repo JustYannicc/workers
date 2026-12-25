@@ -116,6 +116,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::comment::read",
             "github::comment::reactions",
             "github::repo::templates",
+            "github::repo::file",
+            "github::commit::files",
             "github::items::sources",
             "github::items::list",
             "github::items::read",

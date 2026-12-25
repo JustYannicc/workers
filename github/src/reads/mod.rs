@@ -7,6 +7,7 @@
 //! `github::on-called`'s feed.
 
 pub mod artifacts;
+pub mod code;
 pub mod facts;
 pub mod files;
 pub mod gh;
@@ -15,6 +16,7 @@ pub(crate) mod kept;
 pub(crate) mod limit;
 pub mod media;
 pub mod overview;
+mod part;
 pub mod pending;
 pub mod reactions;
 pub mod templates;
