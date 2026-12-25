@@ -171,7 +171,9 @@ them. An agent observes through `harness::observe`
   background job finishes, is killed, or fails, with
   `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }`.
   `stopped_by: "person"` is no crash: a person stopped it, so don't start it
-  again unasked.
+  again unasked. `stopped_by: "restart"`: the shell worker was restarted. With
+  `killed` the job ended with it; with `failed` it may still run, so look before
+  you start it again.
   Pass your own `job_id` to `shell::exec_bg` and observe it before starting
   the job, or observe the returned one: an observer added after its job
   finished receives the event while the job is retained. Read the output

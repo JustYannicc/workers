@@ -697,7 +697,12 @@ The event excludes stdout and stderr. Read captured output with
 
 Replay and output retrieval depend on the job record remaining in this
 worker's memory. Finished records are pruned after `job_retention_secs`
-(default `3600`, one hour after completion), and a worker restart loses them.
+(default `3600`, one hour after completion), and a worker restart loses them. A
+host job of a chat that was still running at the restart comes back without its
+output and with `stopped_by: "restart"`: `killed` when it ended with the worker,
+`failed` when it was lost sight of and may still run. An observer of that job is
+notified then, one that stays observing perhaps a second time, and the chat gets a
+line that names the program.
 Observe and retrieve output within that window; a pruned record cannot be
 replayed and `shell::status` returns `S211`. Delivery is best effort, without
 retries or a durable event history.
