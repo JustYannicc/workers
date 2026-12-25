@@ -37,9 +37,10 @@ import { ChatActions } from './chat/ChatActions'
 import { REVIEW, useDraft } from './drafts'
 import { useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
+import { MainMergeButton, MergeMenu, type Method, useMethod } from './merging'
 import { ServiceLink, webUrl } from './ServiceLink'
 
-function PrimaryAction() {
+function PrimaryAction({ method }: { method: Method }) {
   const { answer, service, busy, start } = useItemActions()
   const primary = primaryOf(answer)
   if (!primary) return null
@@ -56,27 +57,35 @@ function PrimaryAction() {
   }
   if (primary.kind === 'waits')
     return (
-      <Hint label={`${service} merges it by itself once nothing is missing.`}>
+      <Hint
+        label={`${service} merges it by itself once nothing is missing. What is pushed until then goes in too.`}
+      >
         <Badge variant="secondary">
           <GitMerge aria-hidden />
-          {primary.label}
+          {primary.inQueue ? 'In the merge queue' : 'Auto-merge is on'}
         </Badge>
       </Hint>
     )
-  if (primary.kind === 'link') {
-    const link = (
+  if (primary.kind === 'conflicts')
+    return (
       <ServiceLink
         size="xs"
-        variant={primary.main ? 'default' : 'secondary'}
-        aria-label={`${primary.label} on ${service}`}
+        variant="secondary"
+        aria-label={`Resolve conflicts on ${service}`}
       >
-        {primary.label}
+        Resolve conflicts
         <span className="@max-md/item:hidden"> on {service}</span>
         <ExternalLink aria-hidden />
       </ServiceLink>
     )
-    return primary.why ? <Hint label={primary.why}>{link}</Hint> : link
-  }
+  if (primary.kind === 'merge')
+    return (
+      <MainMergeButton
+        does={primary.does}
+        action={primary.action}
+        method={method.method}
+      />
+    )
   const { action } = primary
   const why = action.blocked?.why
   const button = (
@@ -158,7 +167,13 @@ function MenuAction({ action }: { action: ItemAction }) {
   )
 }
 
-function ActionsMenu({ onRefresh }: { onRefresh: () => void }) {
+function ActionsMenu({
+  method,
+  onRefresh,
+}: {
+  method: Method
+  onRefresh: () => void
+}) {
   const { answer, service } = useItemActions()
   const { url, label } = answer.item
   const href = webUrl(url)
@@ -192,6 +207,7 @@ function ActionsMenu({ onRefresh }: { onRefresh: () => void }) {
           <Copy aria-hidden />
           Copy {label}
         </DropdownMenuItem>
+        <MergeMenu method={method} />
         {menuGroups(answer).map((group) => (
           <Fragment key={group[0].action}>
             <DropdownMenuSeparator />
@@ -221,6 +237,7 @@ export function HeaderActions({
   onClose: () => void
 }) {
   const { busy } = useItemActions()
+  const method = useMethod()
   return (
     <div className="flex shrink-0 items-center gap-1.5">
       <span
@@ -242,9 +259,9 @@ export function HeaderActions({
         />
       </span>
       <ApproveAction onFinishReview={onFinishReview} />
-      <PrimaryAction />
+      <PrimaryAction method={method} />
       <ChatActions />
-      <ActionsMenu onRefresh={onRefresh} />
+      <ActionsMenu method={method} onRefresh={onRefresh} />
       <IconButton label="Close" size="xs" onClick={onClose}>
         <X />
       </IconButton>

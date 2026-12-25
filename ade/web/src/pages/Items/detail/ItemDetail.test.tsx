@@ -38,6 +38,11 @@ const wait = () =>
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 const press = async (name: string | RegExp) => {
+  // A busy machine takes longer than one look.
+  await vi.waitFor(async () => {
+    await wait()
+    button(name)
+  })
   await settle(async () => button(name).click())
   await wait()
 }
@@ -179,14 +184,84 @@ it('keeps what is there when a refresh fails, and says so', async () => {
   expect(text()).toContain('Harbor does not answer. This is from')
 })
 
-it('leads to the service instead of merging', async () => {
-  const merge = act('merge', { asks: true })
+const METHODS = {
+  needs: [
+    {
+      field: 'method',
+      name: 'How',
+      required: true,
+      values: ['squash', 'rebase'],
+    },
+  ],
+}
+const seenNow = { input: { head_sha: HEAD, base: 'main' } }
+
+it('merges the commit on the screen, with the second click', async () => {
+  const merge = act('merge', { ...METHODS, ...seenNow, asks: true })
   await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
-  const link = button(/^Merge on /)
-  expect(link.tagName).toBe('A')
-  expect(link.getAttribute('href')).toBe(
-    'https://code.example/harbor/ferry/pull/12',
+  await press('Squash and merge')
+  expect(calls.runAction).not.toHaveBeenCalled()
+  answer = answerWith({}, { state: { category: 'merged' } })
+  await press('Confirm merge?')
+  expect(calls.runAction.mock.calls).toEqual([[merge, { method: 'squash' }]])
+  expect(text()).toContain('It is merged.')
+})
+
+it('merges nothing that somebody pushed meanwhile', async () => {
+  const merge = (head_sha: string) =>
+    act('merge', { ...METHODS, input: { head_sha, base: 'main' }, asks: true })
+  const at = (head_sha: string) =>
+    answerWith(
+      { can: [merge(head_sha)] },
+      {
+        merge: { state: 'ready' },
+        branch: { head: 'winter', base: 'main', head_sha },
+      },
+    )
+  await open(at(HEAD))
+  answer = at(NEWER)
+  await readAgain()
+  calls.runAction.mockRejectedValue({ code: 'head_moved', message: 'Moved.' })
+  await press('Squash and merge')
+  await press('Confirm merge?')
+  // What goes along is what was on the screen, so the worker refuses it.
+  expect(calls.runAction.mock.calls[0][0].input.head_sha).toBe(HEAD)
+  expect(text()).toContain('New commits arrived, so nothing was done.')
+})
+
+it('turns auto-merge on while something is missing, and off again', async () => {
+  const auto = act('auto_merge', { ...METHODS, ...seenNow, asks: true })
+  const why = 'A review is missing.'
+  const merge = act('merge', { ...METHODS, blocked: { why } })
+  await open(
+    answerWith({ can: [merge, auto] }, { merge: { state: 'blocked' } }),
   )
+  await press(/^Auto-merge/)
+  const off = act('stop_auto_merge')
+  answer = answerWith({ can: [merge, off] }, { merge: { state: 'blocked' } })
+  await press('Confirm auto-merge?')
+  expect(calls.runAction.mock.calls).toEqual([[auto, { method: 'squash' }]])
+  expect(text()).toContain('Auto-merge is on')
+  await press('More')
+  await settle(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find((node) => node.textContent === 'Turn off auto-merge')
+      ?.click(),
+  )
+  expect(calls.runAction.mock.lastCall?.[0]).toEqual(off)
+})
+
+it('keeps the way it is merged for the next one', async () => {
+  const merge = act('merge', { ...METHODS, ...seenNow })
+  await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
+  await press('More')
+  await settle(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role=menuitemradio]')]
+      .find((node) => node.textContent === 'Rebase and merge')
+      ?.click(),
+  )
+  expect(button('Rebase and merge')).toBeTruthy()
+  expect(localStorage.getItem('iii::merge-method')).toBe('rebase')
 })
 
 it('greys out what is blocked, with the reason', async () => {
