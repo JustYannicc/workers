@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { holdComposerPlace } from '@/lib/composer-place'
 import {
   refreshSkillPhrases,
   resetSkillPhrasesForTests,
@@ -142,6 +143,12 @@ const paste = (text: string) =>
       },
     )
     field().dispatchEvent(event)
+  })
+/** Dictated at the caret, as the voice worker does it. */
+const say = (text: string, heard: string | null = text) =>
+  act(async () => {
+    const place = holdComposerPlace(field())
+    place?.insert(text, heard === null ? undefined : { heard })
   })
 const send = async () => {
   await act(async () =>
@@ -363,6 +370,90 @@ describe('words that are not the person’s', () => {
   })
 })
 
+describe('dictated words', () => {
+  it('light up like typed ones, and take the skill along', async () => {
+    await render()
+    await say('Baby sit this PR')
+    expect(lit()).toEqual(['Baby sit'])
+    expect((await send()).skills).toEqual(['babysit-pr'])
+  })
+
+  // Prevents: the clean-up writes a phrase nobody said, and a skill starts.
+  it('stay dark when nobody said them, after an undo and redo too', async () => {
+    await render()
+    await say('babysit this', 'maybe sit with this')
+    expect(lit()).toEqual([])
+    await act(async () => void editor().commands.undo())
+    expect(editor().getText()).toBe('')
+    await act(async () => void editor().commands.redo())
+    expect(editor().getText()).toBe('babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  it('stay dark from a page that doesn’t say it was dictation', async () => {
+    await render()
+    await say('babysit this', null)
+    expect(editor().getText()).toContain('babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  it('are known where they went, whatever stands beside them', async () => {
+    await render()
+    await type('see branch')
+    await caretTo(5)
+    await say('baby sit the ')
+    expect(editor().getText()).toBe('see baby sit the branch')
+    expect(lit()).toEqual(['baby sit'])
+  })
+
+  it('light up in place of selected words, also of the same ones', async () => {
+    await render()
+    await type('see baby')
+    await act(
+      async () => void editor().commands.setTextSelection({ from: 5, to: 9 }),
+    )
+    await say('babysit')
+    expect(editor().getText()).toBe('see babysit')
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('light up in the middle of pasted ones, which stay dark', async () => {
+    await render()
+    await paste('babysit one two')
+    await caretTo(12)
+    await say(' keep an eye on ')
+    expect(lit()).toEqual(['keep an eye on'])
+  })
+
+  it('light up in several lines', async () => {
+    await render()
+    await say('First this.\nThen babysit it.')
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('light up once the person puts a wrong word right', async () => {
+    await render()
+    await say('keep an aye on it')
+    expect(lit()).toEqual([])
+    await act(
+      async () => void editor().commands.setTextSelection({ from: 9, to: 10 }),
+    )
+    await act(async () =>
+      editor().view.dispatch(editor().state.tr.insertText('e')),
+    )
+    expect(editor().getText()).toBe('keep an eye on it')
+    expect(lit()).toEqual(['keep an eye on'])
+  })
+
+  it('are still dictated after a look at another chat', async () => {
+    await render()
+    await say('baby sit this')
+    await again({ initialText: 'another draft' })
+    await again({ initialText: 'baby sit this' })
+    expect(lit()).toEqual(['baby sit'])
+  })
+})
+
 describe('a draft that comes back', () => {
   it('is dark when nobody knows how it was written', async () => {
     await render({ initialText: 'babysit this' })
@@ -429,6 +520,14 @@ describe('a draft that comes back', () => {
       expect(lit()).toEqual(['babysit', 'polish'])
       await press('ArrowDown')
       expect(onReleaseQueued).toHaveBeenCalledWith('q1')
+    })
+
+    // Prevents: a dictated message is changed while it waits, and loses its skill.
+    it('takes along what was dictated', async () => {
+      await open('baby sit this', ['babysit-pr'])
+      expect(lit()).toEqual(['baby sit'])
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toEqual(['babysit-pr'])
     })
 
     it('still has out what was taken back before', async () => {

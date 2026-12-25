@@ -23,15 +23,24 @@ import {
   type PhraseMatch,
 } from '@/lib/skill-phrases'
 import { SKILL_PREFIX } from '@/lib/slash-commands'
+import { dictationIn } from './place'
+import {
+  ALL_TYPED,
+  type Change,
+  type ChangedBy,
+  carryOn,
+  difference,
+  type Owners,
+} from './whose-words'
 
 /**
  * Lights up the phrases of skills in what the person writes. Nothing in the
  * draft changes by it: the highlight is a decoration, and what goes along with
  * the message is read from here (`skillsOfDraft`).
  *
- * Only the person's own words count. What was pasted or put in by something
- * else stays dark, also after they wrote around it, and so does a draft nobody
- * remembers how it came about.
+ * Only the person's own words count, typed or spoken (`whose-words.ts`). What
+ * was pasted or put in by something else stays dark, also after they wrote
+ * around it, and so does a draft nobody remembers how it came about.
  */
 
 export interface LitPhrase {
@@ -43,11 +52,7 @@ export interface LitPhrase {
 }
 
 /** What is known about the draft beside its text. */
-interface Kept {
-  /** Not the person's words, by place in `text`. */
-  foreign: TextRange[]
-  /** What was put in, to know it again when an undo brings it back. */
-  inserted: readonly string[]
+interface Kept extends Owners {
   /** Skills taken back in this message. */
   off: ReadonlySet<string>
   /** Offers the person took. */
@@ -67,8 +72,7 @@ const Key = new PluginKey<PhraseState>('composer-skill-phrases')
 /** Stands for a chip or token: no letter, and nothing to look for. */
 const ATOM = '\uFFFC'
 const NOTHING: Kept = {
-  foreign: [],
-  inserted: [],
+  ...ALL_TYPED,
   off: new Set(),
   picked: new Set(),
 }
@@ -144,23 +148,27 @@ const foundIn = new WeakMap<
 function matchesIn(
   line: Line,
   index: PhraseIndex,
-  foreign: readonly TextRange[],
+  { foreign, spoken }: Owners,
   without: ReadonlySet<string>,
 ): PhraseMatch[] {
   const { length } = line.text
-  const inserted = foreign.flatMap((range) => {
-    const start = Math.max(range.start - line.start, 0)
-    const end = Math.min(range.end - line.start, length)
-    return end > start ? [{ start, end }] : []
-  })
+  const here = <T extends TextRange>(ranges: readonly T[]) =>
+    ranges.flatMap((range) => {
+      const start = Math.max(range.start - line.start, 0)
+      const end = Math.min(range.end - line.start, length)
+      return end > start ? [{ ...range, start, end }] : []
+    })
+  const inserted = here(foreign)
+  const dictated = here(spoken)
   if (inserted.some(({ start, end }) => start === 0 && end === length))
     return []
-  const asked = JSON.stringify([[...without].sort(), inserted])
+  const asked = JSON.stringify([[...without].sort(), inserted, dictated])
   const known = foundIn.get(line.node)
   if (known?.index === index && known.asked === asked) return known.matches
   const matches = findPhrases(line.text, index, {
     leaveOut: [...inserted, ...codeIn(line)],
     present: without,
+    dictated,
   })
   foundIn.set(line.node, { index, asked, matches })
   return matches
@@ -168,69 +176,57 @@ function matchesIn(
 
 /* ── whose words they are ────────────────────────────────────────── */
 
-/** The one place where two texts differ, in each of them. */
-function difference(before: string, after: string) {
-  const most = Math.min(before.length, after.length)
-  let start = 0
-  while (start < most && before[start] === after[start]) start += 1
-  let same = 0
-  while (
-    same < most - start &&
-    before[before.length - 1 - same] === after[after.length - 1 - same]
-  ) {
-    same += 1
+/** Where dictation went, by its steps: comparing the texts would be a letter
+ *  or more off when what stood there begins or ends like it. */
+function dictatedAt(
+  tr: Transaction,
+  lines: readonly Line[],
+  longer: number,
+): Change {
+  let from = Number.POSITIVE_INFINITY
+  let to = 0
+  tr.mapping.maps.forEach((map, n) => {
+    const rest = tr.mapping.slice(n + 1)
+    map.forEach((_from, _to, start, end) => {
+      from = Math.min(from, rest.map(start, -1))
+      to = Math.max(to, rest.map(end))
+    })
+  })
+  const inText = (pos: number) => {
+    const line = lines.filter((each) => each.pos <= pos).at(-1)
+    return line ? line.start + Math.min(pos - line.pos, line.text.length) : 0
   }
-  return {
-    start,
-    oldEnd: before.length - same,
-    newEnd: after.length - same,
-  }
+  const start = inText(from)
+  const newEnd = inText(to)
+  return { start, oldEnd: Math.max(start, newEnd - longer), newEnd }
 }
 
-/** Shorter pieces an undo brings back could be anybody's. */
-const TELLING = 3
-
-function carryOn(old: PhraseState, text: string, tr: Transaction): Kept {
-  const { start, oldEnd, newEnd } = difference(old.text, text)
-  const shift = newEnd - oldEnd
-  const foreign = old.foreign.flatMap((range): TextRange[] => [
-    { start: range.start, end: Math.min(range.end, start) },
-    {
-      start: Math.max(range.start, oldEnd) + shift,
-      end: range.end + shift,
-    },
-  ])
-  const added = text.slice(start, newEnd)
-  const removed = old.text.slice(start, oldEnd)
-  const touched = old.foreign.some(
-    (range) => range.start < oldEnd && range.end > start,
-  )
+function changeBy(tr: Transaction, longer: number): ChangedBy {
+  // Dictation counts as a paste too, for the undo.
+  const dictation = dictationIn(tr)
+  if (dictation) return dictation
   // Words dragged within the draft leave it as long as it was.
-  const isInsert =
-    isPasteTransaction(tr) ||
-    (tr.getMeta('uiEvent') === 'drop' && text.length > old.text.length)
-  const inserted = [
-    ...old.inserted,
-    ...(isInsert ? [added] : []),
-    // An undo can bring it back.
-    ...(touched ? [removed] : []),
-  ].filter((piece) => piece.trim().length >= TELLING)
-  let isForeign = isInsert
-  if (!isInsert && isHistoryTransaction(tr)) {
-    const piece = added.trim()
-    isForeign =
-      piece.length >= TELLING &&
-      inserted.some((one) => one.includes(piece) || piece.includes(one.trim()))
-  } else if (!isInsert && added.length > 1) {
-    // Not typed letter by letter. An IME writes whole words, everything else
-    // only moves what was there, so it stays what it was.
-    isForeign = touched && tr.getMeta('composition') == null
-  }
-  if (isForeign) foreign.push({ start, end: newEnd })
+  const dropped = tr.getMeta('uiEvent') === 'drop' && longer > 0
+  if (isPasteTransaction(tr) || dropped) return 'insert'
+  if (isHistoryTransaction(tr)) return 'undo'
+  return tr.getMeta('composition') == null ? 'edit' : 'ime'
+}
+
+function ownersAfter(
+  tr: Transaction,
+  old: PhraseState,
+  lines: readonly Line[],
+  text: string,
+): PhraseState {
+  const spoken = dictationIn(tr) !== undefined
+  if (text === old.text && !spoken) return old
+  const longer = text.length - old.text.length
+  const change = spoken
+    ? dictatedAt(tr, lines, longer)
+    : difference(old.text, text)
   return {
     ...old,
-    foreign: foreign.filter((range) => range.end > range.start),
-    inserted: [...new Set(inserted)],
+    ...carryOn(old, old.text, text, change, changeBy(tr, longer)),
   }
 }
 
@@ -260,8 +256,15 @@ const REMEMBERED = 20
 /** The blanks around a draft go when it is sent. */
 const keyOf = (chat: string, text: string) => `${chat}\n${text.trim()}`
 const leadOf = (text: string) => text.length - text.trimStart().length
-const moved = (ranges: readonly TextRange[], by: number) =>
-  ranges.map(({ start, end }) => ({ start: start + by, end: end + by }))
+const moved = <T extends Kept>(kept: T, by: number): T => {
+  const all = <R extends TextRange>(ranges: readonly R[]) =>
+    ranges.map((range) => ({
+      ...range,
+      start: range.start + by,
+      end: range.end + by,
+    }))
+  return { ...kept, foreign: all(kept.foreign), spoken: all(kept.spoken) }
+}
 
 /** Before the editor lets go of a draft. */
 export function rememberDraft(
@@ -270,15 +273,11 @@ export function rememberDraft(
 ): void {
   const known = Key.getState(state)
   if (chat === undefined || !known?.text.trim()) return
-  const { text, foreign, inserted, off, picked } = known
+  const { text, foreign, inserted, spoken, said, off, picked } = known
   const key = keyOf(chat, text)
   remembered.delete(key)
-  remembered.set(key, {
-    foreign: moved(foreign, -leadOf(text)),
-    inserted,
-    off,
-    picked,
-  })
+  const kept = { foreign, inserted, spoken, said, off, picked }
+  remembered.set(key, moved(kept, -leadOf(text)))
   for (const oldest of remembered.keys()) {
     if (remembered.size <= REMEMBERED) break
     remembered.delete(oldest)
@@ -292,17 +291,26 @@ export function recallDraft(chat: string | undefined, view: EditorView): void {
   const text = Key.getState(view.state)?.text ?? ''
   const kept = remembered.get(keyOf(chat, text))
   if (!kept) return
-  tell(view, { ...kept, foreign: moved(kept.foreign, leadOf(text)) })
+  tell(view, moved(kept, leadOf(text)))
 }
 
 /** The draft just opened is a message of the person's that waits, and went
  *  with `skills`. All of its words are theirs, and the choice they made holds. */
 export function openAsOwn(view: EditorView, skills: readonly string[]): void {
   const picked = new Set(skills)
-  tell(view, { ...NOTHING, picked })
-  const others = litPhrases(view.state).flatMap((phrase) => phrase.going)
-  const off = new Set(others.filter((id) => !picked.has(id)))
-  if (off.size > 0) tell(view, { ...NOTHING, picked, off })
+  let kept: Kept = { ...NOTHING, picked }
+  const going = () => litPhrases(view.state).flatMap((phrase) => phrase.going)
+  tell(view, kept)
+  const found = new Set(going())
+  const text = Key.getState(view.state)?.text ?? ''
+  if (skills.some((id) => !found.has(id))) {
+    // It was dictated: "baby sit" had taken a skill along.
+    const all = { start: 0, end: text.length, heard: text }
+    kept = { ...kept, spoken: [all] }
+    tell(view, kept)
+  }
+  const off = new Set(going().filter((id) => !picked.has(id)))
+  if (off.size > 0) tell(view, { ...kept, off })
 }
 
 function tell(view: EditorView, kept: Kept | null): void {
@@ -426,14 +434,14 @@ function lightUp(
   lines: readonly Line[],
   state: Omit<PhraseState, 'lit' | 'decorations'>,
 ): PhraseState {
-  const { index, foreign, off, picked, text } = state
+  const { index, off, picked, text } = state
   if (!index || noMessage.get(doc.type.schema)?.(text))
     return { ...state, lit: [], decorations: DecorationSet.empty }
   const without = new Set([...skillsNamed(doc), ...off])
   const lit = lines.flatMap((line) =>
     line.silent
       ? []
-      : matchesIn(line, index, foreign, without).map(
+      : matchesIn(line, index, state, without).map(
           ({ start, end, skills, sure }): LitPhrase => ({
             from: line.pos + start,
             to: line.pos + end,
@@ -477,7 +485,7 @@ export const ComposerSkillPhrases = Extension.create({
             const told = tr.getMeta(Key) as { kept: Kept | null } | undefined
             if (!tr.docChanged && !told) return old
             const { lines, text } = linesOf(doc)
-            const kept = text === old.text ? old : carryOn(old, text, tr)
+            const kept = ownersAfter(tr, old, lines, text)
             return lightUp(doc, lines, {
               ...(told?.kept ?? withChoices(kept, tr)),
               opened: told?.kept ?? old.opened,
