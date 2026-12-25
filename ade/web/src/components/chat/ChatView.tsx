@@ -159,6 +159,7 @@ import {
   takeFreshSession,
   useFreshSessionArmed,
 } from '@/lib/fresh-session'
+import { changeGoal, describeGoal, type GoalWord, goalOf } from '@/lib/goal'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
@@ -309,6 +310,7 @@ import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { FreshSessionBanner } from './FreshSession'
+import { GoalLine } from './GoalLine'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -1567,6 +1569,16 @@ export function ChatView({
   // container reports, sub-agent tasks) park in the same queue but are not
   // messages the person wrote, so they stay out of the strip and off the
   // ↑-to-edit path (`isPersonQueuedRow`).
+  const goal = useMemo(
+    () => goalOf(conversation.sessionMetadata, conversation.id),
+    [conversation.sessionMetadata, conversation.id],
+  )
+  /** A waiting message in the words that were typed. */
+  const typedText = useCallback(
+    ({ id, text }: { id: string; text: string }) =>
+      id === goal?.messageId ? `/goal ${text}` : text,
+    [goal?.messageId],
+  )
   const queuedStrip = useMemo(() => {
     const seen = new Set<string>(queuedDrafts.map((d) => d.id))
     for (const m of conversation.messages) seen.add(m.id)
@@ -1576,9 +1588,12 @@ export function ChatView({
     }))
     const server = serverQueued
       .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
-      .map((row) => ({ id: row.id, text: row.text || '(attachments only)' }))
+      .map((row) => ({
+        id: row.id,
+        text: typedText(row) || '(attachments only)',
+      }))
     return [...drafts, ...server]
-  }, [queuedDrafts, serverQueued, conversation.messages])
+  }, [queuedDrafts, serverQueued, conversation.messages, typedText])
 
   // Rows taken out by the strip's Remove, hidden while the harness answers.
   const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
@@ -1703,9 +1718,9 @@ export function ChatView({
         })),
       ...serverQueued
         .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
-        .map((row) => ({ id: row.id, text: row.text })),
+        .map((row) => ({ id: row.id, text: typedText(row) })),
     ]
-  }, [queuedDrafts, heldQueued, serverQueued, conversation.messages])
+  }, [queuedDrafts, heldQueued, serverQueued, conversation.messages, typedText])
 
   // Delivery window: the turn stream this tab owned finished normally while
   // messages were still parked — the harness is draining them into the
@@ -1932,9 +1947,23 @@ export function ChatView({
     },
     [claudeAccounts],
   )
+  const changeThisGoal = useCallback(
+    async (word: GoalWord) => {
+      try {
+        const now = await changeGoal(conversation.id, word)
+        // The harness tells the chat of a change, and nothing when it is none.
+        if (!now || now.status !== goal?.status) return
+        const stands = describeGoal(now, streamingIndicator, Date.now())
+        onAppendMessage(conversation.id, makeSystemNotice(stands))
+      } catch (err) {
+        onAppendMessage(conversation.id, makeSystemNotice(errText(err), 'warn'))
+      }
+    },
+    [conversation.id, goal, streamingIndicator, onAppendMessage],
+  )
   const retryFailedTurn = useCallback(async () => {
-    await retryTurn(conversation.id)
-  }, [conversation.id])
+    await retryTurn(conversation.id, goal !== null)
+  }, [conversation.id, goal])
 
   const modelSwitch = useModelSwitch({
     backend,
@@ -2771,6 +2800,18 @@ export function ChatView({
           ? null
           : 'This session is fresh already.'),
     armFreshSession: armThisChat,
+    goalFixed:
+      clearHarness.id !== DEFAULT_HARNESS_ID
+        ? undefined
+        : side
+          ? "A side chat can't have a goal. Set it in the main chat."
+          : conversation.parentId
+            ? 'This chat belongs to a sub-agent. Set the goal in the chat that started it.'
+            : clearHarness.capabilities.goal
+              ? null
+              : 'Needs a newer harness worker.',
+    describeGoal: () => describeGoal(goal, streamingIndicator, Date.now()),
+    changeGoal: changeThisGoal,
     showSideChat: (id) => {
       if (onScreenRef.current) openSideChat(id)
       return onScreenRef.current
@@ -5364,6 +5405,13 @@ export function ChatView({
                 <ChecklistDock
                   list={checklists.list}
                   running={streamingIndicator}
+                />
+              ) : null}
+              {goal ? (
+                <GoalLine
+                  goal={goal}
+                  working={streamingIndicator}
+                  onChange={readOnly ? undefined : changeThisGoal}
                 />
               ) : null}
               <QuestionNotice

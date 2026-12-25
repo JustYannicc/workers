@@ -110,7 +110,10 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
 export function toHarnessSendError(err: unknown): Error {
   // The harness wrote this refusal for the person.
   const refusal = parseProjectError(err)
-  if (refusal?.code === 'clear_refused' && refusal.message) {
+  if (
+    (refusal?.code === 'clear_refused' || refusal?.code === 'goal_refused') &&
+    refusal.message
+  ) {
     return new Error(refusal.message)
   }
   return err instanceof Error ? err : new Error(errText(err))

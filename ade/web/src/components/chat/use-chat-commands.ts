@@ -3,6 +3,7 @@ import { shiftOffsets } from '@/lib/attachments/placement'
 import { describeSideChatError, openSideChat } from '@/lib/backend/side-chats'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { errText } from '@/lib/errors'
+import { type GoalWord, goalWord } from '@/lib/goal'
 import {
   type OwnCommand,
   parseOwnCommand,
@@ -19,9 +20,22 @@ import type { Attachment } from '@/types/chat'
 /** A worker that takes longer than this gets a line in the chat. */
 const SLOW_MS = 3_000
 
+const GOAL = '/goal'
+
 interface Typed {
   text: string
   attachments: Attachment[]
+}
+
+/** The message that sets a goal is sent like any other. */
+function setsGoal({ entry, rest }: OwnCommand, typed: Typed): boolean {
+  return (
+    entry.command === GOAL &&
+    !entry.disabled &&
+    typed.attachments.length === 0 &&
+    rest.trim() !== '' &&
+    goalWord(rest) === null
+  )
 }
 
 interface ChatCommandsHost {
@@ -44,6 +58,12 @@ interface ChatCommandsHost {
   clearFixed: string | null
   /** The next message starts a fresh session. */
   armFreshSession: () => void
+  /** Why this chat can't have a goal. Undefined: its agent has its own `/goal`,
+   *  or none, and it isn't this page's to run. */
+  goalFixed: string | null | undefined
+  /** The chat's goal in one sentence. */
+  describeGoal: () => string
+  changeGoal: (word: GoalWord) => Promise<void>
   /** False when this chat is not on screen any more. */
   showSideChat: (id: string) => boolean
   /** Puts a message into the draft of a chat, and answers its text there. */
@@ -58,7 +78,9 @@ interface ChatCommandsHost {
 /**
  * The `/` commands this page carries out itself: `/model` opens the picker,
  * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
- * `/clear` has the next message start a fresh session. A command that a worker
+ * `/clear` has the next message start a fresh session. `/goal` shows, pauses,
+ * resumes and clears the chat's goal; with other words it is the message that
+ * sets one, and the harness reads it. A command that a worker
  * brings runs there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
@@ -67,7 +89,7 @@ export function useChatCommands(host: ChatCommandsHost): {
   run: (typed: Typed) => Promise<boolean> | null
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
-  const { openModelPicker, clearFixed, armFreshSession } = host
+  const { openModelPicker, clearFixed, armFreshSession, goalFixed } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
@@ -108,6 +130,17 @@ export function useChatCommands(host: ChatCommandsHost): {
         alone: true,
         run: armFreshSession,
       },
+      ...(goalFixed === undefined
+        ? []
+        : [
+            {
+              command: GOAL,
+              description:
+                'Go on until a goal is met; add what to reach, or pause, resume or clear',
+              disabled: notYet ?? goalFixed ?? undefined,
+              text: true,
+            },
+          ]),
     ]
   }, [
     enabled,
@@ -119,6 +152,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     openModelPicker,
     clearFixed,
     armFreshSession,
+    goalFixed,
   ])
 
   const carryOut = async (own: OwnCommand, typed: Typed) => {
@@ -137,6 +171,15 @@ export function useChatCommands(host: ChatCommandsHost): {
       if (rest.text || rest.attachments.length > 0) await host.giveBack(rest)
       own.entry.run()
       return
+    }
+    if (own.entry.command === GOAL) {
+      if (typed.attachments.length > 0) {
+        return refuse(
+          '/goal takes no files. Remove them, or name them in the goal.',
+        )
+      }
+      const word = goalWord(own.rest)
+      return word ? host.changeGoal(word) : host.say(host.describeGoal())
     }
     // The side chat stores its files itself, from their bytes.
     const gone = rest.attachments.find((file) => !file.file)
@@ -209,7 +252,9 @@ export function useChatCommands(host: ChatCommandsHost): {
   }
   const run = (typed: Typed) => {
     const own = parseOwnCommand(typed.text, commands)
-    if (own) return carryOut(own, typed).then(() => true)
+    if (own) {
+      return setsGoal(own, typed) ? null : carryOut(own, typed).then(() => true)
+    }
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null
   }
