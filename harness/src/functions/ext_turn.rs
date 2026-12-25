@@ -227,6 +227,7 @@ impl ExtTurnRecord {
             // queued messages after it); whether a send may carry
             // `/compact` was settled when it was accepted.
             compact: false,
+            clear: false,
             steer: self.steer,
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.
@@ -972,7 +973,7 @@ async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &
     let _ = crate::state::put_idem(&deps.iii, &key, &record, timeout).await;
 }
 
-fn accepted(session_id: String, turn_id: String) -> SendResponse {
+pub(super) fn accepted(session_id: String, turn_id: String) -> SendResponse {
     SendResponse {
         session_id,
         turn_id,
@@ -982,6 +983,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         deduplicated: None,
         reasoning: None,
         compaction: None,
+        cleared: None,
     }
 }
 
@@ -2383,6 +2385,28 @@ pub async fn run_liveness(deps: Arc<Deps>) {
     }
 }
 
+/// What a fresh session leaves of the chat's last turn: what the next one
+/// inherits (model, effort, folder, account), but no message to hand over
+/// again. The caller holds the session lock.
+pub(crate) async fn start_over(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    for _ in 0..3 {
+        let Some(record) = get_record(deps, session_id).await? else {
+            return Ok(());
+        };
+        let next = ExtTurnRecord {
+            undelivered_entry_id: None,
+            context: None,
+            ..record.clone()
+        };
+        if swap_record(deps, Some(&record), Some(&next)).await? {
+            return Ok(());
+        }
+    }
+    Err(HarnessError::State(format!(
+        "the turn record of session {session_id} kept changing while it was cleared"
+    )))
+}
+
 /// Drop a deleted session's record, and tell a running turn's worker to
 /// cancel so the agent stops. A later report then answers stale. The caller
 /// holds the session lock.
@@ -2534,6 +2558,7 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
         Some(record) if record.status == TurnStatus::Failed => record,
         _ => return Err(crate::accounts::nothing_to_retry(session_id)),
     };
+    crate::fresh::refuse_turn_before_line(deps, session_id, failed.started_at).await?;
     // A turn refused before its worker ran never handed over the person's
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.

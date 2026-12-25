@@ -1850,7 +1850,7 @@ whose parent still exists and already heard it end, gets a new once report on
 the parent before the retried turn is seeded, so the parent is notified again when
 it ends; `report_to_parent: false` skips it, and an unfired report already on
 the child reports the retried end itself. Refusals: `nothing_to_retry` (no
-turn, or the last one did not fail) and `busy` (a turn is running). A
+turn, the last one did not fail, or the person started a fresh session since) and `busy` (a turn is running). A
 conversation in another harness is retried by its worker when the harness
 declares `retry`: a new turn with `retry: true` and no message, on the failed
 turn's model, provider, effort and folder and a newly resolved account,
@@ -2682,6 +2682,30 @@ stays the one it started in. A spawn of this kind is refused,
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
 
+### A fresh session in the same chat (`/clear`)
+
+A message that is `/clear` and nothing else, in any case, starts no turn. The
+chat's next turn starts a fresh session, and everything stays on screen:
+`harness::send` answers `cleared: true`, or `false` when nothing was said since
+the last time. The entry that draws the line is a `compaction` record with an
+empty summary and `cleared: true`; the agent gets nothing from above it: no
+message, no summary, no to-do list, and no failed turn from before is run
+again. The model, the folder, the title, memory and the money spent stay.
+Sub-agents and observers from before go on and report into the fresh session; a
+notice below the line says so once, in the chat and to the agent.
+
+In another harness (`capabilities.clear`) its worker first lets go of its agent
+session (`<namespace>::harness::release`), and never sees the command. Refused
+with `clear_refused { reason, session_id }`, with nothing written:
+
+- `turn_running`, `queued_messages`, `compacting`: something is still under way.
+- `has_files`: the command came with a file.
+- `open_card`: a question or a permission waits for the person.
+- `agent_busy`: the agent's worker still needs its session.
+- `release_failed`: it did not let go.
+- `not_clearable`: a read-only or a sub-agent's chat, or a harness without the
+  capability.
+
 ### Switching a chat's harness
 
 `harness::switch { session_id, harness }` (internal) answers
@@ -2710,7 +2734,9 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
   function, or a child report) can still fire; the first three are named.
   Harness versions before the rename sent `armed_wake`; consumers accept both.
 - `subagent_working`: a sub-agent of the chat is still working.
-- `agent_busy`: the old agent's worker answered busy.
+- `agent_busy`: the old agent's worker answered busy: its `reason` is `turn`,
+  `subagent`, `background`, `card` or `message`, and anything else reads as
+  `turn`.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still
   in the old harness, and the switch can be tried again.

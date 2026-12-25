@@ -5877,6 +5877,7 @@ pub(crate) struct CompactionAnchor {
 
 /// Resolve the window from the latest compaction entry:
 /// - never compacted: the whole path;
+/// - a line drawn by a fresh session ([`crate::fresh`]): what follows it;
 /// - `tail_start_entry_id` on the path: that entry onward;
 /// - `tail_start_entry_id` null: everything before the entry was summarised
 ///   (`context::compact` with `tail_turns: 0`), so the window opens after it;
@@ -5894,6 +5895,15 @@ pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> Co
     let Some((index, data)) = latest else {
         return CompactionAnchor::default();
     };
+    // Nothing was summed up, so there is no summary to pass on and no to-do
+    // list to tell back.
+    if crate::fresh::is_line(data) {
+        return CompactionAnchor {
+            record_index: index,
+            window_start: index + 1,
+            ..CompactionAnchor::default()
+        };
+    }
     let summary = data
         .get("summary")
         .and_then(Value::as_str)
@@ -7467,6 +7477,32 @@ mod tests {
             ),
             CompactionAnchor::default()
         );
+        // A fresh session: only what follows the line, and no summary, not
+        // even that of a compaction before it.
+        let line = raw(crate::fresh::line(1));
+        let path = [
+            msg("u1"),
+            compaction("c0", "old", Value::Null),
+            msg("u2"),
+            line,
+            msg("u3"),
+        ];
+        assert_eq!(
+            compaction_anchor("s", &path),
+            CompactionAnchor {
+                window_start: 4,
+                record_index: 3,
+                ..CompactionAnchor::default()
+            }
+        );
+        // A compaction after the line sums up the fresh session only.
+        let mut path = path.to_vec();
+        path.push(compaction("c2", "new", Value::Null));
+        let anchor = compaction_anchor("s", &path);
+        assert_eq!(
+            (anchor.summary.as_deref(), anchor.window_start),
+            (Some("new"), 6)
+        );
     }
 
     #[test]
@@ -7550,6 +7586,10 @@ mod tests {
             compaction("k2", Value::Null),
             user("u3")
         ]));
+        // A fresh session has no list from before.
+        let line = entry(json!({ "entry_id": "l1", "custom": {
+            "custom_type": "compaction", "data": crate::fresh::line(1) } }));
+        assert!(!wanted(&[user("u1"), call(), result(), line, user("u2")]));
     }
 
     #[test]

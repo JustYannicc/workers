@@ -15,6 +15,11 @@
   then stops the turn. In an iii chat `harness::stop` is unchanged. In a chat
   another harness runs, every stop now holds what waits, a parent's stop of its
   sub-agent too: its end used to start the next message.
+- **`/clear` starts a fresh session in the same chat.** The history stays on
+  screen, and the agent starts with nothing from before. It works from every
+  client, in iii's own loop and in the harnesses that declare `clear`. Before,
+  the model got the word as a sentence, and Claude Code started a session the
+  chat didn't follow.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
