@@ -30,6 +30,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { RegistryAgentsSection } from './RegistryAgentsSection'
 
 function stateClass(entry: HarnessEntry): string {
   switch (entry.state) {
@@ -65,6 +66,10 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     Record<string, string | undefined>
   >({})
   const [modelsOf, setModelsOf] = useState<HarnessEntry | null>(null)
+  // Kept once it was there: a worker that starts anew takes the capability
+  // away for a moment, and must not take a running install's window with it.
+  const [registry, setRegistry] = useState(caps.agentRegistry)
+  if (caps.agentRegistry && !registry) setRegistry(true)
   const readSeq = useRef(0)
   const { confirm, dialog } = useConfirm()
 
@@ -112,7 +117,12 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     }
   }
 
-  return (
+  const signIn = (agent: string, name: string) => {
+    setSignIns((s) => ({ ...s, [agent]: { agent, name } }))
+    setSignInShown(agent)
+  }
+
+  const harnesses = (
     <SettingsSection
       id={GENERAL_ANCHOR.harnesses}
       title="Harnesses"
@@ -197,11 +207,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                     type="button"
                     variant="outline"
                     aria-label={`Sign in to ${entry.name}`}
-                    onClick={() => {
-                      const target = { agent: agent.agent, name: entry.name }
-                      setSignIns((s) => ({ ...s, [target.agent]: target }))
-                      setSignInShown(target.agent)
-                    }}
+                    onClick={() => signIn(agent.agent, entry.name)}
                   >
                     Sign in
                   </Button>
@@ -266,5 +272,16 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         />
       ))}
     </SettingsSection>
+  )
+  return (
+    <>
+      {harnesses}
+      {registry ? (
+        <RegistryAgentsSection
+          onChanged={() => reload(true)}
+          onSignIn={(row) => signIn(row.agent, row.name)}
+        />
+      ) : null}
+    </>
   )
 }

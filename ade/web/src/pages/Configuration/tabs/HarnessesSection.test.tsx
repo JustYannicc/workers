@@ -144,7 +144,7 @@ async function flush() {
   })
 }
 
-async function render(caps: { agentSignIn: boolean }) {
+async function render(caps: { agentSignIn: boolean; agentRegistry?: boolean }) {
   setChatCapabilitiesForTests({ harnesses: true, ...caps })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -191,6 +191,16 @@ afterEach(() => {
 })
 
 describe('Settings › Harnesses: signing in to an ACP agent and out of it', () => {
+  it('has the agents of the registry only with a worker that installs them', async () => {
+    const section = () => document.body.textContent?.includes('Add an agent')
+    await render({ agentSignIn: true })
+    expect(section()).toBe(false)
+    expect(count('acp-client::registry::installed')).toBe(0)
+    act(() => root?.unmount())
+    await render({ agentSignIn: true, agentRegistry: true })
+    expect(section()).toBe(true)
+  })
+
   it('shows no buttons and reads no agents without the capability', async () => {
     await render({ agentSignIn: false })
     expect(row('acp-codex')?.textContent).toContain('Codex')

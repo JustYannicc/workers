@@ -33,6 +33,11 @@
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
+- **Agents of the public ACP registry, in Settings.** With an acp-client that installs them,
+  Settings has "Agents from the registry": search the list, see what an agent would bring and from
+  where, install exactly that, then say when chats may use it. An update goes through the same page
+  and never comes by itself; one click goes back to the version before, and Remove takes iii's copy
+  away. The search is T3 Code's.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
