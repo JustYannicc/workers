@@ -23,6 +23,9 @@ pub enum JobStatus {
 pub enum StoppedBy {
     /// A person, in the console (`shell::servers::stop`).
     Person,
+    /// Nobody: this worker was restarted. `killed` with it, or only lost sight of
+    /// (`failed`): then it may still run.
+    Restart,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -38,7 +41,7 @@ pub struct JobRecord {
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     /// Set when a person stopped it, so that it isn't taken for a crash and
-    /// started again.
+    /// started again, and when a restart of this worker ended or lost it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StoppedBy>,
 }
@@ -90,6 +93,8 @@ pub struct JobSignals {
     pub end: tokio::sync::Notify,
     /// It was a person who asked.
     pub by_person: AtomicBool,
+    /// This worker ends.
+    pub by_restart: AtomicBool,
 }
 
 /// Per-job kill-signal channels for live host background jobs, keyed by job id.
@@ -292,6 +297,13 @@ fn insert_reserved(
     (id, RunningJobGuard { _private: () })
 }
 
+/// Adds a job that has ended already ([`crate::lost_jobs`]). It never counted as running.
+pub(crate) async fn put_ended(handle: JobHandle) {
+    let id = handle.record.id.clone();
+    let handle = Arc::new(Mutex::new(handle));
+    JOBS.map.lock().await.entry(id).or_insert(handle);
+}
+
 pub async fn get(id: &str) -> Option<Arc<Mutex<JobHandle>>> {
     JOBS.map.lock().await.get(id).cloned()
 }
@@ -379,7 +391,7 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
 /// What `argv` runs, to call it by. For a shell with a script, the script's first
 /// program: `sh -c 'cd web && PORT=1 npm run dev'` is `npm`. Quotes and substitutions
 /// are not read: a part of what they hold could pass for the program.
-fn program(argv: &[String]) -> String {
+pub(crate) fn program(argv: &[String]) -> String {
     let file = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
     let plain = |text: &str| {
         text.chars()
@@ -466,6 +478,7 @@ pub async fn kill_running_host_jobs() -> usize {
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
         drop(h);
         if is_running_host && let Some(signals) = kill_signal_for(id) {
+            signals.by_restart.store(true, Ordering::Relaxed);
             signals.kill.notify_one();
             requested.push(id.clone());
             tracing::info!(job_id = %id, "requested shutdown kill of running host job");

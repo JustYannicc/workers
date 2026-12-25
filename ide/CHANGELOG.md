@@ -19,6 +19,12 @@
   ports of others that end with it);
   `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
   only. Linux and macOS.
+- **A command that a restart of this worker ends or loses says so.** Its chat gets a
+  line with the program's name, an observer of `shell::on-job-finished` for that job
+  is notified, and `shell::status` answers instead of not knowing the job. Such a job
+  has `stopped_by: "restart"`: `killed` when it ended with the worker, `failed` when a
+  crash lost sight of it; the line then says that it may still be running, or that
+  nobody saw how it ended. Host commands of a chat only.
 - **A job says when a person stopped it.** `shell::status` and
   `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
   doesn't take it for a crash and start it again.

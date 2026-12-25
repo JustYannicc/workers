@@ -11,6 +11,7 @@ use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus};
 use crate::target::Target;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
@@ -151,12 +152,14 @@ pub(crate) async fn spawn_host_job(
         stderr_truncated: false,
         stopped_by: None,
     };
+    let (started, owner, mut group) = (record.clone(), owner_session_id.clone(), None);
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
     let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
+        group = host_pid;
         Ok(JobHandle {
             record,
             finalized: false,
@@ -166,6 +169,7 @@ pub(crate) async fn spawn_host_job(
         })
     })
     .await?;
+    crate::lost_jobs::started(&started, owner.as_deref(), group);
 
     let id_clone = id.clone();
     let limit = cfg.max_output_bytes;
@@ -307,6 +311,9 @@ pub(crate) async fn spawn_host_job(
         // have already flipped status to Killed and stamped finished_at_ms. Never
         // downgrade a terminal status, and never clobber that kill-time timestamp.
         if h.record.status == JobStatus::Running {
+            if killed_by_request && signals.by_restart.load(Ordering::Relaxed) {
+                h.record.stopped_by = Some(jobs::StoppedBy::Restart);
+            }
             h.record.status = if kill_reason.is_some() || killed_by_request || asked_to_end {
                 JobStatus::Killed
             } else {
@@ -316,7 +323,7 @@ pub(crate) async fn spawn_host_job(
                 }
             };
         }
-        if asked_to_end && signals.by_person.load(std::sync::atomic::Ordering::Relaxed) {
+        if asked_to_end && signals.by_person.load(Ordering::Relaxed) {
             h.record.stopped_by = Some(jobs::StoppedBy::Person);
         }
         h.record.exit_code = exit_status.and_then(|s| s.code());
@@ -344,6 +351,7 @@ pub(crate) async fn spawn_host_job(
         let finished = h.record.clone();
         drop(h);
         jobs::unregister_kill_signal(&id_clone);
+        crate::lost_jobs::ended(&finished);
         // Announce AFTER the lock is released: a slow subscriber must never
         // hold up the job that woke it, or the next job's finalize.
         crate::job_events::fire(&finished).await;

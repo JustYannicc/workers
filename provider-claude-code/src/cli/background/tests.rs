@@ -560,6 +560,35 @@ async fn a_sub_agent_s_items_belong_to_its_conversation() {
     assert_eq!(list("elsewhere"), 0);
 }
 
+// Prevents: a background task that vanishes from its chat without a word, a line about it
+// at every look, and a password from its command in the chat.
+#[tokio::test]
+async fn a_lost_task_is_said_once_in_its_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = worker(dir.path());
+    let mut t = running(Kind::Monitor, "m1", None);
+    t.items.extend(running(Kind::Monitor, "m2", None).items);
+    for item in &mut t.items {
+        item.deadline_ms = Some(1);
+        item.command = Some("watch --token=secret".into());
+        item.description = None;
+    }
+    t.items[0].description = Some("Wait for the build".into());
+    with_conversation(&w, "s1", t);
+    crate::cli::worker::tests_support::record_calls(&w);
+
+    w.bg_tick("s1").await;
+    w.bg_tick("s1").await;
+
+    assert_eq!(
+        crate::cli::worker::tests_support::notices(&w),
+        [
+            "Claude Code lost track of “Wait for the build” and a monitor in the background. \
+          How they ended is not known."
+        ]
+    );
+}
+
 fn read(id: &str, after: Option<u64>, limit: Option<u64>) -> BackgroundReadRequest {
     BackgroundReadRequest {
         session_id: "s1".into(),
