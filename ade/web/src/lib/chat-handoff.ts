@@ -17,6 +17,8 @@
 
 import { resolveRunParams } from '@/lib/backend/real'
 import { readAnswer } from '@/lib/chat-title'
+import { citeOf } from '@/lib/cites/cite'
+import { citeAsText } from '@/lib/cites/message'
 import { sinceFresh } from '@/lib/fresh-session'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Message, ModelId } from '@/types/chat'
@@ -45,9 +47,13 @@ function line(message: Message): string | null {
     case 'user': {
       if (message.notification || message.command || message.goalTurn)
         return null
-      const files = (message.attachments ?? []).map((a) => a.name)
+      const cites = (message.attachments ?? []).map(citeOf)
+      const files = (message.attachments ?? []).filter((_, i) => !cites[i])
       const attached =
-        files.length > 0 ? `\n(attached: ${files.join(', ')})` : ''
+        cites.map((cite) => (cite ? `\n${citeAsText(cite)}` : '')).join('') +
+        (files.length > 0
+          ? `\n(attached: ${files.map((a) => a.name).join(', ')})`
+          : '')
       const text = message.content.trim()
       return text || attached ? `Person: ${text}${attached}` : null
     }

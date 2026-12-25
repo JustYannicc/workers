@@ -61,10 +61,14 @@ import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import type {
+  DraftAttachmentChange,
+  DraftPlaces,
+} from '@/lib/attachments/draft-attachments'
 import {
   hydrateDraftAttachments,
   needsHydration,
+  withCiteRecords,
 } from '@/lib/attachments/draft-hydrate'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import {
@@ -132,6 +136,8 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { citeOf } from '@/lib/cites/cite'
+import { writeCites } from '@/lib/cites/message'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -306,7 +312,6 @@ import {
   ChatAside,
   CONTEXT_PANE_SHORTCUT,
   QuoteChip,
-  SelectionToolbar,
 } from './ChatAside'
 import { ContextUsage } from './ContextUsage'
 import {
@@ -317,6 +322,8 @@ import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
+import { ChatCites } from './cites/ChatCites'
+import { citeLabel } from './cites/CiteChip'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
 import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
@@ -549,6 +556,17 @@ const STOP_READS_QUEUE_MS = 2_000
  * put back into.
  */
 const composerCleared = () => Promise.resolve()
+
+/** What a waiting message reads: its words, and its first quote. */
+function waitingText(
+  text: string,
+  attachments: readonly Attachment[] | undefined,
+): string {
+  const [cite] = (attachments ?? []).flatMap((file) => citeOf(file) ?? [])
+  const quote = cite && `“${citeLabel(cite)}”`
+  if (text.trim() === '') return quote ?? '(attachments only)'
+  return quote ? `${text} ${quote}` : text
+}
 
 /**
  * Messages that came back to the composer, by entry id, so none does twice:
@@ -923,6 +941,17 @@ export function ChatView({
       showAside('side-chat', quote)
     },
     [showAside],
+  )
+  const agentName = conversation.agentProfile?.name
+  const askAboutSelection = useCallback(
+    (text: string, message: Message) =>
+      askInSideChat({
+        messageId: message.id,
+        text,
+        agent:
+          message.role === 'assistant' ? message.agent || agentName : undefined,
+      }),
+    [askInSideChat, agentName],
   )
   // The quotes every side chat of this chat sent (and the one waiting):
   // their source messages stay marked here while a side chat holds them.
@@ -1398,6 +1427,7 @@ export function ChatView({
       const files = filesWithPulledBack(
         getDraftAttachments(conversationId),
         rows,
+        getDraftText(conversationId),
       )
       conversationsCtx.setDraftText(
         conversationId,
@@ -1693,13 +1723,13 @@ export function ChatView({
     for (const m of conversation.messages) seen.add(m.id)
     const drafts = queuedDrafts.map((d) => ({
       id: d.id,
-      text: d.content || '(attachments only)',
+      text: waitingText(d.content, d.attachments),
     }))
     const server = serverQueued
       .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
       .map((row) => ({
         id: row.id,
-        text: typedText(row) || '(attachments only)',
+        text: waitingText(typedText(row), row.attachments),
       }))
     return [...drafts, ...server]
   }, [queuedDrafts, serverQueued, conversation.messages, typedText])
@@ -1827,7 +1857,11 @@ export function ChatView({
         })),
       ...serverQueued
         .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
-        .map((row) => ({ id: row.id, text: typedText(row) })),
+        .map((row) => ({
+          id: row.id,
+          text: typedText(row),
+          attachments: row.attachments,
+        })),
     ]
   }, [queuedDrafts, heldQueued, serverQueued, conversation.messages, typedText])
 
@@ -2817,8 +2851,8 @@ export function ChatView({
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
   const handleComposerTextChange = useCallback(
-    (text: string) => {
-      conversationsCtx?.setDraftText(conversation.id, text)
+    (text: string, places?: DraftPlaces) => {
+      conversationsCtx?.setDraftText(conversation.id, text, places)
     },
     [conversationsCtx, conversation.id],
   )
@@ -3202,7 +3236,7 @@ export function ChatView({
         onAppendMessage(
           conversationId,
           makeSystemNotice(
-            '/compact takes no files. Remove them, or write a message to send with them.',
+            '/compact takes no files or quotes. Remove them, or write a message to send with them.',
             'warn',
           ),
         )
@@ -3420,9 +3454,20 @@ export function ChatView({
       // was handed something that could not be read.
       let attachedImages: HarnessImageBlock[] | undefined
       let attachedFiles: FileBlock[] | undefined
+      // A quote is no file: a marker in the words and a block of its own.
+      const outgoing =
+        backend.id === 'real'
+          ? writeCites(
+              payload.text,
+              await withCiteRecords(sessionId, payload.attachments),
+            )
+          : { ...payload, blocks: [] }
+      if (outgoing.blocks.length > 0) {
+        attachedBlocks = [...(attachedBlocks ?? []), ...outgoing.blocks]
+      }
       if (
         backend.id === 'real' &&
-        hasStorableAttachments(payload.attachments)
+        hasStorableAttachments(outgoing.attachments)
       ) {
         // The originals are stored before anything is derived from them.
         // Every kind goes — the expansion below keeps only what a model can
@@ -3434,7 +3479,7 @@ export function ChatView({
         // says what the send is doing — storing each file, then reading them
         // for the model — so a slow upload never reads as a dropped message.
         // A queued send has no bubble yet (its draft chip stands in).
-        const newIds = payload.attachments
+        const newIds = outgoing.attachments
           .filter((a) => a.file && !a.attachmentId)
           .map((a) => a.id)
         const showUpload = (upload: MessagePatch['upload']) => {
@@ -3444,7 +3489,7 @@ export function ChatView({
         try {
           const stored = await uploadAttachments(
             sessionId,
-            payload.attachments,
+            outgoing.attachments,
             undefined,
             ({ done, total }) =>
               showUpload({
@@ -3475,7 +3520,7 @@ export function ChatView({
           // chip scrolls into view, instead of pulling every past screenshot
           // on open.
           const expanded = await expandAttachments(
-            linkStoredAttachments(payload.attachments, stored.uploaded),
+            linkStoredAttachments(outgoing.attachments, stored.uploaded),
             {
               vision: visionRef.current.supports,
               model: visionRef.current.model,
@@ -3583,7 +3628,7 @@ export function ChatView({
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           await backend.queueMessage(
-            payload.text || '(attachments only)',
+            outgoing.text || '(attachments only)',
             model,
             {
               sessionId,
@@ -3657,7 +3702,7 @@ export function ChatView({
 
       try {
         for await (const event of backend.stream(
-          payload.text || '(attachments only)',
+          outgoing.text || '(attachments only)',
           model,
           {
             signal: controller.signal,
@@ -4794,18 +4839,6 @@ export function ChatView({
   // Chat's keyboard, through the same contract a worker page uses, so the
   // palette lists these rows under "Chat" with their keys.
   useQuoteHighlights(viewRef, heldQuotes, conversation.messages)
-  const agentProfileName = conversation.agentProfile?.name
-  const readSelection = useCallback(() => {
-    const picked = selectionQuote(
-      viewRef.current,
-      messagesRef.current,
-      agentProfileName,
-    )
-    const list = viewRef.current?.querySelector('[data-message-list]')
-    return picked && list
-      ? { ...picked, bounds: list.getBoundingClientRect() }
-      : null
-  }, [agentProfileName])
   const working = conversation.status === 'working'
   useEffect(() => {
     if (!commands) return
@@ -5398,7 +5431,7 @@ export function ChatView({
     },
   }
 
-  const view = (
+  const section = (
     <section
       ref={viewRef}
       data-chat-session-id={conversation.id}
@@ -6010,6 +6043,19 @@ export function ChatView({
       ) : null}
     </section>
   )
+  // Around the section, so that its lines stay where they are.
+  const view = (
+    <ChatCites
+      rootRef={viewRef}
+      sessionId={conversation.id}
+      messagesRef={messagesRef}
+      canCite={!readOnly && !side && backend.id === 'real'}
+      drafted={() => conversationsCtx?.getDraftAttachments(conversation.id)}
+      onAskInSideChat={asideEnabled ? askAboutSelection : undefined}
+    >
+      {section}
+    </ChatCites>
+  )
   if (!asideAvailable) {
     return (
       <ProviderAccountsProvider value={providerAccounts}>
@@ -6027,7 +6073,6 @@ export function ChatView({
         {view}
         {asideEnabled ? (
           <>
-            <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
             <ChatAside
               conversation={conversation}
               side={asideSide}

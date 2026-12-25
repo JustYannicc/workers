@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
@@ -23,15 +24,18 @@ import {
   attachmentIds,
   type ChipPlacement,
   caretToEnd,
+  changeChip,
   type DraftChip,
   insertChips,
   isBlank,
   keepingSelection,
   loadDraft,
   openWithChips,
+  placesInDraft,
   removeChips,
   type SentDraft,
   sentDraft,
+  takeChipBack,
 } from './draft'
 import { COMPOSER_EXTENSIONS, COMPOSER_SCHEMA } from './extensions'
 import { type ComposerKeyHandlers, handleComposerKey } from './keys'
@@ -50,6 +54,8 @@ export interface DraftEditorHandle {
   focus: () => void
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
+  /** Where each chip stands in the text last reported. */
+  places: () => DraftPlaces | undefined
   /** Open another draft; it starts its own undo history. */
   load: (text: string, chips?: readonly DraftChip[]) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
@@ -66,6 +72,8 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  changeChip: (id: string, next: string) => void
+  takeChipBack: (id: string) => void
   editor: () => Editor | null
 }
 
@@ -84,7 +92,7 @@ interface DraftEditorProps {
   /** The editor on the page; another one after a slow start. */
   onEditor?: (editor: Editor | null) => void
   /** The person changed the draft: its text, and the chips now in it. */
-  onChange: (text: string, chips: string[]) => void
+  onChange: (text: string, chips: string[], places?: DraftPlaces) => void
   /** True = the paste was taken (files, a copied prompt). */
   onPaste: (event: ClipboardEvent) => boolean
   /** `chips`: the files in the copied part, placed in its text. */
@@ -141,6 +149,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const known = useRef({
     text: props.initialText,
     ids: attachmentIds(initial.doc),
+    places: placesInDraft(initial.doc, props.initialText),
   })
 
   const attributes = useMemo(
@@ -164,10 +173,18 @@ export function DraftEditor(props: DraftEditorProps) {
     const { doc } = editor.state
     const ids = attachmentIds(doc)
     const text = draftText(doc, opened.current)
-    if (text === known.current.text && sameIds(ids, known.current.ids)) return
-    known.current = { text, ids }
+    const places = placesInDraft(doc, text)
+    const was = known.current
+    if (
+      text === was.text &&
+      sameIds(ids, was.ids) &&
+      ids.every((id) => places?.get(id) === was.places?.get(id))
+    ) {
+      return
+    }
+    known.current = { text, ids, places }
     setEmpty(text === '' && ids.length === 0)
-    latest.current.onChange(text, ids)
+    latest.current.onChange(text, ids, places)
   }
 
   const editor = useEditor(
@@ -308,11 +325,17 @@ export function DraftEditor(props: DraftEditorProps) {
       focus: () => onPage(editor)?.view.focus(),
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
+      places: () => known.current.places,
       load: (text, placed = []) => {
         if (!onPage(editor)) return
         opened.current = openWithChips(editor.schema, text, placed)
         loadDraft(editor, opened.current)
-        known.current = { text, ids: attachmentIds(opened.current.doc) }
+        const { doc } = opened.current
+        known.current = {
+          text,
+          ids: attachmentIds(doc),
+          places: placesInDraft(doc, text),
+        }
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)
       },
@@ -338,6 +361,12 @@ export function DraftEditor(props: DraftEditorProps) {
       },
       removeChips: (ids) => {
         if (onPage(editor)) removeChips(editor, ids)
+      },
+      changeChip: (id, next) => {
+        if (onPage(editor)) changeChip(editor, id, next)
+      },
+      takeChipBack: (id) => {
+        if (onPage(editor)) takeChipBack(editor, id)
       },
       editor: () => onPage(editor),
     }),

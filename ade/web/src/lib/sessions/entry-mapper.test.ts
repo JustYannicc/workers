@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type Cite, citeOf } from '@/lib/cites/cite'
+import { citeBlock } from '@/lib/cites/message'
 import type {
   Attachment,
   FunctionCallMessage,
@@ -154,6 +156,43 @@ describe('entrySegments', () => {
       ],
     })
     expect((msg as { content: string }).content).not.toContain('fn main')
+  })
+
+  it('puts a quote back where it stood, among files', () => {
+    const cite: Cite = {
+      version: 1,
+      text: 'the quoted words',
+      comment: 'why?',
+      source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 2 },
+    }
+    const [msg] = entrySegments({
+      entry_id: 'msg-2-user-0',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'see [quote 1] and ' },
+          {
+            type: 'file',
+            attachment_id: 'a_1',
+            name: 'a.zip',
+            mime: 'application/zip',
+            size: 5,
+          },
+          { type: 'text', text: ' too [quote 9]' },
+          { type: 'text', text: citeBlock(cite, 1) },
+        ],
+        timestamp: 1,
+      },
+    })
+    expect(msg).toMatchObject({
+      content: 'see  and  too [quote 9]',
+      attachments: [
+        { name: 'Quote from a terminal', offset: 4 },
+        { name: 'a.zip', offset: 9 },
+      ],
+    })
+    const chips = (msg as { attachments: Attachment[] }).attachments
+    expect(citeOf(chips[0])).toEqual(cite)
   })
 
   /* A pasted screenshot IS the message's content for a vision model. Dropping

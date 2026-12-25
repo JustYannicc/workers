@@ -11,7 +11,7 @@
 //! Determinism hooks: id generation and the clock are injected so tests
 //! can assert exact ids and timestamps.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -351,6 +351,7 @@ impl SessionService {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_attachment_offsets: None,
             created_at: now,
             updated_at: now,
             message_count: 0,
@@ -409,6 +410,7 @@ impl SessionService {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_attachment_offsets: None,
             created_at: now,
             updated_at: now,
             message_count: 0,
@@ -1069,7 +1071,25 @@ impl SessionService {
             None => meta.draft_attachments.clone(),
             Some(ids) => self.resolve_draft_attachments(&req.session_id, ids).await?,
         };
-        if meta.draft == draft && meta.draft_attachments == draft_attachments {
+        let mut offsets = match req.attachment_offsets {
+            Some(offsets) => offsets,
+            // The same text: the places still hold.
+            None if meta.draft == draft => {
+                meta.draft_attachment_offsets.clone().unwrap_or_default()
+            }
+            None => BTreeMap::new(),
+        };
+        offsets.retain(|id, _| {
+            draft_attachments
+                .iter()
+                .flatten()
+                .any(|m| m.attachment_id == *id)
+        });
+        let offsets = (!offsets.is_empty()).then_some(offsets);
+        if meta.draft == draft
+            && meta.draft_attachments == draft_attachments
+            && meta.draft_attachment_offsets == offsets
+        {
             return Ok((draft_response(&meta), vec![]));
         }
 
@@ -1079,6 +1099,7 @@ impl SessionService {
         // from `session::get` / `session::list`.
         meta.draft = draft;
         meta.draft_attachments = draft_attachments;
+        meta.draft_attachment_offsets = offsets;
         self.store.put_meta(&meta).await?;
         Ok((draft_response(&meta), vec![]))
     }
@@ -2112,6 +2133,12 @@ impl SessionService {
                 if parked.is_empty() {
                     meta.draft_attachments = None;
                 }
+                if let Some(offsets) = meta.draft_attachment_offsets.as_mut() {
+                    offsets.remove(&req.attachment_id);
+                    if offsets.is_empty() {
+                        meta.draft_attachment_offsets = None;
+                    }
+                }
                 self.store.put_meta(&meta).await?;
             }
         }
@@ -2306,6 +2333,7 @@ impl SessionService {
             // The draft is the SOURCE session's unsent input, not history.
             draft: None,
             draft_attachments: None,
+            draft_attachment_offsets: None,
             created_at: now,
             updated_at: now,
             message_count,

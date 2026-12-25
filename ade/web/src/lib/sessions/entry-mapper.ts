@@ -38,6 +38,8 @@ import {
   markedCompaction,
   parseCompactionFacts,
 } from '@/lib/autocompact'
+import type { Cite } from '@/lib/cites/cite'
+import { parseCiteBlock, readCites } from '@/lib/cites/message'
 import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
 import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
@@ -680,13 +682,19 @@ export function imageBlockAttachment(
  * would otherwise grow two chips per attachment; `mergeFileChips` folds each
  * pair into the one chip that can hand the original back out. Where a
  * reference sits among the text blocks is where its chip sat in the words.
+ *
+ * A cite's block becomes its chip again, at the place of its `[quote 1]`.
  */
-function splitUserContent(blocks: ContentBlock[]): {
+function splitUserContent(
+  entryId: string,
+  blocks: ContentBlock[],
+): {
   text: string
   attachments: Attachment[]
 } {
   let text = ''
   const slots: ChipSlot[] = []
+  const cited: Array<{ id: number; cite: Cite }> = []
   let imageIndex = 0
   for (const block of blocks) {
     if (block.type === 'image') {
@@ -717,6 +725,11 @@ function splitUserContent(blocks: ContentBlock[]): {
       continue
     }
     if (block.type !== 'text') continue
+    const cite = parseCiteBlock(block.text)
+    if (cite) {
+      cited.push(cite)
+      continue
+    }
     const header = parseAttachedFileHeader(block.text)
     if (header) {
       const label = attachedFileLabel(header)
@@ -739,7 +752,7 @@ function splitUserContent(blocks: ContentBlock[]): {
       text += block.text
     }
   }
-  return { text, attachments: mergeFileChips(slots) }
+  return readCites(entryId, text, cited, mergeFileChips(slots))
 }
 
 /** One chip and where it came from, so a `file` reference can find its twin. */
@@ -929,7 +942,10 @@ export function entrySegments(
             skill_update?: unknown
           }
         | undefined
-      const { text, attachments } = splitUserContent(message.content)
+      const { text, attachments } = splitUserContent(
+        item.entry_id,
+        message.content,
+      )
       if (
         origin?.skill_update === true ||
         /^e_.+_skills_\d+$/.test(item.entry_id)

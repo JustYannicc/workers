@@ -1,13 +1,16 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
+import { $isCodeNode } from '@lexical/code-core'
 import {
   $createParagraphNode,
   $createTextNode,
+  $findMatchingParent,
   $getNodeByKey,
   $getRoot,
   $getSelection,
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  $isTextNode,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -35,7 +38,9 @@ import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
 import {
+  asFresh,
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -44,6 +49,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { LONG_PASTE_NOTICE, longPaste } from '@/lib/attachments/long-paste'
 import { promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
@@ -51,6 +57,7 @@ import {
   type PromptClipboardPayload,
   promptClipboardEntries,
   promptClipboardPayload,
+  promptWords,
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
@@ -90,6 +97,7 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
+import { CiteDraftContext } from './cites/context'
 import type { ComposerSubmitPayload } from './composer/host'
 import {
   suggestionPlaceholder,
@@ -101,6 +109,7 @@ import {
   SendLockStrike,
 } from './composer/send-lock/SendLockLatch'
 import { useSendLock } from './composer/send-lock/use-send-lock'
+import { usePasteAsText } from './composer/use-paste-as-text'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -114,6 +123,7 @@ import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
+  $createAttachmentNode,
   $insertAttachmentNodes,
   $isAttachmentNode,
   AttachmentNode,
@@ -387,7 +397,7 @@ interface ComposerProps {
    * a queued message is being browsed/edited (that text is not the draft).
    * Powers the per-session draft persistence.
    */
-  onTextChange?: (text: string) => void
+  onTextChange?: (text: string, places?: DraftPlaces) => void
   /** Initial attachment chips (applied once on mount). */
   initialAttachments?: Attachment[]
   /**
@@ -544,6 +554,15 @@ function chipsPlacedIn(
   })
 }
 
+/** Where each chip of the live draft stands, in the text it reports. */
+function placesIn(editor: LexicalEditor | null): DraftPlaces | undefined {
+  return editor?.getEditorState().read(() => {
+    if ($attachmentIdsInDraft().size === 0) return undefined
+    const { chips } = $exportComposerMarkdownWithChips()
+    return new Map(chips.map(({ id, offset }) => [id, offset]))
+  })
+}
+
 export function Composer({
   model,
   modelOptions,
@@ -685,13 +704,6 @@ export function Composer({
     }
   }, [])
 
-  // The places were for this mount only: the text can change from here on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
-  useEffect(() => {
-    if (!initialAttachments?.some((a) => a.offset !== undefined)) return
-    onAttachmentsChange?.(attachmentsRef.current, { reason: 'hydrate' })
-  }, [])
-
   // ↑/↓ browse the queued messages for editing. `browseId` is the message the
   // editor currently holds (null = a live draft). Browsing into a message
   // reserves it with the host (it leaves the queue while it is edited);
@@ -735,15 +747,25 @@ export function Composer({
 
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
   // only in this editor, so it goes to the host rather than vanish.
+  // Where the chips stand in `textRef`, once it was changed in the editor.
+  const placesRef = useRef<DraftPlaces | undefined>(undefined)
   const onAbandonQueuedRef = useRef(onAbandonQueued)
   onAbandonQueuedRef.current = onAbandonQueued
   useEffect(
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const text = textRef.current
+      const lead = text.length - text.trimStart().length
+      const places = placesRef.current
       onAbandonQueuedRef.current?.(id, {
-        text: textRef.current.trim(),
-        attachments: attachmentsRef.current,
+        text: text.trim(),
+        attachments: places
+          ? attachmentsRef.current.map((a) => ({
+              ...a,
+              offset: Math.max((places.get(a.id) ?? 0) - lead, 0),
+            }))
+          : attachmentsRef.current,
       })
     },
     [],
@@ -763,14 +785,20 @@ export function Composer({
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
+      placesRef.current = undefined
       setHasText(next.text.trim().length > 0)
       // The shell loads the text when this returns; the chips go in after
-      // it, at the head of the loaded message.
+      // it, each at its place, or at the head of a message without places.
       const chips = next.attachments
       if (chips.length > 0) {
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
-            $insertAttachmentNodes(chips, 'start')
+            if (next.text && chips.some((a) => a.offset !== undefined)) {
+              $fillPromptWithChips(next.text, chips)
+            } else {
+              $insertAttachmentNodes(chips, 'start')
+            }
+            $getRoot().getLastChild()?.selectEnd()
           })
         })
       }
@@ -1037,7 +1065,7 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          graveyardRef.current.set(id, asFresh(chip))
           next = next.filter((a) => a.id !== id)
           dropped = true
         }
@@ -1099,6 +1127,9 @@ export function Composer({
   attachmentSessionIdRef.current = attachmentSessionId
   const inputDisabledRef = useRef(inputDisabled)
   inputDisabledRef.current = inputDisabled
+  const pasteAsText = usePasteAsText()
+  const onTextChangeRef = useRef(onTextChange)
+  onTextChangeRef.current = onTextChange
   const handleAttachRef = useRef(handleAttach)
   handleAttachRef.current = handleAttach
   useEffect(() => {
@@ -1136,9 +1167,24 @@ export function Composer({
     }
     const onPaste = (event: ClipboardEvent | InputEvent | KeyboardEvent) => {
       if (!(event instanceof ClipboardEvent)) return false
+      const asText = pasteAsText()
       const payload = readPromptClipboard(event.clipboardData)
-      if (!payload || inputDisabledRef.current) return false
-      const words = event.clipboardData?.getData('text/plain') ?? ''
+      if (inputDisabledRef.current) return false
+      if (!payload) {
+        const text = event.clipboardData?.getData('text/plain') ?? ''
+        const selection = $getSelection()
+        const inCode =
+          $isRangeSelection(selection) &&
+          $findMatchingParent(selection.anchor.getNode(), $isCodeNode) !== null
+        const file =
+          asText || inCode ? null : longPaste(text, attachmentsRef.current)
+        if (!file) return false
+        event.preventDefault()
+        handleAttachRef.current([file])
+        setAttachNotice(LONG_PASTE_NOTICE)
+        return true
+      }
+      const words = promptWords(event.clipboardData, payload)
       if (words && hasPromptOffsets(payload) && pastePlaced(payload, words)) {
         event.preventDefault()
         return true
@@ -1154,8 +1200,14 @@ export function Composer({
       })
       // Chips alone carry no words: claim the paste, or Lexical would paste
       // copies of the chip nodes themselves.
-      if (!event.clipboardData?.getData('text/plain')) {
+      if (!words) {
         event.preventDefault()
+        return true
+      }
+      // The clipboard's own text would bring the quotes a second time.
+      if (payload.text !== undefined) {
+        event.preventDefault()
+        $getSelection()?.insertRawText(words)
         return true
       }
       return false
@@ -1215,13 +1267,18 @@ export function Composer({
       updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
         reason: 'attach',
       })
+      // The words came before the files and said nothing of their places.
+      if (browseIdRef.current === null) {
+        placesRef.current = placesIn(editor)
+        onTextChangeRef.current?.(textRef.current, placesRef.current)
+      }
     }
     return mergeRegister(
       editor.registerCommand(COPY_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(CUT_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(PASTE_COMMAND, onPaste, COMMAND_PRIORITY_CRITICAL),
     )
-  }, [])
+  }, [pasteAsText])
 
   const attachFiles = useCallback(
     async (files: File[]) => {
@@ -1319,6 +1376,41 @@ export function Composer({
     onFiles: (files) => void attachFiles(files),
   })
 
+  const submitRef = useRef(handleSubmit)
+  submitRef.current = handleSubmit
+  const cites = useMemo(() => {
+    const onChip = (id: string, act: (node: LexicalNode) => void) =>
+      lexicalEditorRef.current?.update(
+        () => {
+          const visit = (node: LexicalNode) => {
+            if ($isAttachmentNode(node) && node.getId() === id) act(node)
+            else if ($isElementNode(node)) node.getChildren().forEach(visit)
+          }
+          visit($getRoot())
+        },
+        { discrete: true },
+      )
+    return {
+      // A new file, or the store would keep the bytes of the old one.
+      change: (id: string, next: Attachment) => {
+        updateAttachmentsRef.current([...attachmentsRef.current, next], {
+          reason: 'attach',
+        })
+        onChip(id, (node) => node.replace($createAttachmentNode(next)))
+      },
+      remove: (id: string) =>
+        onChip(id, (node) => {
+          const after = node.getNextSibling()
+          // The space that came with it.
+          if ($isTextNode(after) && after.getTextContent().startsWith(' ')) {
+            after.spliceText(0, 1, '')
+          }
+          node.remove()
+        }),
+      send: () => submitRef.current(),
+      focus: () => lexicalEditorRef.current?.focus(),
+    }
+  }, [])
   const attachmentsContext = useMemo(
     () => ({ byId: new Map(attachments.map((a) => [a.id, a])) }),
     [attachments],
@@ -1448,43 +1540,49 @@ export function Composer({
 
   const editor = (
     <ComposerAttachmentsContext.Provider value={attachmentsContext}>
-      <LexicalShell
-        lexicalEditorRef={lexicalEditorRef}
-        ariaLabel={inputLabel}
-        onChange={(text) => {
-          textRef.current = text
-          setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
-          if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
-        }}
-        onSubmit={handleSubmit}
-        sendLocked={sendLocked}
-        clearToken={clearToken}
-        placeholder={
-          blocked
-            ? blockedPlaceholder
-            : isStreaming
-              ? queueWhileStreaming
-                ? 'Queue a message…'
-                : 'Generating a response…'
-              : idlePlaceholder
-        }
-        {...(suggestion && suggestionPlaceholder(suggestion, fillEmptyBox))}
-        disabled={inputDisabled}
-        autoFocus={autoFocus}
-        slashCompact={harnessControls.compact}
-        slashCommands={slashCommands}
-        slashHarness={harness}
-        externalInput={externalInput}
-        composerId={composerId}
-        initialContent={resolvedInitialContent}
-        functionEntries={functionEntries}
-        searchFiles={searchFiles}
-        mentionContext={mentionContext}
-        onOpenFileMention={onOpenFileMention}
-        menuFrameRef={card}
-        onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
-      />
+      <CiteDraftContext.Provider value={cites}>
+        <LexicalShell
+          lexicalEditorRef={lexicalEditorRef}
+          ariaLabel={inputLabel}
+          onChange={(text) => {
+            textRef.current = text
+            setHasText(text.trim().length > 0)
+            placesRef.current = placesIn(lexicalEditorRef.current)
+            if (browseIdRef.current === null) {
+              onTextChange?.(text, placesRef.current)
+            }
+            if (pendingSubmitRef.current !== text)
+              pendingSubmitRef.current = null
+          }}
+          onSubmit={handleSubmit}
+          sendLocked={sendLocked}
+          clearToken={clearToken}
+          placeholder={
+            blocked
+              ? blockedPlaceholder
+              : isStreaming
+                ? queueWhileStreaming
+                  ? 'Queue a message…'
+                  : 'Generating a response…'
+                : idlePlaceholder
+          }
+          {...(suggestion && suggestionPlaceholder(suggestion, fillEmptyBox))}
+          disabled={inputDisabled}
+          autoFocus={autoFocus}
+          slashCompact={harnessControls.compact}
+          slashCommands={slashCommands}
+          slashHarness={harness}
+          externalInput={externalInput}
+          composerId={composerId}
+          initialContent={resolvedInitialContent}
+          functionEntries={functionEntries}
+          searchFiles={searchFiles}
+          mentionContext={mentionContext}
+          onOpenFileMention={onOpenFileMention}
+          menuFrameRef={card}
+          onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
+        />
+      </CiteDraftContext.Provider>
       <UseSuggestion
         suggestion={suggestion}
         shown={!hasText && attachments.length === 0}

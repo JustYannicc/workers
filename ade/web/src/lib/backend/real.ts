@@ -24,6 +24,7 @@ import {
 } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import { parseCiteBlock, readCites } from '@/lib/cites/message'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
@@ -601,16 +602,25 @@ async function realListQueued(
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId)
-  return (status?.queued ?? []).map((row) => ({
-    id: row.entry_id,
-    text: (row.message.content ?? [])
-      .filter((b) => b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text)
-      .join('\n'),
-    queuedAt: row.queued_at,
-    channel: row.channel,
-    origin: row.origin,
-  }))
+  return (status?.queued ?? []).map((row) => {
+    const texts = (row.message.content ?? []).flatMap((b) =>
+      b.type === 'text' && typeof b.text === 'string' ? [b.text] : [],
+    )
+    const cited = texts.map(parseCiteBlock)
+    const { text, attachments } = readCites(
+      row.entry_id,
+      texts.filter((_, i) => !cited[i]).join('\n'),
+      cited.filter((cite) => cite !== null),
+    )
+    return {
+      id: row.entry_id,
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      queuedAt: row.queued_at,
+      channel: row.channel,
+      origin: row.origin,
+    }
+  })
 }
 
 async function realConnected(): Promise<void> {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { citeAttachment } from '@/lib/cites/cite'
 import type { Message } from '@/types/chat'
 import {
   HANDOFF_SYSTEM_PROMPT,
@@ -38,6 +39,26 @@ const transcript: Message[] = [
     content: 'Added src/health.ts.',
   } as Message,
 ]
+
+it("hands a quote over with the person's comment on it", () => {
+  const message: Message = {
+    id: 'm1',
+    role: 'user',
+    createdAt: 1,
+    content: 'look',
+    attachments: [
+      citeAttachment({
+        version: 1,
+        text: 'pears\nplums',
+        comment: 'why these?',
+        source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 2 },
+      }),
+    ],
+  }
+  const text = handoffTranscript([message])
+  expect(text).toContain('> pears\n> plums\nComment: why these?')
+  expect(text).not.toContain('attached:')
+})
 
 describe('handoffTranscript', () => {
   it('keeps the words, the calls and earlier summaries, not thoughts', () => {

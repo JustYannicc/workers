@@ -8,7 +8,11 @@ vi.mock('./ChatAside', () => ({
   CONTEXT_PANE_SHORTCUT: 'Mod+Alt+0',
   ChatAside: () => <div data-aside="" />,
   QuoteChip: () => null,
-  SelectionToolbar: () => <div data-selection-toolbar="" />,
+}))
+vi.mock('./cites/SelectionToolbar', () => ({
+  SelectionToolbar: ({ onAskInSideChat }: { onAskInSideChat?: unknown }) => (
+    <div data-selection-toolbar={onAskInSideChat ? 'side' : ''} />
+  ),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -60,7 +64,7 @@ describe('ChatView side panel', () => {
   it('offers no side panel before the chat starts', () => {
     const html = render(fresh)
     expect(html).not.toContain('data-aside')
-    expect(html).not.toContain('data-selection-toolbar')
+    expect(html).not.toContain('data-selection-toolbar="side"')
   })
 
   it('offers it once the chat has started', () => {

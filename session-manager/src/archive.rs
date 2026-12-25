@@ -280,6 +280,7 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_attachment_offsets: None,
             created_at: 1,
             updated_at: 1,
             message_count: 0,

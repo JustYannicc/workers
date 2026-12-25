@@ -12,6 +12,7 @@ import {
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import type { RichDocMap } from '@/lib/composer-editor/doc-runs'
 import type { ComposerListEdit } from '@/lib/composer-editor/list-continuation'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
@@ -62,6 +63,36 @@ export function sentDraft(doc: ProseMirrorNode): SentDraft {
         : [],
     ),
   }
+}
+
+/**
+ * Where each chip stands in `text`, what is saved for `doc`: until the person
+ * changes something that can lack blank lines the document's Markdown has.
+ */
+export function placesInDraft(
+  doc: ProseMirrorNode,
+  text: string,
+): DraftPlaces | undefined {
+  if (attachmentIds(doc).length === 0) return undefined
+  const { text: value, chips } = sentDraft(doc)
+  return new Map(
+    chips.map(({ id, offset }) => [id, savedOffset(text, value, offset)]),
+  )
+}
+
+/** The way back of `serializedMarkdownOffset`, by the same steps. */
+function savedOffset(text: string, value: string, offset: number): number {
+  if (text === value) return offset
+  let index = 0
+  let mapped = 0
+  let target = -1
+  while (index < text.length && mapped < value.length) {
+    if (mapped === offset) target = index
+    if (text[index] === value[mapped] || value[mapped] !== '\n') index += 1
+    mapped += 1
+  }
+  const aligned = index === text.length && mapped === value.length
+  return aligned && target >= 0 ? target : Math.min(offset, text.length)
 }
 
 /** Where an offset in the document's own Markdown is in the document. */
@@ -256,6 +287,37 @@ export function removeChips(editor: Editor, ids: ReadonlySet<string>): void {
     }
   })
   if (tr.docChanged) editor.view.dispatch(tr)
+}
+
+/**
+ * Another file in the place of a chip. The list has to know it already, or the
+ * chip would not be drawn.
+ */
+export function changeChip(editor: Editor, id: string, next: string): void {
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== COMPOSER_ATTACHMENT_NODE || node.attrs.id !== id) {
+      return
+    }
+    editor.view.dispatch(
+      closeHistory(editor.state.tr.setNodeAttribute(pos, 'id', next)),
+    )
+  })
+}
+
+/** Takes a chip out, with the space that came with it. */
+export function takeChipBack(editor: Editor, id: string): void {
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== COMPOSER_ATTACHMENT_NODE || node.attrs.id !== id) {
+      return
+    }
+    const end = pos + node.nodeSize
+    const after = editor.state.doc.resolve(end).nodeAfter?.text ?? ''
+    editor.view.dispatch(
+      closeHistory(
+        editor.state.tr.delete(pos, end + (after.startsWith(' ') ? 1 : 0)),
+      ),
+    )
+  })
 }
 
 /** The caret and selection as offsets in the document's own Markdown. */

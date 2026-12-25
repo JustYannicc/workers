@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { CiteCard, MessageCitesContext, wordsWithCites } from './cites/CiteCard'
 import { FreshSessionDivider } from './FreshSession'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
@@ -621,6 +622,8 @@ function useComposerHandoff(
   }, [messageId, bubbleRef])
 }
 
+const NO_CITES_APART: ReadonlySet<string> = new Set()
+
 function UserMessage({
   message,
   sessionId,
@@ -640,13 +643,20 @@ function UserMessage({
   const chips = attachments.filter(
     (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
   )
+  // A quote stands in the words, everything else above them.
+  const [apart, setApart] = useState<ReadonlySet<string>>(NO_CITES_APART)
+  const { text: content, cites } = useMemo(
+    () => wordsWithCites(message.content, message.attachments ?? [], apart),
+    [message.content, message.attachments, apart],
+  )
+  const files = chips.filter((a) => !cites.has(a.id))
   // In a side chat, a question asked about a quote opens with that quote.
   const sideQuotes = useContext(SideChatQuotesContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const quoted = sideQuotes
-    ? splitQuotedMessage(message.content, sideQuotes.quotes)
+    ? splitQuotedMessage(content, sideQuotes.quotes)
     : null
-  const text = quoted ? quoted.rest : message.content
+  const text = quoted ? quoted.rest : content
   // Blocks a worker wrote into the message (a workflow node's input) are
   // nobody's words: the bubble keeps the prose, its renderer draws each one.
   const blockRenderers = useExtMessageBlockRenderers()
@@ -656,6 +666,19 @@ function UserMessage({
   )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
+  // Markdown draws no card in code or a link: that quote goes under the words.
+  useLayoutEffect(() => {
+    const bubble = bubbleRef.current
+    if (!bubble || cites.size === 0) return
+    const drawn = new Set(
+      Array.from(
+        bubble.querySelectorAll<HTMLElement>('[data-cite-card]'),
+        (card) => card.dataset.citeCard,
+      ),
+    )
+    const missing = [...cites.keys()].filter((id) => !drawn.has(id))
+    if (missing.length > 0) setApart((now) => new Set([...now, ...missing]))
+  }, [cites])
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
@@ -700,12 +723,12 @@ function UserMessage({
             >
               {/* What the person attached rides in their message, above
                   its words, not on a line of its own under the bubble. */}
-              {chips.length > 0 ? (
+              {files.length > 0 ? (
                 <div
                   data-user-attachments=""
                   className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
                 >
-                  {chips.map((a) => (
+                  {files.map((a) => (
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
@@ -717,10 +740,17 @@ function UserMessage({
                 </div>
               ) : null}
               {prose.trim() ? (
-                <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                  {prose}
-                </Markdown>
+                <MessageCitesContext.Provider value={cites}>
+                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+                    {prose}
+                  </Markdown>
+                </MessageCitesContext.Provider>
               ) : null}
+              {[...cites].map(([id, cite]) =>
+                apart.has(id) ? (
+                  <CiteCard key={id} id={id} cite={cite} />
+                ) : null,
+              )}
             </div>
             {/* The copy affordance rides the bubble's top-right edge and
  shows on hover; the bubble's shape already says who spoke. */}
