@@ -1036,6 +1036,8 @@ const PRIVATE_SCOPES: [&str; 12] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A public state write could start a chat the person stopped.
+    crate::limit_wait::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1947,6 +1949,7 @@ mod tests {
             crate::functions::ext_turn::SCOPE,
             crate::functions::stop::SCOPE,
             crate::todo::SCOPE,
+            crate::limit_wait::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),
