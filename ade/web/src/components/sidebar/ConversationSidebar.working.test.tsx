@@ -28,6 +28,7 @@ let host: HTMLElement
 const render = (
   conversations: Conversation[],
   activeId: string | null = null,
+  needsKnown = true,
 ) =>
   act(() =>
     root.render(
@@ -35,6 +36,7 @@ const render = (
         <ConversationSidebar
           conversations={conversations}
           activeId={activeId}
+          needsKnown={needsKnown}
           onSelect={vi.fn()}
           onRename={vi.fn()}
           onRemove={vi.fn()}
@@ -103,6 +105,14 @@ describe('the Working section', () => {
     render([chat('a', { status: 'done', updatedAt: NOW + 9_000 }), chat('b')])
     pass(2_000)
     expect(ids()).toEqual(['a', 'b'])
+  })
+
+  it('takes none before it is known who waits, so it hides no approval', () => {
+    render([works('holds'), works('a')], null, false)
+    expect(ids()).toEqual(['holds', 'a'])
+    expect(headers()).toEqual(['Today2'])
+    render([works('holds', { needsYou: 'approval' }), works('a')])
+    expect(ids()).toEqual(['holds'])
   })
 
   it('gives it back at once when it needs the person or failed', () => {

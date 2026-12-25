@@ -17,17 +17,9 @@ import type { Conversation } from '@/types/chat'
 export interface GroupActions {
   available: boolean
   /** Put a chat into a group; `error` when that didn't work. */
-  join: (
-    id: string,
-    group: ChatGroup,
-    keyboard?: boolean,
-  ) => Promise<{ error?: unknown }>
+  join: (id: string, group: ChatGroup) => Promise<{ error?: unknown }>
   /** The same with a group that is new. */
-  create: (
-    id: string,
-    look: ChatGroupLook,
-    keyboard?: boolean,
-  ) => Promise<{ error?: unknown }>
+  create: (id: string, look: ChatGroupLook) => Promise<{ error?: unknown }>
   leave: (id: string, keyboard?: boolean) => void
   /** `over`: the group as the person saw it when they began. */
   edit: (over: ChatGroup, look: ChatGroupLook) => Promise<{ error?: unknown }>
@@ -95,15 +87,15 @@ export function useGroupActions(
     const actions: GroupActions = {
       available: grouping.available,
       list: grouping.list,
-      join: (id, group, keyboard) =>
+      join: (id, group) =>
         move(
           id,
           `join-group:${group.id}`,
           `added to “${group.name}”`,
-          keyboard,
+          false,
           () => bringInto(id, group),
         ),
-      create: (id, look, keyboard) => {
+      create: (id, look) => {
         // A new group goes on top, as the engine would put it.
         const position = (known()[0]?.position ?? 1) - 1
         const group = { ...look, id: mintId('grp_'), position, revision: 0 }
@@ -111,7 +103,7 @@ export function useGroupActions(
           id,
           `join-group:${group.id}`,
           `added to “${look.name}”`,
-          keyboard,
+          false,
           () => grouping.save(group, [id]),
         )
       },

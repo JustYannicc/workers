@@ -10,6 +10,7 @@
 import {
   type FormEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useId,
   useRef,
@@ -38,6 +39,7 @@ import {
 import { errText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import type { GroupActions } from '../../chat/use-group-actions'
+import { undoButton } from '../UndoNotice'
 import { GroupMark } from './GroupMark'
 
 export type GroupRequest =
@@ -64,6 +66,7 @@ function GroupForm({
   submit,
   submitLabel,
   canSubmit,
+  toUndo,
   children,
 }: Pick<GroupDialogProps, 'open' | 'onClose'> & {
   busy: boolean
@@ -73,6 +76,8 @@ function GroupForm({
   submit: (keyboard: boolean) => void
   submitLabel: string
   canSubmit: boolean
+  /** Done with the keyboard: it goes on from Undo, once the dialog is gone. */
+  toUndo?: RefObject<boolean>
   children: ReactNode
 }) {
   const keyboard = useRef(false)
@@ -83,7 +88,11 @@ function GroupForm({
         if (!next && !busy) onClose()
       }}
     >
-      <FormDialogContent className="flex max-h-[85dvh] w-[min(25rem,calc(100vw-1.5rem))] [--dialog-max-width:25rem] flex-col">
+      <FormDialogContent
+        className="flex max-h-[85dvh] w-[min(25rem,calc(100vw-1.5rem))] [--dialog-max-width:25rem] flex-col"
+        // Not earlier: the dialog holds the focus as long as it is there.
+        finalFocus={() => (toUndo?.current ? undoButton() : true)}
+      >
         <form
           noValidate
           className="flex min-h-0 flex-col"
@@ -170,13 +179,15 @@ export function AddToGroupDialog({
       group.id !== from?.id &&
       group.name.toLowerCase().includes(name.trim().toLowerCase()),
   )
-  const run = async (done: Promise<{ error?: unknown }>) => {
+  const toUndo = useRef(false)
+  const run = async (done: Promise<{ error?: unknown }>, keyboard: boolean) => {
     setBusy(true)
     setError(null)
     const { error: failed } = await done
     setBusy(false)
-    if (failed === undefined) onClose()
-    else setError(errText(failed))
+    if (failed !== undefined) return setError(errText(failed))
+    toUndo.current = keyboard
+    onClose()
   }
   return (
     <GroupForm
@@ -185,14 +196,15 @@ export function AddToGroupDialog({
       busy={busy}
       title={from ? 'Move to group' : 'Add to group'}
       error={error}
+      toUndo={toUndo}
       canSubmit={wanted !== null && match?.id !== (from?.id ?? null)}
       submitLabel={
         match ? (from ? 'Move to group' : 'Add to group') : 'Create group'
       }
       submit={(keyboard) => {
-        if (match) void run(actions.join(chat, match, keyboard))
+        if (match) void run(actions.join(chat, match), keyboard)
         else if (wanted)
-          void run(actions.create(chat, { name: wanted }, keyboard))
+          void run(actions.create(chat, { name: wanted }), keyboard)
       }}
     >
       <Input
@@ -216,7 +228,7 @@ export function AddToGroupDialog({
               <Pressable
                 disabled={busy}
                 onClick={(event) =>
-                  void run(actions.join(chat, group, event.detail === 0))
+                  void run(actions.join(chat, group), event.detail === 0)
                 }
                 className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-surface-hover pointer-coarse:min-h-11"
               >

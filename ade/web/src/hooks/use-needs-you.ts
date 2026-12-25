@@ -10,6 +10,9 @@ import type { ChatNeed, Conversation } from '@/types/chat'
 type Needs = ReadonlyMap<string, ChatNeed> & Pick<NeedsYou, 'since'>
 
 const NONE: Needs = new Map()
+
+/** Whether they were read at all: until then "nothing waits" is a guess. */
+export const needsAreKnown = (needs: Needs): boolean => needs !== NONE
 /** A read that failed is tried again after this, then twice as late each time. */
 const RETRY_MS = 2_000
 const RETRY_AT_MOST_MS = 60_000

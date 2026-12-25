@@ -139,7 +139,8 @@ it('draws only the row of the chat whose links changed', () => {
   expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
 })
 
-it('draws only that row where chats sleep, work and stand in groups', () => {
+it('draws only that row where chats sleep, work and stand in groups', async () => {
+  vi.useFakeTimers()
   setChatCapabilitiesForTests({ needsYou: true })
   localStorage.setItem('iii-chat-list-view', '{"workingSection":true}')
   localStorage.setItem(
@@ -150,10 +151,11 @@ it('draws only that row where chats sleep, work and stand in groups', () => {
   const placed = [
     ...chats.map((c) => (c.id === 'streaming' ? { ...c, chatGroup } : c)),
     chat('grouped', { chatGroup }),
-    chat('sleeps', { snoozed: { at: 1, until: Date.now() + 9e8 } }),
+    chat('sleeps', { snoozed: { at: 1, until: Date.now() + 9 * 60_000 } }),
     chat('works', { status: 'working' }),
   ]
   const can = {
+    needsKnown: true,
     snooze: { available: true, snooze: () => {}, wake: () => {} },
     groups: {
       available: true,
@@ -173,10 +175,15 @@ it('draws only that row where chats sleep, work and stand in groups', () => {
   )
   render(next, undefined, can)
   expect(drawn).toEqual(['streaming'])
-  // The clocks of the labels draw no row either.
-  render(next, undefined, can)
+  // The clock ticks: a label may change, no row is drawn for it.
+  drawn.length = 0
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 60_000)))
   expect(drawn).toEqual([])
+  // One is due: that one.
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 60_000)))
+  expect(drawn).toEqual(['sleeps'])
   setChatCapabilitiesForTests(null)
+  vi.useRealTimers()
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

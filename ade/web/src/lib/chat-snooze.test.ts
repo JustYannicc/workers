@@ -65,6 +65,26 @@ describe('who is asleep', () => {
     expect(asks(undefined)).toEqual([])
   })
 
+  it('is not one that ended on a question since, whoever lists it', () => {
+    const asks = (serverStatusUpdatedAt?: number, more: object = {}) =>
+      asleep(
+        chat('a', {
+          snoozed,
+          status: 'done',
+          statusReason: 'awaiting answer',
+          serverStatusUpdatedAt,
+          ...more,
+        }),
+      )
+    expect(asks(AT + 1)).toEqual([])
+    expect(asks(undefined)).toEqual([])
+    // Open before, so put off with it; the list's own date is the better one.
+    expect(asks(AT - 1)).toEqual(['a'])
+    expect(
+      asks(AT + 1, { needsYou: 'question', needsYouSince: AT - 1 }),
+    ).toEqual(['a'])
+  })
+
   it('is not one whose sub-agent or side chat asks, however deep', () => {
     const main = chat('a', { snoozed })
     const sub = chat('sub', { parentId: 'a' })

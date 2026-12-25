@@ -437,8 +437,24 @@ describe('waking', () => {
     // The clock moved on and no timer ran.
     vi.setSystemTime(NOW + 9 * HOUR)
     expect(ids()).toEqual([])
-    await act(async () => void window.dispatchEvent(new Event('focus')))
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)))
     expect(ids()).toEqual(['a'])
+  })
+
+  it('goes by the clock also when that is set back', async () => {
+    // The page came up with the clock a day ahead.
+    vi.setSystemTime(NOW + 24 * HOUR)
+    render([
+      chat('a', { snoozed: { at: 1, until: NOW + 20 * HOUR } }),
+      chat('b'),
+      chat('c'),
+    ])
+    expect(ids()).toEqual(['a', 'b', 'c'])
+    vi.setSystemTime(NOW)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)))
+    expect(ids()).toEqual(['b', 'c'])
+    await pick('b', 'In 1 hour')
+    expect(ids()).toEqual(['c'])
   })
 
   it('is at once when it needs the person, not when its turn ends', async () => {

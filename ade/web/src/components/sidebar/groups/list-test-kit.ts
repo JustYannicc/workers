@@ -10,11 +10,21 @@ export const engine = {
   calls: [] as string[],
   /** Set, every change is refused with this. */
   refuses: undefined as unknown,
+  /** Set, putting a chat into a group that exists is refused with this. */
+  refusesJoin: undefined as unknown,
+  /** Every change takes this long. */
+  delay: 0,
   /** Groups that have no chat in the list. */
   others: [] as ChatGroup[],
 }
 
 /** An engine that keeps the groups on the chats that are engine.shown. */
+const answer = () =>
+  new Promise<void>((resolve) => {
+    if (engine.delay) setTimeout(resolve, engine.delay)
+    else resolve()
+  })
+
 export const grouping: ChatGrouping = {
   available: true,
   save: async (saved, joining, over) => {
@@ -32,7 +42,9 @@ export const grouping: ChatGrouping = {
   },
   assign: async (ids, to) => {
     engine.calls.push(`assign ${ids.join()} ${to?.name ?? '-'}`)
-    if (engine.refuses) return { error: engine.refuses }
+    await answer()
+    const refused = (to && engine.refusesJoin) || engine.refuses
+    if (refused) return { error: refused }
     engine.show(
       engine.shown.map((c) =>
         ids.includes(c.id) ? { ...c, chatGroup: to } : c,
@@ -113,3 +125,50 @@ export const drag = async (
   if (allowed) await send('drop', over.at(-1) ?? null)
   await send('dragend', from)
 }
+
+export const chat = (
+  id: string,
+  extra: Partial<Conversation> = {},
+): Conversation => ({
+  id,
+  title: id,
+  model: null,
+  messages: [],
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra,
+})
+export const group = (
+  id: string,
+  position = 0,
+  extra: Partial<ChatGroup> = {},
+) => ({
+  id,
+  name: id,
+  position,
+  revision: 1,
+  ...extra,
+})
+export const [red, blue] = [group('Red', 1), group('Blue', 2)]
+
+export const row = (title: string) =>
+  document.querySelector<HTMLElement>(`[aria-label="open ${title}"]`)
+export const ids = () =>
+  [...document.querySelectorAll('[data-conversation-id]')].map((r) =>
+    r.getAttribute('data-conversation-id'),
+  )
+/** The list from top to bottom: headings in brackets, then chats. */
+export const outline = () =>
+  [
+    ...document.querySelectorAll<HTMLElement>(
+      '[data-chat-group-header], .conversation-group-header, [data-conversation-id]',
+    ),
+  ].map((el) =>
+    el.dataset.conversationId
+      ? el.dataset.conversationId
+      : `[${el.textContent}]`,
+  )
+export const heading = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>('[data-chat-group-header]')].find(
+    (el) => el.textContent?.includes(name),
+  )

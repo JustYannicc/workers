@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ChatSnoozing, SnoozeWish } from '@/hooks/use-chat-placement'
+import { isChildSession } from '@/lib/archive-calls'
 import {
   approvalHolds,
   asleepChats,
@@ -137,7 +138,7 @@ export function useSnoozeActions({
       const list =
         order ??
         before
-          .filter((c) => !c.draft && mainChatOf(c, new Map()) === c)
+          .filter((c) => !c.draft && !isChildSession(c))
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .map((c) => c.id)
       const slept = new Set(

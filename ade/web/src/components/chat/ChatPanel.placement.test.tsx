@@ -3,11 +3,16 @@ import { act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
+import type { PageCommand } from '@/types/injectable-ui'
 import type { ConversationSidebar } from '../sidebar/ConversationSidebar'
 
 const mocks = vi.hoisted(() => ({
+  narrow: false,
   ctx: {} as Record<string, unknown>,
   list: undefined as unknown,
+}))
+vi.mock('@/hooks/use-container-narrow', () => ({
+  useContainerNarrow: () => [() => {}, mocks.narrow],
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => mocks.ctx,
@@ -51,6 +56,21 @@ const calls = {
   setDraftGroup: vi.fn(),
 }
 
+let offered: readonly PageCommand[]
+/** The palette, with every set of commands that is registered now. */
+const palette = {
+  register: (commands: readonly PageCommand[]) => {
+    offered = [...offered, ...commands]
+    return () => {
+      offered = offered.filter((command) => !commands.includes(command))
+    }
+  },
+}
+const snoozeCommand = () => {
+  const command = offered.find((c) => c.title === 'Snooze chat: In 1 hour')
+  return command?.enabled?.() ? command : undefined
+}
+
 let root: Root
 let host: HTMLElement
 const render = (
@@ -76,7 +96,7 @@ const render = (
   return act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatPanel density="dock" />
+        <ChatPanel density="dock" commands={palette} />
       </TooltipProvider>,
     ),
   )
@@ -85,6 +105,9 @@ const render = (
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  offered = []
+  mocks.narrow = false
+  mocks.list = undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -128,4 +151,58 @@ it('starts a chat for a group in its folder, and says which one', async () => {
     { draftGroups: { of: new Map([['new', red]]), set: vi.fn() } },
   )
   expect(host.querySelector('main')?.textContent).toBe('In group Ruby')
+})
+
+it('goes on from the palette to a main chat, never to one below another', async () => {
+  // Fresh ones: side chats that rest for hours are cleared away.
+  const now = Date.now()
+  const below = (id: string, updatedAt: number, sessionMetadata: object) =>
+    chat(id, {
+      updatedAt,
+      sessionMetadata: sessionMetadata as Record<string, unknown>,
+    })
+  await render(
+    [
+      chat('a', { updatedAt: now + 10 }),
+      chat('sub', { parentId: 'a', updatedAt: now + 9 }),
+      below('kept', now + 8, { side_chat_of: 'c', side_chat_keep: true }),
+      chat('c', { updatedAt: now + 1 }),
+    ],
+    'a',
+  )
+  await act(async () => snoozeCommand()?.run())
+  expect(set).toHaveBeenCalledExactlyOnceWith('a', {
+    until: expect.any(Number),
+  })
+  expect(calls.select).toHaveBeenCalledExactlyOnceWith('c')
+  // A side chat that was kept goes with its main chat: the engine refuses it.
+  await render(
+    [
+      below('kept', now + 8, { side_chat_of: 'c', side_chat_keep: true }),
+      chat('c'),
+    ],
+    'kept',
+  )
+  expect(snoozeCommand()).toBeUndefined()
+})
+
+it('knows what waits on the person with the list out of sight too', async () => {
+  mocks.narrow = true
+  const listNeedsYou = vi.fn(async () => new Map([['a', 'approval']]))
+  await render([chat('a')], 'a', { backend: { listNeedsYou } })
+  expect(mocks.list).toBeUndefined()
+  expect(listNeedsYou).toHaveBeenCalledOnce()
+  expect(snoozeCommand()).toBeUndefined()
+})
+
+it('tells the list once it is known what waits on the person', async () => {
+  let answer = (_: Map<string, string>) => {}
+  const listNeedsYou = () =>
+    new Promise<Map<string, string>>((resolve) => {
+      answer = resolve
+    })
+  await render([chat('a')], 'a', { backend: { listNeedsYou } })
+  expect(list().needsKnown).toBe(false)
+  await act(async () => answer(new Map()))
+  expect(list().needsKnown).toBe(true)
 })

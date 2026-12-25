@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useClockValue } from '@/hooks/use-clock-value'
+import { isChildSession } from '@/lib/archive-calls'
 import { requestCustomSnooze } from '@/lib/custom-snooze-request'
 import { resolveSnoozePresets } from '@/lib/snooze-times'
 import type { Conversation } from '@/types/chat'
@@ -18,7 +19,10 @@ export function useSnoozeCommands({
 }: {
   commands: PageCommandsApi | undefined
   snooze: SnoozeActions
-  chat: Pick<Conversation, 'id' | 'draft' | 'parentId' | 'needsYou'> | null
+  chat: Pick<
+    Conversation,
+    'id' | 'draft' | 'parentId' | 'sessionMetadata' | 'needsYou'
+  > | null
   asleep: boolean
 }) {
   const latest = useRef({ snooze, chat, asleep })
@@ -36,7 +40,7 @@ export function useSnoozeCommands({
     if (!available || !commands) return
     const main = () => {
       const { chat } = latest.current
-      return chat && !chat.draft && !chat.parentId ? chat : null
+      return chat && !chat.draft && !isChildSession(chat) ? chat : null
     }
     const canSnooze = () => {
       const chat = main()

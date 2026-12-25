@@ -140,6 +140,8 @@ interface ConversationSidebarProps {
   onCreateInGroup?: (group: ChatGroup, folder?: string) => void
   /** Chats that woke by themselves and were not opened since. */
   woken?: ReadonlySet<string>
+  /** What waits on the person was read, so `needsYou` can be trusted. */
+  needsKnown?: boolean
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -354,6 +356,7 @@ export function ConversationSidebar({
   groups,
   onCreateInGroup,
   woken,
+  needsKnown = false,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -754,8 +757,9 @@ export function ConversationSidebar({
     () => asleepRows(roots, asleepChats(held, wakeTime), byId),
     [roots, held, wakeTime, byId],
   )
-  /* The chats at work, off the list's own order until they are done. */
-  const workingOn = view.workingSection && knowsWhoWaits
+  /* The chats at work, off the list's own order until they are done. One that
+     waits for an approval works too by its status, so not before that is read. */
+  const workingOn = view.workingSection && knowsWhoWaits && needsKnown
   const working = useWorkingChats(
     started,
     workingOn,

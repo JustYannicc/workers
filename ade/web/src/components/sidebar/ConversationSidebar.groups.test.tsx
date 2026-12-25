@@ -3,7 +3,6 @@ import { act, useMemo, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import type { ChatGroup } from '@/lib/chat-groups'
 import { tellListFailure, useListFailure } from '@/lib/list-failure'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import { currentUndo } from '@/lib/undo-offers'
@@ -11,36 +10,26 @@ import type { Conversation } from '@/types/chat'
 import { useGroupActions } from '../chat/use-group-actions'
 import { ConversationSidebar } from './ConversationSidebar'
 import {
+  blue,
   button,
+  chat,
   click,
   dialog,
   drag,
   engine,
+  group,
   grouping,
+  heading,
+  ids,
   line,
   menuOf,
   nameField,
+  outline,
+  red,
+  row,
   settle,
   write,
 } from './groups/list-test-kit'
-
-const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
-  id,
-  title: id,
-  model: null,
-  messages: [],
-  createdAt: 1,
-  updatedAt: 1,
-  ...extra,
-})
-const group = (id: string, position = 0, extra: Partial<ChatGroup> = {}) => ({
-  id,
-  name: id,
-  position,
-  revision: 1,
-  ...extra,
-})
-const [red, blue] = [group('Red', 1), group('Blue', 2)]
 
 let root: Root
 let host: HTMLElement
@@ -102,27 +91,6 @@ function render(
   )
 }
 
-const row = (title: string) =>
-  host.querySelector<HTMLElement>(`[aria-label="open ${title}"]`)
-const ids = () =>
-  [...host.querySelectorAll('[data-conversation-id]')].map((r) =>
-    r.getAttribute('data-conversation-id'),
-  )
-/** The list from top to bottom: headings in brackets, then chats. */
-const outline = () =>
-  [
-    ...host.querySelectorAll<HTMLElement>(
-      '[data-chat-group-header], .conversation-group-header, [data-conversation-id]',
-    ),
-  ].map((el) =>
-    el.dataset.conversationId
-      ? el.dataset.conversationId
-      : `[${el.textContent}]`,
-  )
-const heading = (name: string) =>
-  [...host.querySelectorAll<HTMLElement>('[data-chat-group-header]')].find(
-    (el) => el.textContent?.includes(name),
-  )
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', () => ({
@@ -135,6 +103,8 @@ beforeEach(() => {
   snoozed = []
   engine.others = []
   engine.refuses = undefined
+  engine.refusesJoin = undefined
+  engine.delay = 0
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -274,6 +244,38 @@ describe('into a group and out of it', () => {
       'a name on one line',
     )
     expect(currentUndo()).toBeNull()
+  })
+
+  it('brings a group back that ended the moment before', async () => {
+    engine.refusesJoin = { code: 'session/not_found', message: 'gone' }
+    render([chat('a'), chat('r', { chatGroup: red })])
+    await menuOf(row('a'))
+    await click(line('Add to group…'))
+    await write(nameField(), 'Red')
+    await click(button('Add to group'))
+    expect(engine.calls).toEqual(['assign a Red', 'save Red a'])
+    expect(dialog()).toBeNull()
+  })
+
+  it.each([
+    ['the keyboard goes on from Undo, once the dialog is gone', 0, true],
+    ['a pointer moves no focus there', 1, false],
+  ])('%s', async (_, detail, onUndo) => {
+    // Longer than Undo waits before it takes the focus.
+    engine.delay = 60
+    render([chat('a'), chat('r', { chatGroup: red })])
+    await menuOf(row('a'))
+    await click(line('Add to group…'))
+    await write(nameField(), 'Red')
+    nameField()?.focus()
+    await click(button('Add to group'), detail)
+    await act(async () => void (await new Promise((r) => setTimeout(r, 40))))
+    // The engine hasn't answered: the dialog keeps the focus.
+    expect(dialog()?.contains(document.activeElement)).toBe(true)
+    await act(async () => void (await new Promise((r) => setTimeout(r, 80))))
+    expect(dialog()).toBeNull()
+    expect(currentUndo()).not.toBeNull()
+    expect(document.activeElement?.textContent === 'Undo').toBe(onUndo)
   })
 
   it('by the menu, with an undo that brings the ended group back whole', async () => {

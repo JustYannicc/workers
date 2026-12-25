@@ -46,7 +46,11 @@ export function snoozeHolds(
 
 type Asking = Pick<
   Conversation,
-  'needsYou' | 'needsYouSince' | 'status' | 'statusReason'
+  | 'needsYou'
+  | 'needsYouSince'
+  | 'status'
+  | 'statusReason'
+  | 'serverStatusUpdatedAt'
 >
 
 /**
@@ -56,9 +60,14 @@ type Asking = Pick<
  */
 function asksSince(chat: Asking, at: number): boolean {
   if (chat.needsYou === 'approval') return true
-  if (chat.needsYou !== undefined)
-    return chat.needsYouSince === undefined || chat.needsYouSince > at
-  return false
+  const since =
+    chat.needsYou !== undefined
+      ? chat.needsYouSince
+      : // Its turn ended on a question that the harness's list doesn't have.
+        isAwaitingAnswer(chat)
+        ? chat.serverStatusUpdatedAt
+        : at
+  return since === undefined || since > at
 }
 
 /** Its own turn failed after `at`, as this tab heard it. */
@@ -115,7 +124,7 @@ export function asleepChats(
   if (asleep.size === 0) return asleep
   const byId = new Map(conversations.map((c) => [c.id, c]))
   for (const chat of conversations) {
-    if (chat.needsYou === undefined) continue
+    if (!needsPerson(chat)) continue
     const main = mainChatOf(chat, byId)
     const snooze = asleep.get(main.id)
     if (snooze && asksSince(chat, snooze.at)) asleep.delete(main.id)
@@ -187,6 +196,8 @@ export function wokeAt(
 }
 
 /** Whether a chat waits on the person at all, however long. */
-export function needsPerson(chat: Asking): boolean {
+export function needsPerson(
+  chat: Pick<Conversation, 'needsYou' | 'status' | 'statusReason'>,
+): boolean {
   return chat.needsYou !== undefined || isAwaitingAnswer(chat)
 }

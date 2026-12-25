@@ -22,7 +22,11 @@ import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useConversationsWithNeeds, useNeedsYou } from '@/hooks/use-needs-you'
+import {
+  needsAreKnown,
+  useConversationsWithNeeds,
+  useNeedsYou,
+} from '@/hooks/use-needs-you'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -894,6 +898,7 @@ export function ChatPanel({
               archive={archive}
               snooze={snooze}
               woken={woken}
+              needsKnown={needsAreKnown(needs)}
               groups={groups}
               onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
