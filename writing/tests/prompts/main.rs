@@ -145,6 +145,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
     let draft = DraftPrompt {
         label: "Commit message",
         kind: None,
+        kind_template: None,
         rules: &rules,
         once: None,
         has_previous: true,
