@@ -30,6 +30,12 @@
 
 ### Added
 
+- **A handover to another agent says how it stands.** The chat's line reads "Handing over" until the
+  new agent has read the earlier messages, then "Handed over", or "Handover failed" with the reason
+  and who has the chat. It names both agents with their model, and the account where there are
+  several. It opens to how many messages and calls the new agent got, what was left out for size,
+  what stayed behind, and the text itself on demand. A handover from before, and an unfinished one
+  in a copied chat, reads "Switched from … to …" as until now. The line is T3 Code's.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
