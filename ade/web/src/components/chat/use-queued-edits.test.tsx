@@ -460,6 +460,7 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'edited', attachments: [] },
       'edit',
+      'q1',
     )
   })
 })

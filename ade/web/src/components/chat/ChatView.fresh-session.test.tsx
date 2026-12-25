@@ -117,6 +117,7 @@ beforeEach(() => {
     getDraftAttachments: () => undefined,
     setDraftAttachments: () => {},
     settleUnsentMessage: () => {},
+    saveDraftNow: async () => true,
     shellAvailable: false,
     worktreeAvailable: false,
     memoryAvailable: false,
