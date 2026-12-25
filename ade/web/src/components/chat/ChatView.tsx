@@ -348,6 +348,7 @@ import type {
   ComposerHost,
   ComposerSentHost,
   ComposerSubmitPayload,
+  HeldDropReason,
 } from './composer/host'
 import { sentPrompts } from './composer/tiptap/prompt-history'
 import { composerControlNodes } from './composer/worker-controls'
@@ -844,6 +845,12 @@ export function ChatView({
       (conversation.hydrated !== false &&
         harnessId !== DEFAULT_HARNESS_ID &&
         !effectiveModel))
+  // It comes by itself once the harness's list is read, right after a switch
+  // above all: until then a message waits instead of asking for a model.
+  const startingModelComing =
+    needsStartingModel &&
+    ownModelList &&
+    (catalogLoading || ownStartingModel !== null)
   useEffect(() => {
     if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
@@ -2161,12 +2168,13 @@ export function ChatView({
     await retryTurn(conversation.id, goal !== null)
   }, [conversation.id, goal])
 
-  // A switch of model or harness that did not happen. An Enter pressed while
-  // it ran was meant for the other one, so it comes back instead of going out.
-  const stayedRef = useRef(false)
-  const markStayed = useCallback(() => {
-    stayedRef.current = true
-  }, [])
+  // Switches of model or harness that did not happen. An Enter pressed while
+  // one ran was meant for the other model, so it stays in the composer.
+  const [failedSwitches, setFailedSwitches] = useState(0)
+  const markStayed = useCallback(
+    () => setFailedSwitches((count) => count + 1),
+    [],
+  )
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
@@ -2220,11 +2228,15 @@ export function ChatView({
   // only (see `executionBlocked`), plus a model or harness switch in flight.
   const switching = modelSwitch.pending || harnessSwitch.pending
   submitBlockedRef.current = executionBlocked || switching || stopGoingOut
-  const composerBlocked = submitBlocked || switching || stopGoingOut
-  // The composer's own effects run first: what waited has asked by now.
-  useEffect(() => {
-    if (!composerBlocked) stayedRef.current = false
-  }, [composerBlocked])
+  // Sends that are not with the harness yet: their folder is checked, their
+  // files go up. The next one waits, or it could overtake them.
+  const [preparing, setPreparing] = useState(0)
+  const composerBlocked =
+    submitBlocked ||
+    switching ||
+    startingModelComing ||
+    stopGoingOut ||
+    preparing > 0
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -3174,12 +3186,16 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
+  /** Tells the composer that the send being prepared is with the harness. */
+  const handedOverRef = useRef<() => void>(() => {})
   const sendMessage = useCallback(
     async (
       payload: ComposerSubmitPayload,
       /** The fresh session it starts, and whether it went out. */
       fresh: { taken: TakenFreshSession | null; sent: boolean },
     ) => {
+      const handedOver = handedOverRef.current
+      handedOverRef.current = () => {}
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
@@ -3502,6 +3518,7 @@ export function ChatView({
           createdAt: Date.now(),
         })
         setIsStreaming(true)
+        handedOver()
         try {
           const result = await backend.compactSession(
             sessionId,
@@ -3759,32 +3776,38 @@ export function ChatView({
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
-          await backend.queueMessage(outgoing.text || ATTACHMENTS_ONLY, model, {
-            sessionId,
-            messageId,
-            thinkingLevel: sendThinkingLevel,
-            speed: sendSpeed,
-            modelOptions: turnOptions,
-            systemPrompt,
-            skills,
-            ...(agentId ? { agent: agentId } : {}),
-            ...(harnessSendRef.current.harness
-              ? { harness: harnessSendRef.current.harness }
-              : {}),
-            workingDir: workingDirForSend,
-            approvalGateAvailable: approvalEnabled,
-            ...(sideLocked ? { sideChatLocked: true } : {}),
-            ...(fresh.taken ? { freshSession: true } : {}),
-            ...(attachedBlocks && attachedBlocks.length > 0
-              ? { attachedBlocks }
-              : {}),
-            ...(attachedImages && attachedImages.length > 0
-              ? { attachedImages }
-              : {}),
-            ...(attachedFiles && attachedFiles.length > 0
-              ? { attachedFiles }
-              : {}),
-          })
+          const queued = backend.queueMessage(
+            outgoing.text || ATTACHMENTS_ONLY,
+            model,
+            {
+              sessionId,
+              messageId,
+              thinkingLevel: sendThinkingLevel,
+              speed: sendSpeed,
+              modelOptions: turnOptions,
+              systemPrompt,
+              skills,
+              ...(agentId ? { agent: agentId } : {}),
+              ...(harnessSendRef.current.harness
+                ? { harness: harnessSendRef.current.harness }
+                : {}),
+              workingDir: workingDirForSend,
+              approvalGateAvailable: approvalEnabled,
+              ...(sideLocked ? { sideChatLocked: true } : {}),
+              ...(fresh.taken ? { freshSession: true } : {}),
+              ...(attachedBlocks && attachedBlocks.length > 0
+                ? { attachedBlocks }
+                : {}),
+              ...(attachedImages && attachedImages.length > 0
+                ? { attachedImages }
+                : {}),
+              ...(attachedFiles && attachedFiles.length > 0
+                ? { attachedFiles }
+                : {}),
+            },
+          )
+          handedOver()
+          await queued
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3816,6 +3839,7 @@ export function ChatView({
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
+      handedOver()
       setDrainingQueue(false)
       stopSeenRef.current = false
       setTurnPhase('sending')
@@ -4298,31 +4322,38 @@ export function ChatView({
   const [sending, setSending] = useState(false)
   const handleSubmit = useMemo(
     () =>
-      withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
-        setSending(true)
-        try {
-          await submitWithQuote(payload)
-        } finally {
-          setSending(false)
-        }
-      }),
+      withScreenWakeLock(
+        async (payload: ComposerSubmitPayload, mayStart?: boolean) => {
+          setSending(true)
+          let open = true
+          const handedOver = () => {
+            if (!open) return
+            open = false
+            setPreparing((count) => count - 1)
+          }
+          setPreparing((count) => count + 1)
+          handedOverRef.current = handedOver
+          try {
+            await submitWithQuote(payload, mayStart)
+          } finally {
+            handedOver()
+            setSending(false)
+          }
+        },
+      ),
     [submitWithQuote],
   )
-
-  const submitFromComposer = useCallback(
-    async (payload: ComposerSubmitPayload) => {
-      if (!stayedRef.current) return handleSubmit(payload)
-      await composerCleared()
-      restoreDraft(payload)
-      onAppendMessage(
-        conversation.id,
-        makeSystemNotice(
-          'the switch did not happen, so your message was not sent. It is back in the composer.',
-          'warn',
-        ),
-      )
+  const tellNotSent = useCallback(
+    (why: HeldDropReason) => {
+      const text = `${
+        why === 'failed'
+          ? 'the switch did not happen'
+          : 'the chat cannot send right now'
+      }, so your message was not sent. It is still in the composer.`
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
+      announcer.announceAssertive(text)
     },
-    [handleSubmit, restoreDraft, onAppendMessage, conversation.id],
+    [onAppendMessage, conversation.id, announcer],
   )
 
   // An untouched original going back to the queue is not a new ask: a side
@@ -5703,7 +5734,7 @@ export function ChatView({
       },
     },
     send: {
-      submit: submitFromComposer,
+      submit: handleSubmit,
       stop: handleStop,
       streaming: streamingIndicator,
       stopping: stopping || stopGoingOut,
@@ -5716,7 +5747,11 @@ export function ChatView({
         workingDirResolving ||
         (checkingImportedTurn && !importTurnError) ||
         switching ||
+        startingModelComing ||
+        preparing > 0 ||
         stopGoingOut,
+      dropHeld: failedSwitches,
+      onHeldDropped: tellNotSent,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },

@@ -30,7 +30,12 @@ async function render(
     ...queue
   }: Pick<
     ComponentProps<typeof Composer>,
-    'submitBlocked' | 'holdSubmit' | 'queuedForEdit' | 'onEditQueued'
+    | 'submitBlocked'
+    | 'holdSubmit'
+    | 'dropHeld'
+    | 'onHeldDropped'
+    | 'queuedForEdit'
+    | 'onEditQueued'
   > = {},
 ) {
   await act(async () =>
@@ -140,6 +145,40 @@ describe('an Enter while the chat cannot send yet', () => {
       text: 'the queued one',
       attachments: [],
     })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('an edit stays an edit when what it waited for failed', async () => {
+    const onSubmit = vi.fn()
+    const onEditQueued = vi.fn()
+    const onHeldDropped = vi.fn()
+    const queue = {
+      onEditQueued,
+      onHeldDropped,
+      dropHeld: 0,
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    await render(onSubmit, { ...queue, ...loading })
+    await press('Enter')
+    // Failed, and the chat can send again: both in one go.
+    await render(onSubmit, { ...queue, dropHeld: 1 })
+    expect(onEditQueued).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('failed')
+    expect(document.body.textContent).toContain('the queued one')
+  })
+
+  it('is over when the chat comes into a block that stays', async () => {
+    const onSubmit = vi.fn()
+    const onHeldDropped = vi.fn()
+    await render(onSubmit, { ...loading, onHeldDropped })
+    await pressEnter()
+    await render(onSubmit, { submitBlocked: true, onHeldDropped })
+    expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('blocked')
+    await render(onSubmit, { onHeldDropped })
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
