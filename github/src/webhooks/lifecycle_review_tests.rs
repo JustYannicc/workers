@@ -56,10 +56,7 @@ async fn reopen_store(s: &mut Service, dir: &Path) {
             }
             // Parallel gh tests can inherit flock until exec closes their copy.
             // Retry only that transient ownership error; never ignore corruption.
-            Err(Failure::Invalid(message))
-                if message == "another process owns this webhook installation"
-                    && tokio::time::Instant::now() < deadline =>
-            {
+            Err(Failure::InUse(_)) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             Err(error) => panic!("failed to reopen temporary webhook store: {error}"),

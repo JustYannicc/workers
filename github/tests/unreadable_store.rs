@@ -147,6 +147,40 @@ async fn a_store_that_does_not_open_is_said_everywhere_and_left_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_that_another_worker_has_open_stays_with_that_one() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let path = one.path().join("store/store.sqlite3");
+    let first = Worker::start(one.path(), &path).await;
+    first.watch("kept").await.unwrap();
+
+    let second = Worker::start(two.path(), &path).await;
+    let said = [
+        second.storage_error().await.to_string(),
+        second.status("kept").await.unwrap_err().to_string(),
+        second.watch("new").await.unwrap_err().to_string(),
+    ];
+    for said in said {
+        for part in [
+            path.to_str().unwrap(),
+            "Stop the other worker",
+            "another webhooks.storage_path",
+        ] {
+            assert!(said.contains(part), "no {part:?} in: {said}");
+        }
+        assert!(
+            !said.contains("move"),
+            "it would take the file from the first: {said}"
+        );
+    }
+    second.engine.shutdown().await;
+    assert_eq!(first.status("kept").await.unwrap()["status"], "active");
+    first.watch("later").await.unwrap();
+    let kept = Store::inspect(&path).unwrap().watches;
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["kept", "later"]);
+    first.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_store_that_a_killed_process_was_writing_goes_on() {
     let dir = tempfile::tempdir().unwrap();
     let whole = dir.path().join("whole.sqlite3");

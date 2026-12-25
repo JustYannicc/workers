@@ -1,11 +1,7 @@
 //! The store as the worker finds it when it starts.
 
-use std::path::Path;
-use std::sync::OnceLock;
-
-use super::store::Store;
 use super::wiring::{storage_task, validate_config};
-use super::{Failure, Result, WebhookConfig};
+use super::*;
 
 /// Opens the store at the start, or says why it does not open. Without webhooks
 /// a plain start opens and makes nothing: only what a previous process left
@@ -13,27 +9,37 @@ use super::{Failure, Result, WebhookConfig};
 pub(super) async fn store_at_start(config: &WebhookConfig) -> (OnceLock<Store>, Option<String>) {
     let own = config.clone();
     let opened = storage_task(async move {
-        let path = Path::new(&own.storage_path);
-        if !own.enabled && !left_behind(path)? {
+        let path = &own.storage_path;
+        if own.enabled {
+            validate_config(&own)?;
+            return Store::open(Path::new(path)).map(Some);
+        }
+        if !left_behind(Path::new(path)).map_err(|e| unopened(path, e))? {
             return Ok(None);
         }
-        validate_config(&own)?;
-        Store::open(path).map(Some)
+        open(&own).map(Some)
     })
     .await;
     match opened {
         Ok(store) => (store.map(OnceLock::from).unwrap_or_default(), None),
         Err(e) => {
-            let path = &config.storage_path;
-            tracing::error!(error = %e, path = %path, "webhook storage unavailable; mutations disabled");
-            let why = if config.enabled {
-                e.to_string()
-            } else {
-                unopened(path, &e)
-            };
-            (OnceLock::new(), Some(why))
+            tracing::error!(error = %e, path = %config.storage_path, "webhook storage unavailable; mutations disabled");
+            (OnceLock::new(), Some(e.to_string()))
         }
     }
+}
+
+/// Opens the store of a worker without webhooks. The error of one that is there
+/// says what to do about it.
+pub(super) fn open(config: &WebhookConfig) -> Result<Store> {
+    validate_config(config)?;
+    let path = &config.storage_path;
+    let stored = Path::new(path).try_exists().unwrap_or(true);
+    Store::open(Path::new(path)).map_err(|e| match e {
+        Failure::InUse(_) => e,
+        e if stored => unopened(path, e),
+        e => e,
+    })
 }
 
 /// Whether the file at `path` holds something to go on with. One that cannot be
@@ -54,8 +60,8 @@ fn left_behind(path: &Path) -> Result<bool> {
 }
 
 /// What people read when the watches are there and cannot be reached.
-pub(super) fn unopened(path: &str, e: &Failure) -> String {
-    format!(
-        "the watches are stored in {path}, which cannot be opened ({e}). Nothing in it was changed, and this worker looks at none of its pull requests. Remove that cause, or put a backup in the place of a broken file, then call github::pr::watch or restart the worker. To start without these watches, move the file away first"
-    )
+fn unopened(path: &str, e: Failure) -> Failure {
+    Failure::Unopened(format!(
+        "the watches are stored in {path}, which cannot be opened ({e}). Nothing in it was changed, and this worker looks at none of its pull requests. Remove that cause, or move a backup into the place of a broken file, then call github::pr::watch or restart the worker. To start without these watches, move the file away first"
+    ))
 }

@@ -11,6 +11,8 @@ pub mod notifications;
 pub(crate) mod poll;
 pub mod setup;
 mod start;
+#[cfg(test)]
+mod start_tests;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,11 @@ pub enum Failure {
     /// The stored watches cannot be reached: why, and what to do about it.
     #[error("{0}")]
     Unopened(String),
+    /// Somebody holds the lock of the store, whose path this is.
+    #[error(
+        "another github worker has {0} open, where this one keeps its watches too, so this one looks at no pull request. Stop the other worker, or give this one another webhooks.storage_path and restart it"
+    )]
+    InUse(String),
     #[error("watch not found")]
     NotFound,
     #[error("watch_id already watches another pull request")]
