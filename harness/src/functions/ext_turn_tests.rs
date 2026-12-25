@@ -65,6 +65,8 @@ pub(crate) struct Data {
     pub(crate) during_set_harness: Option<Box<dyn FnOnce() + Send>>,
     /// Removing iii's record of a chat's last turn answers an error.
     pub(crate) fail_turn_delete: bool,
+    /// The row `router::models::get` answers; unset, there is no router.
+    pub(crate) router_model: Value,
     /// What `approval::list-pending` answers as `pending`; unset, there is no
     /// gate.
     pub(crate) held_calls: Value,
@@ -360,6 +362,9 @@ impl Data {
                     } =>
             {
                 Ok(json!({"id": "gate-1", "value": {"rules": self.gate_rules}}))
+            }
+            "router::models::get" if !self.router_model.is_null() => {
+                Ok(json!({"model": self.router_model}))
             }
             "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
             "approval::list-pending" => Ok(json!({"pending": self.held_calls})),

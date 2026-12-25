@@ -12,6 +12,8 @@
   own on what it may call, or on its tokens or cost, stays, as that limit holds
   in iii alone. A message that was still on its way when the chat moved is
   refused as a whole (`harness_mismatch`), and can be sent again.
+  The line names iii's model as the model list does, and by its id when that
+  has no name for it.
 - **A chat that moves to another agent says how that went.** The
   `harness_switch` entry of `harness::switch` names both agents with their
   model, and the account where there are several. It says "handing over" until

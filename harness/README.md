@@ -2773,7 +2773,8 @@ Each move is one transcript entry, a `role: "custom"` message of type
 - `now` is the harness that has the chat, also after a failure. It is absent
   when session-manager answered neither to the move nor to the question
   whether it happened; the chat's next message shows it.
-- `old_agent` and `new_agent` name the model as far as it is known, and the
+- `old_agent` and `new_agent` name the model as far as it is known (iii's as
+  llm-router's list has it; without a name there, its id alone), and the
   `account` when its family has several.
 - `harness::handoff::render` with `earlier.before_entry_id` answers the text
   the new agent got.

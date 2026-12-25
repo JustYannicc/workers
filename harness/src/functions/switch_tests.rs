@@ -1594,6 +1594,27 @@ async fn a_chat_of_iiis_own_moves_and_says_what_stays() {
     assert_eq!(stack.calls("acp-two::harness::turn").len(), 1);
 }
 
+// Prevents: a person told that "claude-opus-5-6" had the chat, a name only
+// iii's model list knows better.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_leaves_iii_names_its_model_as_the_list_does() {
+    let options = options_with(json!({"provider": "anthropic"}));
+    let stack = iii_stack(options).await;
+    stack.data.lock().unwrap().router_model = json!({"id": "opus-5", "provider": "anthropic",
+        "display_name": "Opus 5", "context_window": 1000, "max_output_tokens": 100});
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(
+        stack.calls("router::models::get"),
+        vec![json!({"id": "opus-5", "provider": "anthropic"})]
+    );
+    let line = moved_line(&stack);
+    assert_eq!(
+        line["old_agent"]["model"],
+        json!({"id": "opus-5", "name": "Opus 5"})
+    );
+    assert_eq!(line["message"], "Handing over from iii (Opus 5) to Two.");
+}
+
 // Prevents: a chat from before sessions named their harness held back, and a
 // chat with nothing of its own told that something stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

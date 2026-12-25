@@ -492,7 +492,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     }
     let mut old_agent = handover::old_agent(deps, from_name, last_turn.as_ref(), &stored.metadata);
     if iii {
-        old_agent = switch_iii::old_agent(old_agent, last_iii_turn.as_ref());
+        old_agent = switch_iii::old_agent(deps, old_agent, last_iii_turn.as_ref()).await;
     }
     let mut planned = handover::planned(&from, to, old_agent, to_name);
     if iii {
