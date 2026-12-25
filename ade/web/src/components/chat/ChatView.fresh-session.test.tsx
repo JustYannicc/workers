@@ -537,6 +537,10 @@ describe('/goal', () => {
       'harness::send',
       expect.objectContaining({ session_id: 's-1', message: '/goal pause' }),
     )
+    // Nothing changed, so the harness tells the chat nothing.
+    engine.mockResolvedValueOnce({ goal })
+    await say('/goal resume')
+    expect(lastNotice()).toMatch(/^Pursuing goal, turn 2 .*: All tests pass$/)
     engine.mockRejectedValueOnce(new Error('the engine is gone'))
     await say('/goal clear')
     expect(lastNotice()).toContain('the engine is gone')

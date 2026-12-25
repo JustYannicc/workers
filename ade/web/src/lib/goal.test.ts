@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  changeGoal,
-  describeGoal,
-  goalOf,
-  goalWord,
-  goesOnAfterRetry,
-  presentGoal,
-} from './goal'
+import { changeGoal, describeGoal, goalOf, goalWord, presentGoal } from './goal'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
@@ -115,18 +108,11 @@ it('knows the words that change a goal from what to reach', () => {
   expect(goalWord('')).toBeNull()
 })
 
-it('goes on after a retry only when the failed turn paused it', () => {
-  const paused = (why: string) => goal({ status: 'paused', why })
-  expect(goesOnAfterRetry(paused('turn_failed'))).toBe(true)
-  expect(goesOnAfterRetry(paused('person'))).toBe(false)
-  expect(goesOnAfterRetry(goal())).toBe(false)
-  expect(goesOnAfterRetry(null)).toBe(false)
-})
-
 describe('changeGoal', () => {
   it('sends the command as the person', async () => {
-    call.mockResolvedValue({})
-    await changeGoal('s-1', 'pause')
+    call.mockResolvedValue(stored({ status: 'paused', message: 'You did.' }))
+    const now = await changeGoal('s-1', 'pause')
+    expect(now).toMatchObject({ status: 'paused', message: 'You did.' })
     expect(call).toHaveBeenCalledWith('harness::send', {
       session_id: 's-1',
       message: '/goal pause',
@@ -142,5 +128,13 @@ describe('changeGoal', () => {
     await expect(changeGoal('s-1', 'clear')).rejects.toThrow(
       /^This chat has no goal\.$/,
     )
+    call.mockRejectedValue(new Error('timed out'))
+    await expect(changeGoal('s-1', 'clear')).rejects.toThrow(
+      /^\/goal clear failed: .*timed out/,
+    )
+  })
+  it('answers none once it is over', async () => {
+    call.mockResolvedValue(stored({ status: 'ended' }))
+    expect(await changeGoal('s-1', 'clear')).toBeNull()
   })
 })

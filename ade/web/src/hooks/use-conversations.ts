@@ -127,6 +127,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { withoutGoalCommand } from '@/lib/slash-commands'
 import {
   loadActiveId,
   loadDraftText,
@@ -303,7 +304,8 @@ const UNTITLED_CHAT = 'New chat'
 /** The ask as typed — its casing too, so `KAN-12`, `API` and file names
  *  keep their meaning and a derived title reads like a renamed one. */
 export function deriveTitle(text: string): string {
-  const clean = fileMentionTitleText(mentionTitleText(text))
+  const words = withoutGoalCommand(text)
+  const clean = fileMentionTitleText(mentionTitleText(words))
     .replace(/\s+/g, ' ')
     .trim()
   if (!clean) return UNTITLED_CHAT
@@ -4472,7 +4474,7 @@ export function useConversations(
       ) {
         requestHeading(
           id,
-          message.content,
+          withoutGoalCommand(message.content),
           before.model,
           deriveTitle(message.content),
         )

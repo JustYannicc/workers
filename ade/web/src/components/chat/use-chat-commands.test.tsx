@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   call.mockReset()
   listed.mockReset()
-  listed.mockReturnValue(null)
+  listed.mockResolvedValue(null)
   call.mockResolvedValue({ session_id: 'side-1', meta: {} })
   host = {
     openModelPicker: vi.fn(),
@@ -81,9 +81,7 @@ async function chat(over: Partial<Host> = {}) {
 
 /** Whether `text` was a command; it is carried out by then. */
 async function run(text: string, attachments: Attachment[] = []) {
-  const running = current.run({ text, attachments })
-  await running
-  return running !== null
+  return (await current.run({ text, attachments })) ?? false
 }
 const file = (over: Partial<Attachment> = {}): Attachment => ({
   id: 'f1',
@@ -236,7 +234,7 @@ describe('a command of a worker', () => {
     worker: 'kanban',
     functionId: 'kanban::command::standup',
   }
-  beforeEach(() => listed.mockReturnValue({ command, rest: 'Friday' }))
+  beforeEach(() => listed.mockResolvedValue({ command, rest: 'Friday' }))
 
   it('puts its answer into the composer and never sends it', async () => {
     call.mockResolvedValue({ insert: 'Since Monday …', notice: '3 tickets' })
@@ -272,7 +270,7 @@ describe('a command of a worker', () => {
       expect.stringContaining('no tickets'),
     )
     call.mockClear()
-    listed.mockReturnValue({ choices: ['/a:plan', '/b:plan'] })
+    listed.mockResolvedValue({ choices: ['/a:plan', '/b:plan'] })
     await run('/plan')
     expect(call).not.toHaveBeenCalled()
     expect(host.warn).toHaveBeenLastCalledWith(
@@ -323,6 +321,9 @@ describe('/goal', () => {
 
 it('leaves every other message alone', async () => {
   await chat()
+  // At once: only what could be a command is looked up.
+  expect(current.run({ text: 'use /side', attachments: [] })).toBeNull()
+  expect(listed).not.toHaveBeenCalled()
   for (const text of ['/sideways', 'use /side', '/usr/side', '/compact', '']) {
     expect(await run(text)).toBe(false)
   }

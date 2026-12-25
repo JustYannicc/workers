@@ -32,6 +32,8 @@ export function GoalLine({
       variant="quiet"
       size="xs"
       disabled={changing}
+      // Pause becomes Resume in place, and the keyboard stays on it.
+      focusableWhenDisabled
       aria-label={`${label} the goal`}
       onClick={() => {
         setChanging(true)
@@ -51,10 +53,12 @@ export function GoalLine({
         <PopoverTrigger
           openOnHover
           render={
-            <Button variant="quiet" size="xs" className="-mx-1 shrink-0" />
+            <Button variant="quiet" size="xs" className="-mx-1 min-w-0" />
           }
         >
-          {title} · {facts[0]}
+          <span className="truncate">
+            {title} · {facts[0]}
+          </span>
         </PopoverTrigger>
         <PopoverContent
           side="top"
@@ -65,6 +69,9 @@ export function GoalLine({
           <p className="max-h-60 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
             {goal.objective}
           </p>
+          {line === goal.objective ? null : (
+            <p className="wrap-anywhere">{line}</p>
+          )}
           <p className="text-xs text-ink-faint">{facts.join(' · ')}</p>
           {goal.found && goal.found !== line ? (
             <p className="text-xs text-ink-faint wrap-anywhere">
@@ -73,15 +80,15 @@ export function GoalLine({
           ) : null}
         </PopoverContent>
       </Popover>
-      <span className="min-w-0 flex-1 truncate" title={line}>
-        {line}
-      </span>
+      {/* What is left of the line; the popover has all of it. */}
+      <span className="min-w-0 flex-1 basis-0 truncate">{line}</span>
       {onChange ? (
         <span className="flex shrink-0 items-center">
-          {goal.status === 'active' || goal.status === 'waiting'
-            ? action('pause', 'Pause')
-            : null}
-          {goal.status === 'paused' ? action('resume', 'Resume') : null}
+          {goal.status === 'met'
+            ? null
+            : goal.status === 'paused'
+              ? action('resume', 'Resume')
+              : action('pause', 'Pause')}
           {action('clear', 'Clear')}
         </span>
       ) : null}

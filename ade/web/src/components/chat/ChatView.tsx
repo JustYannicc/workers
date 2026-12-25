@@ -159,13 +159,7 @@ import {
   takeFreshSession,
   useFreshSessionArmed,
 } from '@/lib/fresh-session'
-import {
-  changeGoal,
-  describeGoal,
-  type GoalWord,
-  goalOf,
-  goesOnAfterRetry,
-} from '@/lib/goal'
+import { changeGoal, describeGoal, type GoalWord, goalOf } from '@/lib/goal'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
@@ -1575,6 +1569,16 @@ export function ChatView({
   // container reports, sub-agent tasks) park in the same queue but are not
   // messages the person wrote, so they stay out of the strip and off the
   // ↑-to-edit path (`isPersonQueuedRow`).
+  const goal = useMemo(
+    () => goalOf(conversation.sessionMetadata, conversation.id),
+    [conversation.sessionMetadata, conversation.id],
+  )
+  /** A waiting message in the words that were typed. */
+  const typedText = useCallback(
+    ({ id, text }: { id: string; text: string }) =>
+      id === goal?.messageId ? `/goal ${text}` : text,
+    [goal?.messageId],
+  )
   const queuedStrip = useMemo(() => {
     const seen = new Set<string>(queuedDrafts.map((d) => d.id))
     for (const m of conversation.messages) seen.add(m.id)
@@ -1584,9 +1588,12 @@ export function ChatView({
     }))
     const server = serverQueued
       .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
-      .map((row) => ({ id: row.id, text: row.text || '(attachments only)' }))
+      .map((row) => ({
+        id: row.id,
+        text: typedText(row) || '(attachments only)',
+      }))
     return [...drafts, ...server]
-  }, [queuedDrafts, serverQueued, conversation.messages])
+  }, [queuedDrafts, serverQueued, conversation.messages, typedText])
 
   // Rows taken out by the strip's Remove, hidden while the harness answers.
   const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
@@ -1711,9 +1718,9 @@ export function ChatView({
         })),
       ...serverQueued
         .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
-        .map((row) => ({ id: row.id, text: row.text })),
+        .map((row) => ({ id: row.id, text: typedText(row) })),
     ]
-  }, [queuedDrafts, heldQueued, serverQueued, conversation.messages])
+  }, [queuedDrafts, heldQueued, serverQueued, conversation.messages, typedText])
 
   // Delivery window: the turn stream this tab owned finished normally while
   // messages were still parked — the harness is draining them into the
@@ -1940,23 +1947,22 @@ export function ChatView({
     },
     [claudeAccounts],
   )
-  const goal = useMemo(
-    () => goalOf(conversation.sessionMetadata, conversation.id),
-    [conversation.sessionMetadata, conversation.id],
-  )
   const changeThisGoal = useCallback(
     async (word: GoalWord) => {
       try {
-        await changeGoal(conversation.id, word)
+        const now = await changeGoal(conversation.id, word)
+        // The harness tells the chat of a change, and nothing when it is none.
+        if (!now || now.status !== goal?.status) return
+        const stands = describeGoal(now, streamingIndicator, Date.now())
+        onAppendMessage(conversation.id, makeSystemNotice(stands))
       } catch (err) {
-        const why = `The goal is as it was. ${errText(err)}`
-        onAppendMessage(conversation.id, makeSystemNotice(why, 'warn'))
+        onAppendMessage(conversation.id, makeSystemNotice(errText(err), 'warn'))
       }
     },
-    [conversation.id, onAppendMessage],
+    [conversation.id, goal, streamingIndicator, onAppendMessage],
   )
   const retryFailedTurn = useCallback(async () => {
-    await retryTurn(conversation.id, goesOnAfterRetry(goal))
+    await retryTurn(conversation.id, goal !== null)
   }, [conversation.id, goal])
 
   const modelSwitch = useModelSwitch({
@@ -3896,7 +3902,7 @@ export function ChatView({
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload, mayStart = true) => {
       const command = runChatCommandRef.current(payload)
-      if (command) return command
+      if (command && (await command)) return
       if (!sideQuote) return submit(payload, mayStart)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {

@@ -53,7 +53,8 @@ Register it as `metadata.command`:
 
 - `name`: lowercase letters, digits and `-`, starting with a letter, at most 40
   characters. Another worker, iii or the chat's agent can have the same name:
-  then yours is written `/<worker>:<name>`, which always works.
+  then yours is written `/<worker>:<name>`. So it is while the agent's own
+  commands are unknown. `goal` is always the agent's.
 - `description`: one line of at most 200 characters that says what happens.
 - `hint`: what to write after the command, if anything.
 

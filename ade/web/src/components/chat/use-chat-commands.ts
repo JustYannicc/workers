@@ -12,6 +12,7 @@ import {
 import { findListedWorkerCommand } from '@/lib/slash-lists'
 import {
   type FoundWorkerCommand,
+  leadingCommand,
   runWorkerCommand,
 } from '@/lib/worker-commands'
 import type { Attachment } from '@/types/chat'
@@ -84,8 +85,8 @@ interface ChatCommandsHost {
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
-  /** Carries `typed` out when it is one of them; null when it is a message. */
-  run: (typed: Typed) => Promise<void> | null
+  /** Carries `typed` out when it is one of them. Null or false: a message. */
+  run: (typed: Typed) => Promise<boolean> | null
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const { openModelPicker, clearFixed, armFreshSession, goalFixed } = host
@@ -240,12 +241,22 @@ export function useChatCommands(host: ChatCommandsHost): {
       clearTimeout(slow)
     }
   }
+  const ofWorker = async (typed: Typed) => {
+    const found = await findListedWorkerCommand(
+      typed.text,
+      host.harness,
+      commands,
+    )
+    if (found) await askWorker(found, typed)
+    return found !== null
+  }
   const run = (typed: Typed) => {
     const own = parseOwnCommand(typed.text, commands)
-    if (own) return setsGoal(own, typed) ? null : carryOut(own, typed)
-    const found =
-      enabled && findListedWorkerCommand(typed.text, host.harness, commands)
-    return found ? askWorker(found, typed) : null
+    if (own) {
+      return setsGoal(own, typed) ? null : carryOut(own, typed).then(() => true)
+    }
+    // Null at once for all that can't be one: a message must not wait.
+    return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null
   }
   return { commands, run }
 }

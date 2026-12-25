@@ -53,6 +53,8 @@ export function parseWorkerCommands(response: unknown): WorkerCommand[] {
       if (typeof function_id !== 'string' || typeof name !== 'string') return []
       const worker = worker_name || function_id.split('::')[0]
       if (typeof worker !== 'string' || !WORKER.test(worker)) return []
+      // `/skill:name` is a skill.
+      if (worker.toLowerCase() === 'skill') return []
       if (!NAME.test(name)) return []
       const says = line(description, MAX_DESCRIPTION)
       const wants = line(hint, 60)
@@ -75,19 +77,23 @@ export async function fetchWorkerCommands(): Promise<WorkerCommand[]> {
   )
 }
 
+/** The names a worker's command gives way to: those of iii and of the chat's
+ *  agent. Null while the agent's are not known. */
+export type TakenNames = ReadonlySet<string> | null
+
 /**
- * How `command` is written: `/name`, or `/worker:name` when iii, the chat's
- * agent (`taken`) or another worker has a command of that name.
+ * How `command` is written: `/name`, or `/worker:name` when somebody else has,
+ * or may have, a command of that name.
  */
 export function workerCommandText(
   command: WorkerCommand,
   all: readonly WorkerCommand[],
-  taken: ReadonlySet<string>,
+  taken: TakenNames,
 ): string {
   const shared = all.some(
     (other) => other !== command && other.name === command.name,
   )
-  return shared || taken.has(`/${command.name}`)
+  return !taken || shared || taken.has(`/${command.name}`)
     ? `/${command.worker}:${command.name}`
     : `/${command.name}`
 }
@@ -97,22 +103,33 @@ export type FoundWorkerCommand =
   /** Several workers have it, and nobody said which. */
   | { choices: string[] }
 
+const LEADING = /^\s*(\/[\w:-]+)(?:\s+([\s\S]*))?$/
+
+/** The word a message leads with that could be a command, and what follows. */
+export function leadingCommand(
+  text: string,
+): { word: string; rest: string } | null {
+  const [, word, rest] = LEADING.exec(text) ?? []
+  return word ? { word: word.toLowerCase(), rest: rest ?? '' } : null
+}
+
 /** The worker command a message leads with, and what was written after it. */
 export function findWorkerCommand(
   text: string,
   all: readonly WorkerCommand[],
-  taken: ReadonlySet<string>,
+  taken: TakenNames,
 ): FoundWorkerCommand | null {
-  const [, typed, rest] = /^\s*(\/[\w:-]+)(?:\s+([\s\S]*))?$/.exec(text) ?? []
-  if (!typed) return null
-  const word = typed.toLowerCase()
+  const leading = leadingCommand(text)
+  if (!leading || taken?.has(leading.word)) return null
+  const { word, rest } = leading
   const command = all.find(
     (c) =>
       word === `/${c.worker}:${c.name}`.toLowerCase() ||
       word === workerCommandText(c, all, taken).toLowerCase(),
   )
-  if (command) return { command, rest: rest ?? '' }
-  if (taken.has(word)) return null
+  if (command) return { command, rest }
+  // The agent may mean something by it.
+  if (!taken) return null
   const choices = all
     .filter((c) => `/${c.name}` === word)
     .map((c) => workerCommandText(c, all, taken))

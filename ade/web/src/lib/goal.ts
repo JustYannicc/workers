@@ -14,6 +14,8 @@ const STATUSES = ['active', 'waiting', 'paused', 'met'] as const
 
 export interface Goal {
   objective: string
+  /** The message that set it. In the queue its text is the objective alone. */
+  messageId?: string
   status: (typeof STATUSES)[number]
   turn: number
   maxTurns: number
@@ -49,6 +51,7 @@ export function goalOf(
   const check = (row.last_check ?? {}) as Record<string, unknown>
   return {
     objective,
+    messageId: text(row.message_id),
     status,
     turn: count(row.turn),
     maxTurns: count(row.max_turns),
@@ -120,27 +123,29 @@ export function goalWord(words: string): GoalWord | null {
   return word === 'pause' || word === 'resume' || word === 'clear' ? word : null
 }
 
-/** Whether trying the failed turn again lets the goal go on that it paused. */
-export function goesOnAfterRetry(goal: Goal | null): boolean {
-  return (
-    goal?.status === 'paused' &&
-    ['turn_failed', 'usage_limit', 'budget'].includes(goal.why ?? '')
-  )
-}
-
-/** Changes a chat's goal for the person. Rejects with a sentence to show. */
+/** Changes a chat's goal for the person, and answers how it stands then: null
+ *  once it is over. Rejects with a sentence to show. */
 export async function changeGoal(
   sessionId: string,
   word: GoalWord,
-): Promise<void> {
+): Promise<Goal | null> {
   const client = await getIiiClient()
   try {
-    await client.call('harness::send', {
-      session_id: sessionId,
-      message: `/goal ${word}`,
-      idempotency_key: newMessageId(),
-    })
+    const answer = await client.call<Record<string, unknown> | null>(
+      'harness::send',
+      {
+        session_id: sessionId,
+        message: `/goal ${word}`,
+        idempotency_key: newMessageId(),
+      },
+    )
+    return goalOf(answer ?? undefined, sessionId)
   } catch (error) {
-    throw new Error(parseProjectError(error)?.message ?? errText(error))
+    const refused = parseProjectError(error)
+    // The harness wrote a refusal for the person.
+    if (refused?.code === 'goal_refused' && refused.message) {
+      throw new Error(refused.message)
+    }
+    throw new Error(`/goal ${word} failed: ${errText(error)}`)
   }
 }

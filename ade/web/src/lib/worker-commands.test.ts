@@ -38,7 +38,9 @@ describe('parseWorkerCommands', () => {
     for (const name of ['Standup', 'a b', '-x', '', 'a:b', 'x'.repeat(41), 3]) {
       expect(parse(row('kanban', { name, description: 'x' }))).toEqual([])
     }
-    expect(parse(row('a b', { name: 'x', description: 'x' }))).toEqual([])
+    for (const worker of ['a b', 'skill']) {
+      expect(parse(row(worker, { name: 'x', description: 'x' }))).toEqual([])
+    }
     expect(parseWorkerCommands(null)).toEqual([])
   })
 })
@@ -80,5 +82,22 @@ describe('names that meet', () => {
       expect(find(text)).toBeNull()
     }
     expect(findWorkerCommand('/draft', [], none)).toBeNull()
+    // The agent has exactly this one.
+    const agents = new Set(['/writer:draft'])
+    expect(findWorkerCommand('/writer:draft', all, agents)).toBeNull()
+  })
+
+  // Prevents: a worker that takes a command of an agent whose list could not
+  // be read.
+  it('goes by the full name alone while the names of the agent are unknown', () => {
+    expect(all.map((c) => workerCommandText(c, all, null))).toContain(
+      '/writer:draft',
+    )
+    expect(findWorkerCommand('/draft', all, null)).toBeNull()
+    expect(findWorkerCommand('/plan', all, null)).toBeNull()
+    expect(findWorkerCommand('/writer:draft x', all, null)).toMatchObject({
+      command: { worker: 'writer' },
+      rest: 'x',
+    })
   })
 })
