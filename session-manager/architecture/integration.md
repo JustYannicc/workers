@@ -183,6 +183,11 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
 
+// session::changes — what a client missed: sessions changed since `cursor`, as they are now, and
+// deleted ids. reset: it can't tell (no or an old cursor, a restart, more than `limit`): keep the
+// cursor, then session::list. No cursor at all: a bridge whose main is older.
+{ since?: string, limit?: number } -> { cursor?: string, reset: boolean, sessions: SessionMeta[], deleted: string[] }
+
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
@@ -546,7 +551,9 @@ sequenceDiagram
 ```
 
 The consumer renders the growing assistant message from
-`session::on-message-updated` snapshots (highest revision wins) and drives
+`session::on-message-updated` snapshots (highest revision wins), or from the
+new text alone (`session::on-message-streamed`, README § A reply while it
+streams), and drives
 its spinner purely from `session::on-status-changed`.
 
 ### Surviving redelivery (durable writers)

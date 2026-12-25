@@ -9,7 +9,8 @@
 //! mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
 //! the handler's request/response types) so a catalog snapshot pins exactly
 //! what registration emits. An event function's handler returns the event it
-//! is called with, so its request and response schemas are the same.
+//! is called with, so its request and response schemas are the same;
+//! `session::on-message-streamed` leaves the session's metadata out of the answer.
 //!
 //! Descriptions are intentionally not snapshotted here (they live inline at
 //! each registration site); the goldens pin the request/response schemas — the
@@ -20,12 +21,13 @@ use crate::configuration::{
     ConfigStatusRequest, OnConfigChangeEvent, OnConfigChangeResponse, ReloadStatus,
 };
 use crate::events::{
-    self, EventEnvelope, MessageAddedEvent, MessageUpdatedEvent, MetaUpdatedEvent,
-    SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
+    self, EventEnvelope, MessageAddedEvent, MessageStreamedEvent, MessageUpdatedEvent,
+    MetaUpdatedEvent, SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent,
+    WithSessionMetadata,
 };
 use crate::functions::{
-    append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
-    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
+    append, append_many, archive, attachment_mention, changes, create, delete, delete_attachment,
+    ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
     unarchive, update_message,
@@ -79,6 +81,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         event_spec::<StatusChangedEvent>(events::ON_STATUS_CHANGED_FN),
         event_spec::<MetaUpdatedEvent>(events::ON_META_UPDATED_FN),
         event_spec::<SessionDeletedEvent>(events::ON_DELETED_FN),
+        spec::<WithSessionMetadata<MessageStreamedEvent>, MessageStreamedEvent>(
+            events::ON_MESSAGE_STREAMED_FN,
+        ),
         spec::<EventEnvelope, EventEnvelope>(events::STORE_ON_EVENTS_FN),
         // 1. internal store protocol (register_store_protocol order)
         spec::<sp::SessionIdRequest, Option<SessionMeta>>(sp::GET_META),
@@ -101,6 +106,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::AttachmentIdRequest, sp::DeletedResponse>(sp::DELETE_ATTACHMENT),
         spec::<sp::SessionIdRequest, sp::OkResponse>(sp::DELETE_ATTACHMENTS),
         spec::<sp::StoredSizesRequest, sp::StoredSizesResponse>(sp::STORED_SIZES),
+        spec::<sp::StoredChangesRequest, changes::ChangesResponse>(sp::CHANGES),
         spec::<sp::PublishEventsRequest, sp::PublishEventsResponse>(sp::PUBLISH_EVENTS),
         // 2. agent-facing session::* functions (register_all order)
         spec::<create::CreateRequest, create::CreateResponse>("session::create"),
@@ -156,6 +162,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             Option<read_attachment::ReadAttachmentResponse>,
         >(read_attachment::FUNCTION_ID),
         spec::<search::SearchRequest, search::SearchResponse>(search::FUNCTION_ID),
+        spec::<changes::ChangesRequest, changes::ChangesResponse>(changes::FUNCTION_ID),
         spec::<sizes::SizesRequest, sizes::SizesResponse>(sizes::FUNCTION_ID),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
