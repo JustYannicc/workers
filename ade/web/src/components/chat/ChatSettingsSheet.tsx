@@ -1,11 +1,19 @@
 import {
+  Bot,
   Brain,
   Paperclip,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useLayoutEffect, useState } from 'react'
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import {
@@ -15,6 +23,7 @@ import {
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
+  SheetDensityContext,
   SheetMenuGroup,
   SheetMenuRow,
   SheetPage,
@@ -25,6 +34,7 @@ import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { PermissionNote } from '@/lib/chat-permissions'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { accountOf } from '@/lib/provider-accounts'
+import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type {
   ModelId,
@@ -37,7 +47,12 @@ import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
 import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
-import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
+import { ChatOptionsMenu } from './ChatOptionsMenu'
+import {
+  DirectoryPicker,
+  type FolderPickerProps,
+  type WorktreePickerOptions,
+} from './DirectoryPicker'
 import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
 import {
@@ -54,14 +69,27 @@ type ChatSettingsPage =
   | 'add-provider'
   | 'permissions'
   | 'full-permissions'
+  | 'agent'
   | 'memory'
   | 'agent-options'
   | 'directory'
 
+/** Where the settings open: the list, one choice, or the list at the branch. */
+export type ChatSettingsStart =
+  | 'settings'
+  | 'permissions'
+  | 'directory'
+  | 'branch'
+
 interface ChatSettingsSheetProps {
   open: boolean
-  /** The page it opens on; the permissions have a button of their own. */
-  openAt?: 'settings' | 'permissions'
+  /**
+   * A phone's sheet, opened by the composer, or a desktop's menu behind its
+   * own "Chat options" button. The list and its pages are the same.
+   */
+  presentation?: 'sheet' | 'menu'
+  /** Opened for one choice, it closes once that is made. */
+  openAt?: ChatSettingsStart
   onOpenChange: (open: boolean) => void
   model: ModelId | null
   modelOptions: ModelOption[]
@@ -83,7 +111,12 @@ interface ChatSettingsSheetProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
+  workingDirNoProject?: FolderPickerProps['noProject']
   disabled?: boolean
+  /** Why some of it is off right now. */
+  offReason?: string
+  /** False in a chat whose harness takes no model. */
+  showModel?: boolean
   /** Disable only model/reasoning while leaving other chat settings usable. */
   modelDisabled?: boolean
   onModelChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
@@ -103,6 +136,8 @@ interface ChatSettingsSheetProps {
   controls?: ReactNode
   /** A worker's controls that belong to the folder (its branch). */
   projectControls?: ReactNode
+  /** The chat's agent profile; its picker draws the page into `pageRef`. */
+  agent?: { name: string; pageRef: (page: HTMLElement | null) => void }
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -124,11 +159,19 @@ function SettingsSection({
   children,
   className,
 }: SettingsSectionProps) {
+  const menu = useContext(SheetDensityContext) === 'menu'
   return (
-    <section aria-labelledby={id} className={className}>
+    <section
+      aria-labelledby={id}
+      className={cn(menu && 'not-first:border-t border-edge p-1', className)}
+    >
       <h3
         id={id}
-        className="mb-2 px-1 font-sans text-meta font-medium text-ink-ghost"
+        className={
+          menu
+            ? 'sr-only'
+            : 'mb-2 px-1 font-sans text-meta font-medium text-ink-ghost'
+        }
       >
         {label}
       </h3>
@@ -143,12 +186,14 @@ function directoryName(path: string | null | undefined): string {
 }
 
 /**
- * Mobile chat settings as one dialog with an in-place navigation stack.
+ * The chat's settings as one sheet on a phone and one menu on a desktop, with
+ * an in-place navigation stack.
  * Every drill-in selector replaces the current page instead of opening a
  * competing portal, so pointer events and focus stay owned by one sheet.
  */
 export function ChatSettingsSheet({
   open,
+  presentation = 'sheet',
   openAt = 'settings',
   onOpenChange,
   model,
@@ -169,7 +214,10 @@ export function ChatSettingsSheet({
   workingDirError,
   defaultWorkingDir,
   worktreePicker,
+  workingDirNoProject,
   disabled,
+  offReason,
+  showModel = true,
   modelDisabled,
   onModelChange,
   onMemoryBankChange,
@@ -180,15 +228,39 @@ export function ChatSettingsSheet({
   attachDisabled,
   controls,
   projectControls,
+  agent,
   agentOptions,
   running = false,
   agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
-  const { push } = navigation
+  const { push, reset } = navigation
   useLayoutEffect(() => {
-    if (open && openAt === 'permissions') push('permissions')
-  }, [open, openAt, push])
+    if (open && (openAt === 'permissions' || openAt === 'directory'))
+      push(openAt)
+    else reset()
+  }, [open, openAt, push, reset])
+  // A choice that is gone meanwhile leaves the list, not an empty page.
+  const gone =
+    (navigation.page === 'agent' && !agent) ||
+    (navigation.page === 'memory' && !showMemoryBank) ||
+    (navigation.page === 'directory' && !showWorkingDir)
+  const page = gone ? 'settings' : navigation.page
+  const contentRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const target =
+      openAt === 'directory' && page === 'directory'
+        ? 'input'
+        : openAt === 'branch' && page === 'settings'
+          ? '[data-project-controls] button'
+          : null
+    if (!open || !target) return
+    // After the palette has given the focus back.
+    const frame = requestAnimationFrame(() =>
+      contentRef.current?.querySelector<HTMLElement>(target)?.focus(),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [open, openAt, page])
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
@@ -208,331 +280,399 @@ export function ChatSettingsSheet({
       return
     }
     configurationGuard.tryNavigate(() => {
-      navigation.reset()
       setConfigurationProvider(null)
       onOpenChange(false)
     })
+  }
+  // Opened for one choice alone: done with it.
+  const leave = () => {
+    if (openAt === 'settings') navigation.back()
+    else handleOpenChange(false)
+  }
+  const menu = presentation === 'menu'
+  const backLabel = menu ? 'Back to chat options' : 'Back to chat settings'
+
+  const list = (
+    <>
+      {onAttachFiles ? (
+        <SettingsSection id="chat-settings-files" label="Files">
+          <SheetMenuRow
+            label="Attach files"
+            icon={<Paperclip className="size-4.5" aria-hidden />}
+            disabled={attachDisabled ?? disabled}
+            onClick={onAttachFiles}
+          />
+        </SettingsSection>
+      ) : null}
+      {showModel ? (
+        <SettingsSection id="chat-settings-model" label="Model">
+          <SheetMenuRow
+            label={modelPresentation.label}
+            value={
+              modelPresentation.provider ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <ModelIdentityMeta
+                    providerId={modelProviderId}
+                    providerLabel={modelPresentation.provider}
+                    provider={providers.find((p) => p.id === modelProviderId)}
+                    account={accountOf(accounts, modelProviderId)}
+                  />
+                  {!catalogLoading && modelPresentation.unavailable ? (
+                    <span className="text-warn">Unavailable</span>
+                  ) : null}
+                </span>
+              ) : undefined
+            }
+            icon={<Sparkles className="size-4.5" aria-hidden />}
+            disabled={disabled || modelDisabled || catalogLoading}
+            onClick={() => navigation.push('model')}
+          />
+        </SettingsSection>
+      ) : null}
+      {controls ? (
+        <SettingsSection id="chat-settings-session" label="Session">
+          <div className="flex flex-wrap items-center gap-2 px-1 py-1">
+            {controls}
+          </div>
+        </SettingsSection>
+      ) : null}
+
+      {showPermissionMode ||
+      permissionNote ||
+      agent ||
+      (showMemoryBank && onMemoryBankChange) ||
+      agentOptions ? (
+        <SettingsSection id="chat-settings-behavior" label="Behavior">
+          {permissionNote ? (
+            <SheetMenuRow
+              label={
+                <span className="block py-2.5">
+                  Permissions
+                  <span className="block font-normal text-ink-faint">
+                    {permissionNote.label}
+                  </span>
+                  <span className="block text-sm font-normal text-ink-faint">
+                    {permissionNote.description}
+                  </span>
+                </span>
+              }
+              icon={
+                <PermissionNoteIcon
+                  note={permissionNote}
+                  className="size-4.5"
+                />
+              }
+              onClick={() => {
+                handleOpenChange(false)
+                openPermissionNote(permissionNote)
+              }}
+            />
+          ) : showPermissionMode ? (
+            <SheetMenuRow
+              label="Permissions"
+              value={<span className="capitalize">{permissionMode}</span>}
+              icon={<ShieldCheck className="size-4.5" aria-hidden />}
+              disabled={disabled || permissionModeLoading}
+              onClick={() => navigation.push('permissions')}
+            />
+          ) : null}
+          {agent ? (
+            <SheetMenuRow
+              label="Agent"
+              value={agent.name}
+              icon={<Bot className="size-4.5" aria-hidden />}
+              onClick={() => navigation.push('agent')}
+            />
+          ) : null}
+          {showMemoryBank && onMemoryBankChange ? (
+            <SheetMenuRow
+              label="Memory"
+              value={memoryBank ?? 'Auto'}
+              icon={<Brain className="size-4.5" aria-hidden />}
+              disabled={disabled}
+              onClick={() => navigation.push('memory')}
+            />
+          ) : null}
+          {agentOptions ? (
+            <SheetMenuRow
+              label="Mode"
+              value={agentOptionsLabel(agentOptions.view)}
+              icon={<SlidersHorizontal className="size-4.5" aria-hidden />}
+              disabled={agentOptionsDisabled}
+              onClick={() => {
+                agentOptions.refresh()
+                navigation.push('agent-options')
+              }}
+            />
+          ) : null}
+        </SettingsSection>
+      ) : null}
+
+      {showWorkingDir && onWorkingDirChange ? (
+        <SettingsSection id="chat-settings-environment" label="Environment">
+          <SheetMenuRow
+            label="Working directory"
+            value={
+              workingDirNoProject?.selected
+                ? 'No project'
+                : directoryName(workingDir)
+            }
+            icon={<FolderGlyph className="size-4.5" />}
+            disabled={disabled || workingDirLocked}
+            onClick={() => navigation.push('directory')}
+          />
+          {projectControls ? (
+            <div
+              data-project-controls=""
+              className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 has-[>[data-iii-ui]:only-child:empty]:hidden"
+            >
+              {projectControls}
+            </div>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+    </>
+  )
+  const pages = (
+    <>
+      {page === 'model' ? (
+        <SheetPage
+          title="Model & reasoning"
+          description="Choose the model, its reasoning effort and speed."
+          onBack={navigation.back}
+          backLabel={backLabel}
+          contentClassName="flex overflow-hidden"
+        >
+          <ModelPickerPanel
+            value={model}
+            unavailableValue={
+              !catalogLoading && modelPresentation.unavailable ? model : null
+            }
+            options={modelOptions}
+            thinkingLevel={thinkingLevel}
+            onChange={(next, effort) => {
+              const result = onModelChange(next, effort)
+              if (result instanceof Promise) onOpenChange(false)
+              return result
+            }}
+            onThinkingLevelChange={onThinkingLevelChange}
+            speed={speed}
+            onSpeedChange={onSpeedChange}
+            onConfigureProvider={openProviderConfiguration}
+            onAddProvider={() => navigation.push('add-provider')}
+            disabled={disabled || modelDisabled}
+            loading={catalogLoading}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'add-provider' ? (
+        <SheetPage
+          title="Add a provider"
+          description="Provider workers from the workers registry."
+          onBack={navigation.back}
+          backLabel="Back to models"
+          contentClassName="flex overflow-hidden"
+        >
+          <AddProviderPanel
+            disabled={disabled || modelDisabled}
+            onConfigureProvider={openProviderConfiguration}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'provider-config' && configurationProvider ? (
+        <SheetPage
+          title={
+            formatProviderLabel(configurationProvider) ?? configurationProvider
+          }
+          description="Credentials and provider-specific settings."
+          onBack={() =>
+            configurationGuard.tryNavigate(() => {
+              navigation.back()
+              setConfigurationProvider(null)
+            })
+          }
+          backLabel="Back to models"
+          contentClassName="overflow-hidden"
+        >
+          <ProviderConfigurationPanel
+            providerId={configurationProvider}
+            onDirtyChange={configurationGuard.setDirty}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'permissions' ? (
+        <SheetPage
+          title="Permissions"
+          description="Control when functions require your approval."
+          onBack={navigation.back}
+          backLabel={backLabel}
+          contentClassName="px-4 pb-4"
+        >
+          <PermissionModePickerPanel
+            value={permissionMode}
+            disabled={disabled || permissionModeLoading}
+            onRequestFull={() => navigation.push('full-permissions')}
+            onChange={(next) => {
+              onPermissionModeChange(next)
+              leave()
+            }}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'full-permissions' ? (
+        <SheetPage
+          title="Enable full permissions?"
+          onBack={navigation.back}
+          backLabel="Back to permissions"
+          contentClassName="px-4 pb-4"
+        >
+          <FullModeConfirmContent
+            onCancel={navigation.back}
+            onConfirm={() => {
+              onPermissionModeChange('full')
+              if (openAt === 'settings') navigation.reset()
+              else handleOpenChange(false)
+            }}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'agent' && agent ? (
+        <SheetPage
+          title="Agent"
+          onBack={navigation.back}
+          backLabel={backLabel}
+          contentClassName="flex flex-col overflow-hidden"
+        >
+          <div ref={agent.pageRef} className="flex min-h-0 flex-1 flex-col" />
+        </SheetPage>
+      ) : null}
+
+      {page === 'memory' && onMemoryBankChange ? (
+        <SheetPage
+          title="Memory"
+          description="Choose which memory bank feeds the next turn."
+          onBack={navigation.back}
+          backLabel={backLabel}
+          contentClassName="px-4 pb-4"
+        >
+          <BankPickerPanel
+            value={memoryBank ?? null}
+            disabled={disabled}
+            onChange={(next) => {
+              onMemoryBankChange(next)
+              leave()
+            }}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'agent-options' ? (
+        <SheetPage
+          title="Mode"
+          description="How the agent works in this chat."
+          onBack={navigation.back}
+          backLabel={backLabel}
+        >
+          {agentOptions ? (
+            <AgentOptionsPanel
+              options={agentOptions}
+              running={running}
+              disabled={agentOptionsDisabled}
+            />
+          ) : (
+            <p className="px-5 pb-4 text-sm text-ink-faint">
+              This agent has no options now.
+            </p>
+          )}
+        </SheetPage>
+      ) : null}
+
+      {page === 'directory' && onWorkingDirChange ? (
+        <SheetPage
+          title="Working directory"
+          description={
+            worktreePicker?.enabled
+              ? 'Choose a saved folder, browse for one, or pick a managed worktree.'
+              : 'Choose a saved folder or browse for one.'
+          }
+          onBack={navigation.back}
+          backLabel={backLabel}
+          contentClassName="overflow-hidden"
+        >
+          <DirectoryPicker
+            value={workingDir ?? null}
+            onChange={onWorkingDirChange}
+            onSelect={leave}
+            presentation="embedded"
+            locked={workingDirLocked}
+            disabled={disabled || workingDirLocked}
+            externalError={workingDirError}
+            defaultDir={defaultWorkingDir}
+            worktrees={worktreePicker}
+            noProject={workingDirNoProject}
+          />
+        </SheetPage>
+      ) : null}
+    </>
+  )
+
+  if (menu) {
+    return (
+      <ChatOptionsMenu
+        open={open}
+        onOpenChange={handleOpenChange}
+        atList={page === 'settings'}
+        // As in the row above the composer: a worker's control that is making
+        // a worktree still moves the chat there after this closes.
+        keepMounted={showWorkingDir && !!projectControls}
+        className={
+          page === 'directory' ? 'h-[min(24rem,var(--available-height))]' : ''
+        }
+      >
+        <div ref={contentRef} className="contents">
+          <div
+            hidden={page !== 'settings'}
+            className="min-h-0 overflow-y-auto overscroll-contain"
+          >
+            {offReason ? (
+              <p className="px-3 pt-2 pb-1 text-xs text-ink-faint">
+                {offReason}
+              </p>
+            ) : null}
+            {list}
+          </div>
+          {pages}
+        </div>
+      </ChatOptionsMenu>
+    )
   }
 
   return (
     <BottomSheet open={open} onOpenChange={handleOpenChange}>
       <BottomSheetContent
         className={
-          navigation.page === 'directory'
+          page === 'directory'
             ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-115'
             : 'mx-auto max-w-115'
         }
       >
-        {navigation.page === 'settings' ? (
-          <SheetPage
-            title="Chat settings"
-            description="Applies to your next message."
-            contentClassName="space-y-5 px-4 pb-1"
-          >
-            {onAttachFiles ? (
-              <SettingsSection id="chat-settings-files" label="Files">
-                <SheetMenuRow
-                  label="Attach files"
-                  icon={<Paperclip className="size-4.5" aria-hidden />}
-                  disabled={attachDisabled ?? disabled}
-                  onClick={onAttachFiles}
-                />
-              </SettingsSection>
-            ) : null}
-            <SettingsSection id="chat-settings-model" label="Model">
-              <SheetMenuRow
-                label={modelPresentation.label}
-                value={
-                  modelPresentation.provider ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <ModelIdentityMeta
-                        providerId={modelProviderId}
-                        providerLabel={modelPresentation.provider}
-                        provider={providers.find(
-                          (p) => p.id === modelProviderId,
-                        )}
-                        account={accountOf(accounts, modelProviderId)}
-                      />
-                      {!catalogLoading && modelPresentation.unavailable ? (
-                        <span className="text-warn">Unavailable</span>
-                      ) : null}
-                    </span>
-                  ) : undefined
-                }
-                icon={<Sparkles className="size-4.5" aria-hidden />}
-                disabled={disabled || modelDisabled || catalogLoading}
-                onClick={() => navigation.push('model')}
-              />
-            </SettingsSection>
-            {controls ? (
-              <SettingsSection id="chat-settings-session" label="Session">
-                <div className="flex flex-wrap items-center gap-2 px-1 py-1">
-                  {controls}
-                </div>
-              </SettingsSection>
-            ) : null}
-
-            {showPermissionMode ||
-            permissionNote ||
-            (showMemoryBank && onMemoryBankChange) ||
-            agentOptions ? (
-              <SettingsSection id="chat-settings-behavior" label="Behavior">
-                {permissionNote ? (
-                  <SheetMenuRow
-                    label={
-                      <>
-                        Permissions
-                        <span className="block font-normal text-ink-faint">
-                          {permissionNote.label}
-                        </span>
-                        <span className="block text-sm font-normal text-ink-faint">
-                          {permissionNote.description}
-                        </span>
-                      </>
-                    }
-                    icon={
-                      <PermissionNoteIcon
-                        note={permissionNote}
-                        className="size-4.5"
-                      />
-                    }
-                    className="py-2.5"
-                    onClick={() => {
-                      handleOpenChange(false)
-                      openPermissionNote(permissionNote)
-                    }}
-                  />
-                ) : showPermissionMode ? (
-                  <SheetMenuRow
-                    label="Permissions"
-                    value={<span className="capitalize">{permissionMode}</span>}
-                    icon={<ShieldCheck className="size-4.5" aria-hidden />}
-                    disabled={disabled || permissionModeLoading}
-                    onClick={() => navigation.push('permissions')}
-                  />
-                ) : null}
-                {showMemoryBank && onMemoryBankChange ? (
-                  <SheetMenuRow
-                    label="Memory"
-                    value={memoryBank ?? 'Auto'}
-                    icon={<Brain className="size-4.5" aria-hidden />}
-                    disabled={disabled}
-                    onClick={() => navigation.push('memory')}
-                  />
-                ) : null}
-                {agentOptions ? (
-                  <SheetMenuRow
-                    label="Mode"
-                    value={agentOptionsLabel(agentOptions.view)}
-                    icon={
-                      <SlidersHorizontal className="size-4.5" aria-hidden />
-                    }
-                    disabled={agentOptionsDisabled}
-                    onClick={() => {
-                      agentOptions.refresh()
-                      navigation.push('agent-options')
-                    }}
-                  />
-                ) : null}
-              </SettingsSection>
-            ) : null}
-
-            {showWorkingDir && onWorkingDirChange ? (
-              <SettingsSection
-                id="chat-settings-environment"
-                label="Environment"
-              >
-                <SheetMenuRow
-                  label="Working directory"
-                  value={directoryName(workingDir)}
-                  icon={<FolderGlyph className="size-4.5" />}
-                  disabled={disabled || workingDirLocked}
-                  onClick={() => navigation.push('directory')}
-                />
-                {projectControls ? (
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 has-[>[data-iii-ui]:only-child:empty]:hidden">
-                    {projectControls}
-                  </div>
-                ) : null}
-              </SettingsSection>
-            ) : null}
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'model' ? (
-          <SheetPage
-            title="Model & reasoning"
-            description="Choose the model, its reasoning effort and speed."
-            onBack={navigation.back}
-            backLabel="Back to chat settings"
-            contentClassName="flex overflow-hidden"
-          >
-            <ModelPickerPanel
-              value={model}
-              unavailableValue={
-                !catalogLoading && modelPresentation.unavailable ? model : null
-              }
-              options={modelOptions}
-              thinkingLevel={thinkingLevel}
-              onChange={(next, effort) => {
-                const result = onModelChange(next, effort)
-                if (result instanceof Promise) onOpenChange(false)
-                return result
-              }}
-              onThinkingLevelChange={onThinkingLevelChange}
-              speed={speed}
-              onSpeedChange={onSpeedChange}
-              onConfigureProvider={openProviderConfiguration}
-              onAddProvider={() => navigation.push('add-provider')}
-              disabled={disabled || modelDisabled}
-              loading={catalogLoading}
-            />
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'add-provider' ? (
-          <SheetPage
-            title="Add a provider"
-            description="Provider workers from the workers registry."
-            onBack={navigation.back}
-            backLabel="Back to models"
-            contentClassName="flex overflow-hidden"
-          >
-            <AddProviderPanel
-              disabled={disabled || modelDisabled}
-              onConfigureProvider={openProviderConfiguration}
-            />
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'provider-config' && configurationProvider ? (
-          <SheetPage
-            title={
-              formatProviderLabel(configurationProvider) ??
-              configurationProvider
-            }
-            description="Credentials and provider-specific settings."
-            onBack={() =>
-              configurationGuard.tryNavigate(() => {
-                navigation.back()
-                setConfigurationProvider(null)
-              })
-            }
-            backLabel="Back to models"
-            contentClassName="overflow-hidden"
-          >
-            <ProviderConfigurationPanel
-              providerId={configurationProvider}
-              onDirtyChange={configurationGuard.setDirty}
-            />
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'permissions' ? (
-          <SheetPage
-            title="Permissions"
-            description="Control when functions require your approval."
-            onBack={navigation.back}
-            backLabel="Back to chat settings"
-            contentClassName="px-4 pb-4"
-          >
-            <PermissionModePickerPanel
-              value={permissionMode}
-              disabled={disabled || permissionModeLoading}
-              onRequestFull={() => navigation.push('full-permissions')}
-              onChange={(next) => {
-                onPermissionModeChange(next)
-                // Opened for this choice alone: done with it.
-                if (openAt === 'permissions') handleOpenChange(false)
-                else navigation.back()
-              }}
-            />
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'full-permissions' ? (
-          <SheetPage
-            title="Enable full permissions?"
-            onBack={navigation.back}
-            backLabel="Back to permissions"
-            contentClassName="px-4 pb-4"
-          >
-            <FullModeConfirmContent
-              onCancel={navigation.back}
-              onConfirm={() => {
-                onPermissionModeChange('full')
-                if (openAt === 'permissions') handleOpenChange(false)
-                else navigation.reset()
-              }}
-            />
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'memory' && onMemoryBankChange ? (
-          <SheetPage
-            title="Memory"
-            description="Choose which memory bank feeds the next turn."
-            onBack={navigation.back}
-            backLabel="Back to chat settings"
-            contentClassName="px-4 pb-4"
-          >
-            <BankPickerPanel
-              value={memoryBank ?? null}
-              disabled={disabled}
-              onChange={(next) => {
-                onMemoryBankChange(next)
-                navigation.back()
-              }}
-            />
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'agent-options' ? (
-          <SheetPage
-            title="Mode"
-            description="How the agent works in this chat."
-            onBack={navigation.back}
-            backLabel="Back to chat settings"
-          >
-            {agentOptions ? (
-              <AgentOptionsPanel
-                options={agentOptions}
-                running={running}
-                disabled={agentOptionsDisabled}
-              />
-            ) : (
-              <p className="px-5 pb-4 text-sm text-ink-faint">
-                This agent has no options now.
-              </p>
-            )}
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'directory' && onWorkingDirChange ? (
-          <SheetPage
-            title="Working directory"
-            description={
-              worktreePicker?.enabled
-                ? 'Choose a saved folder, browse for one, or pick a managed worktree.'
-                : 'Choose a saved folder or browse for one.'
-            }
-            onBack={navigation.back}
-            backLabel="Back to chat settings"
-            contentClassName="overflow-hidden"
-          >
-            <DirectoryPicker
-              value={workingDir ?? null}
-              onChange={onWorkingDirChange}
-              onSelect={navigation.back}
-              presentation="embedded"
-              locked={workingDirLocked}
-              disabled={disabled || workingDirLocked}
-              externalError={workingDirError}
-              defaultDir={defaultWorkingDir}
-              worktrees={worktreePicker}
-            />
-          </SheetPage>
-        ) : null}
+        <div ref={contentRef} className="contents">
+          {page === 'settings' ? (
+            <SheetPage
+              title="Chat settings"
+              description={offReason ?? 'Applies to your next message.'}
+              contentClassName="space-y-5 px-4 pb-1"
+            >
+              {list}
+            </SheetPage>
+          ) : null}
+          {pages}
+        </div>
       </BottomSheetContent>
     </BottomSheet>
   )

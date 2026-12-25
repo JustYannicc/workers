@@ -157,8 +157,22 @@ const row = () => host.querySelector('.composer-tray')
 const editor = () => host.querySelector<HTMLElement>('.composer-editor')
 const button = () =>
   host.querySelector<HTMLElement>('[aria-label^="folder and branch"]')
+// The classic composer has a button for the two, the new one its options.
 const popup = () =>
-  document.querySelector<HTMLElement>('[aria-label="Folder and branch"]')
+  document.querySelector<HTMLElement>(
+    '[role="dialog"]:is([aria-label="Folder and branch"], [aria-label="Chat options"])',
+  )
+/** In the options the folder is one of the choices. */
+const folderEntry = () =>
+  [...(popup()?.querySelectorAll('button') ?? [])].find((row) =>
+    row.textContent?.startsWith('Working directory'),
+  )
+const optionsButton = () =>
+  host.querySelector<HTMLElement>('button[aria-label="Chat options"]')
+const openPopup = async () => {
+  await act(async () => (button() ?? optionsButton())?.click())
+  await settle()
+}
 const folderNamed = (name: string) =>
   document.querySelector<HTMLElement>(`button[title="/work/${name}"]`)
 
@@ -421,7 +435,8 @@ it('a chat without a Context pane has the folder button', async () => {
   await open({ ...newChat, draft: false })
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
-  expect(button()).not.toBeNull()
+  await openPopup()
+  expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
 })
 
 describe('once the row is gone, with the Project section hidden', () => {
@@ -429,9 +444,10 @@ describe('once the row is gone, with the Project section hidden', () => {
 
   it('its folder list and its branch are behind one button', async () => {
     await open(oldChat)
-    await act(async () => button()?.click())
-    await settle()
+    await openPopup()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
+    await act(async () => folderEntry()?.click())
+    await settle()
     await act(async () => folderNamed('other')?.click())
     await settle()
     expect(picked).toEqual(['/work/other'])
@@ -448,11 +464,12 @@ describe('once the row is gone, with the Project section hidden', () => {
 
   it("can't be changed while the agent works, and says so", async () => {
     await open({ ...oldChat, status: 'working' })
-    await act(async () => button()?.click())
-    await settle()
-    expect(popup()?.textContent).toContain(
-      "Can't be changed while the agent works.",
+    await openPopup()
+    expect(popup()?.textContent).toMatch(
+      /can't be changed while the agent works\./i,
     )
+    await act(async () => folderEntry()?.click())
+    await settle()
     expect(folderNamed('other')).toBeNull()
     const change = commands.find((c) => c.id === 'folder')
     expect(change?.enabled?.()).toBe(false)
@@ -474,4 +491,13 @@ describe('once the row is gone, with the Project section hidden', () => {
     expect(sheet?.textContent).toContain('Working directory')
     expect(sheet?.querySelector('[data-branch]')).not.toBeNull()
   })
+})
+
+it('the palette opens the chat options, where the composer has them', async () => {
+  await open(oldChat)
+  const command = commands.find((c) => c.id === 'options')
+  expect(command?.title).toBe(optionsButton() ? 'Chat options' : undefined)
+  if (!command) return
+  await run('options')
+  expect(popup()?.textContent).toContain('Agent')
 })

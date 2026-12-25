@@ -624,6 +624,7 @@ export function ChatView({
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState<
     number | undefined
   >(undefined)
+  const [chatOptionsRequest, setChatOptionsRequest] = useState<number>()
   const handleOpenModelPicker = useCallback(() => {
     if (readOnly) return
     setModelPickerOpenRequest((current) => (current ?? 0) + 1)
@@ -4484,6 +4485,8 @@ export function ChatView({
   const projectControls = composerControls?.project.length
     ? composerControls.project
     : undefined
+  // The new composer alone has them.
+  const offersOptions = composerChoice === 'rich' && !side
   // The palette's "Change folder" and "Change branch".
   const offersFolder = workingDirEnabled && !side
   const offersBranch =
@@ -4740,6 +4743,18 @@ export function ChatView({
         keywords: ['provider', 'picker', 'llm', 'switch'],
         run: handleOpenModelPicker,
       },
+      ...(offersOptions
+        ? [
+            {
+              id: 'options',
+              title: 'Chat options',
+              enabled: () => !readOnly,
+              detail: "This chat's agent, memory and other choices",
+              keywords: ['settings', 'agent', 'memory', 'permissions', 'menu'],
+              run: () => setChatOptionsRequest((n = 0) => n + 1),
+            },
+          ]
+        : []),
       ...(offersFolder
         ? [
             {
@@ -4825,6 +4840,7 @@ export function ChatView({
     commands,
     composerId,
     handleOpenModelPicker,
+    offersOptions,
     offersFolder,
     offersBranch,
     folderLock,
@@ -5025,27 +5041,32 @@ export function ChatView({
   )
   // Profiles and kits hold only on iii (D2): a harness without them has no
   // profile picker.
-  const agentPicker =
-    conversationsCtx && !side && harnessControls.profiles ? (
-      <>
-        <AgentProfilePicker
-          key={conversation.id}
-          systemPrompt={effectiveSystemPrompt}
-          onSystemPromptChange={(next) =>
-            conversationsCtx.setSystemPrompt(conversation.id, next)
-          }
-          agentProfile={conversation.agentProfile}
-          onAgentProfileChange={(next, options) =>
-            conversationsCtx.setAgentProfile(conversation.id, next, options)
-          }
-          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-          selectionLocked={selectionLocked}
-          onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
-        />
-        {handoffDialog}
-        {composerControls?.agent}
-      </>
-    ) : undefined
+  const agentPicker: ComposerHost['options']['agentPicker'] =
+    conversationsCtx && !side && harnessControls.profiles
+      ? (inMenu) => (
+          <>
+            <AgentProfilePicker
+              key={conversation.id}
+              systemPrompt={effectiveSystemPrompt}
+              onSystemPromptChange={(next) =>
+                conversationsCtx.setSystemPrompt(conversation.id, next)
+              }
+              agentProfile={conversation.agentProfile}
+              onAgentProfileChange={(next, options) =>
+                conversationsCtx.setAgentProfile(conversation.id, next, options)
+              }
+              preselectDefaultAgent={
+                conversation.draft === true && !harnessBlocked
+              }
+              selectionLocked={selectionLocked}
+              onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+              inMenu={inMenu}
+            />
+            {handoffDialog}
+            {composerControls?.agent}
+          </>
+        )
+      : undefined
 
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
@@ -5156,6 +5177,7 @@ export function ChatView({
     onBrowseQueued: setBrowsedQueuedId,
     editQueuedRequest,
     options: {
+      menu: { shown: !side, openRequest: chatOptionsRequest },
       permissions: {
         shown: approvalEnabled,
         mode: approvalSettings.settings.mode,
