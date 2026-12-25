@@ -196,6 +196,17 @@ describe('dictated words', () => {
     expect(lit('baby sit this PR')).toEqual([])
   })
 
+  it('count when their first word is a single letter, or was parted', () => {
+    const index = indexPhrases([skill('a', ['a part of'])])
+    const say = (text: string) =>
+      lit(text, index, {
+        dictated: [{ start: 0, end: text.length, heard: text }],
+      })
+    expect(say('apart of it')).toEqual(['apart of'])
+    expect(say('ap art of it')).toEqual(['ap art of'])
+    expect(say('a part of it')).toEqual(['a part of'])
+  })
+
   // Prevents: the clean-up writes a phrase nobody said, and a skill starts.
   it('count only when they were heard', () => {
     expect(said('babysit this PR', 'baby sit this peer')).toEqual(['babysit'])
@@ -207,6 +218,15 @@ describe('dictated words', () => {
       lit(text, index, { dictated: [{ ...at, heard: words }] })
     expect(heard('CIを見張ってね')).toEqual(['見張って'])
     expect(heard('CIを見てね')).toEqual([])
+  })
+
+  it('make a phrase together with typed ones, when their part was heard', () => {
+    const text = 'keep an eye on it'
+    const at = { start: 0, end: 8 }
+    const heard = (words: string) =>
+      lit(text, usual, { dictated: [{ ...at, heard: words }] })
+    expect(heard('keep an aye on it')).toEqual(['keep an eye on'])
+    expect(heard('kept in')).toEqual([])
   })
 
   it('leave the typed ones beside them as they are', () => {
@@ -300,5 +320,20 @@ it('reads 100,000 characters for 120 skills in a moment', () => {
   ]
   const from = performance.now()
   for (const text of texts) findPhrases(`${text}\nbabysit`, index)
+  expect(performance.now() - from).toBeLessThan(2_000)
+})
+
+it('reads a long dictation for 120 skills in a moment', () => {
+  const skills = Array.from({ length: 120 }, (_, i) =>
+    skill(
+      `s${i}`,
+      Array.from({ length: 20 }, (_, n) => `keep word${i} and ${n}`),
+    ),
+  )
+  const text = 'keep the other word near this thing and go on '.repeat(200)
+  const dictated = [{ start: 0, end: text.length, heard: text }]
+  const index = indexPhrases(skills)
+  const from = performance.now()
+  expect(lit(text, index, { dictated })).toEqual([])
   expect(performance.now() - from).toBeLessThan(2_000)
 })
