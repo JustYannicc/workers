@@ -696,3 +696,11 @@ it('does nothing when it is switched off, or the list is not there', async () =>
   expect(lit()).toEqual([])
   expect((await send()).text).toBe('babysit this')
 })
+
+it('stays dark while the box holds the answer to a question', async () => {
+  await render({ answerActions: <button type="button">Submit</button> })
+  await type('babysit this PR')
+  expect(litPhrases(editor().state)).toEqual([])
+  await press('Enter')
+  expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('skills')
+})

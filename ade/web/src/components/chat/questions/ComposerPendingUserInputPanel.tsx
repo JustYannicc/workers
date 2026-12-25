@@ -210,6 +210,13 @@ function ComposerPendingUserInputCard({
     <Collapsible
       open={!isCollapsed}
       data-question-panel={prompt.requestId}
+      // Typing with the caret nowhere writes into the message box, but for
+      // the keys a part of the page names: the digits that pick here.
+      data-page-keys={
+        Array.from({ length: shortcutOptionCount }, (_, i) => i + 1).join(
+          ' ',
+        ) || undefined
+      }
       onOpenChange={(open) => {
         setCollapsedQuestionId(open ? null : activeQuestion.id)
       }}

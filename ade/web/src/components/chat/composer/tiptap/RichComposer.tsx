@@ -87,6 +87,7 @@ function keepCaret(event: PointerEvent<HTMLElement>): void {
 export function RichComposer({ host }: { host: ComposerHost }) {
   const { chat, models, files, send, options, workers } = host
   const { answerActions } = send
+  const answering = answerActions !== undefined
   const capabilities = chat.capabilities ?? ALL_HARNESS_CAPABILITIES
   const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
@@ -117,7 +118,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [openRequest, openSettings])
 
-  const lock = useSendLock(chat.sessionId)
+  const lock = useSendLock(answering ? undefined : chat.sessionId)
   const sendLocked = lock?.on === true
   const state = useDraftState(host, editorRef, sendLocked)
   // The menu and the height follow the editor on the page.
@@ -132,11 +133,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { slash } = host.commands
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed) return
-    tellCommands(editor.view, (text) => isNoMessage(text, harness, slash ?? []))
-  }, [editor, harness, slash])
+    tellCommands(
+      editor.view,
+      (text) => answering || isNoMessage(text, harness, slash ?? []),
+    )
+  }, [editor, answering, harness, slash])
 
   const submit = () =>
     state.submit(() => {
+      if (answering) return
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
@@ -175,7 +180,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   )
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
-    : send.streaming && !answerActions
+    : send.streaming && !answering
       ? send.queueWhileStreaming
         ? 'Queue a message…'
         : 'Generating a response…'
@@ -261,7 +266,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     <CiteDraftContext.Provider value={cites}>
       <DraftEditor
         ref={editorRef}
-        chatId={chat.sessionId}
+        chatId={answering ? undefined : chat.sessionId}
         onEditor={setEditor}
         initialText={host.draft.initialText ?? ''}
         initialChips={host.draft.initialAttachments ?? []}
@@ -287,13 +292,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const sendButton = (
     <>
       {answerActions}
-      {answerActions && !send.streaming ? null : (
+      {answering && !send.streaming ? null : (
         <SendButton
           streaming={send.streaming}
           stopping={send.stopping}
           hasContent={state.hasContent}
           // An answer doesn't queue: only Stop stands beside its buttons.
-          queues={send.queueWhileStreaming && !answerActions}
+          queues={send.queueWhileStreaming && !answering}
           disabled={!state.canSend}
           lock={lock}
           onSend={submit}

@@ -59,7 +59,8 @@ beforeEach(() => {
     // Up to the guard's 1.5 s; everything shorter than 100 ms runs as ever.
     if (ms < 100 || ms > 1500) return setTimer(run, ms)
     timers.push({ run, at: now + ms })
-    return 0
+    // What Node's own timers have, for a request that starts meanwhile.
+    return { ref: () => {}, unref: () => {}, refresh: () => {} }
   })
 })
 afterEach(() => vi.mocked(Date.now).mockRestore())

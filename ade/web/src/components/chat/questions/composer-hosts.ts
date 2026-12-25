@@ -60,6 +60,8 @@ export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
       capabilities: {
         ...capabilities,
         attachments: capabilities.attachments && box.takesFiles,
+        // A command, not words an answer could hold.
+        compact: false,
       },
       blocked: chat.blocked || box.locked,
       idlePlaceholder: box.placeholder,

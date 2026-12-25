@@ -237,7 +237,9 @@ export interface ComposerSendHost {
   /**
    * Given while what is written here answers the agent's question instead of
    * being a message: these stand in Send's place, with Stop beside them while a
-   * turn runs, and the field keeps `idlePlaceholder`.
+   * turn runs, and the field keeps `idlePlaceholder`. What belongs to a message
+   * stays out of the box then: the send lock, lit skill phrases and the places
+   * kept for dictated words (`lib/composer-place`).
    */
   answerActions?: ReactNode
 }

@@ -41,7 +41,9 @@ export async function onRichComposer(
   }))
   Object.defineProperty(HTMLElement.prototype, '__lexicalEditor', {
     configurable: true,
-    get: () => ({ update: (run: () => void) => run() }),
+    get(this: HTMLElement) {
+      return { update: (run: () => void) => run(), field: this }
+    },
   })
   // Proof that the mocks took: the classic composer draws no such editor.
   let drawn = false
@@ -67,15 +69,17 @@ export async function onRichComposer(
   await import('../RichComposer')
 }
 
-const richEditor = (): Editor => {
-  const dom = document.querySelector('[contenteditable="true"]')
-  return (dom as unknown as { editor: Editor }).editor
-}
+const richEditor = (
+  field = document.querySelector('[contenteditable="true"]'),
+): Editor => (field as unknown as { editor: Editor }).editor
 
 /** The classic tests write into Lexical through this; here it is the rich editor. */
-function loadEditorText(_lexical: unknown, text: string): void {
+function loadEditorText(
+  { field }: { field?: HTMLElement },
+  text: string,
+): void {
   // `commands` starts a transaction each time it is read, so read it twice.
-  const editor = richEditor()
+  const editor = richEditor(field)
   editor.commands.setContent(buildDocJson(text), { emitUpdate: true })
   editor.commands.focus('end')
 }

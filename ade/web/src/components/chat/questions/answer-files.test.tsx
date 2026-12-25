@@ -43,6 +43,7 @@ import {
   appended,
   arrives,
   ask,
+  button,
   click,
   enter,
   field,
@@ -189,7 +190,7 @@ it('taken off again is deleted from the store and not sent', async () => {
 it('is offered only where the answer takes files; a dropped one joins the message', async () => {
   await show()
   await arrives(ask({ takesFiles: false }))
-  expect(document.querySelector('footer input[type=file]')).toBeNull()
+  expect(button('attach files')).toBeUndefined()
   await type('a fi')
   await act(async () => {
     const data = {

@@ -963,7 +963,8 @@ export function Composer({
     )
     target?.focus()
   }
-  const lock = useSendLock(sessionId)
+  const answering = answerActions !== undefined
+  const lock = useSendLock(answering ? undefined : sessionId)
   const sendLocked = lock?.on === true
   const sendLockedRef = useRef(sendLocked)
   sendLockedRef.current = sendLocked
@@ -1344,23 +1345,24 @@ export function Composer({
   )
   // Text that comes later (dictation) goes where the caret was, see
   // `lib/composer-place`. A side chat has a mic as well, so it keeps places
-  // too, though no page may write into it.
+  // too, though no page may write into it. An answer box keeps none and is no
+  // chat's: what is dictated meanwhile is for the message, which is stored.
   useEffect(() => {
     const hold = (saved?: SavedPlace | null) =>
       lexicalEditorRef.current
         ? holdLexicalPlace(lexicalEditorRef.current, saved)
         : null
     return registerPlaceKeeper(composerId, {
-      chatId: sessionId,
+      chatId: answering ? undefined : sessionId,
       element: () => lexicalEditorRef.current?.getRootElement() ?? null,
-      hold: () => hold(),
+      hold: () => (answering ? null : hold()),
       holdAt: hold,
       text: () =>
         lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null,
       subject: () => browseIdRef.current,
       focus: () => lexicalEditorRef.current?.focus(),
     })
-  }, [composerId, sessionId])
+  }, [answering, composerId, sessionId])
   // Once a queued message left the editor, the draft takes what waited for it.
   useEffect(() => {
     if (browseId !== null) return
@@ -1644,7 +1646,7 @@ export function Composer({
           placeholder={
             blocked
               ? blockedPlaceholder
-              : isStreaming && !answerActions
+              : isStreaming && !answering
                 ? queueWhileStreaming
                   ? 'Queue a message…'
                   : 'Generating a response…'

@@ -517,18 +517,22 @@ export function useDraftState(
   const { composerId, externalInput, sessionId } = chat
   // Dictation goes where the caret was (`lib/composer-place`). A side chat has
   // a mic as well, so it keeps places too, though no page may write into it.
+  // An answer box keeps none and is no chat's: what is dictated meanwhile is
+  // for the message, which is stored.
+  const answering = send.answerActions !== undefined
   useEffect(
     () =>
       registerPlaceKeeper(composerId, {
-        chatId: sessionId,
+        chatId: answering ? undefined : sessionId,
         element: () => editorRef.current?.editor()?.view.dom ?? null,
-        hold: () => editorRef.current?.holdPlace() ?? null,
+        hold: () =>
+          answering ? null : (editorRef.current?.holdPlace() ?? null),
         holdAt: (place) => editorRef.current?.holdPlace(place) ?? null,
         text: () => editorRef.current?.text() ?? null,
         subject: () => browsedRef.current,
         focus: () => editorRef.current?.focus(),
       }),
-    [composerId, editorRef, sessionId],
+    [answering, composerId, editorRef, sessionId],
   )
   useEffect(() => {
     if (!externalInput) return

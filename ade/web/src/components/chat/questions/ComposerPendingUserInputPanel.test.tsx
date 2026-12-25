@@ -144,6 +144,38 @@ it('folds to one row, and opens by itself at the next question', async () => {
   expect(row.getAttribute('aria-expanded')).toBe('true')
 })
 
+it('names the digits it takes from the page, and none it leaves', async () => {
+  const taken = () =>
+    chat
+      .querySelector('[data-question-panel]')
+      ?.getAttribute('data-page-keys') ?? null
+  const [one, two] = prompt().questions
+  const [first] = two.options
+  const longer = {
+    ...two,
+    options: Array.from({ length: 11 }, (_, i) => ({
+      ...first,
+      label: `Way ${i}`,
+      value: `Way ${i}`,
+    })),
+  }
+  const asked = prompt({ questions: [one, longer, { ...two, options: [] }] })
+  await show(asked)
+  expect(taken()).toBe('1 2')
+  await show(asked, true)
+  expect(taken()).toBeNull()
+  await show(asked)
+  const row = chat.querySelector('[aria-expanded]') as HTMLElement
+  await act(async () => row.click())
+  expect(taken()).toBeNull()
+  index = 1
+  await show(asked)
+  expect(taken()).toBe('1 2 3 4 5 6 7 8 9')
+  index = 2
+  await show(asked)
+  expect(taken()).toBeNull()
+})
+
 it('has an X only where the question can be dismissed', async () => {
   await show(prompt({ dismissible: false }))
   expect(button('Dismiss question')).toBeUndefined()
