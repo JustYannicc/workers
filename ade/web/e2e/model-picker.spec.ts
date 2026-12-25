@@ -221,6 +221,7 @@ test('without options it stays in a short or a narrow window, and its list scrol
   for (const [width, height] of [
     [1180, 760],
     [1180, 300],
+    [430, 760],
     [340, 300],
   ]) {
     await page.setViewportSize({ width, height })
@@ -233,6 +234,12 @@ test('without options it stays in a short or a narrow window, and its list scrol
     expect(box.x + box.width).toBeLessThanOrEqual(width)
     const list = await page.locator('[data-model-picker-content]').boundingBox()
     expect(list?.height).toBeLessThanOrEqual(box.height)
+    expect(list?.width).toBeGreaterThan(box.width - 4)
+    // Every row can be reached: the list scrolls to its last one.
+    await page.keyboard.press('ArrowUp')
+    await expect(page.locator('[data-highlighted]')).toBeInViewport({
+      ratio: 1,
+    })
   }
 })
 

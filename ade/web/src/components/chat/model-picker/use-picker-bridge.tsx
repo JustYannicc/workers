@@ -198,8 +198,7 @@ export function usePickerBridge(
         list.options.length === 0
           ? list.providers.length > 0
             ? {
-                notice:
-                  'No models yet. One of your providers has to be set up.',
+                notice: 'No models yet. Check your providers.',
                 setupLabel: 'Open providers',
               }
             : {

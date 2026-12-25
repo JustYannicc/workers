@@ -292,12 +292,11 @@ export function nextEffort(
   const now = effortOn(descriptors, level)
   // Nothing chosen: what the row says is in use, else the model's default.
   const inUse = descriptors.find(isEffort)?.currentValue
-  const at =
-    now !== DEFAULT || levels.some(({ id }) => id === DEFAULT)
-      ? levels.findIndex(({ id }) => id === now)
-      : levels.findIndex(({ id, isDefault }) =>
-          inUse === undefined ? isDefault : id === inUse,
-        )
+  const from =
+    (now === DEFAULT && levels.find(({ id }) => id === inUse)) ||
+    levels.find(({ id }) => id === now) ||
+    (now === DEFAULT && levels.find(({ isDefault }) => isDefault))
+  const at = from ? levels.indexOf(from) : -1
   return levels[(at + 1) % levels.length].id
 }
 

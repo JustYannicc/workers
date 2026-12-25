@@ -340,7 +340,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         'relative flex flex-row overflow-hidden',
         props.docked
           ? 'w-screen max-w-90 max-sm:h-auto max-sm:min-h-64 max-sm:shrink-0 max-sm:grow max-sm:basis-64 max-sm:w-full max-sm:max-w-none'
-          : 'max-h-(--picker-max-h) w-90 max-w-(--available-width,100%)',
+          : 'max-h-(--picker-max-h) w-90 max-w-(--available-width,100%) max-sm:w-full',
         !props.docked &&
           (isSearching ? 'h-(--picker-h)' : 'min-h-(--picker-min-h)'),
       )}

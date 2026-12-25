@@ -158,6 +158,9 @@ describe('options that can only be looked at', () => {
     expect(all('[role="menuitemradio"]').length).toBe(2)
     await show([EFFORT, CONTEXT], true)
     expect(row?.getAttribute('aria-expanded')).toBe('false')
+    // Not again by itself once a turn has ended.
+    await show([EFFORT, CONTEXT])
+    expect(row?.getAttribute('aria-expanded')).toBe('false')
   })
 })
 
@@ -210,6 +213,17 @@ describe('what a model lists', () => {
     expect(getTraitsSectionVisibility(traitsOf([])).hasAnyControls).toBe(false)
   })
 
+  it('names the faster of two ways to be fast', () => {
+    const on = traitsOf([TIERS, FAST], {
+      modelOptions: [{ id: 'serviceTier', value: 'fast' }],
+    })
+    expect(describeComposerEffort(on, 'label', 'sm').detail).toBe('Fast')
+    const other = traitsOf([TIERS, FAST], {
+      modelOptions: [{ id: 'fastMode', value: true }],
+    })
+    expect(describeComposerEffort(other, 'label', 'sm').detail).toBe('Fast')
+  })
+
   it('fills the bars from the least, also for a list that starts at the most', () => {
     const list = (...ids: string[]) => ({
       ...EFFORT,
@@ -223,6 +237,9 @@ describe('what a model lists', () => {
       2,
     )
     expect(resolveEffortGlyph(list('own-b', 'own-a'), 'own-b')?.filled).toBe(1)
+    expect(
+      resolveEffortGlyph(list('off', 'high', 'medium', 'low'), 'off')?.filled,
+    ).toBe(0)
   })
 
   it('goes on from the level in use when none was chosen', () => {
@@ -245,6 +262,16 @@ describe('what a model lists', () => {
     }
     expect(nextEffort(option, 'default')).toBe('low')
     expect(nextEffort(option, 'low')).toBe('high')
+    const [effort] = option.optionDescriptors ?? []
+    if (effort?.type !== 'select') throw new Error('no effort')
+    const withDefault = {
+      ...effort,
+      currentValue: 'high',
+      options: [{ id: 'default', label: 'Default' }, ...effort.options],
+    }
+    expect(
+      nextEffort({ ...option, optionDescriptors: [withDefault] }, 'default'),
+    ).toBe('max')
   })
 })
 

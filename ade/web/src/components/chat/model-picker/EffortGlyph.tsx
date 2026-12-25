@@ -50,14 +50,15 @@ export function resolveEffortGlyph(
   if (listed.length < 2 || listed.length > MAX_BARS || current === null)
     return null
   // Agents may list levels high to low: an off level last marks that order, or
-  // two levels known by name the wrong way round.
-  const known = listed
+  // two levels known by name the wrong way round. Off is the least in any case.
+  const off = listed.filter(({ id }) => OFF_LEVELS.has(id))
+  const on = listed.filter(({ id }) => !OFF_LEVELS.has(id))
+  const known = on
     .map(({ id }) => EFFORT_ORDER.indexOf(id))
     .filter((rank) => rank >= 0)
-  const levels =
+  const descending =
     OFF_LEVELS.has(listed.at(-1)!.id) || (known[0] ?? 0) > (known.at(-1) ?? 0)
-      ? [...listed].reverse()
-      : listed
+  const levels = [...off, ...(descending ? on.reverse() : on)]
   const startsAtOff = OFF_LEVELS.has(levels[0]!.id)
   const count = startsAtOff ? levels.length - 1 : levels.length
   if (special.has(current)) {
