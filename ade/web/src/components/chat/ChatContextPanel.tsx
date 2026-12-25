@@ -209,6 +209,7 @@ import {
   ObserverStatus,
   observerTrigger,
 } from './ObserverDetailDialog'
+import { EditorMenuItems } from './OpenInEditor'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
 import { WorktreeOf } from './WorktreeOf'
 
@@ -1255,6 +1256,10 @@ export function ChatContextPanel({
                   />
                   Open in terminal
                 </DropdownMenuItem>
+                <EditorMenuItems
+                  target={{ path: workingDir, kind: 'folder' }}
+                  shortcut
+                />
                 <DropdownMenuItem
                   onSelect={() => void copyTextToClipboard(workingDir)}
                 >
