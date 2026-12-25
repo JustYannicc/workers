@@ -1244,7 +1244,13 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
     assert_eq!(state_of(&db, "s", "other"), "answered");
     assert_eq!(state_of(&db, "s", "twin"), "open");
     assert_eq!(state_of(&db, "s", "last"), "open");
-    // Words of the person's own go to every card they have a line for.
+    // Words of the person's own that fit two cards alike close neither.
+    let words = "Scope: only the part that was asked for";
+    let settled = settle_by_message(&deps, "s", after, words).await.unwrap();
+    assert!(settled.is_empty());
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // They close the one card that has a line for more of them.
     let ended_on = json!({"questions":[
         {"header":"Scope","question":"Where?","options":[{"label":"Here"},{"label":"There"}]},
         {"header":"Tests","question":"Which?","options":[{"label":"All"},{"label":"None"}]}]});
@@ -1254,6 +1260,8 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
         .await
         .unwrap();
     assert_eq!(state_of(&db, "s", "both"), "answered");
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
     accept(&deps, "s", "t", "final", &request(json!({})))
         .await
         .unwrap();
@@ -1263,6 +1271,35 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
         .unwrap();
     assert_eq!(state_of(&db, "s", "final"), "answered");
     server.abort();
+}
+
+// Prevents: one answer closing two questions of agents that kept working, one of
+// them never answered.
+#[tokio::test]
+async fn an_answer_that_fits_two_working_cards_closes_neither() {
+    for text in ["Builds: Isolate", "Builds: whatever is faster"] {
+        let (deps, db, server) = fixture().await;
+        let working = request(json!({"keep_working": true}));
+        for question in ["one", "two"] {
+            accept(&deps, "s", "t", question, &working).await.unwrap();
+        }
+        let after = AgentMessage::now_ms() + 60_000;
+        let settled = settle_by_message(&deps, "s", after, text).await.unwrap();
+        assert!(settled.is_empty(), "{text}");
+        assert_eq!(state_of(&db, "s", "one"), "open");
+        assert_eq!(state_of(&db, "s", "two"), "open");
+        // Closed by name, the other is the only one left that it fits.
+        let req = json!({"session_id":"s","question_id":"one","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","choice":"Isolate"}]});
+        answer(&deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap();
+        let later = AgentMessage::now_ms() + 120_000;
+        let settled = settle_by_message(&deps, "s", later, text).await.unwrap();
+        assert_eq!(settled.len(), 1, "{text}");
+        assert_eq!(state_of(&db, "s", "two"), "answered");
+        server.abort();
+    }
 }
 
 // Prevents: the message that closed a working agent's card closing another one

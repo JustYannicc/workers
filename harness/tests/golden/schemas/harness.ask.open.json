@@ -199,6 +199,10 @@
             "minItems": 1,
             "type": "array"
           },
+          "takes_files": {
+            "description": "Set it when your agent gets the files of an answer: their blocks come in `answers[].attachments` of your `harness::answer`. Without it an answer with files is refused. Defaults to false.",
+            "type": "boolean"
+          },
           "terminal": {
             "additionalProperties": true,
             "description": "Terminal card: `{v: 1, reason, attach, dialog}`, for a dialog the agent shows in its terminal with no card of its own.",
