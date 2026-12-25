@@ -18,7 +18,7 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-console-ui = { path = "../crates/console-ui" }
-opentelemetry = { version = "0.32", default-features = false }
+iii-device-control = { path = "../crates/device-control" }
 arc-swap = "1"
 anyhow = "1"
 base64 = "0.22"

@@ -681,6 +681,9 @@ fn forbidden_unprefixed_step(
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
+                | "devices::touch"
+                | "devices::watch"
+                | "devices::pools::test"
                 | "a2ui::action"
                 | "a2ui::binding::apply"
                 | "a2ui::stamp-session"
@@ -1884,6 +1887,7 @@ mod tests {
             ("queue::options", "console UI"),
             ("queue::native-ui", "console UI"),
             ("a2ui::action", "console UI"),
+            ("devices::touch", "console UI"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
