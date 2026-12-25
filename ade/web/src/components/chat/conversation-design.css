@@ -981,10 +981,13 @@
     display: contents;
   }
 
+  /* The narrowest phones: then the level is cut, or it runs over the button. */
+  .composer-mobile-toolbar :has(> [data-model-picker-name-logo]),
   .composer-mobile-toolbar
     [data-model-picker-name-logo]
     ~ [data-composer-control-label] {
-    max-width: 4rem;
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 
