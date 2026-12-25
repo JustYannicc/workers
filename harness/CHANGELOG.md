@@ -12,6 +12,9 @@
   a kind (`needs-you`, `done`, `failed`, `limit`), never a title or a word of the
   conversation. Turns that are done together are one notice, a quiet run of a
   schedule makes none, and a restart neither rings again nor forgets.
+- **A way to a phone** for them: `notices.phone_function` in the harness chat
+  entry names the function, unset by default. `harness::chat-settings::get` /
+  `set` carry `notices {phone, quiet_hours}` and `get` says `phone_available`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
