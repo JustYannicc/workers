@@ -95,6 +95,7 @@ import {
 } from './composer/send-lock/SendLockLatch'
 import { useSendLock } from './composer/send-lock/use-send-lock'
 import { StarterPrompts } from './StarterPrompts'
+import { useStopLanded } from './use-stop-landed'
 import './conversation-design.css'
 import {
   Tooltip,
@@ -199,9 +200,6 @@ const actionReadyClass =
 /** Composer is empty: a quiet outlined chip that recedes into the surface. */
 const actionIdleClass =
   'bg-transparent text-ink-faint ring-1 ring-edge ring-inset hover:bg-surface-hover hover:text-ink'
-
-/** As long as a click on Stop can be meant twice. */
-const STOP_LANDED_MS = 500
 
 /** The action's press: a quick spring, a touch of give on hover. */
 const actionPressVariants = {
@@ -1295,15 +1293,7 @@ export function Composer({
   )
 
   const reduceMotion = useReducedMotion()
-  // The button that takes Stop's place ignores a click this soon, so a second
-  // click on Stop never resumes what the first one stopped.
-  const stopClicked = useRef(false)
-  const stopLanded = useRef(0)
-  useEffect(() => {
-    if (isStreaming || !stopClicked.current) return
-    stopClicked.current = false
-    stopLanded.current = performance.now() + STOP_LANDED_MS
-  }, [isStreaming])
+  const { stopClicked, isForStop } = useStopLanded(!!isStreaming)
   const nothingWritten =
     !hasText && attachments.length === 0 && browseId === null
   const showResume = !!onResume && nothingWritten && !isStreaming && !blocked
@@ -1321,7 +1311,7 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={() => {
-                stopClicked.current = true
+                stopClicked()
                 onStop?.()
               }}
               disabled={stopping}
@@ -1353,7 +1343,7 @@ export function Composer({
                 variants={actionPressVariants}
                 transition={actionPressSpring}
                 onClick={() => {
-                  if (performance.now() < stopLanded.current) return
+                  if (isForStop()) return
                   if (showResume) onResume?.()
                   else handleSubmit()
                 }}

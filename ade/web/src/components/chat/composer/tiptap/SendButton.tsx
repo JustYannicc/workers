@@ -12,6 +12,7 @@ import {
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { sendBinding, useSendKey } from '@/lib/send-key'
 import { ResumeGlyph } from '../../ChatGlyphs'
+import { useStopLanded } from '../../use-stop-landed'
 import { SendLockLatch, SendLockStrike } from '../send-lock/SendLockLatch'
 import type { SendLock } from '../send-lock/use-send-lock'
 
@@ -43,6 +44,7 @@ export function SendButton({
   onStop,
 }: SendButtonProps) {
   const sendKey = useSendKey()
+  const { stopClicked, isForStop } = useStopLanded(streaming)
   if (streaming && !(queues && hasContent)) {
     return (
       <Action
@@ -50,7 +52,10 @@ export function SendButton({
         tooltip={stopping ? 'Stopping' : 'Stop generating'}
         variant="destructive"
         disabled={stopping}
-        onClick={onStop}
+        onClick={() => {
+          stopClicked()
+          onStop()
+        }}
       >
         {stopping ? (
           <Loader2 aria-hidden className="animate-spin" />
@@ -69,7 +74,9 @@ export function SendButton({
           tooltip="Resume"
           variant="default"
           disabled={disabled || resuming === true}
-          onClick={resume}
+          onClick={() => {
+            if (!isForStop()) resume()
+          }}
         >
           {resuming ? (
             <Loader2 aria-hidden className="animate-spin" />
@@ -97,7 +104,9 @@ export function SendButton({
         tooltip={`${streaming ? 'Queue message' : 'Send message'} · ${keys}`}
         variant={hasContent ? 'default' : 'secondary'}
         disabled={disabled || lock?.on === true}
-        onClick={onSend}
+        onClick={() => {
+          if (!isForStop()) onSend()
+        }}
       >
         {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}
         <SendLockStrike />

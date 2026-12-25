@@ -327,6 +327,27 @@ describe.each([
     ).toBe(true)
   })
 
+  it('a second click on Stop neither resumes nor sends', async () => {
+    let now = 1_000
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const onResume = vi.fn()
+    const click = (label: string) =>
+      act(async () =>
+        document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click(),
+      )
+    const props = { initialText: '', onResume, onStop: vi.fn() }
+    await render({ ...props, isStreaming: true })
+    await click('stop generating')
+    await render(props)
+    now += 400
+    await click('resume')
+    expect(onResume).not.toHaveBeenCalled()
+    now += 200
+    await click('resume')
+    expect(onResume).toHaveBeenCalledOnce()
+    clock.mockRestore()
+  })
+
   it('leaves Stop alone', async () => {
     toggleSendLock('chat')
     const onStop = vi.fn()
