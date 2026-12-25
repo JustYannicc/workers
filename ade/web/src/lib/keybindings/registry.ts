@@ -38,6 +38,7 @@ export type KeybindingActionId =
   | 'app.shortcuts'
   | 'chat.new'
   | 'composer.toggleSendLock'
+  | 'composer.stash'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -288,6 +289,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: { mac: ['Ctrl+L'], other: ['Alt+L'] },
     firesWhileTyping: true,
     keywords: ['lock', 'send', 'enter', 'composer'],
+  },
+  // Handled by the composer (stash/use-composer-stash): a page that saves with
+  // the same keys keeps them while the focus is in it.
+  {
+    id: 'composer.stash',
+    title: 'Stash the prompt, or get one back',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+S'],
+    firesWhileTyping: true,
+    keywords: ['stash', 'save', 'aside', 'draft', 'prompt', 'composer'],
   },
   {
     id: 'palette.next',

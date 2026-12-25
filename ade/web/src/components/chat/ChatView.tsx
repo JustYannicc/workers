@@ -93,6 +93,7 @@ import {
 } from '@/lib/backend/claude-accounts'
 import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
 import {
+  ATTACHMENTS_ONLY,
   getTurnStatus,
   type HarnessImageBlock,
   predictedUserEntryId,
@@ -335,7 +336,12 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import type {
+  ComposerHost,
+  ComposerSentHost,
+  ComposerSubmitPayload,
+} from './composer/host'
+import { sentPrompts } from './composer/tiptap/prompt-history'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { basename } from './FolderBrowser'
@@ -1714,13 +1720,13 @@ export function ChatView({
     for (const m of conversation.messages) seen.add(m.id)
     const drafts = queuedDrafts.map((d) => ({
       id: d.id,
-      text: d.content || '(attachments only)',
+      text: d.content || ATTACHMENTS_ONLY,
     }))
     const server = serverQueued
       .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
       .map((row) => ({
         id: row.id,
-        text: typedText(row) || '(attachments only)',
+        text: typedText(row) || ATTACHMENTS_ONLY,
       }))
     return [...drafts, ...server]
   }, [queuedDrafts, serverQueued, conversation.messages, typedText])
@@ -3679,7 +3685,7 @@ export function ChatView({
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           await backend.queueMessage(
-            payload.text || '(attachments only)',
+            payload.text || ATTACHMENTS_ONLY,
             model,
             {
               sessionId,
@@ -3753,7 +3759,7 @@ export function ChatView({
 
       try {
         for await (const event of backend.stream(
-          payload.text || '(attachments only)',
+          payload.text || ATTACHMENTS_ONLY,
           model,
           {
             signal: controller.signal,
@@ -5516,6 +5522,17 @@ export function ChatView({
       queuedStrip.length === 0,
   )
 
+  const loadOlder = conversationsCtx?.loadOlderMessages
+  const hasOlder = conversation.history?.hasMore === true
+  const sentHost: ComposerSentHost = {
+    prompts: () => sentPrompts(messagesRef.current, imported),
+    waits: queuedStrip.length > 0,
+    loadEarlier:
+      loadOlder && hasOlder ? () => void loadOlder(conversation.id) : undefined,
+    loadingEarlier: conversation.history?.loadingOlder === true,
+    earlierFailed: conversation.history?.error !== undefined,
+  }
+
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
     chat: {
@@ -5644,6 +5661,7 @@ export function ChatView({
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },
+    sent: side ? undefined : sentHost,
     queue: backend.removeQueued
       ? {
           messages: queuedForEdit,

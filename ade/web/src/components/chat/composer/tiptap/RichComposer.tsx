@@ -53,6 +53,8 @@ import {
   useQuietControls,
 } from '../quiet-controls'
 import { useSendLock } from '../send-lock/use-send-lock'
+import { StashBadge, StashList, StashStatus } from '../stash/StashList'
+import { useComposerStash } from '../stash/use-composer-stash'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -185,6 +187,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     editorRef.current?.focus()
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
+
+  const stash = useComposerStash(shellRef, chat, state)
 
   const { folder } = files
   const folderShown = folder.shown || folder.pending
@@ -371,6 +375,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       onWorkingDirChange={folder.onChange}
       onThinkingLevelChange={models.onThinkingLevelChange}
       onPermissionModeChange={permissions.onChange}
+      onStash={
+        phone && !state.blocked
+          ? () => {
+              setSettingsOpen(false)
+              stash.press()
+            }
+          : undefined
+      }
+      stashes={state.hasContent}
       attachDisabled={state.blocked}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={phone ? workers.controls : undefined}
@@ -402,40 +415,46 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       ref={shellRef}
       onFocusCapture={() => markComposerUsed(chat.composerId)}
       data-composer="rich"
+      data-composer-id={chat.composerId}
       data-composer-streaming={send.streaming || undefined}
       data-composer-compact={oneRow || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {tray ? (
+      {tray || stash.rows.length > 0 ? (
         <div
           ref={trayRef}
           className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            <DirectoryPicker
-              {...folderPicker}
-              color={folder.color}
-              disabled={locked || folder.pending}
-              openRequest={request?.part === 'folder' ? request.seq : undefined}
-              triggerAppearance="chip"
-              popoverAlign="start"
-              className="min-w-0 max-w-[55%] shrink-0"
-            />
-            <div data-project-controls="" className="contents">
-              {workers.projectControls}
+          {tray ? (
+            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+              <DirectoryPicker
+                {...folderPicker}
+                color={folder.color}
+                disabled={locked || folder.pending}
+                openRequest={
+                  request?.part === 'folder' ? request.seq : undefined
+                }
+                triggerAppearance="chip"
+                popoverAlign="start"
+                className="min-w-0 max-w-[55%] shrink-0"
+              />
+              <div data-project-controls="" className="contents">
+                {workers.projectControls}
+              </div>
+              {folder.error ? (
+                <span
+                  role="status"
+                  title={folder.error}
+                  className="min-w-0 truncate text-warn"
+                >
+                  {folder.error}
+                </span>
+              ) : null}
             </div>
-            {folder.error ? (
-              <span
-                role="status"
-                title={folder.error}
-                className="min-w-0 truncate text-warn"
-              >
-                {folder.error}
-              </span>
-            ) : null}
-          </div>
+          ) : null}
+          <StashBadge stash={stash} />
         </div>
       ) : null}
       <div className="relative">
@@ -449,6 +468,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           search={files.search}
         />
         <SkillPhraseCard editor={editor} />
+        <StashStatus stash={stash} />
+        {stash.open ? (
+          <StashList
+            stash={stash}
+            shellRef={shellRef}
+            frameRef={cardRef}
+            inDraft={state.hasContent}
+          />
+        ) : null}
         <div
           ref={cardRef}
           className={cn(
