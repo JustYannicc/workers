@@ -122,7 +122,11 @@ export function describeComposerEffort(
             <ModelMark
               modelId={traits.model}
               providerId={providerForModel(traits.model ?? '')}
-              providerLabel=""
+              providerLabel={
+                traits.models.find(({ slug }) => slug === traits.model)?.name ??
+                traits.model ??
+                ''
+              }
             />
           </span>
         ) : null}

@@ -333,6 +333,44 @@ test('eight levels fit without scrolling, with a note under the last', async ({
   await shot(page, 'eight-levels-note')
 })
 
+for (const agent of ['', '&agent']) {
+  test(`the phone's button says the model beside a level that stays${agent && ', and the agent'}`, async ({
+    page,
+  }) => {
+    const levels = 'Default,Low,Persistent'
+    await openPage(page, `?at=bar&effort=persistent&levels=${levels}${agent}`)
+    for (const width of [430, 414, 390, 375, 360, 352, 340, 320]) {
+      await page.setViewportSize({ width, height: 700 })
+      const seen = await page.locator(TRIGGER).evaluate((button) => {
+        const shown = (el: Element | null | undefined) =>
+          (el?.getClientRects().length ?? 0) > 0
+        const name = button.querySelector('[data-model-picker-name]')
+        const logo = button.querySelector('[data-model-picker-name-logo] > *')
+        const level = button.querySelector('[data-composer-control-label]')
+        const row = button.closest('.composer-mobile-toolbar')
+        const edge = button.getBoundingClientRect().right
+        return {
+          either: shown(name) !== shown(logo),
+          // About eight letters, or the whole name.
+          enough:
+            !shown(name) ||
+            (name?.clientWidth ?? 0) >= Math.min(name?.scrollWidth ?? 0, 48),
+          level: shown(level),
+          inside: (level?.getBoundingClientRect().right ?? 0) <= edge,
+          row: (row?.scrollWidth ?? 1) <= (row?.clientWidth ?? 0),
+        }
+      })
+      expect(seen, `${width} px`).toEqual({
+        either: true,
+        enough: true,
+        level: true,
+        inside: true,
+        row: true,
+      })
+    }
+  })
+}
+
 const SHEET = '[role="dialog"]'
 
 test('the phone sheet keeps its box, and adding a provider comes back', async ({

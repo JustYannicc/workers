@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ChatSettingsSheet } from '../src/components/chat/ChatSettingsSheet'
+import '../src/components/chat/conversation-design.css'
 import {
   ModelPicker,
   type ModelPickerProps,
@@ -67,11 +68,14 @@ const providers = [
  * The console's own picker on made-up models. `at` puts the trigger near the
  * top, where the popup has no room above it (`top`); holds its left edge, so a
  * longer label moves its right one (`left`); lets it fill the row, as a form
- * field does (`wide`); or shows the phone's chat settings (`sheet`).
+ * field does (`wide`); shows the phone's chat settings (`sheet`); or puts it
+ * in the phone composer's row (`bar`), with the agent's button for `agent`.
  */
 export function ConsolePicker({ at }: { at: string }) {
   const [value, setValue] = useState('acme::model-1')
-  const [effort, setEffort] = useState<ThinkingLevel>('medium')
+  const [effort, setEffort] = useState<ThinkingLevel>(
+    query.get('effort') ?? 'medium',
+  )
   const [speed, setSpeed] = useState<SpeedLevel>('standard')
   const [modelOptions, setModelOptions] =
     useState<ModelPickerProps['modelOptions']>()
@@ -94,6 +98,38 @@ export function ConsolePicker({ at }: { at: string }) {
         onThinkingLevelChange={setEffort}
         onPermissionModeChange={() => {}}
       />
+    )
+  }
+  if (at === 'bar') {
+    // The sizes are those of the composer on a phone, under a finger.
+    return (
+      <main className="@container pt-120">
+        <div className="composer-shell mx-3">
+          <div className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2">
+            <span className="size-8 shrink-0" />
+            {query.has('agent') ? (
+              <button
+                type="button"
+                className="composer-agent-trigger w-11 shrink-0"
+              />
+            ) : null}
+            <ModelPicker
+              value={value}
+              options={options}
+              providers={providers}
+              thinkingLevel={effort}
+              onChange={setValue}
+              onThinkingLevelChange={setEffort}
+              showRefresh={false}
+              triggerAppearance="subtle"
+              className="composer-mobile-model min-w-0 shrink"
+            />
+            <span className="min-w-2 flex-1" />
+            <span className="size-9 shrink-0" />
+            <span className="size-8 shrink-0" />
+          </div>
+        </div>
+      </main>
     )
   }
   return (

@@ -942,15 +942,52 @@
   }
 }
 
-@container (max-width: 22rem) {
-  .composer-mobile-toolbar
+/* On a phone that is so earlier with the agent's button in the row. */
+@container (max-width: 26rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
     [data-model-picker-trigger]:has([data-model-picker-name-logo])
     [data-model-picker-name] {
     display: none;
   }
 
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+/* The details button goes next: the picker names the model too. */
+@container (max-width: 23rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    ~ * {
+    display: none;
+  }
+}
+
+@container (max-width: 22rem) {
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    [data-model-picker-name],
+  /* The details button beside it: the picker names the model too. */
+    .composer-mobile-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-name-logo]
+    )
+    ~ * {
+    display: none;
+  }
+
   .composer-mobile-toolbar [data-model-picker-name-logo] {
     display: contents;
+  }
+
+  /* The narrowest phones: then the level is cut, or it runs over the button. */
+  .composer-mobile-toolbar :has(> [data-model-picker-name-logo]),
+  .composer-mobile-toolbar
+    [data-model-picker-name-logo]
+    ~ [data-composer-control-label] {
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 
