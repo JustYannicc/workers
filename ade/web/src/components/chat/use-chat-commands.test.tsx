@@ -178,16 +178,29 @@ describe('/side', () => {
 })
 
 describe('/model', () => {
-  it('opens the picker, and leaves what was written beside it', async () => {
+  it('opens the picker on the words behind it, and keeps the files', async () => {
     await chat()
     expect(await run('/model')).toBe(true)
+    expect(host.openModelPicker).toHaveBeenLastCalledWith('')
+    expect(await run('/Model  opus 5 ')).toBe(true)
+    expect(host.openModelPicker).toHaveBeenLastCalledWith('opus 5')
     expect(host.giveBack).not.toHaveBeenCalled()
-    expect(await run('/model fix the build')).toBe(true)
-    expect(host.giveBack).toHaveBeenCalledWith({
-      text: 'fix the build',
-      attachments: [],
+    await run('/model opus', [file()])
+    expect(host.openModelPicker).toHaveBeenLastCalledWith('opus')
+    expect(host.giveBack).toHaveBeenCalledExactlyOnceWith({
+      text: '',
+      attachments: [expect.objectContaining({ name: 'plan.pdf' })],
     })
-    expect(host.openModelPicker).toHaveBeenCalledTimes(2)
+  })
+
+  // Prevents: a message that began with the wrong word is gone in a search.
+  it('gives back what is too long to be the name of a model', async () => {
+    await chat()
+    for (const text of ['fix this\nthen that', 'fix the build '.repeat(6)]) {
+      await run(`/model ${text}`)
+      expect(host.openModelPicker).toHaveBeenLastCalledWith('')
+      expect(host.giveBack).toHaveBeenLastCalledWith({ text, attachments: [] })
+    }
   })
 
   it('says why the model stays', async () => {

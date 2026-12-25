@@ -34,8 +34,9 @@ export interface SlashCommand {
   disabled?: string
   /** With words behind it, it is a sentence and no command. */
   alone?: boolean
-  /** Picked, it acts at once and only its own letters go. */
-  run?: () => void
+  /** Picked, it acts at once and only its own letters go. Sent, it gets the
+   *  line behind it; longer words go back into the box. */
+  run?: (line: string) => void
 }
 
 /** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */

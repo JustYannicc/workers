@@ -190,11 +190,12 @@ export function SlashCommandsPlugin({
       closeMenu: () => void,
     ) => {
       if (option.entry.disabled) return
-      if (option.entry.run) {
+      const { run } = option.entry
+      if (run) {
         textNodeContainingQuery?.remove()
         closeMenu()
         // Once the editor has let go of its letters.
-        queueMicrotask(option.entry.run)
+        queueMicrotask(() => run(''))
         return
       }
       if (textNodeContainingQuery && option.entry.text) {

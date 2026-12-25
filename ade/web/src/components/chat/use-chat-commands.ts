@@ -21,6 +21,8 @@ import type { Attachment } from '@/types/chat'
 const SLOW_MS = 3_000
 
 const GOAL = '/goal'
+/** More than this behind a command that acts at once is no name of anything. */
+const MAX_LINE = 60
 
 interface Typed {
   text: string
@@ -53,7 +55,8 @@ interface ChatCommandsHost {
   hasReply: boolean
   /** Why the model can't be changed now. */
   modelFixed: string | null
-  openModelPicker: () => void
+  /** On the models that `query` finds. */
+  openModelPicker: (query: string) => void
   /** Why no fresh session can start now. */
   clearFixed: string | null
   /** The next message starts a fresh session. */
@@ -76,7 +79,8 @@ interface ChatCommandsHost {
 }
 
 /**
- * The `/` commands this page carries out itself: `/model` opens the picker,
+ * The `/` commands this page carries out itself: `/model` opens the picker, on
+ * what is written after it,
  * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
  * `/clear` has the next message start a fresh session. `/goal` shows, pauses,
  * resumes and clears the chat's goal; with other words it is the message that
@@ -105,7 +109,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     return [
       {
         command: '/model',
-        description: 'Choose the model of this chat',
+        description: 'Choose the model of this chat; add a name to search',
         anywhere: true,
         disabled: modelFixed ?? undefined,
         run: openModelPicker,
@@ -167,9 +171,12 @@ export function useChatCommands(host: ChatCommandsHost): {
     }
     if (own.entry.disabled) return refuse(own.entry.disabled)
     if (own.entry.run) {
-      // The words and files beside it are no part of the command.
-      if (rest.text || rest.attachments.length > 0) await host.giveBack(rest)
-      own.entry.run()
+      const line = rest.text.trim()
+      const takes = line.length <= MAX_LINE && !line.includes('\n')
+      const left = takes ? { ...rest, text: '' } : rest
+      // What it doesn't take is no part of the command.
+      if (left.text || left.attachments.length > 0) await host.giveBack(left)
+      own.entry.run(takes ? line : '')
       return
     }
     if (own.entry.command === GOAL) {
