@@ -51,8 +51,7 @@ while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do
       exec "$state" --config "$scratch/state.yaml" --url "$url"
     ) > "$scratch/state.log" 2>&1 &
     state_pid=$!
-    sleep 3 # to connect and register
-    kill -0 "$state_pid" 2>/dev/null || { cat "$scratch/state.log" >&2; exit 1; }
+    # The tests wait for it themselves.
     if ! III_TEST_ENGINE_URL="$url" cargo test --locked --all-features --test page_watch_engine; then
       cat "$scratch/engine.log" "$scratch/state.log" >&2
       exit 1

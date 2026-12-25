@@ -21,6 +21,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ON_EVENT: &str = "web::page::on-event";
 const WAIT: Duration = Duration::from_secs(10);
+/// The `state` worker is started beside the tests and connects by itself.
+const STATE_WITHIN: Duration = Duration::from_secs(30);
 /// The three looks after the start take two and a half minutes, and some air.
 const TOLD_WITHIN: Duration = Duration::from_secs(240);
 /// How long an event that must not come is waited for.
@@ -62,6 +64,7 @@ struct Worker {
 
 impl Worker {
     async fn start(url: &str) -> Self {
+        state_answers(url).await;
         let runtime = Runtime::new().unwrap();
         let url = url.to_string();
         let started = runtime.spawn(async move {
@@ -101,6 +104,30 @@ async fn status(iii: &IIIClient, id: &str) -> Result<Value, Error> {
         ..CallRequest::new("web::page::watch-status", json!({ "watch_id": id }))
     };
     iii.call(request).await
+}
+
+/// Wait until the `state` worker is there: `web` reads its watches when it
+/// starts.
+async fn state_answers(url: &str) {
+    let iii = connect(url, "page-watch-test-state");
+    let asks = async {
+        loop {
+            let request = CallRequest {
+                timeout_ms: Some(1_000),
+                ..CallRequest::new(
+                    "state::get",
+                    json!({ "scope": "page-watch-test", "key": "none" }),
+                )
+            };
+            if iii.call(request).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let there = tokio::time::timeout(STATE_WITHIN, asks).await;
+    iii.shutdown_async().await;
+    there.expect("the state worker, built and started beside the tests");
 }
 
 /// Ask until `answered` likes the status.
