@@ -86,6 +86,7 @@ function keepCaret(event: PointerEvent<HTMLElement>): void {
 /** The TipTap composer, behind the same host as the classic one. */
 export function RichComposer({ host }: { host: ComposerHost }) {
   const { chat, models, files, send, options, workers } = host
+  const { answerActions } = send
   const capabilities = chat.capabilities ?? ALL_HARNESS_CAPABILITIES
   const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
@@ -174,7 +175,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   )
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
-    : send.streaming
+    : send.streaming && !answerActions
       ? send.queueWhileStreaming
         ? 'Queue a message…'
         : 'Generating a response…'
@@ -284,16 +285,22 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     </CiteDraftContext.Provider>
   )
   const sendButton = (
-    <SendButton
-      streaming={send.streaming}
-      stopping={send.stopping}
-      hasContent={state.hasContent}
-      queues={send.queueWhileStreaming}
-      disabled={!state.canSend}
-      lock={lock}
-      onSend={submit}
-      onStop={send.stop}
-    />
+    <>
+      {answerActions}
+      {answerActions && !send.streaming ? null : (
+        <SendButton
+          streaming={send.streaming}
+          stopping={send.stopping}
+          hasContent={state.hasContent}
+          // An answer doesn't queue: only Stop stands beside its buttons.
+          queues={send.queueWhileStreaming && !answerActions}
+          disabled={!state.canSend}
+          lock={lock}
+          onSend={submit}
+          onStop={send.stop}
+        />
+      )}
+    </>
   )
   const settingsButton = (
     <Button
@@ -526,7 +533,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             {oneRow ? (
               // Room for the send lock's shackle: the card cuts off what
               // stands out of it.
-              <span className="flex pt-1.5" onPointerDown={keepCaret}>
+              <span
+                className="flex items-center gap-1 pt-1.5"
+                onPointerDown={keepCaret}
+              >
                 {sendButton}
               </span>
             ) : (

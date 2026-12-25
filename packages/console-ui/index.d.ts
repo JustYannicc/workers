@@ -1003,6 +1003,17 @@ export interface Host {
      */
     requestWorkingDirectoryChange?(request: { sessionId: string; path: string }): boolean
     /**
+     * Whether a chat's composer takes the answer to this question. Its card in
+     * the transcript is then a record of what was asked and answered; any
+     * other card (a permission request, one in a read-only transcript) takes
+     * the answer itself. `subscribe` hears every change. Absent on older
+     * consoles; feature-detect.
+     */
+    answersQuestions?: {
+      takes(sessionId: string, questionId: string): boolean
+      subscribe(onChange: () => void): () => void
+    }
+    /**
      * Ask the mounted conversation to adopt a reasoning effort — `minimal`,
      * `low`, `medium`, `high`, `xhigh`, or `default` to drop the override;
      * anything else is refused. The page cannot write this itself: the level

@@ -409,6 +409,8 @@ interface ComposerProps {
    * pickers live in the settings sheet. Wider layouts are unchanged.
    */
   compact?: boolean
+  /** See `ComposerSendHost.answerActions`. */
+  answerActions?: ReactNode
   /** Initial editor content (applied once on mount). */
   initialContent?: (editor: LexicalEditor) => void
   /**
@@ -653,6 +655,7 @@ export function Composer({
   attachmentSessionId,
   header,
   compact = false,
+  answerActions,
   initialContent,
   initialText,
   onTextChange,
@@ -1512,8 +1515,19 @@ export function Composer({
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
-    isStreaming &&
-    !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
+    answerActions ? (
+      <>
+        {answerActions}
+        {isStreaming ? renderSendOrStop(true) : null}
+      </>
+    ) : (
+      renderSendOrStop(
+        isStreaming &&
+          !(queueWhileStreaming && (hasText || attachments.length > 0)),
+      )
+    )
+  const renderSendOrStop = (stop?: boolean) =>
+    stop ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -1630,7 +1644,7 @@ export function Composer({
           placeholder={
             blocked
               ? blockedPlaceholder
-              : isStreaming
+              : isStreaming && !answerActions
                 ? queueWhileStreaming
                   ? 'Queue a message…'
                   : 'Generating a response…'
