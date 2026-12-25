@@ -1126,6 +1126,19 @@ export function ChatView({
     onWaitingChanged: backend.onWaitingChanged,
     stopWaiting: backend.stopWaiting,
   })
+  const approvalsHere = useMemo(
+    () =>
+      new Set(
+        conversation.messages.flatMap((message) =>
+          message.role === 'function-call' &&
+          message.pendingApproval &&
+          message.sessionId
+            ? [message.sessionId]
+            : [],
+        ),
+      ),
+    [conversation.messages],
+  )
   const limitRecord = useLimitWait(conversation.id, realBackend)
   const limitWait = useLimitWaitEntry(limitRecord)
   // Driver-owned session status from session-manager (status-changed events);
@@ -5059,6 +5072,7 @@ export function ChatView({
                                   onOpenSession={
                                     conversationsCtx?.openConversationInPanel
                                   }
+                                  approvalsHere={approvalsHere}
                                   background={backgroundStore}
                                 />
                               ) : undefined

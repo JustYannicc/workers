@@ -189,6 +189,8 @@ export interface WaitingRowProps {
   running: boolean
   readOnly: boolean
   onOpenSession?: (sessionId: string) => void
+  /** The sub-agents whose approval stands as a card in this chat already. */
+  approvalsHere?: ReadonlySet<string>
   /** Another harness's commands and their output, where its worker keeps it. */
   background?: BackgroundStore | null
 }
@@ -205,6 +207,7 @@ export function WaitingRow({
   running,
   readOnly,
   onOpenSession,
+  approvalsHere,
   background = null,
 }: WaitingRowProps) {
   const [asking, setAsking] = useState<WaitingEntry | null>(null)
@@ -213,7 +216,10 @@ export function WaitingRow({
   const entries = shownEntries(waiting, running)
   const skewMs = list?.skewMs ?? 0
 
-  const asks = needingYou(entries, conversationId)
+  const asks = needingYou(entries, conversationId).filter(
+    ({ kind, sessionId }) =>
+      kind !== 'approval' || !approvalsHere?.has(sessionId ?? ''),
+  )
   const open = (entry: WaitingEntry) => {
     const { sessionId } = entry
     if (sessionId && sessionId !== conversationId && onOpenSession)
