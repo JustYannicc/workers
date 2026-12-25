@@ -49,9 +49,9 @@ pub struct Config {
 }
 
 /// Repositories as `owner/name`, or `owner/*` for all of an owner's. While one
-/// of the lists is missing, or an entry is not known at GitHub, a person is
-/// asked everywhere: an empty list is `[]`, and no default sets one. Read anew
-/// for every pull request.
+/// of the lists is missing, or an entry of `ask` is not known at GitHub, a person
+/// is asked everywhere; while one of `refuse` is not, nothing is opened. An empty
+/// list is `[]`, and no default sets one. Read anew for every pull request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct RepositoryRules {
@@ -61,12 +61,8 @@ pub struct RepositoryRules {
     /// Where none is opened at all, and no issue either, such as projects that
     /// take no work by AI. Nothing is merged there either.
     pub refuse: Option<Vec<String>>,
-    /// Where `github::pr::merge` merges without a question, once nothing is left
-    /// open: `owner/name` only. Somebody looked at each of them: a merge into the
-    /// default branch there publishes nothing and deploys nothing.
-    pub merge: Option<Vec<String>>,
     /// Where a bot lands what is merged: `github::pr::merge` puts it into the
-    /// bot's queue there. One that is on `merge` too counts as one of these.
+    /// bot's queue there.
     pub queue: Option<Vec<Landing>>,
 }
 

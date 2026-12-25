@@ -37,11 +37,11 @@ async fn a_day(rules: Value) -> (Day, Value) {
 }
 
 fn listed() -> Value {
-    json!({ "ask": [], "refuse": ["acme/docs"], "merge": ["acme/shop"] })
+    json!({ "ask": [], "refuse": ["acme/docs"] })
 }
 
 fn with_a_bot() -> Value {
-    json!({ "ask": [], "refuse": ["acme/docs"], "merge": ["acme/shop"], "queue": [
+    json!({ "ask": [], "refuse": ["acme/docs"], "queue": [
         { "repository": "Acme/Shop", "label": "inventory-land", "comment": "Queued to land at {head}." }
     ] })
 }
@@ -75,7 +75,7 @@ impl Day {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn it_merges_what_it_looked_at_where_the_list_lets_it() {
+async fn it_merges_what_it_looked_at_where_nobody_else_can_write() {
     let (day, start) = a_day(listed()).await;
     for call in [
         call(json!({})),
@@ -95,6 +95,53 @@ async fn it_merges_what_it_looked_at_where_the_list_lets_it() {
     // It is in already: gh says so, as it did without the rules.
     let again = day.call(OPEN, call(json!({}))).await;
     assert_eq!(again["unchanged"], true, "{again}");
+}
+
+/// Proven at the moment of the merge, and not by a list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn where_others_can_write_a_person_is_asked() {
+    let (day, start) = a_day(listed()).await;
+    let both = json!(["ana", "leo"]);
+    for (change, word) in [
+        (
+            json!({ "owner": "O_acme" }),
+            "not the signed-in account's own",
+        ),
+        (
+            json!({ "owner": "U_leo", "access": both }),
+            "not the signed-in account's own",
+        ),
+        (json!({ "access": both }), "others can write"),
+        (json!({ "access": ["leo"] }), "does not say who can write"),
+        (json!({ "invited": [{ "id": 1 }] }), "somebody is invited"),
+        (json!({ "invited": "hidden" }), "somebody is invited"),
+        // Who is invited says yes in between.
+        (
+            json!({ "invited": [{ "id": 1 }], "joins": true }),
+            "can write",
+        ),
+        (
+            json!({ "withheld_parts": ["r0.collaborators"] }),
+            "kept a part",
+        ),
+    ] {
+        let with = |s: &mut Value| {
+            let more = change.as_object().unwrap().clone();
+            s.as_object_mut().unwrap().extend(more);
+        };
+        let said = day.stays_open(&start, with, OPEN, &call(json!({}))).await;
+        assert!(
+            said.contains("ask_first") && said.contains(word),
+            "{word}: {said}"
+        );
+        day.runs_it(&start, with, ANY, &read_as(json!({}))).await;
+    }
+    // Who only reads changes nothing.
+    let reads = |s: &mut Value| {
+        s["access"] = both.clone();
+        s["readers"] = json!(["leo"]);
+    };
+    day.runs_it(&start, reads, OPEN, &call(json!({}))).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -417,7 +464,7 @@ async fn a_list_that_changes_while_a_merge_waits_counts() {
         async {
             after(2_200).await;
             let mut now = day.engine.configuration.lock().unwrap();
-            now.as_mut().unwrap()["repository_rules"]["merge"] = json!([]);
+            now.as_mut().unwrap()["repository_rules"]["ask"] = json!(["acme/shop"]);
             std::fs::remove_file(&slow).unwrap();
         }
     );
@@ -473,25 +520,38 @@ async fn a_text_that_closes_elsewhere_asks_with_either_edit() {
 /// A list that is missing, or that has a mistake anywhere, lets nothing in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_whole_lists_every_merge_asks() {
+    let bot = |repository: &str, comment: &str| json!([{ "repository": repository, "label": "bug", "comment": comment }]);
     for rules in [
-        json!({ "ask": [], "refuse": [] }),
-        json!({ "ask": [], "refuse": [], "merge": [] }),
-        json!({ "ask": [], "refuse": [], "merge": ["acme/billing"] }),
-        json!({ "ask": [], "refuse": [], "merge": ["acme/*"] }),
-        json!({ "ask": [], "refuse": [], "merge": ["acme/shop", "acme/gone"] }),
-        json!({ "ask": [], "refuse": [], "merge": ["acme/shop", "acme/old-shop"] }),
-        json!({ "ask": [], "merge": ["acme/shop"] }),
-        json!({ "refuse": [], "merge": ["acme/shop"] }),
-        json!({ "ask": ["acme/shop"], "refuse": [], "merge": ["acme/shop"] }),
-        json!({ "ask": [], "refuse": [], "merge": ["acme/shop"], "queue": [
-            { "repository": "acme/shop", "label": "bug", "comment": "Queued." }
-        ] }),
+        json!({ "ask": [] }),
+        json!({ "refuse": [] }),
+        json!({ "ask": ["acme/shop"], "refuse": [] }),
+        json!({ "ask": ["acme/*"], "refuse": [] }),
+        json!({ "ask": ["acme/gone"], "refuse": [] }),
+        json!({ "ask": ["acme/old-shop"], "refuse": [] }),
+        json!({ "ask": [], "refuse": [], "queue": bot("acme/shop", "Queued.") }),
+        json!({ "ask": [], "refuse": [], "queue": bot("acme/gone", "Land {head}") }),
+        json!({ "ask": [], "refuse": [], "queue": bot("acme/*", "Land {head}") }),
     ] {
         let (day, start) = a_day(rules.clone()).await;
         let said = day.stays_open(&start, |_| {}, OPEN, &call(json!({}))).await;
         assert!(said.contains("ask_first"), "{rules}: {said}");
         day.runs_it(&start, |_| {}, ANY, &read_as(json!({}))).await;
     }
+    // It may be the one that takes nothing: a yes changes nothing about that.
+    for entry in ["acme/gone", "nobody/*", "shop"] {
+        let (day, start) = a_day(json!({ "ask": [], "refuse": [entry] })).await;
+        for id in [OPEN, ANY] {
+            let said = day
+                .stays_open(&start, |_| {}, id, &read_as(json!({})))
+                .await;
+            assert!(said.contains("rules_unreadable"), "{id} {entry}: {said}");
+            assert!(said.contains(entry), "{said}");
+        }
+    }
+    // One that went out of use says nothing.
+    let old = json!({ "ask": [], "refuse": [], "merge": [] });
+    let (day, start) = a_day(old).await;
+    day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
     // Read anew for each call.
     let (day, start) = a_day(listed()).await;
     day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;

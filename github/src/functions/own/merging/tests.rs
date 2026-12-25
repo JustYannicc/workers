@@ -70,7 +70,8 @@ fn good() -> Value {
     json!({
         "viewer": { "id": "U_ana" },
         "r0": {
-            "id": "R", "nameWithOwner": "acme/shop", "owner": { "id": "U_ana" },
+            "id": "R", "nameWithOwner": "acme/shop", "owner": { "__typename": "User", "id": "U_ana" },
+            "collaborators": { "totalCount": 1, "edges": [{ "permission": "ADMIN", "node": { "id": "U_ana" } }] },
             "defaultBranchRef": { "name": "main" }, "into": { "totalCount": 0 },
             "label": { "name": "land" }, "since": { "oid": SINCE, "tree": root("g") },
             "item": item
@@ -106,6 +107,7 @@ fn seen(data: Value) -> Seen {
             is_line: true,
             messages: Some(vec!["Work".into()]),
         }),
+        invited: json!([]),
         at: Some("2026-12-18T17:26:00Z".parse().unwrap()),
     }
 }
@@ -146,6 +148,11 @@ fn everything_has_to_hold_and_be_told() {
         ("/viewer/id".into(), json!("U_leo")),
         ("/r0/id".into(), json!("R2")),
         ("/r0/owner/id".into(), json!("O_acme")),
+        ("/r0/owner/__typename".into(), json!("Organization")),
+        ("/r0/collaborators".into(), json!({})),
+        ("/r0/collaborators/totalCount".into(), json!(2)),
+        ("/r0/collaborators/edges".into(), json!([])),
+        ("/r0/collaborators/edges/0/node/id".into(), json!("U_leo")),
         ("/r0/defaultBranchRef/name".into(), json!("next")),
         (item("__typename"), json!("Issue")),
         (item("author/id"), json!("U_leo")),
@@ -216,7 +223,7 @@ fn everything_has_to_hold_and_be_told() {
         ..seen(good())
     };
     assert!(judged(&part, json!({}), About::Merge).is_err());
-    // The name leads to another repository than the one on the list.
+    // The name leads to another repository than a moment ago.
     let mut other = with("/r0/id", json!("R2"));
     set(&mut other, &item("headRepository/id"), json!("R2"));
     let got = merges(other);
@@ -224,6 +231,52 @@ fn everything_has_to_hold_and_be_told() {
         matches!(&got, Err(Stop::Asks(why)) if why.contains("another repository")),
         "{got:?}"
     );
+}
+
+/// Whoever can write there is touched by a merge, and could have changed what it
+/// brings.
+#[test]
+fn others_who_can_write_ask() {
+    let me = json!({ "permission": "ADMIN", "node": { "id": "U_ana" } });
+    let with_other = |other: Value| {
+        let all = json!({ "totalCount": 2, "edges": [me, other] });
+        merges(with("/r0/collaborators", all))
+    };
+    for (may, is_quiet) in [
+        (json!("READ"), true),
+        (json!("TRIAGE"), true),
+        (json!("WRITE"), false),
+        (json!("MAINTAIN"), false),
+        (json!("ADMIN"), false),
+        (json!("SOMETHING_NEW"), false),
+        (Value::Null, false),
+    ] {
+        let got = with_other(json!({ "permission": may, "node": { "id": "U_leo" } }));
+        assert_eq!(got.is_ok(), is_quiet, "{may}: {got:?}");
+    }
+    assert!(with_other(Value::Null).is_err());
+    // A list without the account itself is not all of them.
+    let reader = json!({ "permission": "READ", "node": { "id": "U_leo" } });
+    let part = json!({ "totalCount": 1, "edges": [reader] });
+    assert!(merges(with("/r0/collaborators", part)).is_err());
+    let invited = |invited: Value| {
+        let seen = Seen {
+            invited,
+            ..seen(good())
+        };
+        judged(&seen, json!({}), About::Merge)
+    };
+    assert_eq!(invited(json!([])), Ok(()));
+    for some in [json!([{}]), json!({}), Value::Null] {
+        assert!(invited(some.clone()).is_err(), "{some}");
+    }
+    // A bot that lands there looks itself.
+    let mut listed = good();
+    listed["r0"]
+        .as_object_mut()
+        .unwrap()
+        .remove("collaborators");
+    assert_eq!(decided(listed, json!({}), About::Queue), Ok(()));
 }
 
 /// What is open on it, then the place: only the first may pass by itself.

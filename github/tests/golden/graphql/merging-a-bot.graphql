@@ -1,7 +1,7 @@
 query($owner: String!, $name: String!, $number: Int!, $label: String!, $since: GitObjectID!) {
   viewer { id }
   r0: repository(owner: $owner, name: $name) {
-    id nameWithOwner owner { id } defaultBranchRef { name } label(name: $label) { name }
+    id nameWithOwner owner { __typename id } defaultBranchRef { name } label(name: $label) { name }
     since: object(oid: $since) { oid ... on Commit { tree { entries { name type mode oid } } } }
     item: issueOrPullRequest(number: $number) {
       __typename

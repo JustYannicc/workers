@@ -643,7 +643,7 @@ class Graph:
         if r is None:
             return None
         return {
-            '__typename': 'Repository', 'id': f'R_{name}', 'databaseId': self.number(name), 'isFork': r.get('fork', False), 'owner': {'id': self.owner()}, 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
+            '__typename': 'Repository', 'id': f'R_{name}', 'databaseId': self.number(name), 'isFork': r.get('fork', False), 'owner': {'__typename': 'User' if self.owner().startswith('U_') else 'Organization', 'id': self.owner()}, 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
@@ -653,7 +653,7 @@ class Graph:
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
             'defaultBranchRef': None if self.s.get('headless') else {'__call__': True, 'name': 'main', 'compare': lambda headRef: self.compare(name, headRef)},
-            'collaborators': [self.person(p) for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
+            'collaborators': [{**self.person(p), 'may': 'ADMIN' if self.owner() == f'U_{p}' else 'READ' if p in self.s.get('readers', []) else 'WRITE'} for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
         }
 
     def owner(self):
@@ -886,7 +886,7 @@ def carry_out(graph, query, variables):
             rows = rows[before:end]
         elif 'first' in args:
             rows = rows[:args['first']]
-        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'filteredCount': total, 'issueCount': total,
+        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r, **({'permission': r['may']} if 'may' in r else {})} for n, r in enumerate(rows)], 'totalCount': total, 'filteredCount': total, 'issueCount': total,
                 'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > args['first'], 'endCursor': str(len(rows))},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 

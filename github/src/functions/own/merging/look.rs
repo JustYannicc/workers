@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 use super::super::super::pr::MergeRequest;
 use super::super::super::writes::whole_commit;
 use super::github::{Github, of_github};
-use super::{checks, landing};
+use super::{checks, landing, owner};
 use crate::config::Config;
-use crate::reads::gh::{args, graphql, graphql_at, push_host, run};
+use crate::reads::gh::{args, graphql, graphql_at, push_host, rest, run};
 use crate::repo::Repo;
 
 /// What is asked about a pull request.
@@ -60,7 +60,10 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
         commits(last: 1) {{ nodes {{ commit {{ {ROOT} {} }} }} }}",
             checks::OF_COMMIT
         ));
-        asks.push_str(" owner { id } defaultBranchRef { name }");
+        asks.push_str(" owner { __typename id } defaultBranchRef { name }");
+    }
+    if about == About::Merge {
+        asks.push_str(&format!(" {}", owner::OF_OTHERS));
     }
     if about == About::Queue {
         takes.push_str(", $label: String!");
@@ -138,6 +141,9 @@ pub(super) struct Seen {
     pub data: Value,
     pub whole: bool,
     pub ends: Option<Ends>,
+    /// Who is asked to join the repository. Only REST knows, and only a merge
+    /// without a question asks.
+    pub invited: Value,
     /// When that was, by GitHub's clock.
     pub at: Option<DateTime<Utc>>,
 }
@@ -232,10 +238,26 @@ pub(super) async fn look(
         ("name".into(), json!(name)),
         ("number".into(), json!(call.number)),
     ]);
-    let ends = match about {
-        About::Asked => None,
-        _ => ends(cfg, to, Value::Object(vars.clone())).await?,
-    };
+    // Before who can write there: somebody who joins in between is on one of the
+    // two lists, and with no answer a person is asked.
+    let (ends, invited) = tokio::join!(
+        async {
+            match about {
+                About::Asked => Ok(None),
+                _ => ends(cfg, to, Value::Object(vars.clone())).await,
+            }
+        },
+        async {
+            match about {
+                About::Merge => {
+                    let path = format!("repos/{owner}/{name}/invitations");
+                    rest(cfg, host, &path).await.unwrap_or_default()
+                }
+                _ => Value::Null,
+            }
+        }
+    );
+    let ends = ends?;
     let delete = about != About::Asked && call.delete_branch == Some(true);
     if delete {
         let head = ends.as_ref().map(|ends| ends.name.as_str());
@@ -254,6 +276,7 @@ pub(super) async fn look(
         whole: found.problems.is_empty() && found.missing.is_empty(),
         data: found.data,
         ends,
+        invited,
         at,
     })
 }

@@ -11,6 +11,7 @@ use super::checks::{self, Stop, Whose};
 use super::closing;
 use super::github::{Github, of_github};
 use super::look::{About, Seen};
+use super::owner;
 
 /// What a person's yes would not change either: the code, and the words.
 pub(super) fn cannot(
@@ -130,7 +131,7 @@ pub(super) fn judge(
     }
 }
 
-/// The repository: the account's own, and on one of the lists.
+/// The repository: the account's own and nobody else's, or one where a bot lands.
 fn place(seen: &Seen, standing: &Standing) -> Result<(), String> {
     let there = seen.there();
     let (Some(me), Some(here)) = (id(&seen.data["viewer"]), id(there)) else {
@@ -144,7 +145,8 @@ fn place(seen: &Seen, standing: &Standing) -> Result<(), String> {
         Standing::Merges(listed) | Standing::Queues(listed, _) if listed != here => {
             Err("the name led to another repository a moment ago".into())
         }
-        _ => Ok(()),
+        Standing::Merges(_) => owner::judge(seen),
+        Standing::Queues(..) => Ok(()),
     }
 }
 
@@ -161,6 +163,14 @@ fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
             return asks("it took other branches in, or is too long, so it may change .github");
         }
         Err(Github::NotTold) => return asks("GitHub does not say whether it changes .github"),
+    }
+    // What its commits say, and what is on the newest one, are two looks.
+    if seen
+        .ends
+        .as_ref()
+        .is_some_and(|ends| item["headRefOid"] != ends.head.as_str())
+    {
+        return asks("something was pushed while it was looked at");
     }
     match closing::elsewhere(seen) {
         Ok(false) => {}

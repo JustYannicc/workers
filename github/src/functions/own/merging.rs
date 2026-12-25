@@ -1,5 +1,6 @@
 //! `github::pr::merge` with `--repository-rules`: by itself only in a repository
-//! that a person put on a list, and only a pull request with nothing left open.
+//! that nobody but the signed-in account can write to, and only a pull request
+//! with nothing left open. Whether a chat may call it is up to its policy.
 //! It merges the commit that was looked at, or none. Everywhere else it refuses
 //! and names `github::pr::merge-any`, which a person is asked about.
 //!
@@ -14,6 +15,7 @@ mod decision;
 mod github;
 mod landing;
 mod look;
+mod owner;
 mod said;
 
 use std::time::{Duration, Instant};
@@ -312,7 +314,7 @@ async fn hear(cfg: &Config, call: &MergeRequest, until: tokio::time::Instant) ->
 
 fn open_desc() -> String {
     format!(
-        "{MERGE_DESC} Runs only in repositories on repository_rules.merge, for a pull request of the signed-in account into the default branch: every check finished and green, no changes asked for, nothing under .github, not with rebase, and the commit it looked at. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
+        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account into the default branch: every check finished and green, no changes asked for, nothing under .github, not with rebase, and the commit it looked at. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
     )
 }
 

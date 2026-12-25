@@ -1,7 +1,7 @@
 query($owner: String!, $name: String!, $number: Int!, $head: String!, $since: GitObjectID!) {
   viewer { id }
   r0: repository(owner: $owner, name: $name) {
-    id nameWithOwner owner { id } defaultBranchRef { name }
+    id nameWithOwner owner { __typename id } defaultBranchRef { name } collaborators(first: 100, affiliation: ALL) { totalCount edges { permission node { id } } }
     into: pullRequests(baseRefName: $head, states: OPEN) { totalCount }
     since: object(oid: $since) { oid ... on Commit { tree { entries { name type mode oid } } } }
     item: issueOrPullRequest(number: $number) {

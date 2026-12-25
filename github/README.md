@@ -301,6 +301,7 @@ is asked:
 | on `ask`, or nobody can tell whether it is | refuses with `ask_first` and names the other | opens it |
 | on `refuse` | refuses with `takes_none` | refuses with `takes_none` |
 | GitHub does not say which one it is | refuses with `ask_first` | refuses with `github_error` |
+| any other, while an entry of `refuse` says nothing | refuses with `rules_unreadable` | refuses with `rules_unreadable` |
 
 Let the first run and have a person asked about the second, by its exact name:
 its describer, `github::pr::create-any::describe`, has to stay open. A gate that
@@ -317,19 +318,26 @@ repository on `ask` when a pull request alone starts something there, such as
 jobs on machines of your own. `refuse` is for projects that take no work by AI:
 asking there would only invite a yes by mistake.
 
-GitHub says which repository a name means, and its ids are compared. A mistake
-in the lists never lets more through: a person is asked everywhere while a list
-is missing or can't be read, and while GitHub knows an entry by another name,
-or not at all. An empty list is `[]`, and neither has a default. The lists are
+GitHub says which repository a name means, and its ids are compared. A person is
+asked everywhere while a list is missing or can't be read, while GitHub has
+another name for an entry by now, and while it shows the worker none for an entry
+of `ask`. When it shows none for an entry of `refuse`, or the entry is no
+`owner/name` or `owner/*`, both functions open nothing (`rules_unreadable`): it
+may mean the very project of the call. The error names the entry and its list. An
+empty list is `[]`, and neither has a default. The lists are
 read from the configuration worker for every call, so a change holds at once,
 and while they can't be read the second function opens nothing either
 (`rules_unreadable`): the person who said yes was not told that nobody knows.
 The flag is no setting, so losing the configuration turns nothing off. When
-GitHub does not answer, both fail and nothing is opened. A repository on a host
-of `allowed_hosts` always asks.
+GitHub does not answer, both fail and nothing is opened. In a repository on a
+host of `allowed_hosts` nothing is opened without asking: the lists are of the
+host gh itself uses, so an entry which the other one doesn't show changes nothing
+there. `refuse` holds there too, and so does the refusal while an entry of it is
+no `owner/name` or `owner/*`.
 
-One thing the lists can't know: when a repository is renamed and another one
-takes its old name, an entry means the new one. Enter the new name then.
+Two things the lists can't know. When a repository is renamed and another one
+takes its old name, an entry means the new one: enter the new name then. And a
+typing error that is somebody else's name means them.
 
 With the flag neither lets the project's maintainers push to your branch, which
 gh allows by default for a branch of a fork: that is a right of its own.
@@ -338,36 +346,41 @@ gh allows by default for a branch of a fork: that is a right of its own.
 
 ### Merging
 
-With the same flag `github::pr::merge` merges without a question only where a
-person said that it may, and only what has nothing left open. Everything else it
-refuses, says what is missing (what is open on the pull request first, then the
-place), and names `github::pr::merge-any`, the one to ask about. Two more lists of
-`repository_rules` say where:
+With the same flag `github::pr::merge` merges by itself in the repositories that
+nobody but the signed-in account can write to, and only what has nothing left
+open. Whether a chat may call it is up to the approval policy, for example by the
+chat's level: nobody else is touched there. Everything else it refuses, says what
+is missing (what is open on the pull request first, then the place), and names
+`github::pr::merge-any`, the one to ask about every time. The lists of
+`repository_rules` hold here too, and one more of them is for a bot:
 
 ```yaml
 repository_rules:
-  ask: []
+  ask: ["acme/engine"]
   refuse: []
-  merge: ["acme/shop"]
   queue:
-    - repository: acme/engine
+    - repository: acme/shop
       label: land
       comment: "Queued to land at {head}."
 ```
 
-**`merge`** has repositories as `owner/name`, one by one. Put one on it when you
-looked, and a merge into its default branch publishes nothing and deploys
-nothing. Nobody looks again: when you add a workflow that deploys, or a service
-that fetches the repository by itself, take it off. No list, an entry that GitHub
-knows by another name or not at all, and `owner/*` mean that a person is asked
-everywhere. So does a missing `ask`, and where a repository is on `ask`, that
-counts.
+**A repository is the account's alone** when it belongs to the signed-in user, and
+not to an organization, when everybody else who has access can only read, and when
+nobody is invited. That is looked at for each merge. What GitHub does not say
+counts as somebody who can write. A deploy key or an app that may write is not
+looked for: only who owns the repository can let one in.
+
+**`ask`** has the repositories where a person is asked all the same, such as the
+one that these rules are kept in. An entry that GitHub knows by another name, or a
+missing `ask` or `refuse`, mean that a person is asked everywhere. While an entry
+of `refuse` says nothing, neither function merges anything (`rules_unreadable`).
+The list `merge` of earlier versions is not read any more.
 
 All of this has to hold, looked at right before the merge. What GitHub does not
 say counts as missing:
 
-- The repository is the signed-in account's own. So is the pull request, from a
-  branch of the same repository and into the default branch. It is no draft.
+- The repository is the signed-in account's alone. The pull request is its own too,
+  from a branch of the same repository and into the default branch. It is no draft.
 - GitHub calls it `MERGEABLE` and `CLEAN`, with no changes asked for. The branch
   has no merge queue, and `auto` is not set: that merges later, with whatever is
   pushed until then.
@@ -413,8 +426,8 @@ and maybe by a rebase.
 `delete_branch` and `auto` are refused (`bot_decides`), and `method` is not used.
 When only the comment got there, the error is `half_queued` and has its address.
 The comment is one line and names nobody. No workflow is looked for that listens
-to these two: here that is the point. A repository on both lists counts as one of
-these.
+to these two: here that is the point. That others can write there changes nothing:
+the bot has rules of its own.
 
 No comment, no label and no other base tells the bot something by the way there.
 `github::pr::label` asks when it puts that label on or takes it off,
