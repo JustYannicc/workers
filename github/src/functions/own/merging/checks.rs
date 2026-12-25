@@ -1,25 +1,127 @@
 //! What the checks of a commit say about merging it.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::super::line::quoted;
+use crate::config::Config;
+use crate::reads::gh::graphql;
+use crate::repo::Repo;
 
 /// GitHub Actions on github.com, by its number: a name can be anybody's.
 const ACTIONS: u64 = 15368;
 
-/// What is asked about the newest commit of a pull request.
-pub(super) const OF_COMMIT: &str = "
-          oid
-          statusCheckRollup { contexts(first: 100) { totalCount nodes {
+/// What is asked of each check, and of each suite of them.
+const CHECKS: &str = "{ totalCount pageInfo { endCursor } nodes {
             __typename
             ... on CheckRun {
               name status conclusion startedAt isRequired(pullRequestNumber: $number)
               checkSuite { id app { databaseId } branch { name } workflowRun { runNumber event file { path } workflow { databaseId } } }
             }
-            ... on StatusContext { context state }
-          } } }
-          checkSuites(first: 100) { totalCount nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }
-       ";
+            ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
+          } }";
+const SUITES: &str = "{ totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }";
+/// As many of each are looked at. A person decides about a commit with more.
+const MOST: usize = 500;
+
+/// What is asked about the newest commit of a pull request.
+pub(super) fn of_commit() -> String {
+    format!(
+        "
+          oid
+          statusCheckRollup {{ contexts(first: 100) {CHECKS} }}
+          checkSuites(first: 100) {SUITES}
+       "
+    )
+}
+
+/// Where the two lists are in a commit, and what asks for more of each.
+fn lists() -> [(&'static str, String); 2] {
+    [
+        (
+            "/statusCheckRollup/contexts",
+            format!("statusCheckRollup {{ contexts(first: 100, after: $after) {CHECKS} }}"),
+        ),
+        (
+            "/checkSuites",
+            format!("checkSuites(first: 100, after: $after) {SUITES}"),
+        ),
+    ]
+}
+
+fn next_page(list: &str) -> String {
+    // GitHub refuses a variable that nothing uses.
+    let number = if list.contains("$number") {
+        "$number: Int!, "
+    } else {
+        ""
+    };
+    format!(
+        "query($owner: String!, $name: String!, {number}$commit: GitObjectID!, $after: String!) {{
+  r0: repository(owner: $owner, name: $name) {{
+    object(oid: $commit) {{ ... on Commit {{ {list} }} }}
+  }}
+}}"
+    )
+}
+
+pub(super) fn documents() -> Vec<(&'static str, String)> {
+    let [(_, checks), (_, suites)] = lists();
+    vec![
+        ("merging, more checks", next_page(&checks)),
+        ("merging, more suites", next_page(&suites)),
+    ]
+}
+
+/// Adds the further pages to both lists of a commit. What does not come leaves
+/// its list a part, and a person decides.
+pub(super) async fn read_on(cfg: &Config, to: &Repo, number: u64, commit: &mut Value) {
+    let Some(oid) = commit["oid"].as_str().map(str::to_string) else {
+        return;
+    };
+    let (host, owner, name) = to.parts();
+    for (at, list) in lists() {
+        let query = next_page(&list);
+        while let Some(after) = commit.pointer(at).and_then(goes_on) {
+            let mut vars = json!({ "owner": owner, "name": name, "commit": oid, "after": after });
+            if query.contains("$number") {
+                vars["number"] = json!(number);
+            }
+            let Ok(found) = graphql(cfg, host, &query, vars).await else {
+                break;
+            };
+            let next = found.data["r0"]["object"].pointer(at);
+            let has_more = match (commit.pointer_mut(at), next) {
+                (Some(list), Some(next)) => append(list, next),
+                _ => false,
+            };
+            if !has_more {
+                break;
+            }
+        }
+    }
+}
+
+/// Where the next page of a list begins, when there is one to be read.
+fn goes_on(list: &Value) -> Option<String> {
+    let told = list["nodes"].as_array()?.len();
+    let total = usize::try_from(list["totalCount"].as_u64()?).ok()?;
+    let after = list["pageInfo"]["endCursor"].as_str()?;
+    (told > 0 && told < total && total <= MOST).then(|| after.to_string())
+}
+
+/// Whether something came. The newest count is the one that has to be met.
+fn append(list: &mut Value, next: &Value) -> bool {
+    let Some(new) = next["nodes"].as_array().filter(|new| !new.is_empty()) else {
+        return false;
+    };
+    if let Some(nodes) = list["nodes"].as_array_mut() {
+        nodes.extend(new.iter().cloned());
+    }
+    for field in ["totalCount", "pageInfo"] {
+        list[field] = next[field].clone();
+    }
+    true
+}
 
 /// Why nothing is merged without a question.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,12 +167,19 @@ impl Whose<'_> {
     }
 }
 
-/// Every check finished and green, and at least one of them by GitHub Actions.
-pub(super) fn judge(commit: &Value, whose: Whose) -> Result<(), Stop> {
-    if commit["statusCheckRollup"].is_null() {
-        return asks("no check ran on its newest commit");
-    }
-    let checks = all(&commit["statusCheckRollup"]["contexts"]);
+/// Every check finished and green. `is_one_needed`: a workflow checks it, or nobody
+/// can tell, so one of GitHub Actions has to be there.
+pub(super) fn judge(commit: &Value, whose: Whose, is_one_needed: bool) -> Result<(), Stop> {
+    let checks = match commit.get("statusCheckRollup") {
+        Some(Value::Null) if is_one_needed => {
+            return asks(
+                "no check ran on its newest commit, and a workflow listens to it, or nobody can tell",
+            );
+        }
+        Some(Value::Null) => Some(&[][..]),
+        Some(rollup) => all(&rollup["contexts"]),
+        None => None,
+    };
     let suites = all(&commit["checkSuites"]);
     let (Some(checks), Some(suites)) = (checks, suites) else {
         return asks("it has more checks than can be looked at, or GitHub does not say");
@@ -97,10 +206,35 @@ pub(super) fn judge(commit: &Value, whose: Whose) -> Result<(), Stop> {
             && check["checkSuite"]["app"]["databaseId"] == ACTIONS
             && whose.has(check)
     };
-    if !checks.iter().any(is_one) {
+    if is_one_needed && !checks.iter().any(is_one) {
         return asks("no check of GitHub Actions passed for its branch");
     }
     Ok(())
+}
+
+/// Whether all that is still going is something that the branch requires. GitHub's
+/// auto-merge waits for that alone, and merges past everything else.
+pub(super) fn waits_for_required(commit: &Value) -> bool {
+    let checks = all(&commit["statusCheckRollup"]["contexts"]);
+    let (Some(checks), Some(suites)) = (checks, all(&commit["checkSuites"])) else {
+        return false;
+    };
+    let nobody = Whose {
+        branch: &Value::Null,
+        is_only: false,
+    };
+    let is_going = |check: &&Value| matches!(one(check, checks, nobody), Err(Stop::Later(_)));
+    let mut going = checks.iter().filter(is_going).peekable();
+    let is_seen = |suite: &Value| {
+        let is_open = matches!(of_actions(suite, checks), Err(Stop::Later(_)));
+        !is_open
+            || suite["checkRuns"]["totalCount"]
+                .as_u64()
+                .is_some_and(|all| all > 0)
+    };
+    going.peek().is_some()
+        && going.all(|check| check["isRequired"] == true)
+        && suites.iter().all(is_seen)
 }
 
 /// The rule for one check, and for nothing else.
@@ -191,4 +325,32 @@ fn is_cancelled_in(check: &Value, suite: &Value) -> bool {
     check["conclusion"] == "CANCELLED"
         && suite["id"].is_string()
         && check["checkSuite"]["id"] == suite["id"]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_goes_on_until_it_is_whole() {
+        let list = |told: usize, total: u64, after: Value| json!({ "totalCount": total, "pageInfo": { "endCursor": after }, "nodes": vec![json!({}); told] });
+        let next = |told, total| goes_on(&list(told, total, json!("c")));
+        assert_eq!(next(100, 167), Some("c".to_string()));
+        assert_eq!(next(400, 500), Some("c".to_string()));
+        assert_eq!(next(167, 167), None);
+        assert_eq!(next(100, 501), None);
+        assert_eq!(next(0, 5), None);
+        assert_eq!(goes_on(&list(1, 2, Value::Null)), None);
+        assert_eq!(goes_on(&Value::Null), None);
+        let mut whole = list(100, 160, json!("c"));
+        assert!(append(&mut whole, &list(61, 161, json!("d"))));
+        assert_eq!(
+            (goes_on(&whole), all(&whole).map(<[Value]>::len)),
+            (None, Some(161))
+        );
+        assert!(
+            !append(&mut whole, &list(0, 200, json!("e"))) && !append(&mut whole, &Value::Null)
+        );
+        assert_eq!(whole["totalCount"], 161);
+    }
 }

@@ -1,0 +1,12 @@
+query($owner: String!, $name: String!, $number: Int!, $commit: GitObjectID!, $after: String!) {
+  r0: repository(owner: $owner, name: $name) {
+    object(oid: $commit) { ... on Commit { statusCheckRollup { contexts(first: 100, after: $after) { totalCount pageInfo { endCursor } nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion startedAt isRequired(pullRequestNumber: $number)
+              checkSuite { id app { databaseId } branch { name } workflowRun { runNumber event file { path } workflow { databaseId } } }
+            }
+            ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
+          } } } } }
+  }
+}

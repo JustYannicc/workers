@@ -9,6 +9,7 @@
 //! merge while GitHub still works out whether something holds it back, and
 //! GitHub lets such an account through then.
 
+mod around;
 mod checks;
 pub(super) mod closing;
 mod decision;
@@ -51,6 +52,8 @@ const ANY_ID: &str = "github::pr::merge-any";
 const ANY_DESC: &str = "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. Never gets past a protection of the branch.";
 const DESCRIBE_ID: &str = "github::pr::merge-any::describe";
 const NOTHING: &str = "Nothing was merged.";
+/// So long the workflows around a pull request may take to be told.
+const AROUND: Duration = Duration::from_secs(5);
 
 /// What came of a merge.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -201,7 +204,17 @@ async fn merge(
     if let Some((code, why)) = cannot(&call, item, about) {
         return Err(failure(code, format!("{NOTHING} {why}")));
     }
-    if !asked && let Err(stop) = judge(&call, &seen, &standing, about) {
+    // It decides something only where no check ran, and holds nothing up for long.
+    let around = match about {
+        About::Merge => {
+            let to = now.as_ref().unwrap_or(&written);
+            let looks = around::look(cfg, to, call.number);
+            let looked = tokio::time::timeout(AROUND, looks).await;
+            looked.ok().and_then(Result::ok)
+        }
+        _ => None,
+    };
+    if !asked && let Err(stop) = judge(&call, &seen, &standing, about, around.as_ref()) {
         let why = stop.why();
         // The person is asked next, and reads what was seen here.
         if let Some(before) = account
@@ -222,6 +235,9 @@ async fn merge(
             memory::remember(key, heard, began);
         }
         let first = match &stop {
+            Stop::Later(why) if call.auto == Some(true) => format!(
+                "`auto` waits only for what the branch requires, and not for this: {why}. Try again later, or ask a person first"
+            ),
             Stop::Later(why) => format!("try again later, {why}. Or ask a person first"),
             Stop::Asks(why) => format!("a person has to be asked first, {why}"),
         };

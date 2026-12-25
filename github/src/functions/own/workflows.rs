@@ -144,8 +144,37 @@ pub(super) fn is_read(there: &Value, path: &str) -> bool {
     })
 }
 
-fn at(commit: &Value, case: &Case) -> Option<String> {
-    let unknown = || Some("GitHub does not say which workflows it has".to_string());
+/// Each workflow of a commit by the name of its file: none for one that can't be
+/// read, and none at all when GitHub does not say which it has.
+pub(super) fn read(commit: &Value) -> Option<Vec<(&str, Option<Yaml>)>> {
+    let Files::These(files) = files(commit) else {
+        return matches!(files(commit), Files::None).then(Vec::new);
+    };
+    let is_one = |name: &str| name.ends_with(".yml") || name.ends_with(".yaml");
+    let mut all = Vec::new();
+    for file in files {
+        let name = file["name"].as_str()?;
+        if !is_one(name) {
+            continue;
+        }
+        let whole = file["object"]["isTruncated"] == false;
+        let text = file["object"]["text"].as_str().filter(|_| whole);
+        let read = text.and_then(|text| serde_yaml_ng::from_str::<Yaml>(text).ok());
+        all.push((
+            name,
+            read.filter(|read| !has_merge(read) && says_when(read)),
+        ));
+    }
+    Some(all)
+}
+
+enum Files<'a> {
+    None,
+    These(&'a [Value]),
+    Unknown,
+}
+
+fn files(commit: &Value) -> Files<'_> {
     let has = |folder: &Value, name: &str| {
         let entries = folder["entries"].as_array()?;
         let names: Option<Vec<&str>> = entries.iter().map(|e| e["name"].as_str()).collect();
@@ -157,12 +186,22 @@ fn at(commit: &Value, case: &Case) -> Option<String> {
     ] {
         match has(folder, name) {
             Some(true) => {}
-            Some(false) => return None,
-            None => return unknown(),
+            Some(false) => return Files::None,
+            None => return Files::Unknown,
         }
     }
-    let Some(files) = commit["workflows"]["object"]["entries"].as_array() else {
-        return unknown();
+    match commit["workflows"]["object"]["entries"].as_array() {
+        Some(files) => Files::These(files),
+        None => Files::Unknown,
+    }
+}
+
+fn at(commit: &Value, case: &Case) -> Option<String> {
+    let unknown = || Some("GitHub does not say which workflows it has".to_string());
+    let files = match files(commit) {
+        Files::None => return None,
+        Files::These(files) => files,
+        Files::Unknown => return unknown(),
     };
     for file in files {
         let Some(name) = file["name"].as_str() else {
@@ -193,10 +232,8 @@ fn looks(text: &str, case: &Case) -> Option<&'static str> {
     if has_merge(&workflow) {
         return Some("can't be read");
     }
-    match workflow.get("on") {
-        Some(Yaml::String(_) | Yaml::Mapping(_)) => {}
-        Some(Yaml::Sequence(events)) if events.iter().all(Yaml::is_string) => {}
-        _ => return Some("does not say what starts it"),
+    if !says_when(&workflow) {
+        return Some("does not say what starts it");
     }
     for (event, types) in acts.events {
         let is_of_others = match case.kind {
@@ -239,6 +276,14 @@ fn looks(text: &str, case: &Case) -> Option<&'static str> {
     search(&workflow)
 }
 
+fn says_when(workflow: &Yaml) -> bool {
+    match workflow.get("on") {
+        Some(Yaml::String(_) | Yaml::Mapping(_)) => true,
+        Some(Yaml::Sequence(events)) => events.iter().all(Yaml::is_string),
+        _ => false,
+    }
+}
+
 /// GitHub does not say what it makes of a `<<`, and it can hide any key.
 fn has_merge(value: &Yaml) -> bool {
     match value {
@@ -254,7 +299,7 @@ fn has_merge(value: &Yaml) -> bool {
 static NO_MORE: Yaml = Yaml::Null;
 
 /// What the workflow says of an event that starts it.
-fn on<'a>(workflow: &'a Yaml, event: &str) -> Option<&'a Yaml> {
+pub(super) fn on<'a>(workflow: &'a Yaml, event: &str) -> Option<&'a Yaml> {
     let is_it = |name: &Yaml| name.as_str().is_some_and(|n| n.eq_ignore_ascii_case(event));
     match workflow.get("on")? {
         Yaml::Sequence(all) => all.iter().any(is_it).then_some(&NO_MORE),

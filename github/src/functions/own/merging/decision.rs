@@ -7,6 +7,7 @@ use super::super::super::line::whole;
 use super::super::super::pr::{MergeMethod, MergeRequest};
 use super::super::super::rules::Standing;
 use super::super::super::writes::{BASE_MOVED, HEAD_MOVED};
+use super::around::Around;
 use super::checks::{self, Stop, Whose};
 use super::closing;
 use super::github::{Github, of_github};
@@ -56,7 +57,7 @@ pub(super) fn cannot(
     if item["isDraft"] == true {
         return not("It is a draft.");
     }
-    const AUTO: &str = "github::pr::merge-any with `auto` merges it by itself once it may.";
+    const AUTO: &str = "With `auto: true` it goes in by itself once what the branch requires is there, where the repository allows that.";
     match item["mergeStateStatus"].as_str() {
         Some("CLEAN" | "UNSTABLE" | "HAS_HOOKS") => None,
         Some("BEHIND") if about == About::Queue => None,
@@ -66,7 +67,11 @@ pub(super) fn cannot(
             // Mostly a check, which the look for a merge without a question has.
             let missing = match about {
                 About::Asked => Ok(()),
-                _ => of_checks(item),
+                _ => of_checks(item, true),
+            };
+            let or = match &missing {
+                Err(Stop::Later(_)) => " Or try again later.",
+                _ => "",
             };
             let what = match missing {
                 Ok(()) if item["reviewDecision"] == "CHANGES_REQUESTED" => {
@@ -76,11 +81,10 @@ pub(super) fn cannot(
                     "a review is missing".into()
                 }
                 Ok(()) => "something that asks for is missing".into(),
-                Err(Stop::Later(why)) => format!("{why}: try again later"),
-                Err(Stop::Asks(why)) => why,
+                Err(Stop::Later(why) | Stop::Asks(why)) => why,
             };
             not(&format!(
-                "The branch it goes into is protected, and {what}. {AUTO}"
+                "The branch it goes into is protected, and {what}. {AUTO}{or}"
             ))
         }
         Some("BEHIND") => not(&format!(
@@ -98,12 +102,25 @@ fn id(value: &Value) -> Option<&str> {
 }
 
 /// The checks of its newest commit, and whose they are.
-fn of_checks(item: &Value) -> Result<(), Stop> {
+fn of_checks(item: &Value, is_one_needed: bool) -> Result<(), Stop> {
     let whose = Whose {
         branch: &item["headRefName"],
         is_only: is_only(item),
     };
-    checks::judge(&item["commits"]["nodes"][0]["commit"], whose)
+    checks::judge(newest(item), whose, is_one_needed)
+}
+
+fn newest(item: &Value) -> &Value {
+    &item["commits"]["nodes"][0]["commit"]
+}
+
+/// Whether `auto` would wait for all that is still going. GitHub does that for what
+/// the branch requires. Where it requires nothing, gh merges at once.
+fn can_wait(seen: &Seen) -> bool {
+    let item = seen.item();
+    seen.there()["autoMergeAllowed"] == true
+        && item["mergeStateStatus"] == "BLOCKED"
+        && checks::waits_for_required(newest(item))
 }
 
 /// Its branch never had another pull request, in any state, and this one was
@@ -113,17 +130,18 @@ fn is_only(item: &Value) -> bool {
 }
 
 /// Whether it is merged, or queued, without a question, or why not: first what is
-/// open on it, then the place.
+/// open on it, then the place. `around`: what is known of the workflows there.
 pub(super) fn judge(
     call: &MergeRequest,
     seen: &Seen,
     standing: &Standing,
     about: About,
+    around: Option<&Around>,
 ) -> Result<(), Stop> {
     if !seen.whole {
         return Err(Stop::Asks("GitHub kept a part of its answer back".into()));
     }
-    match (itself(call, seen, about), place(seen, standing)) {
+    match (itself(call, seen, about, around), place(seen, standing)) {
         (is, Ok(())) => is,
         (Ok(()), Err(there)) => Err(Stop::Asks(there)),
         // What is open may pass by itself, and the place does not.
@@ -151,7 +169,12 @@ fn place(seen: &Seen, standing: &Standing) -> Result<(), String> {
 }
 
 /// The pull request. What says most to a person comes first.
-fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
+fn itself(
+    call: &MergeRequest,
+    seen: &Seen,
+    about: About,
+    around: Option<&Around>,
+) -> Result<(), Stop> {
     let asks = |why: &str| Err(Stop::Asks(why.into()));
     let (there, item) = (seen.there(), seen.item());
     match of_github(seen) {
@@ -177,8 +200,13 @@ fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
         Ok(true) => return asks(closing::CLOSES),
         Err(why) => return asks(why),
     }
+    // A bot that lands there runs the checks itself. Elsewhere none is needed when no
+    // workflow listens to what this one changes.
+    let of_these = around.filter(|it| seen.ends.as_ref().is_some_and(|ends| it.is_about(ends)));
+    let is_checked = of_these.and_then(Around::is_checked);
+    let is_one_needed = about == About::Queue || is_checked != Some(false);
     let mut later = Ok(());
-    match of_checks(item) {
+    match of_checks(item, is_one_needed) {
         Err(Stop::Later(why)) => later = Err(Stop::Later(why)),
         checked => checked?,
     }
@@ -200,17 +228,13 @@ fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
         return asks("it does not go into the default branch");
     }
     // The bot runs the checks itself, on what it lands.
-    if about != About::Queue && !is_only(item) {
+    if about != About::Queue && is_one_needed && !is_only(item) {
         return asks(
             "its checks may be for another branch: its own had another pull request, or this one went elsewhere before, or GitHub does not say",
         );
     }
     if item["isMergeQueueEnabled"] != false || item["isInMergeQueue"] != false {
         return asks("the branch has a merge queue, which takes only `auto: true`");
-    }
-    // Later it would merge what nobody looked at.
-    if call.auto == Some(true) {
-        return asks("with `auto` it merges later, with whatever is pushed until then");
     }
     // What is known of `.github` is known of a merge. A rebase brings in each
     // commit by itself, also one that a later one takes back.
@@ -238,13 +262,17 @@ fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
     if about == About::Queue && !there["label"]["name"].is_string() {
         return asks("the label of repository_rules.queue is not there");
     }
-    later?;
+    let waits = call.auto == Some(true) && later.is_err() && can_wait(seen);
+    if !waits {
+        later?;
+    }
     if is_new(item, seen.at)? {
         let why = "it was opened or made ready less than a minute ago, and its checks may not be there yet";
         return Err(Stop::Later(why.into()));
     }
     let is_free = match item["mergeStateStatus"].as_str() {
         Some("CLEAN") => true,
+        Some("BLOCKED") => waits,
         Some("BEHIND") => about == About::Queue,
         _ => false,
     };

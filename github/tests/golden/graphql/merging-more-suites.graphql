@@ -1,0 +1,5 @@
+query($owner: String!, $name: String!, $commit: GitObjectID!, $after: String!) {
+  r0: repository(owner: $owner, name: $name) {
+    object(oid: $commit) { ... on Commit { checkSuites(first: 100, after: $after) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } checkRuns { totalCount } } } } }
+  }
+}

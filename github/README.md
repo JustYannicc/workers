@@ -382,18 +382,29 @@ say counts as missing:
 - The repository is the signed-in account's alone. The pull request is its own too,
   from a branch of the same repository and into the default branch. It is no draft.
 - GitHub calls it `MERGEABLE` and `CLEAN`, with no changes asked for. The branch
-  has no merge queue, and `auto` is not set: that merges later, with whatever is
-  pushed until then.
+  has no merge queue.
 - Every check of its newest commit is finished and green, and one of them passed
   in GitHub Actions, in a run for its own branch: a green status of a bot is not
-  enough. A check that was skipped or is neutral counts as green while the branch
+  enough. At most 500 checks are looked at, and as many suites of them. A check that was skipped or is neutral counts as green while the branch
   does not require it. A cancelled one counts as open, unless the same check of
   the same workflow file, by the same event, passed on that commit in a later run.
   A workflow that has not begun yet, or can't be read, has no checks to show and
   counts too.
-- Those checks are its own: the branch never had another pull request, this one
-  was never sent to another branch, and it was opened, opened again or made ready
-  for review more than a minute ago.
+- Those checks are its own: the branch never had another pull request, and this one
+  was never sent to another branch.
+- It was opened, opened again or made ready for review more than a minute ago.
+- **Where no workflow listens to it, no check is needed,** nor does it matter then
+  where it was sent before. The worker reads the workflows at its newest commit, at the
+  branch it goes into and at the default branch: which events they take, with which
+  types, branches and paths, and whether they are switched off. What it can't tell
+  counts as one that listens, such as a path with `[a-z]`, a file that was renamed,
+  or more than 300 changed files. A check that is there has to be green all the
+  same.
+- **`auto: true`** goes in by itself later, with whatever is pushed until then.
+  GitHub waits only for what the branch requires, and gh merges at once where that
+  is nothing. So a check that still runs may only wait so when the branch requires
+  it, and the repository has to allow auto-merge. Everything else has to be there
+  already, a green review too.
 - Nothing named `.github` in the root changes, in whatever capitals. It is the
   same at the newest commit as in the branch it goes into, or as where the two
   split off. The second only counts when the pull request took no other branch in

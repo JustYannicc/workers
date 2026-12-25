@@ -520,7 +520,7 @@ class Graph:
                         'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': c['conclusion'] if done else None,
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
                         'detailsUrl': f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
-                        'isRequired': False, 'checkSuite': {'id': f"CS_{c['run']}", 'app': {'databaseId': 15368}, 'branch': {'name': c.get('branch', i['head'])}, 'workflowRun': {
+                        'isRequired': c.get('required', False), 'checkSuite': {'id': f"CS_{c['run']}", 'app': {'databaseId': 15368}, 'branch': {'name': c.get('branch', i['head'])}, 'workflowRun': {
                             'databaseId': c['run'], 'runNumber': c['run'], 'event': 'pull_request', 'file': {'path': '.github/workflows/ci.yml'}, 'workflow': {'name': 'CI', 'databaseId': 1}}}})
         return out
 
@@ -627,7 +627,7 @@ class Graph:
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
-            files=[{'path': p, 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
+            files=[{'path': p, 'changeType': 'MODIFIED', 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
         return node
 
     def commits(self, i, checks):
@@ -645,7 +645,7 @@ class Graph:
         return {
             '__typename': 'Repository', 'id': f'R_{name}', 'databaseId': self.number(name), 'isFork': r.get('fork', False), 'owner': {'__typename': 'User' if self.owner().startswith('U_') else 'Organization', 'id': self.owner()}, 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
-            'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
+            'autoMergeAllowed': self.s.get('auto_allowed', False), 'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
             'label': lambda name: next(({'name': n} for n in self.labels() if n.lower() == name.lower()), None),
@@ -707,7 +707,7 @@ class Graph:
 
     def ref(self, repo, name):
         at = self.branches(repo).get(name.removeprefix('refs/heads/'))
-        return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': lambda: self.ends(repo, at),
+        return at and {'__typename': 'Ref', 'name': name.removeprefix('refs/heads/'), 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': lambda: self.ends(repo, at),
                       'associatedPullRequests': lambda: self.pulls(repo, lambda i: i['head'] == name.removeprefix('refs/heads/'))}
 
     def ends(self, repo, expression):
@@ -716,7 +716,9 @@ class Graph:
             return None
         known = ['1' * 40, '5' * 40, *found.values(), *(oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr')]
         at = expression if expression in known else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
-        return at and {**self.at(at), '__typename': 'Commit', 'oid': at, 'associatedPullRequests': lambda: self.pulls(repo, lambda i: oid(i['sha']) == at)}
+        its = next((i for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and oid(i['sha']) == at), None)
+        checks = self.checks(its) if its else []
+        return at and {**self.at(at), '__typename': 'Commit', 'oid': at, 'statusCheckRollup': {'contexts': checks} if checks else None, 'checkSuites': lambda: self.suites(its, checks), 'associatedPullRequests': lambda: self.pulls(repo, lambda i: oid(i['sha']) == at)}
 
     def create_ref(self, given):
         repo, name = given['repositoryId'].removeprefix('R_'), given['name'].removeprefix('refs/heads/')
@@ -885,9 +887,10 @@ def carry_out(graph, query, variables):
             before = max(0, end - args['last'])
             rows = rows[before:end]
         elif 'first' in args:
-            rows = rows[:args['first']]
+            before = int(args['after']) if args.get('after') else 0
+            rows = rows[before:before + args['first']]
         return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r, **({'permission': r['may']} if 'may' in r else {})} for n, r in enumerate(rows)], 'totalCount': total, 'filteredCount': total, 'issueCount': total,
-                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > args['first'], 'endCursor': str(len(rows))},
+                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + len(rows), 'endCursor': str(before + len(rows))},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
     def merge(into, new):
@@ -1133,6 +1136,11 @@ def rest(state, graph, now, args, stdin):
             print(found[side][field])
         else:
             print(json.dumps(found))
+        return
+    if re.fullmatch(r'repos/acme/[\w-]+/actions/workflows', path, re.I):
+        names, off = list(state.get('workflows') or {}), state.get('switched_off', [])
+        found = [{'path': f'.github/workflows/{n}', 'state': 'disabled_manually' if n in off else 'active'} for n in names]
+        print(json.dumps({'total_count': len(found), 'workflows': found}))
         return
     m = re.fullmatch(r'repos/acme/([\w-]+)/actions/runs/(\d+)', path, re.I)
     if m:

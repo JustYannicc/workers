@@ -1,6 +1,6 @@
-//! Whether a workflow's filter of branches picks one out, such as
-//! `release/**`. A filter that takes every branch is ordinary CI and picks
-//! none.
+//! The filters of a workflow: whether one of branches picks a branch out, such as
+//! `release/**`, where one that takes every branch is ordinary CI and picks none.
+//! And whether what happens to a branch, or to some files, starts the workflow.
 
 use serde_yaml_ng::Value as Yaml;
 
@@ -40,6 +40,58 @@ pub(super) fn picks(event: &Yaml, branch: &str) -> Option<&'static str> {
         (_, false, true) => Some("is for that branch"),
         _ => None,
     }
+}
+
+/// Whether an event on `branch` is one that the workflow takes: none when nobody
+/// can tell. `event`: what the workflow says of it.
+pub(super) fn takes(event: &Yaml, branch: &str) -> Option<bool> {
+    if let Some(ignored) = event.get("branches-ignore") {
+        return last_fit(&texts(ignored)?, branch).map(|is| !is);
+    }
+    match event.get("branches") {
+        Some(listed) => last_fit(&texts(listed)?, branch),
+        // With tags alone no branch counts.
+        None => Some(event.get("tags").is_none() && event.get("tags-ignore").is_none()),
+    }
+}
+
+/// Whether one of these files is one that the workflow takes. `are_all`: without
+/// that a file which is not here could be one.
+pub(super) fn touches(event: &Yaml, files: &[String], are_all: bool) -> Option<bool> {
+    let (listed, ignored) = (event.get("paths"), event.get("paths-ignore"));
+    let Some(patterns) = listed.or(ignored) else {
+        return Some(true);
+    };
+    let patterns = texts(patterns)?;
+    let mut is_sure = are_all && !files.is_empty();
+    for file in files {
+        match last_fit(&patterns, file) {
+            Some(is) if is == listed.is_some() => return Some(true),
+            Some(_) => {}
+            None => is_sure = false,
+        }
+    }
+    is_sure.then_some(false)
+}
+
+/// GitHub goes by the order: the last pattern that fits decides, and one with a
+/// `!` takes it out again.
+fn last_fit(patterns: &[&str], name: &str) -> Option<bool> {
+    let mut is_in = Some(false);
+    for pattern in patterns {
+        let (is_not, pattern) = match pattern.strip_prefix('!') {
+            Some(pattern) => (true, pattern),
+            None => (false, *pattern),
+        };
+        match fits(pattern, name, is_not) {
+            Some(true) => is_in = Some(!is_not),
+            Some(false) => {}
+            // It changes nothing where it would say the same.
+            None if is_in == Some(!is_not) => {}
+            None => is_in = None,
+        }
+    }
+    is_in
 }
 
 fn texts(list: &Yaml) -> Option<Vec<&str>> {
@@ -101,6 +153,90 @@ mod tests {
     fn asks(event: &str, branch: &str) -> bool {
         let event: Yaml = serde_yaml_ng::from_str(event).unwrap();
         picks(&event, branch).is_some()
+    }
+
+    fn yaml(text: &str) -> Yaml {
+        serde_yaml_ng::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_filter_takes_a_branch_or_not() {
+        for (event, branch, wants) in [
+            ("", "main", Some(true)),
+            ("{ types: [opened] }", "main", Some(true)),
+            ("{ branches: [main] }", "main", Some(true)),
+            ("{ branches: main }", "main", Some(true)),
+            ("{ branches: [main] }", "next", Some(false)),
+            ("{ branches: ['release/**'] }", "release/1/x", Some(true)),
+            ("{ branches: ['**', '!main'] }", "main", Some(false)),
+            ("{ branches: ['!main', '**'] }", "main", Some(true)),
+            ("{ branches: ['v[0-9]'] }", "v1", None),
+            ("{ branches: ['v[0-9]'] }", "main", Some(false)),
+            ("{ branches: ['v[0-9]', main, 'v*'] }", "v1", Some(true)),
+            ("{ branches: [main, 'm?in'] }", "main", Some(true)),
+            ("{ branches: }", "main", None),
+            ("{ branches: [7] }", "main", None),
+            ("{ branches-ignore: [main] }", "main", Some(false)),
+            ("{ branches-ignore: [main] }", "next", Some(true)),
+            ("{ branches-ignore: ['ma[a-i]n'] }", "main", None),
+            ("{ tags: ['v*'] }", "main", Some(false)),
+            ("{ tags-ignore: ['v*'] }", "main", Some(false)),
+            ("{ tags: ['v*'], branches: [main] }", "main", Some(true)),
+        ] {
+            assert_eq!(takes(&yaml(event), branch), wants, "{event} {branch}");
+        }
+    }
+
+    #[test]
+    fn a_filter_takes_files_or_not() {
+        let files =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        for (event, names, wants) in [
+            ("", &["a.md"][..], Some(true)),
+            (
+                "{ paths: ['server/**'] }",
+                &["a.md", "server/x/y"],
+                Some(true),
+            ),
+            (
+                "{ paths: ['server/**'] }",
+                &["a.md", "src/server/x"],
+                Some(false),
+            ),
+            ("{ paths: ['**.md'] }", &["docs/a.md"], Some(true)),
+            ("{ paths: ['*.md'] }", &["docs/a.md"], Some(false)),
+            (
+                "{ paths: ['server/**', '!server/*.md'] }",
+                &["server/a.md"],
+                Some(false),
+            ),
+            (
+                "{ paths: ['server/**', '!server/*.md'] }",
+                &["server/a.md", "server/b"],
+                Some(true),
+            ),
+            ("{ paths: ['src/[ab]/**'] }", &["src/a/x"], None),
+            ("{ paths: ['src/[ab]/**'] }", &["docs/x"], Some(false)),
+            ("{ paths: }", &["a"], None),
+            (
+                "{ paths-ignore: ['docs/**'] }",
+                &["docs/a", "docs/b"],
+                Some(false),
+            ),
+            (
+                "{ paths-ignore: ['docs/**'] }",
+                &["docs/a", "src/b"],
+                Some(true),
+            ),
+            ("{ paths-ignore: ['src/[ab]'] }", &["src/a"], None),
+            ("{ paths: ['a'] }", &[], None),
+        ] {
+            let got = touches(&yaml(event), &files(names), true);
+            assert_eq!(got, wants, "{event} {names:?}");
+            // One that is not here could be one.
+            let part = touches(&yaml(event), &files(names), false);
+            assert_eq!(part, wants.filter(|is| *is), "{event} {names:?}");
+        }
     }
 
     #[test]

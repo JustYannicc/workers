@@ -1,3 +1,5 @@
+use super::around::Around;
+use super::around::tests::around;
 use super::github::{Github, of_github};
 use super::look::Ends;
 use super::*;
@@ -113,11 +115,20 @@ fn seen(data: Value) -> Seen {
 }
 
 fn judged(seen: &Seen, more: Value, about: About) -> Result<(), Stop> {
+    judged_with(seen, more, about, None)
+}
+
+fn judged_with(
+    seen: &Seen,
+    more: Value,
+    about: About,
+    around: Option<&Around>,
+) -> Result<(), Stop> {
     let standing = match about {
         About::Queue => Standing::Queues("R".into(), bot()),
         _ => Standing::Merges("R".into()),
     };
-    judge(&call(more), seen, &standing, about)
+    judge(&call(more), seen, &standing, about, around)
 }
 
 fn decided(data: Value, more: Value, about: About) -> Result<(), Stop> {
@@ -283,7 +294,7 @@ fn others_who_can_write_ask() {
 #[test]
 fn the_reason_begins_with_the_pull_request() {
     let place = Standing::Asks("the repository is not listed".into());
-    let why = |data: Value| judge(&call(json!({})), &seen(data), &place, About::Merge);
+    let why = |data: Value| judge(&call(json!({})), &seen(data), &place, About::Merge, None);
     assert_eq!(
         why(good()),
         Err(Stop::Asks("the repository is not listed".into()))
@@ -365,8 +376,11 @@ fn what_the_call_asks_for_counts_too() {
             assert!(stop.why().contains("`squash` or `merge` may"), "{stop:?}");
         }
     }
-    let later = decided(good(), json!({ "auto": true }), About::Merge);
-    assert!(later.unwrap_err().why().contains("later"));
+    // It goes in now then: nothing is left to wait for.
+    assert_eq!(
+        decided(good(), json!({ "auto": true }), About::Merge),
+        Ok(())
+    );
     let delete = json!({ "delete_branch": true });
     assert_eq!(decided(good(), delete.clone(), About::Merge), Ok(()));
     for (at, value) in [
@@ -691,6 +705,139 @@ fn issues_of_other_repositories_are_not_closed_by_the_way() {
 }
 
 /// What the checks say, for these and one more that passed.
+/// The same commits as `good`, and one workflow.
+fn listening(flow: &str) -> Around {
+    let flows = [("ci.yml", flow)];
+    let mut around = around([&flows, &flows, &flows], &["docs/a.md"]);
+    around.data["r0"]["item"]["baseRef"]["target"]["oid"] = json!(BASE);
+    around
+}
+
+/// A check has to be there only when a workflow makes one of what is pushed.
+#[test]
+fn no_check_is_needed_where_no_workflow_listens() {
+    let quiet = "on: { pull_request: { paths: ['server/**'] } }";
+    let checks = |rollup: Value, suites: Vec<Value>| {
+        let mut data = with(&format!("{COMMIT}/statusCheckRollup"), rollup);
+        set(&mut data, &format!("{COMMIT}/checkSuites"), list(suites));
+        seen(data)
+    };
+    let got = |seen: &Seen, flow: &str| {
+        judged_with(seen, json!({}), About::Merge, Some(&listening(flow)))
+    };
+    let none = checks(Value::Null, Vec::new());
+    assert_eq!(got(&none, quiet), Ok(()));
+    asked_about(got(&none, "on: pull_request"), "no check ran");
+    // Nobody can tell.
+    asked_about(got(&none, "on: 7"), "no check ran");
+    asked_about(judged(&none, json!({}), About::Merge), "no check ran");
+    // What is known is about another commit.
+    let mut moved = listening(quiet);
+    moved.data["r0"]["item"]["headRefOid"] = json!(BASE);
+    let old = judged_with(&none, json!({}), About::Merge, Some(&moved));
+    asked_about(old, "no check ran");
+    // What is there counts all the same: a status of an app, and a run.
+    let state = |state: &str| {
+        let status = json!({ "__typename": "StatusContext", "context": "Preview", "state": state });
+        checks(json!({ "contexts": list(vec![status]) }), Vec::new())
+    };
+    assert_eq!(got(&state("SUCCESS"), quiet), Ok(()));
+    asked_about(
+        got(&state("SUCCESS"), "on: push"),
+        "no check of GitHub Actions",
+    );
+    asked_about(got(&state("FAILURE"), quiet), "Preview");
+    let going = checks(Value::Null, vec![suite(5, "QUEUED", Value::Null, 0)]);
+    assert!(matches!(got(&going, quiet), Err(Stop::Later(_))));
+    // Then it does not matter which branch they were for, and else it does.
+    for (field, value) in [
+        ("headRef/ever/totalCount", json!(2)),
+        ("timelineItems/filteredCount", json!(1)),
+    ] {
+        let mut data = none.data.clone();
+        set(&mut data, &format!("{ITEM}/{field}"), value.clone());
+        assert_eq!(got(&seen(data), quiet), Ok(()), "{field}");
+        let data = with(&format!("{ITEM}/{field}"), value);
+        asked_about(got(&seen(data), "on: push"), "for another branch");
+    }
+    // A bot has its own rules.
+    let queued = judged_with(&none, json!({}), About::Queue, Some(&listening(quiet)));
+    asked_about(queued, "no check ran");
+}
+
+/// GitHub waits for what the branch requires, and gh merges at once where that is
+/// nothing.
+#[test]
+fn auto_waits_for_what_is_required_alone() {
+    let auto = |change: &dyn Fn(&mut Value)| {
+        let mut data = with(&format!("{ITEM}/mergeStateStatus"), json!("BLOCKED"));
+        data["r0"]["autoMergeAllowed"] = json!(true);
+        let status = format!("{COMMIT}/statusCheckRollup/contexts/nodes/0");
+        set(&mut data, &format!("{status}/status"), json!("IN_PROGRESS"));
+        set(&mut data, &format!("{status}/isRequired"), json!(true));
+        change(&mut data);
+        decided(data, json!({ "auto": true }), About::Merge)
+    };
+    let first = format!("{COMMIT}/statusCheckRollup/contexts/nodes/0");
+    assert_eq!(auto(&|_| {}), Ok(()));
+    let is_later = |got: Result<(), Stop>| matches!(got, Err(Stop::Later(_)));
+    for (at, value) in [
+        ("/r0/autoMergeAllowed".to_string(), json!(false)),
+        ("/r0/autoMergeAllowed".to_string(), Value::Null),
+        // Nothing holds it back: it would go in at once.
+        (format!("{ITEM}/mergeStateStatus"), json!("UNSTABLE")),
+        (format!("{ITEM}/mergeStateStatus"), json!("CLEAN")),
+        (format!("{first}/isRequired"), json!(false)),
+        (format!("{first}/isRequired"), Value::Null),
+    ] {
+        assert!(
+            is_later(auto(&|data| set(data, &at, value.clone()))),
+            "{at}"
+        );
+    }
+    // Beside it, one that is not required, and a run without a check to show.
+    let beside = |data: &mut Value| {
+        let mut other = check("Lint", "SUCCESS", 5);
+        other["status"] = json!("QUEUED");
+        let all = vec![data.pointer(&first).unwrap().clone(), other];
+        set(
+            data,
+            &format!("{COMMIT}/statusCheckRollup/contexts"),
+            list(all),
+        );
+    };
+    assert!(is_later(auto(&beside)));
+    let silent = |data: &mut Value| {
+        let all = vec![suite(6, "QUEUED", Value::Null, 0)];
+        set(data, &format!("{COMMIT}/checkSuites"), list(all));
+    };
+    assert!(is_later(auto(&silent)));
+    // Something else is missing: a review, or nobody knows what.
+    let done = |data: &mut Value| set(data, &format!("{first}/status"), json!("COMPLETED"));
+    asked_about(auto(&done), "something is still open");
+    let red = |data: &mut Value| {
+        done(data);
+        set(data, &format!("{first}/conclusion"), json!("FAILURE"));
+    };
+    asked_about(auto(&red), "ended as");
+    let review = |data: &mut Value| {
+        set(
+            data,
+            &format!("{ITEM}/reviewDecision"),
+            json!("REVIEW_REQUIRED"),
+        );
+    };
+    asked_about(auto(&review), "a review");
+    // Opened just now: what it requires may not be there yet.
+    let mut new = with(&format!("{ITEM}/createdAt"), json!("2026-12-18T17:25:30Z"));
+    new["r0"]["autoMergeAllowed"] = json!(true);
+    assert!(is_later(decided(
+        new,
+        json!({ "auto": true }),
+        About::Merge
+    )));
+}
+
 fn checked(more: Vec<Value>, suites: Vec<Value>) -> Result<(), Stop> {
     let mut data = good();
     let mut all = vec![check("Unit", "SUCCESS", 5)];
@@ -1014,7 +1161,12 @@ fn what_nobody_can_merge_is_said() {
         json!("IN_PROGRESS"),
     );
     let said = stopped(&data, json!({}), About::Merge).unwrap();
-    assert!(said.contains("has not finished: try again later"), "{said}");
+    let auto = said.find("With `auto: true`").expect("the way that waits");
+    assert!(auto < said.find("Or try again later.").unwrap(), "{said}");
+    assert!(
+        said.contains("the check \"Unit\" has not finished. "),
+        "{said}"
+    );
 }
 
 #[test]

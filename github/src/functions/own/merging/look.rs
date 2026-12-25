@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use super::super::super::pr::MergeRequest;
 use super::super::super::writes::whole_commit;
 use super::github::{Github, of_github};
-use super::{checks, landing, owner};
+use super::{around, checks, landing, owner};
 use crate::config::Config;
 use crate::reads::gh::{args, graphql, graphql_at, push_host, rest, run};
 use crate::repo::Repo;
@@ -58,12 +58,12 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
         }} }}
         potentialMergeCommit {{ {ROOT} parents(first: 3) {{ nodes {{ oid {ROOT} }} }} }}
         commits(last: 1) {{ nodes {{ commit {{ {ROOT} {} }} }} }}",
-            checks::OF_COMMIT
+            checks::of_commit()
         ));
         asks.push_str(" owner { __typename id } defaultBranchRef { name }");
     }
     if about == About::Merge {
-        asks.push_str(&format!(" {}", owner::OF_OTHERS));
+        asks.push_str(&format!(" autoMergeAllowed {}", owner::OF_OTHERS));
     }
     if about == About::Queue {
         takes.push_str(", $label: String!");
@@ -107,7 +107,7 @@ const ENDS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) 
 
 /// The documents, for a test against GitHub's schema.
 pub(in super::super) fn documents() -> Vec<(&'static str, String)> {
-    vec![
+    let mut all = vec![
         ("merging", question(About::Merge, true, true, false)),
         ("merging, a bot", question(About::Queue, false, true, false)),
         (
@@ -115,7 +115,10 @@ pub(in super::super) fn documents() -> Vec<(&'static str, String)> {
             question(About::Asked, false, false, false),
         ),
         ("merging, its ends", ENDS_QUERY.into()),
-    ]
+    ];
+    all.extend(around::documents());
+    all.extend(checks::documents());
+    all
 }
 
 /// The two commits that are merged, and how they came apart. A look counts only
@@ -271,7 +274,10 @@ pub(super) async fn look(
         vars.insert("since".into(), json!(since));
     }
     let question = question(about, delete, since.is_some(), host.is_some());
-    let (found, at) = graphql_at(cfg, host, &question, Value::Object(vars)).await?;
+    let (mut found, at) = graphql_at(cfg, host, &question, Value::Object(vars)).await?;
+    if let Some(commit) = found.data.pointer_mut("/r0/item/commits/nodes/0/commit") {
+        checks::read_on(cfg, to, call.number, commit).await;
+    }
     Ok(Seen {
         whole: found.problems.is_empty() && found.missing.is_empty(),
         data: found.data,

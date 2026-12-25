@@ -1,0 +1,5 @@
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  r0: repository(owner: $owner, name: $name) {
+    item: pullRequest(number: $number) { headRefOid files(first: 100, after: $after) { totalCount pageInfo { endCursor } nodes { path changeType } } }
+  }
+}

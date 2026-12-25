@@ -26,6 +26,7 @@ async fn a_day(rules: Value) -> (Day, Value) {
     day.change(|s| {
         is_mine(s);
         s["moved"] = json!({ "old-shop": "shop" });
+        s["workflows"] = json!({ "ci.yml": "on: [push, pull_request]" });
         let item = the(s, 482);
         item["author"] = json!("ana");
         for check in item["checks"].as_array_mut().unwrap() {
@@ -214,7 +215,6 @@ async fn whatever_is_open_is_left_to_a_person() {
     .await;
     asks(&set("merge_queue", json!(true)), json!({}), "queue").await;
     asks(&set("checks", json!([])), json!({}), "no check ran").await;
-    asks(&|_| {}, json!({ "auto": true }), "later").await;
     let failed = |s: &mut Value| {
         the(s, 482)["checks"][4]["conclusion"] = json!("FAILURE");
         the(s, 482)["merge_state"] = json!("UNSTABLE");
@@ -291,6 +291,149 @@ async fn whatever_is_open_is_left_to_a_person() {
         let said = day.stays_open(&start, down, id, &read_as(json!({}))).await;
         assert!(said.contains("offline"), "{said}");
     }
+}
+
+/// A pull request that no workflow looks at has no check, and waits for none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn where_no_workflow_listens_no_check_is_needed() {
+    let (day, start) = a_day(listed()).await;
+    let none = |flow: &str| {
+        let flow = flow.to_string();
+        move |s: &mut Value| {
+            the(s, 482)["checks"] = json!([]);
+            s["workflows"] = json!({ "ci.yml": flow, "nightly.yml": "on: workflow_dispatch" });
+        }
+    };
+    let elsewhere = "on: { pull_request: { paths: ['server/**'] } }";
+    let here = "on: { pull_request: { paths: ['inventory/**'] } }";
+    for quiet in [
+        elsewhere,
+        "on: { pull_request: { branches: [next] } }",
+        "on: { push: { branches: [main] } }",
+    ] {
+        day.runs_it(&start, none(quiet), OPEN, &call(json!({})))
+            .await;
+    }
+    let off = |s: &mut Value| {
+        none(here)(s);
+        s["switched_off"] = json!(["ci.yml"]);
+    };
+    day.runs_it(&start, off, OPEN, &call(json!({}))).await;
+    let without = |s: &mut Value| {
+        none(here)(s);
+        s["workflows"] = Value::Null;
+    };
+    day.runs_it(&start, without, OPEN, &call(json!({}))).await;
+    // It was sent here from another branch, for which nothing was checked either.
+    let sent = |s: &mut Value| {
+        none(elsewhere)(s);
+        let talk = the(s, 482)["talk"].as_array_mut().unwrap();
+        talk.push(
+            json!({ "__typename": "BaseRefChangedEvent", "createdAt": "2026-12-18T14:00:00Z" }),
+        );
+    };
+    day.runs_it(&start, sent, OPEN, &call(json!({}))).await;
+    for listens in [here, "on: push", "on: pull_request_target", "on: 7"] {
+        let said = day
+            .stays_open(&start, none(listens), OPEN, &call(json!({})))
+            .await;
+        assert!(
+            said.contains("ask_first") && said.contains("no check ran"),
+            "{said}"
+        );
+    }
+    // The workflows of what it brings count, and those of where it goes.
+    for at in [HEAD, TIP] {
+        let there = |s: &mut Value| {
+            none(elsewhere)(s);
+            s["workflows_at"] = json!({ at: { "new.yml": "on: pull_request" } });
+            // That the folder is another one asks by itself.
+            s["roots"] = json!({ HEAD: { ".github": "g" }, TIP: { ".github": "g" } });
+        };
+        let said = day.stays_open(&start, there, OPEN, &call(json!({}))).await;
+        assert!(said.contains("no check ran"), "{at}: {said}");
+    }
+}
+
+/// Every page of them is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_on_a_later_page_counts() {
+    let (day, start) = a_day(listed()).await;
+    let many = |count: usize, last: &'static str| {
+        move |s: &mut Value| {
+            let checks = the(s, 482)["checks"].as_array_mut().unwrap();
+            let one = checks[0].clone();
+            let more = (checks.len()..count).map(|n| {
+                let mut check = one.clone();
+                check["name"] = json!(format!("Part {n}"));
+                check
+            });
+            checks.extend(more);
+            checks[count - 1]["conclusion"] = json!(last);
+        }
+    };
+    for count in [100, 101, 250] {
+        day.runs_it(&start, many(count, "SUCCESS"), OPEN, &call(json!({})))
+            .await;
+        let said = day
+            .stays_open(&start, many(count, "FAILURE"), OPEN, &call(json!({})))
+            .await;
+        assert!(said.contains(&format!("Part {}", count - 1)), "{said}");
+    }
+    let said = day
+        .stays_open(&start, many(501, "SUCCESS"), OPEN, &call(json!({})))
+        .await;
+    assert!(said.contains("more checks than"), "{said}");
+}
+
+/// GitHub waits for what a branch requires. Else gh merges at once, while the
+/// checks still run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_never_merges_past_a_check_that_still_runs() {
+    let (day, start) = a_day(listed()).await;
+    let going = |required: bool, state: &'static str| {
+        move |s: &mut Value| {
+            let check = &mut the(s, 482)["checks"][4];
+            check["seconds"] = json!(400_000_000);
+            check["required"] = json!(required);
+            the(s, 482)["merge_state"] = json!(state);
+            s["auto_allowed"] = json!(true);
+        }
+    };
+    let auto = call(json!({ "auto": true }));
+    day.runs_it(&start, going(true, "BLOCKED"), OPEN, &auto)
+        .await;
+    let item = the(&mut read(&day.state()), 482).clone();
+    assert_eq!(
+        (&item["state"], &item["auto"]),
+        (&json!("OPEN"), &json!("SQUASH"))
+    );
+    // The same without it: that says what waits.
+    let said = day
+        .stays_open(&start, going(true, "BLOCKED"), OPEN, &call(json!({})))
+        .await;
+    assert!(
+        said.contains("e2e phone") && said.contains("With `auto: true`"),
+        "{said}"
+    );
+    for (required, state) in [(false, "UNSTABLE"), (false, "BLOCKED"), (true, "UNSTABLE")] {
+        let said = day
+            .stays_open(&start, going(required, state), OPEN, &auto)
+            .await;
+        assert!(
+            said.contains("waits only for what the branch requires"),
+            "{said}"
+        );
+        assert_eq!(the(&mut read(&day.state()), 482)["auto"], Value::Null);
+    }
+    let not_allowed = |s: &mut Value| {
+        going(true, "BLOCKED")(s);
+        s["auto_allowed"] = json!(false);
+    };
+    day.stays_open(&start, not_allowed, OPEN, &auto).await;
+    // Everything passed: it goes in now.
+    day.runs_it(&start, |_| {}, OPEN, &auto).await;
+    assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
 }
 
 /// What git does with `.github`, by what GitHub says of the commits.

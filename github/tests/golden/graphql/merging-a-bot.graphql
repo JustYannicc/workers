@@ -24,15 +24,15 @@ query($owner: String!, $name: String!, $number: Int!, $label: String!, $since: G
         potentialMergeCommit { tree { entries { name type mode oid } } parents(first: 3) { nodes { oid tree { entries { name type mode oid } } } } }
         commits(last: 1) { nodes { commit { tree { entries { name type mode oid } } 
           oid
-          statusCheckRollup { contexts(first: 100) { totalCount nodes {
+          statusCheckRollup { contexts(first: 100) { totalCount pageInfo { endCursor } nodes {
             __typename
             ... on CheckRun {
               name status conclusion startedAt isRequired(pullRequestNumber: $number)
               checkSuite { id app { databaseId } branch { name } workflowRun { runNumber event file { path } workflow { databaseId } } }
             }
-            ... on StatusContext { context state }
+            ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
           } } }
-          checkSuites(first: 100) { totalCount nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }
+          checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }
         } } }
         labels(first: 100) { nodes { name } }
         comments(last: 20) { nodes { url body author { ... on User { id } ... on Bot { id } } } }
