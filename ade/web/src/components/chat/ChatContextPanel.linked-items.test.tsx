@@ -141,6 +141,7 @@ afterEach(() => {
   act(() => root?.unmount())
   container?.remove()
   setChatCapabilitiesForTests(null)
+  vi.useRealTimers()
 })
 
 describe('what a chat is linked to, in the Context panel', () => {
@@ -212,17 +213,22 @@ describe('what a chat is linked to, in the Context panel', () => {
       title: 'Retry webhook deliveries',
       state: { category: 'merged' },
     }
+    const onShowInConversation = vi.fn()
+    const mention = { repo: 'acme/web', number: 482, source: 'mentioned' }
     const section = await render([{ ...pull, ...known }], {
+      onShowInConversation,
       items: parseContextItems({
         session_id: 'main',
-        pull_requests: [
-          { repo: 'acme/web', number: 482, url: pull.url, source: 'mentioned' },
-        ],
+        pull_requests: [{ ...mention, url: pull.url, entry_id: 'e-1' }],
       }),
     })
     expect(section?.textContent).toContain('#482Retry webhook deliveries')
     expect(section?.textContent).toContain('Merged')
     expect(section?.querySelectorAll('[aria-label^="#482"]')).toHaveLength(1)
+    await choose(section, '#482', 'Show in conversation')
+    expect(onShowInConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ entryId: 'e-1' }),
+    )
   })
 
   it('reads every linked pull request once, the newest open one first', async () => {
@@ -431,11 +437,12 @@ describe('what a chat is linked to, in the Context panel', () => {
         : new Promise(() => {}),
     )
     const input = await openDialog(await render([], { githubAvailable: true }))
+    vi.useFakeTimers()
     await type(input, 'https://github.com/acme/shop/pull/7/files')
     expect(dialog()?.textContent).toContain('acme/shop #7')
     expect(dialog()?.textContent).not.toContain('Fix the till')
     // It asks once the typing settles.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    await act(() => vi.advanceTimersByTimeAsync(500))
     expect(dialog()?.textContent).toContain('Fix the till')
     expect(dialog()?.textContent).toContain('Draft')
     // Another address: the old title must not stay beside it.
