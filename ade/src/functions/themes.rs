@@ -260,7 +260,8 @@ pub struct AgentSetInput {
     /// Colours while the console is dark, in the same form.
     #[serde(default)]
     pub dark: Option<Colors>,
-    /// The chat to show it in. Leave it out: it is known.
+    /// The chat to show it in. iii names it itself when a chat calls this
+    /// function directly; give the id in a call from code, a pipe or the CLI.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -317,6 +318,7 @@ async fn set(
     };
     // Only what changed something: a refusal takes nobody's turn.
     showing.count();
+    let named = asking.is_some();
     let seen = match asking.filter(|_| watched) {
         Some(session_id) => {
             let change = showing.begin(&session_id, &id);
@@ -326,6 +328,10 @@ async fn set(
         None => None,
     };
     let what = match &seen {
+        None if !named => {
+            "The call names no chat, so nothing changed on a screen. Call this function directly \
+             from the chat with `id`, or give `session_id`."
+        }
         None => {
             "No open window shows this chat, so nothing changed on a screen. The person can \
              choose the theme in Settings, Appearance."
@@ -661,7 +667,9 @@ mod tests {
         // A window that comes later doesn't change under the person.
         assert_eq!(bench.showing.current(), None);
         // Nor does one that belongs to no chat, or an ADE nobody has open.
-        assert!(!bench.set(show("ocean")).await.unwrap().shown);
+        let said = bench.set(show("ocean")).await.unwrap();
+        assert!(!said.shown);
+        assert!(said.note.contains("names no chat"), "{}", said.note);
         assert_eq!(bench.showing.current(), None);
     }
 

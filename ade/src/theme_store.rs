@@ -23,9 +23,9 @@ pub const THEMES_FILE: &str = "themes.json";
 /// iii's own look, which is no theme, and the themes the console brings
 /// (`web/src/lib/theme/themes.ts`; a test holds the two together).
 pub const BUILT_IN: [&str; 5] = ["iii", "grove", "ocean", "ember", "iris"];
-/// More than the 100 a browser adds, so that what a second browser kept by
-/// itself still finds room when it moves here.
-pub const MOST_THEMES: usize = 200;
+/// Far more than the 100 a browser adds to, so that what other browsers kept
+/// by themselves finds room when it moves here.
+pub const MOST_THEMES: usize = 1000;
 /// Offered and not yet kept or deleted by a person, of all agents together.
 pub const MOST_OFFERED: usize = 10;
 pub const LONGEST_NAME: usize = 48;
@@ -618,9 +618,10 @@ mod tests {
             Err(Refused::TooMany(_))
         ));
         // Offers take nothing from a person's number.
-        for number in 0..MOST_THEMES {
-            store.save(theme(&format!("t{number}"))).await.unwrap();
-        }
+        let mut themes = store.load().await.unwrap();
+        themes.extend((1..MOST_THEMES).map(|number| theme(&format!("t{number}"))));
+        store.store(themes).await.unwrap();
+        store.save(theme("t0")).await.unwrap();
         assert!(matches!(
             store.save(theme("more")).await,
             Err(Refused::TooMany(_))

@@ -27,8 +27,8 @@ export interface AddedTheme extends Theme {
 export const THEMES_KEY = 'iii-themes'
 /** More than anybody looks through, and far from filling the storage. */
 export const MOST_THEMES = 100
-/** Those of two browsers that moved to one server, and what agents offer. */
-const MOST_READ = 3 * MOST_THEMES
+/** The server's most (`ade/src/theme_store.rs`) and those agents offer. */
+const MOST_READ = 1100
 
 type Data = Record<string, unknown>
 const isData = (value: unknown): value is Data =>

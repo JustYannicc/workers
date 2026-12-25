@@ -344,6 +344,17 @@ describe("an agent's look", () => {
     choose({ dark: 'iris' })
     await choosing
     expect(painted().id).toBe('iris')
+    // Two that wait: the later one for each mode.
+    const forest = offered('agent-3')
+    await Promise.all([
+      chooseOffered(forest, { dark: forest.id }),
+      chooseOffered(forest, { light: forest.id }),
+      chooseOffered(offered('agent-4'), { dark: 'agent-4' }),
+    ])
+    expect(readAppearance()).toMatchObject({
+      lightTheme: 'agent-3',
+      darkTheme: 'agent-4',
+    })
   })
 
   it('can only be undone on another engine, where the theme isn’t', async () => {
