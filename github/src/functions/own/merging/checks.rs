@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::super::super::line::quoted;
+use super::around::{Listening, Wanted};
 use crate::config::Config;
 use crate::reads::gh::graphql;
 use crate::repo::Repo;
@@ -19,7 +20,7 @@ const CHECKS: &str = "{ totalCount pageInfo { endCursor } nodes {
             }
             ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
           } }";
-const SUITES: &str = "{ totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }";
+const SUITES: &str = "{ totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } branch { name } workflowRun { event file { path } } checkRuns { totalCount } } }";
 /// As many of each are looked at. A person decides about a commit with more.
 const MOST: usize = 500;
 
@@ -167,15 +168,59 @@ impl Whose<'_> {
     }
 }
 
-/// Every check finished and green. `is_one_needed`: a workflow checks it, or nobody
-/// can tell, so one of GitHub Actions has to be there.
-pub(super) fn judge(commit: &Value, whose: Whose, is_one_needed: bool) -> Result<(), Stop> {
-    let checks = match commit.get("statusCheckRollup") {
-        Some(Value::Null) if is_one_needed => {
-            return asks(
-                "no check ran on its newest commit, and a workflow listens to it, or nobody can tell",
-            );
+/// By hand anybody starts one, on whatever branch.
+const BY_HAND: &str = "workflow_dispatch";
+
+/// Whether a run is one of the workflow in this file, by an event that it listens to.
+fn is_of(run: &Value, listening: &Listening) -> bool {
+    let path = run["file"]["path"].as_str().unwrap_or_default();
+    let file = path.strip_prefix(".github/workflows/");
+    let events = file.and_then(|file| listening.files.get(file));
+    let event = run["event"].as_str();
+    events.is_some_and(|events| event.is_some_and(|event| events.contains(event)))
+}
+
+/// Which check that has to be there is not, nor is it still going.
+fn missing(commit: &Value, whose: Whose, wanted: Wanted) -> Option<String> {
+    let is_bare = commit.get("statusCheckRollup") == Some(&Value::Null);
+    let listening = match wanted {
+        Wanted::These(listening) => listening,
+        Wanted::Nothing => return None,
+        // Said below, once nothing is going any more.
+        Wanted::One => return None,
+        Wanted::Unknown if is_bare => {
+            return Some("no check ran on its newest commit, and GitHub does not say which workflows listen to it".into());
         }
+        Wanted::Unknown => {
+            return Some("GitHub does not say which workflows listen to its newest commit".into());
+        }
+    };
+    let suites = all(&commit["checkSuites"]).unwrap_or_default();
+    let ran = |file: &&String| {
+        let path = format!(".github/workflows/{file}");
+        suites.iter().any(|suite| {
+            let run = &suite["workflowRun"];
+            suite["app"]["databaseId"] == ACTIONS
+                && whose.branch.is_string()
+                && suite["branch"]["name"] == *whose.branch
+                && run["file"]["path"] == path.as_str()
+                && is_of(run, listening)
+        })
+    };
+    let file = quoted(listening.each.iter().find(|file| !ran(file))?, 60);
+    Some(match is_bare {
+        true => format!(
+            "no check ran on its newest commit, and {file} listens to it, or nobody can tell"
+        ),
+        false => format!(
+            "{file} has no run of its newest commit for its branch, though it listens to it, or nobody can tell"
+        ),
+    })
+}
+
+/// Every check finished and green, and each there that has to be.
+pub(super) fn judge(commit: &Value, whose: Whose, wanted: Wanted) -> Result<(), Stop> {
+    let checks = match commit.get("statusCheckRollup") {
         Some(Value::Null) => Some(&[][..]),
         Some(rollup) => all(&rollup["contexts"]),
         None => None,
@@ -200,21 +245,42 @@ pub(super) fn judge(commit: &Value, whose: Whose, is_one_needed: bool) -> Result
             _ => {}
         }
     }
-    later?;
-    let is_one = |check: &Value| {
-        check["conclusion"] == "SUCCESS"
-            && check["checkSuite"]["app"]["databaseId"] == ACTIONS
-            && whose.has(check)
-    };
-    if is_one_needed && !checks.iter().any(is_one) {
-        return asks("no check of GitHub Actions passed for its branch");
+    match (later, missing(commit, whose, wanted)) {
+        (Err(Stop::Later(why)), Some(missing)) => {
+            return Err(Stop::Later(format!("{why}, and {missing}")));
+        }
+        (Ok(()), Some(missing)) => return asks(missing),
+        (later, None) => later?,
+        (Err(stop), Some(_)) => return Err(stop),
     }
-    Ok(())
+    let is_one = |check: &Value| {
+        let suite = &check["checkSuite"];
+        let run = &suite["workflowRun"];
+        let is_wanted = match wanted {
+            Wanted::These(listening) => is_of(run, listening),
+            _ => run["event"] != BY_HAND,
+        };
+        check["conclusion"] == "SUCCESS"
+            && suite["app"]["databaseId"] == ACTIONS
+            && whose.has(check)
+            && is_wanted
+    };
+    if matches!(wanted, Wanted::Nothing) || checks.iter().any(is_one) {
+        return Ok(());
+    }
+    match commit["statusCheckRollup"] {
+        Value::Null => asks("no check ran on its newest commit, and something may listen to it"),
+        _ => asks("no check of GitHub Actions passed for its branch, by what is pushed there"),
+    }
 }
 
-/// Whether all that is still going is something that the branch requires. GitHub's
-/// auto-merge waits for that alone, and merges past everything else.
-pub(super) fn waits_for_required(commit: &Value) -> bool {
+/// Whether all that is still going is something that the branch requires, and nothing
+/// is missing. GitHub's auto-merge waits for that alone, and merges past everything
+/// else.
+pub(super) fn waits_for_required(commit: &Value, whose: Whose, wanted: Wanted) -> bool {
+    if missing(commit, whose, wanted).is_some() {
+        return false;
+    }
     let checks = all(&commit["statusCheckRollup"]["contexts"]);
     let (Some(checks), Some(suites)) = (checks, all(&commit["checkSuites"])) else {
         return false;

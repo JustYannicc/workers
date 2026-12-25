@@ -343,6 +343,42 @@ async fn where_no_workflow_listens_no_check_is_needed() {
     }
 }
 
+/// With `[skip ci]` in the message the tests don't start, and a labeler still does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_workflow_is_no_stand_in_for_the_one_that_never_ran() {
+    let (day, start) = a_day(listed()).await;
+    let with = |event: &'static str, never: Value| {
+        move |s: &mut Value| {
+            s["workflows"] = json!({
+                "ci.yml": "on: pull_request",
+                "triage.yml": "on: [pull_request_target, workflow_dispatch]"
+            });
+            s["never_ran"] = never.clone();
+            for check in the(s, 482)["checks"].as_array_mut().unwrap() {
+                check["file"] = json!("triage.yml");
+                check["event"] = json!(event);
+            }
+        }
+    };
+    let call = call(json!({}));
+    let target = "pull_request_target";
+    day.runs_it(&start, with(target, json!([])), OPEN, &call)
+        .await;
+    for (event, never, words) in [
+        (target, json!(["ci.yml"]), "has no run of its newest commit"),
+        (
+            "workflow_dispatch",
+            json!([]),
+            "no check of GitHub Actions passed",
+        ),
+    ] {
+        let said = day
+            .stays_open(&start, with(event, never), OPEN, &call)
+            .await;
+        assert!(said.contains("ask_first") && said.contains(words), "{said}");
+    }
+}
+
 /// Every page of them is looked at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_check_on_a_later_page_counts() {
@@ -387,6 +423,7 @@ async fn a_merge_tells_what_it_deploys() {
         "live.yml": "name: Live\non: { push: { branches: [main] } }\njobs: { a: { environment: live } }",
         "docs.yml": "name: Deploy the docs\non: { push: { paths: ['docs/**'] } }",
         "copy.yml": "name: Deploy the original\non: push",
+        "theirs.yml": "name: Deploy theirs\non: push\njobs: { a: { if: \"github.repository == 'mira/shop'\" } }",
         "release.yml": "name: Release\non: { workflow_run: { workflows: [CI] } }",
         "hand.yml": "name: By hand\non: workflow_dispatch\njobs: { a: { environment: staging } }"
     });
@@ -410,10 +447,17 @@ async fn a_merge_tells_what_it_deploys() {
         let said = answers(&rules, id, &with).await;
         assert_eq!(
             said["deploys"],
-            json!(["the shop window", "Live", "Production", "Release"]),
+            json!([
+                "the shop window",
+                "Live",
+                "Production",
+                "Deploy the original",
+                "Release"
+            ]),
             "{said}"
         );
-        let words = "deploys \"the shop window\", \"Live\", \"Production\", may deploy \"Release\"";
+        // Skipped until now, it can run with this one.
+        let words = "deploys \"the shop window\", \"Live\", \"Production\", may deploy \"Deploy the original\", \"Release\"";
         assert_eq!(said["sets_off"], words);
         assert_eq!(said["deploys_unknown"], Value::Null);
         // Nothing found, and everything read.
@@ -429,7 +473,7 @@ async fn a_merge_tells_what_it_deploys() {
         let said = answers(&listed(), id, &hidden).await;
         assert_eq!(
             said["sets_off"],
-            "deploys \"Production\", may deploy \"Live\", \"Release\""
+            "deploys \"Production\", may deploy \"Deploy the original\", \"Live\", \"Release\""
         );
         let dark = |s: &mut Value| s["withheld_parts"] = json!(["r0.item.baseRef.past"]);
         let said = answers(&listed(), id, &dark).await;
@@ -593,7 +637,7 @@ async fn what_a_merge_does_to_pull_requests_may_deploy() {
             let held = json!({ "arguments": call, "within_ms": 4_000 });
             let said = day.call(describer, held).await;
             let words = said["summary"].as_str().unwrap();
-            assert!(words.ends_with(&format!(", {wants}")), "{wants}: {words}");
+            assert!(words.contains(&format!(", {wants}")), "{wants}: {words}");
             let done = day.call(id, call).await;
             assert_eq!(done["sets_off"], wants, "{done}");
         }
@@ -1150,10 +1194,24 @@ async fn what_changes_in_between_is_not_merged() {
             .stays_open(&start, pushed, id, &read_as(json!({})))
             .await;
         assert!(said.contains("head_moved"), "{said}");
-        // GitHub's own word for what a protection holds back by then.
-        let red = but("after_look", json!({ "merge_state": "BLOCKED" }));
-        let said = day.stays_open(&start, red, id, &read_as(json!({}))).await;
-        assert!(said.contains("not mergeable"), "{said}");
+        // GitHub's own word for what a protection holds back by then, or the worker's.
+        let held = but("after_look", json!({ "merge_state": "BLOCKED" }));
+        let said = day.stays_open(&start, held, id, &read_as(json!({}))).await;
+        assert!(said.replace('_', " ").contains("not mergeable"), "{said}");
+    }
+    // A check turned red while the rest was looked up, and nothing requires it.
+    let mut checks = the(&mut start.clone(), 482)["checks"].clone();
+    checks[4]["conclusion"] = json!("FAILURE");
+    for state in ["UNSTABLE", "CLEAN"] {
+        let red = but(
+            "after_look",
+            json!({ "checks": checks, "merge_state": state }),
+        );
+        let said = day.stays_open(&start, red, OPEN, &call(json!({}))).await;
+        assert!(
+            said.contains("ask_first") && said.contains("e2e phone"),
+            "{said}"
+        );
     }
 }
 
@@ -1293,6 +1351,27 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
             r#"GitHub: merge pull request #482 {title} in "acme/shop", at "9f2c1ab000000000", into "main", squashed{bot}"#
         )
     };
+    // Nobody was refused before: then the line looks itself, or says that it can't.
+    let red = |s: &mut Value| {
+        the(s, 482)["checks"][4]["conclusion"] = json!("FAILURE");
+        the(s, 482)["merge_state"] = json!("UNSTABLE");
+    };
+    let mut patient = json!({ "arguments": read_as(json!({})) });
+    patient["within_ms"] = json!(4_000);
+    day.change(red);
+    let said = day.call(describer, patient.clone()).await;
+    let because = ". It asks since the check \"e2e phone\" ended as \"FAILURE\"";
+    assert_eq!(said["summary"], line("") + because);
+    day.change(|s| s["fails"] = json!("error connecting to api.github.com"));
+    let said = day.call(describer, patient.clone()).await;
+    let words = said["summary"].as_str().unwrap();
+    assert!(
+        words.ends_with(". Why it asks could not be looked up"),
+        "{words}"
+    );
+    day.change(|s| *s = start.clone());
+    let said = day.call(describer, patient).await;
+    assert_eq!(said["summary"], line(""));
     // The refusal a moment ago says why, also when GitHub is silent by now.
     let failed = |s: &mut Value| {
         the(s, 482)["checks"][4]["conclusion"] = json!("FAILURE");

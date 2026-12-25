@@ -1,0 +1,21 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  r0: repository(owner: $owner, name: $name) {
+    item: issueOrPullRequest(number: $number) {
+      ... on PullRequest {
+        state isDraft headRefOid baseRefName mergeStateStatus mergeable reviewDecision
+        commits(last: 1) { nodes { commit { tree { entries { name type mode oid } } 
+          oid
+          statusCheckRollup { contexts(first: 100) { totalCount pageInfo { endCursor } nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion startedAt isRequired(pullRequestNumber: $number)
+              checkSuite { id app { databaseId } branch { name } workflowRun { runNumber event file { path } workflow { databaseId } } }
+            }
+            ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
+          } } }
+          checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } branch { name } workflowRun { event file { path } } checkRuns { totalCount } } }
+        } } }
+      }
+    }
+  }
+}

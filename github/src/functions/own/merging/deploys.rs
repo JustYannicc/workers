@@ -3,9 +3,9 @@
 //!
 //! - Workflows that the push of the merge starts by its files, and those that
 //!   follow them, when they have an environment or a name that says so. One whose
-//!   last runs on the branch were all skipped is left out: a copy of somebody's
-//!   project brings their workflows along.
-//! - Those that start with what the merge does to pull requests: see [`events`].
+//!   last runs on the branch were all skipped may still run. One that wants another
+//!   repository by its `if:` never does: see [`never_runs`].
+//! - Those that start with what the merge does to pull requests: see [`pulls`].
 //! - Environments that were deployed with the last commits of the branch by
 //!   somebody else than a workflow, as Vercel does.
 
@@ -16,15 +16,16 @@ use serde_yaml_ng::Value as Yaml;
 
 use super::super::super::line::Deploys;
 use super::super::branches::{takes, touches};
+use super::super::skipped::never_runs;
 use super::super::workflows::{self, on};
 use super::around::Around;
-use super::events;
+use super::pulls;
 use crate::config::Config;
 use crate::reads::gh::rest;
 use crate::repo::Repo;
 
 /// What is asked of the branch it goes into.
-pub(super) const OF_PAST: &str = "{ ... on Commit { history(first: 10) { nodes { deployments(first: 10) { nodes { environment } } } } } }";
+pub(super) const OF_PAST: &str = "{ ... on Commit { history(first: 10) { nodes { deployments(first: 10) { totalCount nodes { environment } } } } } }";
 
 const SAYS_SO: [&str; 3] = ["deploy", "release", "publish"];
 /// So many of its last runs have to be skipped, or all there are.
@@ -64,17 +65,21 @@ pub(super) async fn look(
     let (found, is_all) = found(around, base);
     all.is_unknown |= !is_all;
     let within = within.min(WITHIN);
-    let events = events::look(cfg, to, around, base, within);
+    let events = pulls::look(cfg, to, around, base, within);
     let (ran, (named, are_all)) = tokio::join!(ran(cfg, to, base, found, within), events);
     for (one, ran) in ran {
         match ran {
             Some(true) if one.is_sure => all.sure.push(one.name),
-            Some(false) => {}
+            // Skipped until now, it can run with this one: a release often asks for a
+            // word in the message.
             _ => all.maybe.push(one.name),
         }
     }
     match environments(around) {
-        Some(deployed) => all.sure.extend(deployed),
+        Some((deployed, are_all)) => {
+            all.sure.extend(deployed);
+            all.is_unknown |= !are_all;
+        }
         None => all.is_unknown = true,
     }
     all.is_unknown |= !are_all;
@@ -123,8 +128,9 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
     let (flows, is_all) = after(around);
     let is_on = |file: &str| around.is_on(file);
     let mut started: Vec<(usize, bool)> = Vec::new();
+    let is_on = |file: &str, flow: &Yaml| is_on(file) && !is_foreign(flow, around.repository());
     for (n, (file, flow)) in flows.iter().enumerate() {
-        let Some(push) = on(flow, "push").filter(|_| is_on(file)) else {
+        let Some(push) = on(flow, "push").filter(|_| is_on(file, flow)) else {
             continue;
         };
         let starts = [
@@ -140,7 +146,7 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
     // Each round finds those that follow one of the last.
     loop {
         let follows = |(n, (file, flow)): (usize, &(&str, Yaml))| {
-            let after = on(flow, "workflow_run").filter(|_| is_on(file))?;
+            let after = on(flow, "workflow_run").filter(|_| is_on(file, flow))?;
             let is_new = started.iter().all(|(known, _)| *known != n);
             let is_there = takes(after, base) != Some(false);
             let is_one = started
@@ -156,11 +162,12 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
     }
     let mut all: Vec<Found> = started
         .into_iter()
-        .filter(|(n, _)| deploys(&flows, *n, Looks::Real))
-        .map(|(n, is_sure)| Found {
+        .map(|(n, is_sure)| (n, is_sure, deploys(&flows, n, Looks::Real)))
+        .filter(|(_, _, deploys)| *deploys != Is::No)
+        .map(|(n, is_sure, deploys)| Found {
             file: flows[n].0.to_string(),
             name: name_of(flows[n].0, &flows[n].1).to_string(),
-            is_sure,
+            is_sure: is_sure && deploys == Is::Yes,
         })
         .collect();
     all.sort_by_key(|one| !one.is_sure);
@@ -190,33 +197,59 @@ impl Looks {
     }
 }
 
-pub(super) fn deploys(flows: &[(&str, Yaml)], n: usize, looks: Looks) -> bool {
+/// Whether a workflow deploys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Is {
+    No,
+    /// A job of it runs a workflow of another repository, which nobody reads here.
+    Maybe,
+    Yes,
+}
+
+/// Whether it wants another repository than the one it is in. Without the name of
+/// that nobody can tell.
+pub(super) fn is_foreign(flow: &Yaml, repository: Option<&str>) -> bool {
+    repository.is_some_and(|repository| never_runs(flow, repository))
+}
+
+pub(super) fn deploys(flows: &[(&str, Yaml)], n: usize, looks: Looks) -> Is {
     let (file, flow) = &flows[n];
     let says = format!("{} {file}", name_of(file, flow)).to_lowercase();
-    SAYS_SO.iter().any(|word| says.contains(word))
-        || (looks == Looks::Previews && is_preview(&says))
-        || has_environment(flows, n, looks, &mut Vec::new())
+    let is_named = SAYS_SO.iter().any(|word| says.contains(word))
+        || (looks == Looks::Previews && is_preview(&says));
+    match is_named {
+        true => Is::Yes,
+        false => environment(flows, n, looks, &mut Vec::new()),
+    }
 }
 
 /// Whether one of its jobs has an environment, also one in a file of the same folder
-/// that it calls. `seen`: each counts once, so
-/// that those which call each other come to an end.
-fn has_environment(flows: &[(&str, Yaml)], n: usize, looks: Looks, seen: &mut Vec<usize>) -> bool {
+/// that it calls. `seen`: each counts once, so that those which call each other come
+/// to an end.
+fn environment(flows: &[(&str, Yaml)], n: usize, looks: Looks, seen: &mut Vec<usize>) -> Is {
     if seen.contains(&n) {
-        return false;
+        return Is::No;
     }
     seen.push(n);
     let jobs = flows[n].1.get("jobs").unwrap_or(&Yaml::Null);
     if texts(jobs).iter().any(|name| looks.counts(name)) {
-        return true;
+        return Is::Yes;
     }
-    let mut jobs = jobs.as_mapping().into_iter().flatten();
-    jobs.any(|(_, job)| {
-        let called = job.get("uses").and_then(Yaml::as_str);
-        let called = called.and_then(|uses| uses.strip_prefix("./.github/workflows/"));
-        let at = flows.iter().position(|(file, _)| Some(*file) == called);
-        at.is_some_and(|at| has_environment(flows, at, looks, seen))
-    })
+    let mut found = Is::No;
+    for (_, job) in jobs.as_mapping().into_iter().flatten() {
+        let Some(called) = job.get("uses").and_then(Yaml::as_str) else {
+            continue;
+        };
+        let is = match called.strip_prefix("./.github/workflows/") {
+            None => Is::Maybe,
+            Some(called) => {
+                let at = flows.iter().position(|(file, _)| *file == called);
+                at.map_or(Is::No, |at| environment(flows, at, looks, seen))
+            }
+        };
+        found = found.max(is);
+    }
+    found
 }
 
 fn is_preview(environment: &str) -> bool {
@@ -225,8 +258,8 @@ fn is_preview(environment: &str) -> bool {
 
 /// What was deployed with the last commits of the branch, each once. One that a
 /// workflow names is up to that workflow: GitHub files it under the branch also
-/// when a person started it by hand.
-fn environments(around: &Around) -> Option<Vec<String>> {
+/// when a person started it by hand. And whether GitHub gave all of them.
+fn environments(around: &Around) -> Option<(Vec<String>, bool)> {
     let (flows, _) = after(around);
     let of_flows: Vec<String> = flows
         .iter()
@@ -237,15 +270,18 @@ fn environments(around: &Around) -> Option<Vec<String>> {
         of_flows.iter().any(is_it)
     };
     let mut all: Vec<String> = Vec::new();
+    let mut are_all = true;
     for commit in around.past()?["nodes"].as_array()? {
-        for one in commit["deployments"]["nodes"].as_array()? {
+        let deployed = commit["deployments"]["nodes"].as_array()?;
+        are_all &= commit["deployments"]["totalCount"] == deployed.len();
+        for one in deployed {
             let name = one["environment"].as_str()?;
             if !is_preview(name) && !is_of_flow(name) && all.iter().all(|known| known != name) {
                 all.push(name.to_string());
             }
         }
     }
-    Some(all)
+    Some((all, are_all))
 }
 
 /// The text of each `environment` in the jobs of a workflow.
@@ -453,6 +489,45 @@ mod tests {
     }
 
     #[test]
+    fn what_another_repository_runs_may_deploy() {
+        let of = |uses: &str, more: &str| {
+            format!("name: Main\non: push\njobs: {{ a: {{ uses: \"{uses}\" }}{more} }}")
+        };
+        let away = of("mira/tools/.github/workflows/x.yml@v1", "");
+        assert_eq!(told(&[("a.yml", &away)], &["a"]), [("Main".into(), false)]);
+        let both = of(
+            "mira/tools/.github/workflows/x.yml@v1",
+            ", b: { environment: live }",
+        );
+        assert_eq!(told(&[("a.yml", &both)], &["a"]), [("Main".into(), true)]);
+        // Also behind one of its own.
+        let own = of("./.github/workflows/b.yml", "");
+        let second =
+            "on: workflow_call\njobs: { a: { uses: mira/tools/.github/workflows/x.yml@v1 } }";
+        assert_eq!(
+            told(&[("a.yml", &own), ("b.yml", second)], &["a"]),
+            [("Main".into(), false)]
+        );
+    }
+
+    #[test]
+    fn a_copy_of_somebody_elses_is_left_out() {
+        let of = |name: &str| {
+            format!(
+                "name: Release\non: push\njobs: {{ a: {{ if: \"github.repository == '{name}'\" }} }}"
+            )
+        };
+        assert_eq!(told(&[("a.yml", &of("mira/shop"))], &["a"]), []);
+        let own = of("Acme/shop");
+        assert_eq!(told(&[("a.yml", &own)], &["a"]), [("Release".into(), true)]);
+        // Nobody knows which one this is.
+        let theirs = of("mira/shop");
+        let mut some = around([&[], &[("a.yml", &theirs)], &[]], &["a"]);
+        some.data["r0"]["nameWithOwner"] = Value::Null;
+        assert_eq!(found(&some, "main").0.len(), 1);
+    }
+
+    #[test]
     fn what_the_merge_brings_counts() {
         let deploy = ("a.yml", "name: Deploy\non: push\njobs: {}");
         let quiet = ("a.yml", "name: Deploy\non: workflow_dispatch\njobs: {}");
@@ -500,11 +575,15 @@ mod tests {
         ];
         let commits = all.map(|names| {
             let nodes: Vec<Value> = names.iter().map(|n| json!({ "environment": n })).collect();
-            json!({ "deployments": { "nodes": nodes } })
+            json!({ "deployments": { "totalCount": nodes.len(), "nodes": nodes } })
         });
         some.data["r0"]["item"]["baseRef"]["past"] = json!({ "history": { "nodes": commits } });
-        let wants = Some(vec!["Production".to_string(), "docs".into()]);
-        assert_eq!(environments(&some), wants);
+        let wants = vec!["Production".to_string(), "docs".into()];
+        assert_eq!(environments(&some), Some((wants.clone(), true)));
+        // More than GitHub gives at once.
+        some.data["r0"]["item"]["baseRef"]["past"]["history"]["nodes"][0]["deployments"]["totalCount"] =
+            json!(11);
+        assert_eq!(environments(&some), Some((wants, false)));
         some.data["r0"]["item"]["baseRef"]["past"] = Value::Null;
         assert_eq!(environments(&some), None);
     }

@@ -33,7 +33,7 @@ query($owner: String!, $name: String!, $number: Int!, $head: String!, $since: Gi
             }
             ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
           } } }
-          checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }
+          checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } branch { name } workflowRun { event file { path } } checkRuns { totalCount } } }
         } } }
       }
     }

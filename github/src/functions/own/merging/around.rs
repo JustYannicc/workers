@@ -1,7 +1,7 @@
 //! What a pull request changes and which workflows there are around it: at its
 //! newest commit, at the branch it goes into and at the default branch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
@@ -10,8 +10,8 @@ use serde_yaml_ng::Value as Yaml;
 use super::super::branches::{takes, touches};
 use super::super::workflows::{self, OF_COMMIT, on};
 use super::deploys::OF_PAST;
-use super::events::OF_FROM;
 use super::look::Ends;
+use super::pulls::OF_FROM;
 use crate::config::Config;
 use crate::reads::gh::{graphql, rest};
 use crate::repo::Repo;
@@ -26,7 +26,7 @@ fn question() -> String {
     format!(
         "query($owner: String!, $name: String!, $number: Int!) {{
   r0: repository(owner: $owner, name: $name) {{
-    id
+    id nameWithOwner
     default: object(expression: \"HEAD\") {OF_COMMIT}
     item: pullRequest(number: $number) {{
       headRefOid headRefName
@@ -67,6 +67,44 @@ pub(super) struct Around {
     /// By the name of its file, whether a workflow is switched on: none when GitHub
     /// does not say.
     pub on: Option<BTreeMap<String, bool>>,
+    /// Whether GitHub checks it with a workflow of its own, which has no file: none
+    /// when it does not say.
+    pub scans: Option<bool>,
+}
+
+/// The workflows that start by themselves with what is pushed to the pull request,
+/// surely or maybe: by the name of its file, the events of each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Listening {
+    pub files: BTreeMap<String, BTreeSet<&'static str>>,
+    /// Those that do so for each commit. One with `types: [opened]` alone says
+    /// nothing about a later one, so it can pass and is never missed.
+    pub each: BTreeSet<String>,
+    is_sure: bool,
+    /// Nothing else can be there: no scan of GitHub's own.
+    is_all: bool,
+}
+
+/// Which checks have to be there.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Wanted<'a> {
+    Nothing,
+    /// One that passed, of whatever workflow.
+    One,
+    /// Of each of these a run, and one that passed.
+    These(&'a Listening),
+    /// Nobody can tell.
+    Unknown,
+}
+
+impl Listening {
+    pub(super) fn wanted(&self) -> Wanted<'_> {
+        match (self.files.is_empty(), self.is_all) {
+            (false, _) => Wanted::These(self),
+            (true, true) => Wanted::Nothing,
+            (true, false) => Wanted::One,
+        }
+    }
 }
 
 fn paths(files: &Value) -> Option<Vec<String>> {
@@ -92,8 +130,10 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
         rest(cfg, host, &path)
     );
     let data = found?.data;
+    let switches = switches.unwrap_or_default();
     let mut around = Around {
-        on: switches.ok().as_ref().and_then(switched),
+        on: switched(&switches),
+        scans: scans(&switches),
         ..Around::default()
     };
     let mut list = data["r0"]["item"]["files"].clone();
@@ -130,9 +170,22 @@ fn switched(told: &Value) -> Option<BTreeMap<String, bool>> {
     let all = told["workflows"].as_array()?;
     let one = |one: &Value| {
         let name = one["path"].as_str()?.strip_prefix(".github/workflows/")?;
-        Some((name.to_string(), one["state"] == "active"))
+        // A state that is not known here can be that of one which starts.
+        let state = one["state"].as_str().unwrap_or_default();
+        Some((name.to_string(), !state.starts_with("disabled")))
     };
     (told["total_count"] == all.len()).then(|| all.iter().filter_map(one).collect())
+}
+
+/// Code scanning by GitHub's own setup: it is in the same list, without a file.
+fn scans(told: &Value) -> Option<bool> {
+    let all = told["workflows"].as_array()?;
+    let is_scan = |one: &Value| {
+        let path = one["path"].as_str().unwrap_or_default();
+        let state = one["state"].as_str().unwrap_or_default();
+        path.starts_with("dynamic/github-code-scanning/") && !state.starts_with("disabled")
+    };
+    (told["total_count"] == all.len()).then(|| all.iter().any(is_scan))
 }
 
 impl Around {
@@ -190,12 +243,20 @@ impl Around {
         known != Some(&false)
     }
 
-    /// Whether a workflow starts by itself with what is pushed to the pull request,
-    /// so that a check of it has to be there. None when nobody can tell.
-    pub(super) fn is_checked(&self) -> Option<bool> {
+    /// The name of the repository, as GitHub has it now.
+    pub(super) fn repository(&self) -> Option<&str> {
+        self.data["r0"]["nameWithOwner"].as_str()
+    }
+
+    /// What starts by itself with a push to the pull request, so that a check of it
+    /// has to be there. None when nobody can tell.
+    pub(super) fn listening(&self) -> Option<Listening> {
         let base = self.base()?;
         let head = self.head()?;
-        let mut is_sure = true;
+        let mut all = Listening {
+            is_all: self.scans == Some(false),
+            ..Listening::default()
+        };
         // Where GitHub reads the workflows for each event: from the merge of the
         // two for the first, from the default branch for the second, which was the
         // one it goes into until December 2025, and from what is pushed.
@@ -206,42 +267,69 @@ impl Around {
             (self.into(), &[of_pull, of_target]),
             (&self.data["r0"]["default"], &[of_target]),
         ] {
-            let Some(flows) = workflows::read(commit) else {
-                is_sure = false;
-                continue;
-            };
-            for (_, flow) in flows.iter().filter(|(file, _)| self.is_on(file)) {
-                match self.starts(flow.as_ref(), events) {
-                    Some(true) => return Some(true),
-                    Some(false) => {}
-                    None => is_sure = false,
+            for (file, flow) in workflows::read(commit)? {
+                if self.is_on(file) {
+                    self.hears(file, flow.as_ref(), events, &mut all);
                 }
             }
         }
-        is_sure.then_some(false)
+        Some(all)
     }
 
-    fn starts(&self, flow: Option<&Yaml>, events: &[(&str, &str)]) -> Option<bool> {
-        let flow = flow?;
-        let mut is_sure = true;
+    /// Adds a workflow with those of the events that it may start with.
+    fn hears(
+        &self,
+        file: &str,
+        flow: Option<&Yaml>,
+        events: &[(&'static str, &str)],
+        all: &mut Listening,
+    ) {
         for (event, branch) in events {
-            let Some(more) = on(flow, event) else {
-                continue;
+            // One that can't be read may listen to each of them.
+            let (starts, is_each) = match flow {
+                None => (None, true),
+                Some(flow) => {
+                    let Some(more) = on(flow, event) else {
+                        continue;
+                    };
+                    let parts = [
+                        is_by_push(more),
+                        takes(more, branch),
+                        touches(more, &self.files, self.are_all),
+                    ];
+                    let starts = if parts.contains(&Some(false)) {
+                        Some(false)
+                    } else {
+                        (!parts.contains(&None)).then_some(true)
+                    };
+                    let is_push = *event == "push";
+                    (
+                        starts,
+                        is_push || has_type(more, &["synchronize"]) != Some(false),
+                    )
+                }
             };
-            let all = [
-                is_by_push(more),
-                takes(more, branch),
-                touches(more, &self.files, self.are_all),
-            ];
-            if all.contains(&Some(false)) {
+            if starts == Some(false) {
                 continue;
             }
-            if !all.contains(&None) {
-                return Some(true);
+            all.is_sure |= starts == Some(true);
+            all.files
+                .entry(file.to_string())
+                .or_default()
+                .insert(*event);
+            if is_each {
+                all.each.insert(file.to_string());
             }
-            is_sure = false;
         }
-        is_sure.then_some(false)
+    }
+
+    /// Whether a check has to be there at all.
+    pub(super) fn is_checked(&self) -> Option<bool> {
+        let all = self.listening()?;
+        match all.wanted() {
+            Wanted::Nothing => Some(false),
+            _ => all.is_sure.then_some(true),
+        }
     }
 }
 
@@ -287,6 +375,7 @@ pub(super) mod tests {
         let [newest, into, default] = flows;
         Around {
             data: json!({ "r0": {
+                "nameWithOwner": "acme/shop",
                 "default": commit("d", default),
                 "item": {
                     "headRefOid": HEAD, "headRefName": "backoff",
@@ -298,6 +387,7 @@ pub(super) mod tests {
             are_all: true,
             is_cut: false,
             on: Some(BTreeMap::new()),
+            scans: Some(false),
         }
     }
 
@@ -418,6 +508,27 @@ pub(super) mod tests {
         ] });
         let on = switched(&told).unwrap();
         assert_eq!((on["ci.yml"], on["old.yml"]), (true, false));
+        // Only what somebody or GitHub switched off is off.
+        for (state, is_on) in [
+            ("active", true),
+            ("deleted", true),
+            ("disabled_inactivity", false),
+            ("disabled_fork", false),
+        ] {
+            let one = json!({ "total_count": 1, "workflows": [{ "path": ".github/workflows/ci.yml", "state": state }] });
+            assert_eq!(switched(&one).unwrap()["ci.yml"], is_on, "{state}");
+            let scan = json!({ "total_count": 1, "workflows": [{ "path": "dynamic/github-code-scanning/codeql", "state": state }] });
+            assert_eq!(scans(&scan), Some(is_on), "{state}");
+        }
+        let bots = json!({ "total_count": 1, "workflows": [{ "path": "dynamic/dependabot/dependabot-updates", "state": "active" }] });
+        assert_eq!((scans(&told), scans(&bots)), (Some(false), Some(false)));
+        assert_eq!(
+            (
+                scans(&json!({ "total_count": 3, "workflows": [] })),
+                scans(&json!({}))
+            ),
+            (None, None)
+        );
         let part = json!({ "total_count": 3, "workflows": told["workflows"] });
         assert_eq!(switched(&part), None);
         assert_eq!(switched(&json!({})), None);

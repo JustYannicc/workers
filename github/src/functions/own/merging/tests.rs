@@ -34,7 +34,11 @@ fn check(name: &str, conclusion: &str, run: u64) -> Value {
 }
 
 fn suite(run: u64, status: &str, conclusion: Value, checks: usize) -> Value {
-    json!({ "id": format!("CS_{run}"), "status": status, "conclusion": conclusion, "app": { "databaseId": 15368 }, "checkRuns": { "totalCount": checks } })
+    let ran = json!({ "event": "pull_request", "file": { "path": ".github/workflows/ci.yml" } });
+    json!({
+        "id": format!("CS_{run}"), "status": status, "conclusion": conclusion, "app": { "databaseId": 15368 },
+        "branch": { "name": "backoff" }, "workflowRun": ran, "checkRuns": { "totalCount": checks }
+    })
 }
 
 fn list(nodes: Vec<Value>) -> Value {
@@ -117,7 +121,7 @@ fn seen(data: Value) -> Seen {
 }
 
 fn judged(seen: &Seen, more: Value, about: About) -> Result<(), Stop> {
-    judged_with(seen, more, about, None)
+    judged_with(seen, more, about, Some(&listening("on: pull_request")))
 }
 
 fn judged_with(
@@ -324,7 +328,7 @@ fn the_reason_begins_with_the_pull_request() {
             &seen(data),
             &place,
             About::Merge,
-            None,
+            Some(&listening("on: pull_request")),
             None,
         )
     };
@@ -700,7 +704,9 @@ fn what_goes_along_is_known_or_asked_about() {
             About::Queue => Standing::Queues("R".into(), bot()),
             _ => Standing::Merges("R".into()),
         };
-        let got = |along: Option<&Along>| judge(&call, &seen, &standing, about, None, along);
+        let heard = listening("on: pull_request");
+        let got =
+            |along: Option<&Along>| judge(&call, &seen, &standing, about, Some(&heard), along);
         let why = |got: Result<(), Stop>| match got {
             Err(Stop::Asks(why)) => why,
             other => format!("{other:?}"),
@@ -1072,22 +1078,23 @@ fn no_check_is_needed_where_no_workflow_listens() {
     asked_about(got(&none, "on: pull_request"), "no check ran");
     // Nobody can tell.
     asked_about(got(&none, "on: 7"), "no check ran");
-    asked_about(judged(&none, json!({}), About::Merge), "no check ran");
+    let unknown = judged_with(&none, json!({}), About::Merge, None);
+    asked_about(unknown, "no check ran");
     // What is known is about another commit.
     let mut moved = listening(quiet);
     moved.data["r0"]["item"]["headRefOid"] = json!(BASE);
     let old = judged_with(&none, json!({}), About::Merge, Some(&moved));
-    asked_about(old, "no check ran");
+    assert!(
+        matches!(&old, Err(Stop::Later(why)) if why.contains("was pushed")),
+        "{old:?}"
+    );
     // What is there counts all the same: a status of an app, and a run.
     let state = |state: &str| {
         let status = json!({ "__typename": "StatusContext", "context": "Preview", "state": state });
         checks(json!({ "contexts": list(vec![status]) }), Vec::new())
     };
     assert_eq!(got(&state("SUCCESS"), quiet), Ok(()));
-    asked_about(
-        got(&state("SUCCESS"), "on: push"),
-        "no check of GitHub Actions",
-    );
+    asked_about(got(&state("SUCCESS"), "on: push"), "\"ci.yml\" has no run");
     asked_about(got(&state("FAILURE"), quiet), "Preview");
     let going = checks(Value::Null, vec![suite(5, "QUEUED", Value::Null, 0)]);
     assert!(matches!(got(&going, quiet), Err(Stop::Later(_))));
@@ -1100,11 +1107,163 @@ fn no_check_is_needed_where_no_workflow_listens() {
         set(&mut data, &format!("{ITEM}/{field}"), value.clone());
         assert_eq!(got(&seen(data), quiet), Ok(()), "{field}");
         let data = with(&format!("{ITEM}/{field}"), value);
-        asked_about(got(&seen(data), "on: push"), "for another branch");
+        asked_about(got(&seen(data), "on: pull_request"), "for another branch");
     }
     // A bot has its own rules.
     let queued = judged_with(&none, json!({}), About::Queue, Some(&listening(quiet)));
     asked_about(queued, "no check ran");
+}
+
+/// A run of another workflow, of another event or one by hand says nothing about the
+/// one that has to be there.
+#[test]
+fn each_workflow_that_listens_has_to_have_run() {
+    // What ran: the file, the event, how the run ended, and how its check did.
+    let ran = |runs: &[(&str, &str, &str, Option<&str>)]| {
+        let (mut suites, mut checks) = (Vec::new(), Vec::new());
+        for (run, (file, event, ended, checked)) in (5..).zip(runs) {
+            let is_done = !ended.is_empty();
+            let status = if is_done { "COMPLETED" } else { "IN_PROGRESS" };
+            let of =
+                json!({ "event": event, "file": { "path": format!(".github/workflows/{file}") } });
+            let ended = if is_done { json!(ended) } else { Value::Null };
+            let mut suite = suite(run, status, ended, usize::from(checked.is_some()));
+            suite["workflowRun"] = of.clone();
+            suites.push(suite);
+            if let Some(checked) = checked {
+                let mut check = check("Unit", checked, run);
+                let fields = of.as_object().unwrap().clone();
+                let run = check["checkSuite"]["workflowRun"].as_object_mut().unwrap();
+                run.extend(fields);
+                checks.push(check);
+            }
+        }
+        let mut data = with(
+            &format!("{COMMIT}/statusCheckRollup/contexts"),
+            list(checks),
+        );
+        set(&mut data, &format!("{COMMIT}/checkSuites"), list(suites));
+        data
+    };
+    let around = |triage: &str| {
+        let flows = [("ci.yml", "on: pull_request"), ("triage.yml", triage)];
+        let mut around = around([&flows, &flows, &flows], &["docs/a.md"]);
+        around.data["r0"]["item"]["baseRef"]["target"]["oid"] = json!(BASE);
+        around
+    };
+    let target = "on: pull_request_target";
+    let got = |runs: &[(&str, &str, &str, Option<&str>)], triage: &str| {
+        judged_with(
+            &seen(ran(runs)),
+            json!({}),
+            About::Merge,
+            Some(&around(triage)),
+        )
+    };
+    let green = Some("SUCCESS");
+    let ci = ("ci.yml", "pull_request", "SUCCESS", green);
+    let triage = ("triage.yml", "pull_request_target", "SUCCESS", green);
+    assert_eq!(got(&[ci, triage], target), Ok(()));
+    // `[skip ci]` in the message, or anything else that kept it from starting.
+    asked_about(got(&[triage], target), "\"ci.yml\" has no run");
+    asked_about(got(&[ci], target), "\"triage.yml\" has no run");
+    for event in ["workflow_dispatch", "push", "schedule"] {
+        let other = ("ci.yml", event, "SUCCESS", green);
+        asked_about(got(&[other, triage], target), "\"ci.yml\" has no run");
+    }
+    // Skipped by its own `if:` it leaves a check or none, and one has to pass.
+    let skipped = ("triage.yml", "pull_request_target", "SKIPPED", None);
+    assert_eq!(got(&[ci, skipped], target), Ok(()));
+    let quiet = ("ci.yml", "pull_request", "SKIPPED", Some("SKIPPED"));
+    asked_about(got(&[quiet, skipped], target), "no check of GitHub Actions");
+    // One by hand is not the one that has to pass either.
+    let by_hand = ("triage.yml", "workflow_dispatch", "SUCCESS", green);
+    asked_about(
+        got(&[quiet, skipped, by_hand], target),
+        "no check of GitHub Actions",
+    );
+    // It may be on its way.
+    let going = ("ci.yml", "pull_request", "", None);
+    assert!(matches!(got(&[going, triage], target), Err(Stop::Later(_))));
+    let Err(Stop::Later(why)) = got(&[going], target) else {
+        panic!("one is going");
+    };
+    assert!(why.contains("\"triage.yml\" has no run"), "{why}");
+    // What starts with the opening alone says nothing about a later commit.
+    let opened = "on: { pull_request_target: { types: [opened] } }";
+    assert_eq!(got(&[ci], opened), Ok(()));
+    asked_about(got(&[triage], opened), "\"ci.yml\" has no run");
+    // One that can't be read may listen.
+    asked_about(got(&[ci], "on: 7"), "\"triage.yml\" has no run");
+    // Nobody knows which do.
+    let nobody = judged_with(&seen(ran(&[ci])), json!({}), About::Merge, None);
+    asked_about(nobody, "which workflows listen");
+    // A run for another branch.
+    let mut theirs = ran(&[ci, triage]);
+    let at = format!("{COMMIT}/checkSuites/nodes/0/branch/name");
+    set(&mut theirs, &at, json!("other"));
+    let theirs = judged_with(
+        &seen(theirs),
+        json!({}),
+        About::Merge,
+        Some(&around(target)),
+    );
+    asked_about(theirs, "\"ci.yml\" has no run");
+    // Auto-merge would not wait for one that never started.
+    let auto = |runs: &[(&str, &str, &str, Option<&str>)]| {
+        let mut data = ran(runs);
+        set(
+            &mut data,
+            &format!("{ITEM}/mergeStateStatus"),
+            json!("BLOCKED"),
+        );
+        data["r0"]["autoMergeAllowed"] = json!(true);
+        let mut check = check("Unit", "SUCCESS", 5);
+        check["status"] = json!("IN_PROGRESS");
+        check["isRequired"] = json!(true);
+        let one = list(vec![check]);
+        set(
+            &mut data,
+            &format!("{COMMIT}/statusCheckRollup/contexts"),
+            one,
+        );
+        judged_with(
+            &seen(data),
+            json!({ "auto": true }),
+            About::Merge,
+            Some(&around(target)),
+        )
+    };
+    let going = ("ci.yml", "pull_request", "", green);
+    assert_eq!(auto(&[going, triage]), Ok(()));
+    assert!(matches!(auto(&[going]), Err(Stop::Later(_))));
+}
+
+/// Code scanning by GitHub's own setup has no file.
+#[test]
+fn a_scan_of_githubs_own_may_have_to_be_there() {
+    let quiet = "on: { pull_request: { paths: ['server/**'] } }";
+    let none = {
+        let mut data = with(&format!("{COMMIT}/statusCheckRollup"), Value::Null);
+        set(
+            &mut data,
+            &format!("{COMMIT}/checkSuites"),
+            list(Vec::new()),
+        );
+        seen(data)
+    };
+    for (scans, runs) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let mut around = listening(quiet);
+        around.scans = scans;
+        let got = judged_with(&none, json!({}), About::Merge, Some(&around));
+        assert_eq!(got.is_ok(), runs, "{scans:?}: {got:?}");
+        assert_eq!(is_unchecked(&none, Some(&around)), runs);
+        // Its own run is one that passed.
+        assert_eq!(
+            judged_with(&seen(good()), json!({}), About::Merge, Some(&around)),
+            Ok(())
+        );
+    }
 }
 
 /// GitHub waits for what the branch requires, and gh merges at once where that is
@@ -1180,7 +1339,8 @@ fn auto_waits_for_what_is_required_alone() {
     )));
 }
 
-fn checked(more: Vec<Value>, suites: Vec<Value>) -> Result<(), Stop> {
+fn checked(more: Vec<Value>, mut suites: Vec<Value>) -> Result<(), Stop> {
+    suites.push(suite(5, "COMPLETED", json!("SUCCESS"), 1));
     let mut data = good();
     let mut all = vec![check("Unit", "SUCCESS", 5)];
     all.extend(more);

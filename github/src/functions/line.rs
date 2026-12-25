@@ -76,6 +76,8 @@ pub(crate) struct Heard {
     pub listens: Option<bool>,
     /// Why the open one of the two left it to a person: for a merge alone.
     pub why: Option<String>,
+    /// That could not be looked up in time.
+    pub is_why_unknown: bool,
     /// Whether the branch has a merge queue: for a merge alone too.
     pub queue: Option<bool>,
     /// The branch it goes into: for a merge alone, like the next five.

@@ -521,17 +521,25 @@ class Graph:
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
                         'detailsUrl': f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
                         'isRequired': c.get('required', False), 'checkSuite': {'id': f"CS_{c['run']}", 'app': {'databaseId': 15368}, 'branch': {'name': c.get('branch', i['head'])}, 'workflowRun': {
-                            'databaseId': c['run'], 'runNumber': c['run'], 'event': 'pull_request', 'file': {'path': '.github/workflows/ci.yml'}, 'workflow': {'name': 'CI', 'databaseId': 1}}}})
+                            'databaseId': c['run'], 'runNumber': c['run'], 'event': c.get('event', 'pull_request'), 'file': {'path': f".github/workflows/{c.get('file', 'ci.yml')}"}, 'workflow': {'name': 'CI', 'databaseId': 1}}}})
         return out
 
     def suites(self, i, checks):
-        """One for each run, and that of an app which never says anything."""
-        out = [{'id': 'CS_other', 'status': 'QUEUED', 'conclusion': None, 'app': {'databaseId': 7}, 'checkRuns': []}]
+        """One for each run, and that of an app which never says anything. With checks each other workflow ran too, and skipped
+        all it has: that leaves no check. Those in `never_ran` did not start."""
+        out = [{'id': 'CS_other', 'status': 'QUEUED', 'conclusion': None, 'app': {'databaseId': 7}, 'checkRuns': [], 'branch': None, 'workflowRun': None}]
         for ran in sorted({c['checkSuite']['id'] for c in checks}):
             its = [c for c in checks if c['checkSuite']['id'] == ran]
             done = all(c['status'] == 'COMPLETED' for c in its)
             failed = [c['conclusion'] for c in its if c['conclusion'] != 'SUCCESS']
-            out.append({'id': ran, 'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': (failed or ['SUCCESS'])[0] if done else None, 'app': {'databaseId': 15368}, 'checkRuns': its})
+            out.append({'id': ran, 'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': (failed or ['SUCCESS'])[0] if done else None, 'app': {'databaseId': 15368}, 'checkRuns': its,
+                        'branch': its[0]['checkSuite']['branch'], 'workflowRun': its[0]['checkSuite']['workflowRun']})
+        flows = {n: t for files in [self.s.get('workflows'), *self.s.get('workflows_at', {}).values()] for n, t in (files or {}).items()}
+        for name, text in flows.items() if i and checks else ():
+            for event in ('pull_request', 'pull_request_target', 'push'):
+                if name not in self.s.get('never_ran', []) and re.search(rf'\b{event}\b', text or event):
+                    out.append({'id': f'CS_{name}_{event}', 'status': 'COMPLETED', 'conclusion': 'SKIPPED', 'app': {'databaseId': 15368}, 'checkRuns': [],
+                                'branch': {'name': checks[0]['checkSuite']['branch']['name']}, 'workflowRun': {'event': event, 'file': {'path': f'.github/workflows/{name}'}}})
         return out
 
     def test_merge(self, i):

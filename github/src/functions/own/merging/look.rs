@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use super::super::super::pr::MergeRequest;
 use super::super::super::writes::whole_commit;
 use super::github::{Github, of_github};
-use super::{along, around, checks, events, landing, owner};
+use super::{along, around, checks, landing, owner, pulls};
 use crate::config::Config;
 use crate::reads::gh::{args, graphql, graphql_at, push_host, rest, run};
 use crate::repo::Repo;
@@ -105,6 +105,46 @@ const ENDS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) 
   }
 }";
 
+/// What can have changed while the rest was looked up.
+fn once_more() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!) {{
+  r0: repository(owner: $owner, name: $name) {{
+    item: issueOrPullRequest(number: $number) {{
+      ... on PullRequest {{
+        state isDraft headRefOid baseRefName mergeStateStatus mergeable reviewDecision
+        commits(last: 1) {{ nodes {{ commit {{ {ROOT} {} }} }} }}
+      }}
+    }}
+  }}
+}}",
+        checks::of_commit()
+    )
+}
+
+/// Looks at the checks again, right before the merge. What GitHub leaves out counts
+/// as not told.
+pub(super) async fn again(
+    cfg: &Config,
+    to: &Repo,
+    number: u64,
+    seen: &mut Seen,
+) -> Result<(), Error> {
+    let (host, owner, name) = to.parts();
+    let vars = json!({ "owner": owner, "name": name, "number": number });
+    let mut found = graphql(cfg, host, &once_more(), vars).await?;
+    if let Some(commit) = found.data.pointer_mut("/r0/item/commits/nodes/0/commit") {
+        checks::read_on(cfg, to, number, commit).await;
+    }
+    seen.whole &= found.problems.is_empty() && found.missing.is_empty();
+    let now = found.data["r0"]["item"].as_object();
+    match (now, seen.data["r0"]["item"].as_object_mut()) {
+        (Some(now), Some(item)) => item.extend(now.clone()),
+        _ => seen.whole = false,
+    }
+    Ok(())
+}
+
 /// The documents, for a test against GitHub's schema.
 pub(in super::super) fn documents() -> Vec<(&'static str, String)> {
     let mut all = vec![
@@ -115,11 +155,12 @@ pub(in super::super) fn documents() -> Vec<(&'static str, String)> {
             question(About::Asked, false, false, false),
         ),
         ("merging, its ends", ENDS_QUERY.into()),
+        ("merging, once more", once_more()),
     ];
     all.extend(around::documents());
     all.extend(checks::documents());
     all.extend(along::documents());
-    all.extend(events::documents());
+    all.extend(pulls::documents());
     all
 }
 

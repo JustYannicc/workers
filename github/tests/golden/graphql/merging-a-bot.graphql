@@ -32,7 +32,7 @@ query($owner: String!, $name: String!, $number: Int!, $label: String!, $since: G
             }
             ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
           } } }
-          checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }
+          checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } branch { name } workflowRun { event file { path } } checkRuns { totalCount } } }
         } } }
         labels(first: 100) { nodes { name } }
         comments(last: 20) { nodes { url body author { ... on User { id } ... on Bot { id } } } }

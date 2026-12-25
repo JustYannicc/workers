@@ -134,7 +134,7 @@ impl At {
 // ---- reading ----
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
+pub(super) enum Token {
     Text(String),
     /// `a.b.c`, also when it was `a['b'].c`.
     Name(String),
@@ -144,7 +144,7 @@ enum Token {
 use Token::{Name, Sign, Text};
 
 /// GitHub ignores capitals.
-fn read(text: &str) -> Vec<Token> {
+pub(super) fn read(text: &str) -> Vec<Token> {
     read_to(None, &text.to_ascii_lowercase()).0
 }
 

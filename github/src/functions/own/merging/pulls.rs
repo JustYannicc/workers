@@ -12,7 +12,7 @@ use serde_yaml_ng::Value as Yaml;
 use super::super::branches::{takes, touches};
 use super::super::workflows::{self, OF_COMMIT, on};
 use super::around::{Around, has_type};
-use super::deploys::{Looks, after, deploys, name_of, names};
+use super::deploys::{Is, Looks, after, deploys, is_foreign, name_of, names};
 use crate::config::Config;
 use crate::reads::gh::graphql;
 use crate::repo::Repo;
@@ -110,6 +110,8 @@ struct Event<'a> {
     /// What it changes, and whether that is all: none when nobody looked.
     files: Option<(&'a [String], bool)>,
     looks: Looks,
+    /// Where it happens, by the name GitHub has for it now.
+    repository: Option<&'a str>,
 }
 
 /// The names of those that may start with it and deploy. `sets`: workflows, with
@@ -130,11 +132,12 @@ fn started(event: &Event, sets: &[(&Flows, &[&str])], is_on: impl Fn(&str) -> bo
         ];
         !all.contains(&Some(false))
     };
+    let is_on = |file: &str, flow: &Yaml| is_on(file) && !is_foreign(flow, event.repository);
     // Each by its set and its place in it.
     let mut found: Vec<(usize, usize)> = Vec::new();
     for (set, (flows, events)) in sets.iter().enumerate() {
         for (n, (file, flow)) in flows.iter().enumerate() {
-            if is_on(file) && events.iter().any(|name| may_start(flow, name)) {
+            if is_on(file, flow) && events.iter().any(|name| may_start(flow, name)) {
                 found.push((set, n));
             }
         }
@@ -148,7 +151,7 @@ fn started(event: &Event, sets: &[(&Flows, &[&str])], is_on: impl Fn(&str) -> bo
         let mut more = Vec::new();
         for (set, (flows, _)) in sets.iter().enumerate() {
             for (n, (file, flow)) in flows.iter().enumerate() {
-                let Some(after) = on(flow, "workflow_run").filter(|_| is_on(file)) else {
+                let Some(after) = on(flow, "workflow_run").filter(|_| is_on(file, flow)) else {
                     continue;
                 };
                 let is_there = event
@@ -168,7 +171,7 @@ fn started(event: &Event, sets: &[(&Flows, &[&str])], is_on: impl Fn(&str) -> bo
     let mut all: Vec<String> = Vec::new();
     for (set, n) in found {
         let name = name((set, n));
-        if deploys(sets[set].0, n, event.looks) && all.iter().all(|known| known != name) {
+        if deploys(sets[set].0, n, event.looks) != Is::No && all.iter().all(|known| known != name) {
             all.push(name.to_string());
         }
     }
@@ -192,6 +195,7 @@ fn closed(around: &Around, base: &str) -> (Vec<String>, bool) {
         from: around.head(),
         files: Some((&around.files, around.are_all)),
         looks: Looks::Real,
+        repository: around.repository(),
     };
     let sets = [
         (&now, &["pull_request", "pull_request_target"][..]),
@@ -219,6 +223,7 @@ fn pushed(around: &Around, base: &str, others: &[Other], told: &Value) -> (Vec<S
             // It changes more than this merge brings.
             files: None,
             looks: Looks::Previews,
+            repository: Some(&other.repository),
         };
         // From a merge of the two for the first event, as at the pull request here.
         let sets = [
@@ -314,14 +319,20 @@ mod tests {
             ),
             // A preview goes when its pull request does.
             (
-                format!(
-                    "name: CI\non: {{ pull_request: {{ types: [closed] }} }}\njobs: {{ a: {{ environment: pr-preview }} }}"
-                ),
+                "name: CI\non: { pull_request: { types: [closed] } }\njobs: { a: { environment: pr-preview } }"
+                    .to_string(),
                 false,
             ),
         ] {
             let (found, is_all) = one(&flow, into, &["docs/a.md"]);
             assert_eq!((found.len(), is_all), (usize::from(wants), true), "{flow}");
+        }
+        // A copy of somebody's project asks for the name of theirs.
+        for (name, wants) in [("mira/shop", 0), ("acme/shop", 1)] {
+            let flow = format!(
+                "name: Release\non: {{ pull_request: {{ types: [closed] }} }}\njobs: {{ a: {{ if: \"github.repository == '{name}'\" }} }}"
+            );
+            assert_eq!(one(&flow, into, &["a"]).0.len(), wants, "{name}");
         }
         for name in [
             "Clean up the release",

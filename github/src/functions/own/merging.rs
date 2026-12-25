@@ -13,11 +13,11 @@ mod checks;
 pub(super) mod closing;
 mod decision;
 mod deploys;
-mod events;
 mod github;
 mod landing;
 mod look;
 mod owner;
+mod pulls;
 mod said;
 
 use std::time::{Duration, Instant};
@@ -306,7 +306,8 @@ async fn merge(
         let looks = around::look(cfg, to, call.number);
         let looked = tokio::time::timeout(AROUND, looks).await;
         let around = looked.ok().and_then(Result::ok);
-        let listed = rules::deploys(iii, to).await;
+        let listed = tokio::time::timeout(AROUND, rules::deploys(iii, to)).await;
+        let listed = listed.ok().flatten();
         let deploys = deploys::look(cfg, to, around.as_ref(), listed, AROUND).await;
         (around, Some(deploys))
     };
@@ -322,14 +323,22 @@ async fn merge(
     };
     let ((around, deploys), (ends, along)) = tokio::join!(around, along);
     seen.ends = ends.filter(|ends| !asked || seen.is_about(ends));
-    let decided = judge(
-        &call,
-        &seen,
-        &standing,
-        about,
-        around.as_ref(),
-        along.as_ref(),
-    );
+    let judged = |seen: &Seen| {
+        let (around, along) = (around.as_ref(), along.as_ref());
+        judge(&call, seen, &standing, about, around, along)
+    };
+    let mut decided = judged(&seen);
+    let looked = around.as_ref().zip(seen.ends.as_ref());
+    let has_moved = looked.is_some_and(|(around, ends)| !around.is_about(ends));
+    if !asked && bot.is_none() && (decided.is_ok() || has_moved) {
+        // All that took its time, and a check can have turned red meanwhile, or
+        // somebody pushed.
+        look::again(cfg, to, call.number, &mut seen).await?;
+        if let Some((code, why)) = cannot(&call, seen.item(), about) {
+            return Err(failure(code, format!("{NOTHING} {why}")));
+        }
+        decided = judged(&seen);
+    }
     let heard = heard(&call, &seen, around.as_ref(), along, deploys);
     let item = seen.item();
     if !asked && let Err(stop) = decided {
@@ -441,7 +450,8 @@ async fn hear(
     let around = async {
         let look = around::look(cfg, to, call.number);
         let around = tokio::time::timeout_at(until, look).await.ok()?.ok()?;
-        let listed = rules::deploys(iii, to).await;
+        let listed = tokio::time::timeout_at(until, rules::deploys(iii, to)).await;
+        let listed = listed.ok().flatten();
         let left = until.saturating_duration_since(tokio::time::Instant::now());
         let deploys = deploys::look(cfg, to, Some(&around), listed, left).await;
         Some((around, deploys))
@@ -452,15 +462,42 @@ async fn hear(
         let along = along_by(cfg, to, call, About::Asked, &seen, ends, until).await;
         Some((seen, along))
     };
-    let (first, whole, around) = tokio::join!(seen(About::Asked), whole, around);
+    // What the open one would say, for the person who is asked about the other.
+    let standing = async {
+        if which == Which::Open {
+            return None;
+        }
+        let standing = rules::standing(iii, cfg, to, false, NOTHING);
+        tokio::time::timeout_at(until, standing).await.ok()?.ok()
+    };
+    let looks = tokio::join!(seen(About::Asked), whole, around, standing);
+    let (first, whole, around, standing) = looks;
     let (around, deploys) = around.unzip();
-    match whole.or(first.map(|seen| (seen, None))) {
+    let why = match (&standing, &whole) {
+        // A bot lands there, which asks nobody.
+        _ if which == Which::Open => Some(None),
+        (Some(Standing::Queues(..)), _) => Some(None),
+        (Some(_), _) if to.parts().0.is_some() => Some(Some("it is on a host of its own".into())),
+        (Some(standing), Some((seen, along))) => {
+            let (around, along) = (around.as_ref(), along.as_ref());
+            let judged = judge(call, seen, standing, About::Merge, around, along);
+            Some(judged.err().map(|stop| stop.why().to_string()))
+        }
+        _ => None,
+    };
+    let is_why_unknown = why.is_none();
+    let heard = match whole.or(first.map(|seen| (seen, None))) {
         Some((seen, along)) => heard(call, &seen, around.as_ref(), along, deploys),
         None => Heard {
             deploys,
             github: around.as_ref().and_then(Around::changes_github),
             ..Heard::default()
         },
+    };
+    Heard {
+        why: why.flatten(),
+        is_why_unknown,
+        ..heard
     }
 }
 

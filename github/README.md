@@ -390,13 +390,19 @@ say counts as missing:
   from a branch of the same repository. It is no draft.
 - GitHub calls it `MERGEABLE` and `CLEAN`, with no changes asked for. The branch
   has no merge queue.
-- Every check of its newest commit is finished and green, and one of them passed
-  in GitHub Actions, in a run for its own branch: a green status of a bot is not
-  enough. At most 500 checks are looked at, and as many suites of them. A check that was skipped or is neutral counts as green while the branch
+- Every check of its newest commit is finished and green. At most 500 checks are
+  looked at, and as many suites of them. A check that was skipped or is neutral counts as green while the branch
   does not require it. A cancelled one counts as open, unless the same check of
   the same workflow file, by the same event, passed on that commit in a later run.
   A workflow that has not begun yet, or can't be read, has no checks to show and
-  counts too.
+  counts too. They are looked at once more right before the merge.
+- **Each workflow that listens to it has run,** on its newest commit, for its own
+  branch and by an event that it listens to, and one of them passed. A green check
+  of another workflow, a run by hand and a status of a bot say nothing about the one
+  that is missing, for example after `[skip ci]` in a message. The error names its
+  file. One that was skipped by its own `if:` has run. One that starts only when a
+  pull request is opened (`types: [opened]`) says nothing about a later commit: it
+  can be the one that passed, and is not missed.
 - Those checks are its own: the branch never had another pull request, and this one
   was never sent to another branch.
 - It was opened, opened again or made ready for review more than a minute ago.
@@ -405,7 +411,8 @@ say counts as missing:
   branch it goes into and at the default branch: which events they take, with which
   types, branches and paths, and whether they are switched off. What it can't tell
   counts as one that listens, such as a path with `[a-z]`, a file that was renamed,
-  or more than 300 changed files. A check that is there has to be green all the
+  or more than 300 changed files. GitHub's own code scanning has no file: while that
+  is on, one check has to be there. A check that is there has to be green all the
   same.
 - **`auto: true`** goes in by itself later, with whatever is pushed until then.
   GitHub waits only for what the branch requires, and gh merges at once where that
@@ -448,8 +455,11 @@ back. The names come from here:
 - Workflows that start with the push of the merge, by its branch and the files it
   changes, and that have an environment, or `deploy`, `release` or `publish` in the
   name or the file's name. "May deploy" is one that follows such a workflow
-  (`workflow_run`), or of which GitHub did not say enough. One that is switched off
-  is left out, and one whose last five runs by itself on that branch were skipped.
+  (`workflow_run`), one that runs a workflow of another repository, one whose last
+  runs by itself on that branch were all skipped (up to five are looked at), or of
+  which GitHub did not say enough. One that is switched off is left out, and one that
+  never runs here, since the `if:` of its jobs wants another repository or owner, as
+  in a copy of somebody's project.
 - Workflows that start as the merge closes its pull request (`pull_request` with the
   type `closed`), by the same signs. "May deploy" is all that is said of one, since
   an `if:` in it mostly decides. One with a word like `clean`, `teardown` or `delete`
@@ -489,7 +499,8 @@ bot lands, and these ask everywhere.
 into that branch or nothing. The refusal of the other one has both. Its line says
 them, the commit by its first 16 letters and the branch whole, how it is merged,
 whether the branch is deleted, what is special about it as above, whether it goes
-past a bot and whether it closes issues in other repositories, and why it asks. What
+past a bot and whether it closes issues in other repositories, and why it asks, or
+that this could not be looked up. What
 nobody can tell in time is said as well, as in `may deploy or change .github`.
 `refuse` holds for it too. Where the branch has a merge queue it needs `auto: true`
 (`merge_queue`): gh leaves it to the queue then, which merges later, with whatever
@@ -667,8 +678,10 @@ approval gate is in between.
 - Between the last look and the merge there is a moment. GitHub refuses another
   commit then. A check that turns red stops the merge only when the branch
   requires it. When the branch takes back a change of `.github` just
-  then, the merge can bring it in again. Right after a push GitHub may not have
-  the workflows yet that are about to start.
+  then, the merge can bring it in again.
+- A `push` with a filter of `paths` starts by the files of that push, and the worker
+  goes by those of the whole pull request: it can miss a workflow that did not have to
+  run, and asks.
 - When the repository deletes branches by itself after a merge, GitHub sends the
   pull requests that go into such a branch to another one.
 - Everything else that can change where a pull request goes waits for no merge:

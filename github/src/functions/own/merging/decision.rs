@@ -8,7 +8,7 @@ use super::super::super::pr::{MergeMethod, MergeRequest};
 use super::super::super::rules::Standing;
 use super::super::super::writes::{BASE_MOVED, HEAD_MOVED};
 use super::along::{self, Along};
-use super::around::Around;
+use super::around::{Around, Wanted};
 use super::checks::{self, Stop, Whose};
 use super::closing;
 use super::github::{Github, of_github};
@@ -68,7 +68,7 @@ pub(super) fn cannot(
             // Mostly a check, which the look for a merge without a question has.
             let missing = match about {
                 About::Asked => Ok(()),
-                _ => of_checks(item, true),
+                _ => of_checks(item, Wanted::One),
             };
             let or = match &missing {
                 Err(Stop::Later(_)) => " Or try again later.",
@@ -102,13 +102,16 @@ fn id(value: &Value) -> Option<&str> {
     value["id"].as_str()
 }
 
-/// The checks of its newest commit, and whose they are.
-fn of_checks(item: &Value, is_one_needed: bool) -> Result<(), Stop> {
-    let whose = Whose {
+fn whose(item: &Value) -> Whose<'_> {
+    Whose {
         branch: &item["headRefName"],
         is_only: is_only(item),
-    };
-    checks::judge(newest(item), whose, is_one_needed)
+    }
+}
+
+/// The checks of its newest commit.
+fn of_checks(item: &Value, wanted: Wanted) -> Result<(), Stop> {
+    checks::judge(newest(item), whose(item), wanted)
 }
 
 fn newest(item: &Value) -> &Value {
@@ -117,11 +120,11 @@ fn newest(item: &Value) -> &Value {
 
 /// Whether `auto` would wait for all that is still going. GitHub does that for what
 /// the branch requires. Where it requires nothing, gh merges at once.
-fn can_wait(seen: &Seen) -> bool {
+fn can_wait(seen: &Seen, wanted: Wanted) -> bool {
     let item = seen.item();
     seen.there()["autoMergeAllowed"] == true
         && item["mergeStateStatus"] == "BLOCKED"
-        && checks::waits_for_required(newest(item))
+        && checks::waits_for_required(newest(item), whose(item), wanted)
 }
 
 /// Its branch never had another pull request, in any state, and this one was
@@ -218,10 +221,19 @@ fn itself(
     // A bot that lands there runs the checks itself. Elsewhere none is needed when no
     // workflow listens to what this one changes.
     let of_these = around.filter(|it| seen.ends.as_ref().is_some_and(|ends| it.is_about(ends)));
-    let is_checked = of_these.and_then(Around::is_checked);
-    let is_one_needed = about == About::Queue || is_checked != Some(false);
+    if seen.ends.is_some() && around.is_some() && of_these.is_none() {
+        let why = "something was pushed while it was looked at";
+        return Err(Stop::Later(why.into()));
+    }
+    let listening = of_these.and_then(Around::listening);
+    let wanted = match &listening {
+        _ if about == About::Queue => Wanted::One,
+        Some(listening) => listening.wanted(),
+        None => Wanted::Unknown,
+    };
+    let is_one_needed = !matches!(wanted, Wanted::Nothing);
     let mut later = Ok(());
-    match of_checks(item, is_one_needed) {
+    match of_checks(item, wanted) {
         Err(Stop::Later(why)) => later = Err(Stop::Later(why)),
         checked => checked?,
     }
@@ -273,7 +285,7 @@ fn itself(
     if about == About::Queue && !there["label"]["name"].is_string() {
         return asks("the label of repository_rules.queue is not there");
     }
-    let waits = call.auto == Some(true) && later.is_err() && can_wait(seen);
+    let waits = call.auto == Some(true) && later.is_err() && can_wait(seen, wanted);
     if !waits {
         later?;
     }

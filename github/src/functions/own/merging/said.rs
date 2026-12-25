@@ -192,6 +192,10 @@ pub(super) fn line(
     }
     line.push_str(&how);
     const SINCE: &str = ". It asks since ";
+    const UNKNOWN: &str = ". Why it asks could not be looked up";
+    if heard.why.is_none() && heard.is_why_unknown && left >= UNKNOWN.len() {
+        line.push_str(UNKNOWN);
+    }
     if let Some(why) = heard.why.as_ref().filter(|_| left > SINCE.len() + 12) {
         line.push_str(SINCE);
         let most = left - SINCE.len();
