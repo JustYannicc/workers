@@ -14,9 +14,10 @@
 //! in the group: the system may give the number to somebody else once the group
 //! is empty.
 //!
-//! A background job of this worker is ended by its own task, which holds the
-//! process and knows that its number is still the job's. So its record says
-//! what happened, and who asked.
+//! A background job of this worker is ended by its own task as long as its
+//! command runs: the task holds the process and knows that its number is still
+//! the job's. What the command left behind is signalled here. Either way the
+//! job's record says what happened, and who asked.
 
 use std::time::Duration;
 
