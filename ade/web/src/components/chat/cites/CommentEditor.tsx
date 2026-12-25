@@ -86,7 +86,7 @@ export function CommentEditor({
         aria-invalid={tooLong || undefined}
         placeholder="Add a comment, or leave it empty"
         rows={2}
-        className="field-sizing-content block max-h-40 min-h-16 w-full resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-ink-ghost sm:text-sm"
+        className="field-sizing-content block max-h-40 min-h-16 w-full resize-none bg-transparent px-1 py-1.5 text-base outline-none placeholder:text-ink-ghost pointer-fine:text-sm"
         value={comment}
         onChange={(event) => {
           setConfirming(false)
@@ -151,7 +151,7 @@ export function CommentEditor({
             >
               {tooLong ? 'Shorten the comment' : 'Save'}
               {tooLong ? null : (
-                <span aria-hidden className="hidden opacity-70 sm:inline">
+                <span aria-hidden className="opacity-70 pointer-coarse:hidden">
                   ↵
                 </span>
               )}
@@ -164,7 +164,10 @@ export function CommentEditor({
                 onClick={() => onSaveAndSend(comment)}
               >
                 Send
-                <span aria-hidden className="hidden text-ink-faint sm:inline">
+                <span
+                  aria-hidden
+                  className="text-ink-faint pointer-coarse:hidden"
+                >
                   {sendShortcut}
                 </span>
               </Button>

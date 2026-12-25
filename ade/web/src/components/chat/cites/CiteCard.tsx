@@ -2,6 +2,7 @@
 // From apps/web/src/components/chat/AssistantCitationChip.tsx (its cards).
 
 import { createContext, useContext } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { type Cite, citeName, citeOf } from '@/lib/cites/cite'
 import { placeOf } from '@/lib/cites/selection'
 import type { Attachment } from '@/types/chat'
@@ -20,8 +21,7 @@ export function CiteCard({ id, cite }: { id: string; cite: Cite }) {
   const { before, after } = placeOf(cite)
   return (
     <span data-cite-card={id} className="my-2 block first:mt-0 last:mb-0">
-      <button
-        type="button"
+      <Pressable
         disabled={!openSource || cite.source.kind !== 'reply'}
         onClick={() => openSource?.(cite)}
         aria-label={`${citeName(cite)}. Show where it is from`}
@@ -34,7 +34,7 @@ export function CiteCard({ id, cite }: { id: string; cite: Cite }) {
           </mark>
           {after ? `${flat(after)}…` : null}
         </span>
-      </button>
+      </Pressable>
       {cite.comment ? (
         <span className="mt-1.5 block whitespace-pre-wrap" dir="auto">
           {cite.comment}

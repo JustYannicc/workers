@@ -5016,35 +5016,24 @@ export function ChatView({
     },
   }
 
-  const view = (
-    <ChatCites
-      rootRef={viewRef}
-      sessionId={conversation.id}
-      messagesRef={messagesRef}
-      canCite={!readOnly && !side && backend.id === 'real'}
-      drafted={() => conversationsCtx?.getDraftAttachments(conversation.id)}
-      onAskInSideChat={asideEnabled ? askAboutSelection : undefined}
+  const section = (
+    <section
+      ref={viewRef}
+      data-chat-session-id={conversation.id}
+      data-chat-session-hydrated={conversation.hydrated}
+      data-phone-chrome={phoneViewport ? '' : undefined}
+      className="conversation-surface @container flex-1 flex flex-col min-w-0 min-h-0"
     >
-      <section
-        ref={viewRef}
-        data-chat-session-id={conversation.id}
-        data-chat-session-hydrated={conversation.hydrated}
-        data-phone-chrome={phoneViewport ? '' : undefined}
-        className="conversation-surface @container flex-1 flex flex-col min-w-0 min-h-0"
-      >
-        {side ? null : (
-          <PageHeader
-            /* Dark: the header sits on the chat's black canvas, framed by a
+      {side ? null : (
+        <PageHeader
+          /* Dark: the header sits on the chat's black canvas, framed by a
  neutral-900 edge on its bottom and sides. */
-            className={cn(
-              headerPad,
-              'dark:bg-panel dark:border-x dark:border-b',
-            )}
-            onClose={onRequestClose}
-            actions={
-              readOnly ? undefined : (
-                <div className="flex items-center gap-1.5 font-sans text-sm">
-                  {/* Header read-outs share ONE surface. This system draws no
+          className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
+          onClose={onRequestClose}
+          actions={
+            readOnly ? undefined : (
+              <div className="flex items-center gap-1.5 font-sans text-sm">
+                {/* Header read-outs share ONE surface. This system draws no
  lines (index.css:44-52 — rule/rule-2 are transparent in both
  themes), so a group is a fill, not a run of dividers. It also
  keeps the related session metadata visually together.
@@ -5056,585 +5045,593 @@ export function ChatView({
  back arrow and the title come first: the meter keeps its ring
  alone, the group and the status dot tighten, and nothing in
  here ever slides over the title side. */}
-                  <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
-                    {sessionChips}
-                    {hasInjectedContextChip ? null : (
-                      <ContextUsage
-                        messages={conversation.messages}
-                        contextWindow={contextWindow}
-                        reported={reportedContext}
-                        autocompact={autocompact ?? undefined}
-                      />
-                    )}
-                  </div>
-                  {asideEnabled ? (
-                    /* The pane button (§1.3.4): panel-right, panel-right-close
+                <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
+                  {sessionChips}
+                  {hasInjectedContextChip ? null : (
+                    <ContextUsage
+                      messages={conversation.messages}
+                      contextWindow={contextWindow}
+                      reported={reportedContext}
+                      autocompact={autocompact ?? undefined}
+                    />
+                  )}
+                </div>
+                {asideEnabled ? (
+                  /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it
                      opens the drawer. No item count on it: a filled number
                      on an icon reads as something waiting to be handled,
                      and these are just what the chat has touched. The
                      count lives on the pane's Context tab. */
-                    <IconButton
-                      label={
-                        asideVisible ? 'Hide context pane' : 'Show context pane'
-                      }
-                      aria-expanded={asideVisible}
-                      data-context-pane-button=""
-                      size={phoneViewport ? 'touch' : 'md'}
-                      className="relative"
-                      onClick={() =>
-                        asideVisible
-                          ? hideAside()
-                          : phoneViewport
-                            ? setAsideSheetOpen(true)
-                            : showAside('context')
-                      }
-                    >
-                      {asideVisible ? (
-                        <PanelRightClose aria-hidden />
-                      ) : (
-                        <PanelRight aria-hidden />
-                      )}
-                    </IconButton>
-                  ) : null}
-                  {/* Status sits OUTSIDE the group — it is state, not a control.
+                  <IconButton
+                    label={
+                      asideVisible ? 'Hide context pane' : 'Show context pane'
+                    }
+                    aria-expanded={asideVisible}
+                    data-context-pane-button=""
+                    size={phoneViewport ? 'touch' : 'md'}
+                    className="relative"
+                    onClick={() =>
+                      asideVisible
+                        ? hideAside()
+                        : phoneViewport
+                          ? setAsideSheetOpen(true)
+                          : showAside('context')
+                    }
+                  >
+                    {asideVisible ? (
+                      <PanelRightClose aria-hidden />
+                    ) : (
+                      <PanelRight aria-hidden />
+                    )}
+                  </IconButton>
+                ) : null}
+                {/* Status sits OUTSIDE the group — it is state, not a control.
  The dot alone carries it (green ready, pulsing accent
  working, red error); the word lives in the tooltip and in an
  sr-only role="status" span so transitions still announce.
                 `self-stretch px-1` turns a 6px dot into a full-height hover
  target without letting an error widen the header. */}
-                  <Tooltip>
-                    {/* viewport: phone chrome — hidden from the phone header, touch size */}
-                    <TooltipTrigger
-                      render={
-                        <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
-                          <StatusDot
-                            tone={
-                              conversation.status === 'error'
-                                ? 'alert'
-                                : streamingIndicator
-                                  ? 'accent'
-                                  : 'ok'
-                            }
-                            pulse={streamingIndicator}
-                          />
-                          <span role="status" className="sr-only">
-                            {streamingIndicator
-                              ? 'working'
-                              : conversation.status === 'error'
-                                ? 'error'
-                                : 'ready'}
-                          </span>
-                        </div>
-                      }
-                    />
-                    <TooltipContent side="bottom">
-                      {conversation.status === 'error'
-                        ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
-                        : streamingIndicator
-                          ? 'working'
-                          : 'ready'}
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
-              )
-            }
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2 font-sans text-sm text-ink-faint">
-              {onBack ? (
-                <IconButton
-                  label="Show chats"
-                  aria-label="show chats"
-                  // Phone: the app bar's 44px column, so this icon sits
-                  // straight under the workspace menu's.
-                  size={phoneViewport ? 'touch' : 'sm'}
-                  onClick={onBack}
-                  className={phoneViewport ? 'relative' : 'relative -ml-1'}
-                >
-                  {/* Under a finger the hit area grows to 48px. */}
-                  <span
-                    className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                    aria-hidden="true"
+                <Tooltip>
+                  {/* viewport: phone chrome — hidden from the phone header, touch size */}
+                  <TooltipTrigger
+                    render={
+                      <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
+                        <StatusDot
+                          tone={
+                            conversation.status === 'error'
+                              ? 'alert'
+                              : streamingIndicator
+                                ? 'accent'
+                                : 'ok'
+                          }
+                          pulse={streamingIndicator}
+                        />
+                        <span role="status" className="sr-only">
+                          {streamingIndicator
+                            ? 'working'
+                            : conversation.status === 'error'
+                              ? 'error'
+                              : 'ready'}
+                        </span>
+                      </div>
+                    }
                   />
-                  <Sidebar aria-hidden className="size-5 shrink-0" />
-                </IconButton>
-              ) : null}
-              {/* Who runs this chat (D7): the harness's mark before the title.
+                  <TooltipContent side="bottom">
+                    {conversation.status === 'error'
+                      ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
+                      : streamingIndicator
+                        ? 'working'
+                        : 'ready'}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+            )
+          }
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2 font-sans text-sm text-ink-faint">
+            {onBack ? (
+              <IconButton
+                label="Show chats"
+                aria-label="show chats"
+                // Phone: the app bar's 44px column, so this icon sits
+                // straight under the workspace menu's.
+                size={phoneViewport ? 'touch' : 'sm'}
+                onClick={onBack}
+                className={phoneViewport ? 'relative' : 'relative -ml-1'}
+              >
+                {/* Under a finger the hit area grows to 48px. */}
+                <span
+                  className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                  aria-hidden="true"
+                />
+                <Sidebar aria-hidden className="size-5 shrink-0" />
+              </IconButton>
+            ) : null}
+            {/* Who runs this chat (D7): the harness's mark before the title.
  A phone's app bar already carries iii's mark, so there it shows
  only for another harness. */}
-              {harnessUi &&
-              !(phoneViewport && harness.id === DEFAULT_HARNESS_ID) ? (
-                <span
-                  role="img"
-                  aria-label={`Harness: ${harness.name}`}
-                  title={`${harness.name} runs this chat`}
-                  data-chat-harness-mark={harness.id}
-                  className="flex shrink-0 items-center text-ink-faint"
-                >
-                  <HarnessMark harness={harness} />
-                </span>
-              ) : null}
-              <h2
-                className={cn(
-                  'min-w-0 truncate font-medium text-ink',
-                  // Phone: the chat's name is the screen's title.
-                  phoneViewport && 'text-base font-semibold',
-                )}
-                title={panelTitle ?? 'Chat'}
+            {harnessUi &&
+            !(phoneViewport && harness.id === DEFAULT_HARNESS_ID) ? (
+              <span
+                role="img"
+                aria-label={`Harness: ${harness.name}`}
+                title={`${harness.name} runs this chat`}
+                data-chat-harness-mark={harness.id}
+                className="flex shrink-0 items-center text-ink-faint"
               >
-                {canEditDetails ? (
-                  /* The name opens Conversation details (§1.3.4). */
-                  <Pressable
-                    onClick={() => openDetails()}
-                    className="max-w-full truncate rounded-sm text-left hover:text-ink"
-                  >
-                    {panelTitle ?? 'Chat'}
-                  </Pressable>
-                ) : (
-                  (panelTitle ?? 'Chat')
-                )}
-              </h2>
-              {/* Beside the title only what sets this chat apart: read-only,
+                <HarnessMark harness={harness} />
+              </span>
+            ) : null}
+            <h2
+              className={cn(
+                'min-w-0 truncate font-medium text-ink',
+                // Phone: the chat's name is the screen's title.
+                phoneViewport && 'text-base font-semibold',
+              )}
+              title={panelTitle ?? 'Chat'}
+            >
+              {canEditDetails ? (
+                /* The name opens Conversation details (§1.3.4). */
+                <Pressable
+                  onClick={() => openDetails()}
+                  className="max-w-full truncate rounded-sm text-left hover:text-ink"
+                >
+                  {panelTitle ?? 'Chat'}
+                </Pressable>
+              ) : (
+                (panelTitle ?? 'Chat')
+              )}
+            </h2>
+            {/* Beside the title only what sets this chat apart: read-only,
  or an agent other than the default. The model is in the composer. */}
-              {headerAside ? (
-                <>
-                  <span className="shrink-0 text-ink-ghost" aria-hidden>
-                    ·
-                  </span>
-                  <span className="min-w-0 shrink-[2] truncate">
-                    {headerAside}
-                  </span>
-                </>
-              ) : null}
-            </div>
-          </PageHeader>
-        )}
-        {!side && (chatProject || chipAccount || chipAutocompact !== null) ? (
-          /* The chips row under the header (chat-projects §1.3.4): the
-           project and folder chips. The description is not shown here; it
-           lives in Conversation details. */
-          <div
-            data-chat-header-details=""
-            className={cn(
-              headerPad,
-              'flex min-w-0 shrink-0 flex-col gap-1.5 pb-2 font-sans dark:border-x',
-            )}
-          >
-            {chatProject || chipAccount || chipAutocompact !== null ? (
-              /* Pulled out by the chips' own inset so the project's glyph
-               lines up with the title above. */
-              <div className="-ml-1.5 flex min-w-0 flex-wrap items-center gap-1">
-                {chatProject ? (
-                  <Pressable
-                    data-project-chip=""
-                    onClick={() =>
-                      requestProjectDialog({
-                        mode: 'edit',
-                        projectId: chatProject.id,
-                      })
-                    }
-                    className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
-                  >
-                    <ProjectDot color={chatProject.color} />
-                    <span className="truncate">{chatProject.name}</span>
-                  </Pressable>
-                ) : null}
-                {chatProject && conversation.workingDir ? (
-                  <span
-                    data-folder-chip=""
-                    data-keep-mono=""
-                    title={conversation.workingDir}
-                    className="inline-flex h-6 min-w-0 max-w-72 items-center gap-1.5 font-mono text-meta text-ink-faint"
-                  >
-                    {/* A breadcrumb, not a second chip: the project names the
-                      folder's colour, so the path needs no glyph of its own. */}
-                    <span aria-hidden className="text-ink-ghost">
-                      /
-                    </span>
-                    <MiddleTruncatePath
-                      path={tildePath(conversation.workingDir)}
-                      title={conversation.workingDir}
-                    />
-                  </span>
-                ) : null}
-                {chipAccount ? (
-                  /* The account chip (§4.3.3, D138): Conversation details on
-                   the account row. */
-                  <Pressable
-                    data-account-chip={chipAccount.id}
-                    disabled={!canEditDetails}
-                    onClick={() => openDetails('account')}
-                    title={ACCOUNT_ROW_LABEL}
-                    className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink-faint enabled:hover:bg-surface-hover enabled:hover:text-ink disabled:opacity-100"
-                  >
-                    <AccountDot color={chipAccount.color} />
-                    <span className="truncate">{chipAccount.name}</span>
-                  </Pressable>
-                ) : null}
-                {chipAutocompact !== null ? (
-                  /* The auto-compact chip (§3.3.3): only when a size below
-                   the model's limit applies; Conversation details on the
-                   Auto-compact row. */
-                  <Pressable
-                    data-autocompact-chip={chipAutocompact}
-                    disabled={!canEditDetails}
-                    onClick={() => openDetails('autocompact')}
-                    title={AUTOCOMPACT_LABEL}
-                    className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink-faint enabled:hover:bg-surface-hover enabled:hover:text-ink disabled:opacity-100"
-                  >
-                    <span className="truncate">
-                      {autocompactChipText(chipAutocompact)}
-                    </span>
-                  </Pressable>
-                ) : null}
-              </div>
+            {headerAside ? (
+              <>
+                <span className="shrink-0 text-ink-ghost" aria-hidden>
+                  ·
+                </span>
+                <span className="min-w-0 shrink-[2] truncate">
+                  {headerAside}
+                </span>
+              </>
             ) : null}
           </div>
-        ) : null}
-        {conversationsCtx && !side ? (
-          <ConversationDetailsDialog
-            open={detailsOpen}
-            conversation={conversation}
-            onOpenChange={setDetailsOpen}
-            initialSection={detailsSection}
-            onSave={(draft) =>
-              conversationsCtx.saveDetails(conversation.id, draft)
-            }
-            projects={
-              chatProjects.available ? chatProjects.projects : undefined
-            }
-            agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
-            provider={chatProvider}
-            lockedResolution={lockedAccount ? accountResolution : null}
-          />
-        ) : null}
+        </PageHeader>
+      )}
+      {!side && (chatProject || chipAccount || chipAutocompact !== null) ? (
+        /* The chips row under the header (chat-projects §1.3.4): the
+           project and folder chips. The description is not shown here; it
+           lives in Conversation details. */
         <div
-          ref={conversationBodyRef}
-          className="chat-conversation-body flex min-h-0 flex-1 flex-col"
-          data-welcome={welcome || undefined}
+          data-chat-header-details=""
+          className={cn(
+            headerPad,
+            'flex min-w-0 shrink-0 flex-col gap-1.5 pb-2 font-sans dark:border-x',
+          )}
         >
-          <WelcomeHandoff
-            bodyRef={conversationBodyRef}
-            welcome={welcome}
-            sent={shownMessages.length > 0 || isThinking}
-            conversationId={conversation.id}
-          />
-          <ChatFileNavigation
-            messages={conversation.messages}
-            historyComplete={
-              conversation.hydrated !== false &&
-              conversation.history?.hasMore !== true
-            }
-            workingDir={conversation.workingDir ?? null}
-            enabled={workingDirEnabled}
+          {chatProject || chipAccount || chipAutocompact !== null ? (
+            /* Pulled out by the chips' own inset so the project's glyph
+               lines up with the title above. */
+            <div className="-ml-1.5 flex min-w-0 flex-wrap items-center gap-1">
+              {chatProject ? (
+                <Pressable
+                  data-project-chip=""
+                  onClick={() =>
+                    requestProjectDialog({
+                      mode: 'edit',
+                      projectId: chatProject.id,
+                    })
+                  }
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
+                >
+                  <ProjectDot color={chatProject.color} />
+                  <span className="truncate">{chatProject.name}</span>
+                </Pressable>
+              ) : null}
+              {chatProject && conversation.workingDir ? (
+                <span
+                  data-folder-chip=""
+                  data-keep-mono=""
+                  title={conversation.workingDir}
+                  className="inline-flex h-6 min-w-0 max-w-72 items-center gap-1.5 font-mono text-meta text-ink-faint"
+                >
+                  {/* A breadcrumb, not a second chip: the project names the
+                      folder's colour, so the path needs no glyph of its own. */}
+                  <span aria-hidden className="text-ink-ghost">
+                    /
+                  </span>
+                  <MiddleTruncatePath
+                    path={tildePath(conversation.workingDir)}
+                    title={conversation.workingDir}
+                  />
+                </span>
+              ) : null}
+              {chipAccount ? (
+                /* The account chip (§4.3.3, D138): Conversation details on
+                   the account row. */
+                <Pressable
+                  data-account-chip={chipAccount.id}
+                  disabled={!canEditDetails}
+                  onClick={() => openDetails('account')}
+                  title={ACCOUNT_ROW_LABEL}
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink-faint enabled:hover:bg-surface-hover enabled:hover:text-ink disabled:opacity-100"
+                >
+                  <AccountDot color={chipAccount.color} />
+                  <span className="truncate">{chipAccount.name}</span>
+                </Pressable>
+              ) : null}
+              {chipAutocompact !== null ? (
+                /* The auto-compact chip (§3.3.3): only when a size below
+                   the model's limit applies; Conversation details on the
+                   Auto-compact row. */
+                <Pressable
+                  data-autocompact-chip={chipAutocompact}
+                  disabled={!canEditDetails}
+                  onClick={() => openDetails('autocompact')}
+                  title={AUTOCOMPACT_LABEL}
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink-faint enabled:hover:bg-surface-hover enabled:hover:text-ink disabled:opacity-100"
+                >
+                  <span className="truncate">
+                    {autocompactChipText(chipAutocompact)}
+                  </span>
+                </Pressable>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {conversationsCtx && !side ? (
+        <ConversationDetailsDialog
+          open={detailsOpen}
+          conversation={conversation}
+          onOpenChange={setDetailsOpen}
+          initialSection={detailsSection}
+          onSave={(draft) =>
+            conversationsCtx.saveDetails(conversation.id, draft)
+          }
+          projects={chatProjects.available ? chatProjects.projects : undefined}
+          agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
+          provider={chatProvider}
+          lockedResolution={lockedAccount ? accountResolution : null}
+        />
+      ) : null}
+      <div
+        ref={conversationBodyRef}
+        className="chat-conversation-body flex min-h-0 flex-1 flex-col"
+        data-welcome={welcome || undefined}
+      >
+        <WelcomeHandoff
+          bodyRef={conversationBodyRef}
+          welcome={welcome}
+          sent={shownMessages.length > 0 || isThinking}
+          conversationId={conversation.id}
+        />
+        <ChatFileNavigation
+          messages={conversation.messages}
+          historyComplete={
+            conversation.hydrated !== false &&
+            conversation.history?.hasMore !== true
+          }
+          workingDir={conversation.workingDir ?? null}
+          enabled={workingDirEnabled}
+        >
+          <RegisteredObserverStatusProvider
+            loaded={observersSnapshotSessionId === conversation.id}
+            observersById={observersById}
           >
-            <RegisteredObserverStatusProvider
-              loaded={observersSnapshotSessionId === conversation.id}
-              observersById={observersById}
-            >
-              <AskInSideChatContext.Provider value={sideChatValue}>
-                <SideChatQuotesContext.Provider value={sideQuotesValue}>
-                  <SideChatRepliesContext.Provider value={sideRepliesValue}>
-                    <LockedAccountContext.Provider value={lockedAccount}>
-                      <ReplyHarnessContext.Provider value={replyHarness}>
-                        <BackgroundStoreContext.Provider
-                          value={backgroundStore}
-                        >
-                          <MessageList
-                            messages={shownMessages}
-                            header={
-                              side && shownMessages.length === 0
-                                ? side.empty
-                                : continuedEmpty
-                                  ? continuedLine
-                                  : undefined
-                            }
-                            agentName={conversation.agentProfile?.name}
-                            sessionId={conversation.id}
-                            spawnContext={{
-                              title: conversation.title,
-                              model: effectiveModel,
-                              appearance: conversation.subagentAppearance && {
-                                ...conversation.subagentAppearance,
-                                name:
-                                  subagentName(conversation) ??
-                                  conversation.subagentAppearance.name,
-                              },
-                            }}
-                            transcriptHydrated={conversation.hydrated !== false}
-                            isThinking={isThinking || showWaitingOnAnswer}
-                            waitingOnPerson={showWaitingOnAnswer}
-                            turnVisualPhase={turnVisualState.phase}
-                            turnKey={turnVisualState.turnKey}
-                            thinkingDetail={
-                              showWaitingOnAnswer
-                                ? WAITING_ON_ANSWER_LABEL
-                                : conversation.status === 'working' &&
-                                    conversation.statusReason
-                                  ? conversation.statusReason
-                                  : (phaseDetail ?? waitingFallback)
-                            }
-                            density={density}
-                            onResolveApproval={resolveApproval}
-                            onAlwaysAllow={handleAlwaysAllow}
-                            onResolveFilesystemAccess={handleFilesystemResolve}
-                            onManageFilesystemAccess={
-                              handleManageFilesystemAccess
-                            }
-                            onConfigureProvider={handleConfigureProvider}
-                            ownModelList={ownModelList}
-                            workingDir={conversation.workingDir ?? null}
-                            onWorkingDirChange={
-                              workingDirEnabled
-                                ? handleWorkingDirChange
+            <AskInSideChatContext.Provider value={sideChatValue}>
+              <SideChatQuotesContext.Provider value={sideQuotesValue}>
+                <SideChatRepliesContext.Provider value={sideRepliesValue}>
+                  <LockedAccountContext.Provider value={lockedAccount}>
+                    <ReplyHarnessContext.Provider value={replyHarness}>
+                      <BackgroundStoreContext.Provider value={backgroundStore}>
+                        <MessageList
+                          messages={shownMessages}
+                          header={
+                            side && shownMessages.length === 0
+                              ? side.empty
+                              : continuedEmpty
+                                ? continuedLine
                                 : undefined
-                            }
-                            defaultWorkingDir={defaultWorkingDir}
-                            worktreePicker={
-                              worktreeEnabled
-                                ? { enabled: true, onPick: handlePickWorktree }
-                                : undefined
-                            }
-                            observersById={observersById}
-                            awaitingQuestionIds={awaitingQuestionIds}
-                            onQuestionsOffscreen={handleQuestionsOffscreen}
-                            focusMessageId={quoteFocusId ?? focusMessageId}
-                            onFocusMessageHandled={() => {
-                              setQuoteFocusId(null)
-                              handleFocusMessageHandled()
-                            }}
-                            history={side ? undefined : conversation.history}
-                            onLoadOlder={side ? undefined : handleLoadOlder}
-                            onLoadActivityEntries={handleLoadActivityEntries}
-                            onShowObservers={
-                              asideEnabled ? showObservers : undefined
-                            }
-                          />
-                        </BackgroundStoreContext.Provider>
-                      </ReplyHarnessContext.Provider>
-                    </LockedAccountContext.Provider>
-                  </SideChatRepliesContext.Provider>
-                </SideChatQuotesContext.Provider>
-              </AskInSideChatContext.Provider>
-            </RegisteredObserverStatusProvider>
-          </ChatFileNavigation>
-          <LiveRegion announcement={announcer.announcement} />
-          {modelSwitch.dialog}
-          {harnessSwitch.dialog}
-          {readOnly ? (
-            <footer className={footerPad}>
-              <div className="mx-auto max-w-190">
-                {modelSwitchPanel}
-                {/* A sub-agent's transcript is read-only, and its
+                          }
+                          agentName={conversation.agentProfile?.name}
+                          sessionId={conversation.id}
+                          spawnContext={{
+                            title: conversation.title,
+                            model: effectiveModel,
+                            appearance: conversation.subagentAppearance && {
+                              ...conversation.subagentAppearance,
+                              name:
+                                subagentName(conversation) ??
+                                conversation.subagentAppearance.name,
+                            },
+                          }}
+                          transcriptHydrated={conversation.hydrated !== false}
+                          isThinking={isThinking || showWaitingOnAnswer}
+                          waitingOnPerson={showWaitingOnAnswer}
+                          turnVisualPhase={turnVisualState.phase}
+                          turnKey={turnVisualState.turnKey}
+                          thinkingDetail={
+                            showWaitingOnAnswer
+                              ? WAITING_ON_ANSWER_LABEL
+                              : conversation.status === 'working' &&
+                                  conversation.statusReason
+                                ? conversation.statusReason
+                                : (phaseDetail ?? waitingFallback)
+                          }
+                          density={density}
+                          onResolveApproval={resolveApproval}
+                          onAlwaysAllow={handleAlwaysAllow}
+                          onResolveFilesystemAccess={handleFilesystemResolve}
+                          onManageFilesystemAccess={
+                            handleManageFilesystemAccess
+                          }
+                          onConfigureProvider={handleConfigureProvider}
+                          ownModelList={ownModelList}
+                          workingDir={conversation.workingDir ?? null}
+                          onWorkingDirChange={
+                            workingDirEnabled
+                              ? handleWorkingDirChange
+                              : undefined
+                          }
+                          defaultWorkingDir={defaultWorkingDir}
+                          worktreePicker={
+                            worktreeEnabled
+                              ? { enabled: true, onPick: handlePickWorktree }
+                              : undefined
+                          }
+                          observersById={observersById}
+                          awaitingQuestionIds={awaitingQuestionIds}
+                          onQuestionsOffscreen={handleQuestionsOffscreen}
+                          focusMessageId={quoteFocusId ?? focusMessageId}
+                          onFocusMessageHandled={() => {
+                            setQuoteFocusId(null)
+                            handleFocusMessageHandled()
+                          }}
+                          history={side ? undefined : conversation.history}
+                          onLoadOlder={side ? undefined : handleLoadOlder}
+                          onLoadActivityEntries={handleLoadActivityEntries}
+                          onShowObservers={
+                            asideEnabled ? showObservers : undefined
+                          }
+                        />
+                      </BackgroundStoreContext.Provider>
+                    </ReplyHarnessContext.Provider>
+                  </LockedAccountContext.Provider>
+                </SideChatRepliesContext.Provider>
+              </SideChatQuotesContext.Provider>
+            </AskInSideChatContext.Provider>
+          </RegisteredObserverStatusProvider>
+        </ChatFileNavigation>
+        <LiveRegion announcement={announcer.announcement} />
+        {modelSwitch.dialog}
+        {harnessSwitch.dialog}
+        {readOnly ? (
+          <footer className={footerPad}>
+            <div className="mx-auto max-w-190">
+              {modelSwitchPanel}
+              {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
-                <ConversationBackground
-                  store={backgroundStore}
-                  onShowInTranscript={showBackgroundCall}
+              <ConversationBackground
+                store={backgroundStore}
+                onShowInTranscript={showBackgroundCall}
+              />
+              <p className="text-sm text-ink-faint">
+                This conversation is read-only.
+              </p>
+            </div>
+          </footer>
+        ) : (
+          <footer className={footerPad}>
+            {fileOpenError ? (
+              <p
+                role="alert"
+                className="mx-auto max-w-190 break-words text-xs text-alert"
+              >
+                {fileOpenError}
+              </p>
+            ) : null}
+            <div className="mx-auto max-w-190">
+              {modelSwitchPanel}
+              {conversationsCtx ? (
+                <ActiveSubagentChips
+                  className="mb-1 px-1"
+                  conversations={conversationsCtx.conversations}
+                  rootSessionId={conversation.id}
+                  connectionState={conversationsCtx.connectionState}
+                  onOpen={conversationsCtx.openConversationInPanel}
                 />
-                <p className="text-sm text-ink-faint">
-                  This conversation is read-only.
-                </p>
-              </div>
-            </footer>
-          ) : (
-            <footer className={footerPad}>
-              {fileOpenError ? (
-                <p
-                  role="alert"
-                  className="mx-auto max-w-190 break-words text-xs text-alert"
-                >
-                  {fileOpenError}
-                </p>
               ) : null}
-              <div className="mx-auto max-w-190">
-                {modelSwitchPanel}
-                {conversationsCtx ? (
-                  <ActiveSubagentChips
-                    className="mb-1 px-1"
-                    conversations={conversationsCtx.conversations}
-                    rootSessionId={conversation.id}
-                    connectionState={conversationsCtx.connectionState}
-                    onOpen={conversationsCtx.openConversationInPanel}
-                  />
-                ) : null}
-                <ConversationBackground
-                  store={backgroundStore}
-                  onShowInTranscript={showBackgroundCall}
+              <ConversationBackground
+                store={backgroundStore}
+                onShowInTranscript={showBackgroundCall}
+              />
+              <ChecklistStatus key={conversation.id} lists={checklists} />
+              {checklistShown(checklists.list) ? (
+                <ChecklistDock
+                  list={checklists.list}
+                  running={streamingIndicator}
                 />
-                <ChecklistStatus key={conversation.id} lists={checklists} />
-                {checklistShown(checklists.list) ? (
-                  <ChecklistDock
-                    list={checklists.list}
-                    running={streamingIndicator}
-                  />
-                ) : null}
-                <QuestionNotice
-                  questions={awaitingQuestions}
-                  onDismiss={
-                    dismissAsk && !readOnly ? dismissQuestion : undefined
-                  }
-                  error={
-                    dismissError?.sessionId === conversation.id
-                      ? dismissError.message
-                      : null
-                  }
-                  notice={
-                    offscreenQuestions
-                      ? {
-                          next: offscreenQuestions.offscreen.target,
-                          direction: offscreenQuestions.offscreen.direction,
-                          jumps: offscreenQuestions.jumps,
-                        }
-                      : null
+              ) : null}
+              <QuestionNotice
+                questions={awaitingQuestions}
+                onDismiss={
+                  dismissAsk && !readOnly ? dismissQuestion : undefined
+                }
+                error={
+                  dismissError?.sessionId === conversation.id
+                    ? dismissError.message
+                    : null
+                }
+                notice={
+                  offscreenQuestions
+                    ? {
+                        next: offscreenQuestions.offscreen.target,
+                        direction: offscreenQuestions.offscreen.direction,
+                        jumps: offscreenQuestions.jumps,
+                      }
+                    : null
+                }
+              />
+              {sessionTurnSummaries ? (
+                <div
+                  className="flex flex-wrap items-center justify-end gap-1.5 px-1"
+                  data-chat-turn-summary-slot
+                >
+                  {sessionTurnSummaries}
+                </div>
+              ) : null}
+              {checkingImportedTurn && !importTurnError && (
+                <p role="status" className="mb-2 px-1 text-sm text-ink-faint">
+                  Checking chat state…
+                </p>
+              )}
+              {importTurnError && (
+                <StatusPanel
+                  role="alert"
+                  variant="alert"
+                  className="mb-2"
+                  icon={<TriangleAlert className="h-full w-full" />}
+                  headline="Could not check conversation state"
+                  detail={importTurnError}
+                  action={
+                    <Button
+                      variant="pill"
+                      size="sm"
+                      onClick={() => {
+                        setImportTurnError(null)
+                        setImportedTurnEstablished(null)
+                        setImportCheck((attempt) => attempt + 1)
+                      }}
+                    >
+                      Retry
+                    </Button>
                   }
                 />
-                {sessionTurnSummaries ? (
-                  <div
-                    className="flex flex-wrap items-center justify-end gap-1.5 px-1"
-                    data-chat-turn-summary-slot
-                  >
-                    {sessionTurnSummaries}
-                  </div>
-                ) : null}
-                {checkingImportedTurn && !importTurnError && (
-                  <p role="status" className="mb-2 px-1 text-sm text-ink-faint">
-                    Checking chat state…
-                  </p>
-                )}
-                {importTurnError && (
-                  <StatusPanel
-                    role="alert"
-                    variant="alert"
-                    className="mb-2"
-                    icon={<TriangleAlert className="h-full w-full" />}
-                    headline="Could not check conversation state"
-                    detail={importTurnError}
-                    action={
-                      <Button
-                        variant="pill"
-                        size="sm"
-                        onClick={() => {
-                          setImportTurnError(null)
-                          setImportedTurnEstablished(null)
-                          setImportCheck((attempt) => attempt + 1)
-                        }}
-                      >
-                        Retry
-                      </Button>
-                    }
-                  />
-                )}
-                {importNeedsSetup && (
-                  <p role="status" className="mb-2 px-1 text-sm text-ink-faint">
-                    Choose an ADE model and working directory to continue this
-                    conversation.
-                    {!workingDirEnabled &&
-                      ' The working-directory picker requires the shell worker.'}
-                  </p>
-                )}
-                {/* The harness holds the session to the functions it was opened
+              )}
+              {importNeedsSetup && (
+                <p role="status" className="mb-2 px-1 text-sm text-ink-faint">
+                  Choose an ADE model and working directory to continue this
+                  conversation.
+                  {!workingDirEnabled &&
+                    ' The working-directory picker requires the shell worker.'}
+                </p>
+              )}
+              {/* The harness holds the session to the functions it was opened
                   with, so nothing typed here brings back another. A fork
                   carries the id of the chat it came from: it isn't held. */}
-                {conversation.sessionMetadata?.held_to_reads ===
-                  conversation.id && (
-                  <p
-                    data-held-to-reads=""
-                    className="mb-1 px-1 font-inter text-xs text-ink-faint"
-                  >
-                    This chat only reads. Open a new chat to change things.
-                  </p>
-                )}
-                {side?.metaLine ? (
-                  <p
-                    data-side-chat-meta=""
-                    className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
-                  >
-                    {side.metaLine}
-                  </p>
-                ) : null}
-                {limitCard ? (
-                  <LimitCard
-                    model={limitCard}
-                    data={claudeAccounts}
-                    time={{ now: Date.now() }}
-                    locked={lockedAccount}
-                    followsGlobal={
-                      accountResolution?.source === 'global' &&
-                      limitCard.account === claudeAccounts.claude?.global
-                    }
-                    onPin={pinConversationAccount}
-                    onSetGlobal={switchGlobalAccount}
-                    onRetry={retryFailedTurn}
-                    onOpenAccounts={() => requestClaudeAccountsDialog()}
-                    onDismiss={() => {
-                      dismissLimit(conversation.id, limitCard.key)
-                      setLimitTick((tick) => tick + 1)
-                    }}
-                  />
-                ) : null}
-                {visibleQueued.length > 0 ? (
-                  /* The outermost layer of the composer's stack: tucked under the
+              {conversation.sessionMetadata?.held_to_reads ===
+                conversation.id && (
+                <p
+                  data-held-to-reads=""
+                  className="mb-1 px-1 font-inter text-xs text-ink-faint"
+                >
+                  This chat only reads. Open a new chat to change things.
+                </p>
+              )}
+              {side?.metaLine ? (
+                <p
+                  data-side-chat-meta=""
+                  className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
+                >
+                  {side.metaLine}
+                </p>
+              ) : null}
+              {limitCard ? (
+                <LimitCard
+                  model={limitCard}
+                  data={claudeAccounts}
+                  time={{ now: Date.now() }}
+                  locked={lockedAccount}
+                  followsGlobal={
+                    accountResolution?.source === 'global' &&
+                    limitCard.account === claudeAccounts.claude?.global
+                  }
+                  onPin={pinConversationAccount}
+                  onSetGlobal={switchGlobalAccount}
+                  onRetry={retryFailedTurn}
+                  onOpenAccounts={() => requestClaudeAccountsDialog()}
+                  onDismiss={() => {
+                    dismissLimit(conversation.id, limitCard.key)
+                    setLimitTick((tick) => tick + 1)
+                  }}
+                />
+              ) : null}
+              {visibleQueued.length > 0 ? (
+                /* The outermost layer of the composer's stack: tucked under the
  folder tray (or the card, with no tray), like it. The message being
  edited was taken out of the queue and lives only in the composer —
  hidden here until the edit is sent (it rejoins at the end) or it is
  removed. No edit hint while draining: the rows are being delivered,
  so inviting an edit would be a race the user loses. */
-                  <QueuedStrip
-                    rows={visibleQueued}
-                    draining={drainingQueue}
-                    canEdit={(id) =>
-                      !!backend.removeQueued &&
-                      queuedForEdit.some((m) => m.id === id)
-                    }
-                    canRemove={(id) =>
-                      !!backend.removeQueued && !pendingQueueIds.has(id)
-                    }
-                    onEdit={(id) =>
-                      setEditQueuedRequest((prev) => ({
-                        id,
-                        nonce: (prev?.nonce ?? 0) + 1,
-                      }))
-                    }
-                    onRemove={(id) => void removeQueuedRow(id)}
-                    canMove={(id) =>
-                      !!backend.moveQueued && !pendingQueueIds.has(id)
-                    }
-                    onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
-                    hint={
-                      backend.removeQueued &&
-                      queuedDrafts.length > 0 &&
-                      !drainingQueue
-                        ? browsedQueuedId
-                          ? 'editing'
-                          : 'browse'
-                        : null
-                    }
-                  />
-                ) : null}
-                <ChatComposer
-                  key={composerGeneration}
-                  host={composerHost}
-                  choice={composerChoice}
+                <QueuedStrip
+                  rows={visibleQueued}
+                  draining={drainingQueue}
+                  canEdit={(id) =>
+                    !!backend.removeQueued &&
+                    queuedForEdit.some((m) => m.id === id)
+                  }
+                  canRemove={(id) =>
+                    !!backend.removeQueued && !pendingQueueIds.has(id)
+                  }
+                  onEdit={(id) =>
+                    setEditQueuedRequest((prev) => ({
+                      id,
+                      nonce: (prev?.nonce ?? 0) + 1,
+                    }))
+                  }
+                  onRemove={(id) => void removeQueuedRow(id)}
+                  canMove={(id) =>
+                    !!backend.moveQueued && !pendingQueueIds.has(id)
+                  }
+                  onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
+                  hint={
+                    backend.removeQueued &&
+                    queuedDrafts.length > 0 &&
+                    !drainingQueue
+                      ? browsedQueuedId
+                        ? 'editing'
+                        : 'browse'
+                      : null
+                  }
                 />
-              </div>
-            </footer>
-          )}
-        </div>
-        {workingDirEnabled ? (
-          <FilesystemAccessDialog
-            open={filesystemDialogOpen}
-            onOpenChange={setFilesystemDialogOpen}
-            workingDir={conversation.workingDir ?? null}
-            grants={filesystemGrants.grants}
-            grantsSupported={filesystemGrants.supported}
-            onRevoke={filesystemGrants.revoke}
-            onRefreshGrants={filesystemGrants.refresh}
-            sessionBusy={streamingIndicator}
-            workspaceScoped={approvalEnabled}
-          />
-        ) : null}
-      </section>
+              ) : null}
+              <ChatComposer
+                key={composerGeneration}
+                host={composerHost}
+                choice={composerChoice}
+              />
+            </div>
+          </footer>
+        )}
+      </div>
+      {workingDirEnabled ? (
+        <FilesystemAccessDialog
+          open={filesystemDialogOpen}
+          onOpenChange={setFilesystemDialogOpen}
+          workingDir={conversation.workingDir ?? null}
+          grants={filesystemGrants.grants}
+          grantsSupported={filesystemGrants.supported}
+          onRevoke={filesystemGrants.revoke}
+          onRefreshGrants={filesystemGrants.refresh}
+          sessionBusy={streamingIndicator}
+          workspaceScoped={approvalEnabled}
+        />
+      ) : null}
+    </section>
+  )
+  // Around the section, so that its lines stay where they are.
+  const view = (
+    <ChatCites
+      rootRef={viewRef}
+      sessionId={conversation.id}
+      messagesRef={messagesRef}
+      canCite={!readOnly && !side && backend.id === 'real'}
+      drafted={() => conversationsCtx?.getDraftAttachments(conversation.id)}
+      onAskInSideChat={asideEnabled ? askAboutSelection : undefined}
+    >
+      {section}
     </ChatCites>
   )
   if (!asideAvailable) {
