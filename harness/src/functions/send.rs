@@ -719,113 +719,116 @@ fn is_clear(req: &SendRequest) -> bool {
 /// `/clear` is a command, not a prompt: the next turn starts a fresh session
 /// ([`crate::fresh`]). `target`: the agent worker that runs the chat. While
 /// the chat works or messages wait it takes its place in the queue
-/// ([`crate::stands_alone`]).
-async fn clear(
-    deps: &Deps,
+/// ([`crate::stands_alone`]). A box made in its own frame, as in [`crate::held_queue`]:
+/// a send runs deep in a turn's stack.
+fn clear<'a>(
+    deps: &'a Deps,
     req: SendRequest,
-    target: Option<&super::harnesses::ForeignTarget>,
+    target: Option<&'a super::harnesses::ForeignTarget>,
     caller_holds_session_lock: bool,
     written_at: Option<i64>,
-) -> Result<SendResponse, HarnessError> {
-    let session_id = req.session_id.clone().ok_or_else(|| {
-        HarnessError::InvalidRequest(
-            "nothing to clear: /clear needs an existing session (`session_id`)".into(),
-        )
-    })?;
-    if clear_command(&req.message) == Some(false) {
-        let message = "/clear takes no files. Remove them, or write what to do with them.";
-        return Err(crate::fresh::refused(&session_id, "has_files", message));
-    }
-    if let Some(target) = target {
-        crate::fresh::can_let_go(&session_id, target)?;
-    }
-    let line_id = req
-        .idempotency_key
-        .as_deref()
-        .map(ids::idem_user_entry_id)
-        .unwrap_or_else(ids::line_entry_id);
-    let queued = queue_clear(
-        deps,
-        &req,
-        target,
-        caller_holds_session_lock,
-        written_at,
-        &line_id,
-    );
-    if let Some(response) = Box::pin(queued).await? {
-        return Ok(response);
-    }
-    let _guard = delivery_guard(&deps.locks, &session_id, caller_holds_session_lock).await;
-    let _clearing = deps.clearing.enter(&session_id);
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let answer = |turn_id: String| super::ext_turn::accepted(session_id.clone(), turn_id);
-    if let Some(key) = &req.idempotency_key
-        && let Some(first) = crate::state::get_idem(&deps.iii, key, timeout).await?
-    {
-        validate_idempotency_session(&first, Some(&session_id))?;
-        return Ok(SendResponse {
-            deduplicated: Some(true),
-            ..answer(first.turn_id)
-        });
-    }
-    super::delete_session_tree::ensure_live(deps, &session_id).await?;
-    // A switch may have moved the chat since its route was read.
-    if let Some(stored) = deps.session().await.stored(&session_id).await? {
-        let runs_in = stored
-            .harness
+) -> BoxFuture<'a, Result<SendResponse, HarnessError>> {
+    Box::pin(async move {
+        let session_id = req.session_id.clone().ok_or_else(|| {
+            HarnessError::InvalidRequest(
+                "nothing to clear: /clear needs an existing session (`session_id`)".into(),
+            )
+        })?;
+        if clear_command(&req.message) == Some(false) {
+            let message = "/clear takes no files. Remove them, or write what to do with them.";
+            return Err(crate::fresh::refused(&session_id, "has_files", message));
+        }
+        if let Some(target) = target {
+            crate::fresh::can_let_go(&session_id, target)?;
+        }
+        let line_id = req
+            .idempotency_key
             .as_deref()
-            .filter(|harness| !harness.is_empty());
-        super::harnesses::check_session_harness(
-            Some(target.map_or(super::harnesses::III, |target| &target.harness)),
-            &session_id,
-            runs_in.unwrap_or(super::harnesses::III),
-        )?;
-    }
-    let (turn_id, running) = last_turn(deps, &session_id, target)
-        .await?
-        .map_or((None, false), |(id, running)| (Some(id), running));
-    let refuse =
-        |reason: &str, message: &str| Err(crate::fresh::refused(&session_id, reason, message));
-    if running || deps.arriving.contains(&session_id) {
-        let message =
-            "This chat is still working. Wait for the turn to end or stop it, then clear.";
-        return refuse("turn_running", message);
-    }
-    if !crate::state::list_queued(&deps.iii, &session_id, timeout)
-        .await?
-        .is_empty()
-    {
-        let message = "Messages wait in this chat. Send or remove them, then clear.";
-        return refuse("queued_messages", message);
-    }
-    let turn_id = turn_id.unwrap_or_else(|| line_id.clone());
-    // A retry whose first send drew its line but not its idempotency record.
-    if req.idempotency_key.is_some()
-        && deps
-            .session()
-            .await
-            .entry(&session_id, &line_id)
+            .map(ids::idem_user_entry_id)
+            .unwrap_or_else(ids::line_entry_id);
+        let queued = queue_clear(
+            deps,
+            &req,
+            target,
+            caller_holds_session_lock,
+            written_at,
+            &line_id,
+        );
+        if let Some(response) = Box::pin(queued).await? {
+            return Ok(response);
+        }
+        let _guard = delivery_guard(&deps.locks, &session_id, caller_holds_session_lock).await;
+        let _clearing = deps.clearing.enter(&session_id);
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let answer = |turn_id: String| super::ext_turn::accepted(session_id.clone(), turn_id);
+        if let Some(key) = &req.idempotency_key
+            && let Some(first) = crate::state::get_idem(&deps.iii, key, timeout).await?
+        {
+            validate_idempotency_session(&first, Some(&session_id))?;
+            return Ok(SendResponse {
+                deduplicated: Some(true),
+                ..answer(first.turn_id)
+            });
+        }
+        super::delete_session_tree::ensure_live(deps, &session_id).await?;
+        // A switch may have moved the chat since its route was read.
+        if let Some(stored) = deps.session().await.stored(&session_id).await? {
+            let runs_in = stored
+                .harness
+                .as_deref()
+                .filter(|harness| !harness.is_empty());
+            super::harnesses::check_session_harness(
+                Some(target.map_or(super::harnesses::III, |target| &target.harness)),
+                &session_id,
+                runs_in.unwrap_or(super::harnesses::III),
+            )?;
+        }
+        let (turn_id, running) = last_turn(deps, &session_id, target)
             .await?
-            .is_some()
-    {
+            .map_or((None, false), |(id, running)| (Some(id), running));
+        let refuse =
+            |reason: &str, message: &str| Err(crate::fresh::refused(&session_id, reason, message));
+        if running || deps.arriving.contains(&session_id) {
+            let message =
+                "This chat is still working. Wait for the turn to end or stop it, then clear.";
+            return refuse("turn_running", message);
+        }
+        if !crate::state::list_queued(&deps.iii, &session_id, timeout)
+            .await?
+            .is_empty()
+        {
+            let message = "Messages wait in this chat. Send or remove them, then clear.";
+            return refuse("queued_messages", message);
+        }
+        let turn_id = turn_id.unwrap_or_else(|| line_id.clone());
+        // A retry whose first send drew its line but not its idempotency record.
+        if req.idempotency_key.is_some()
+            && deps
+                .session()
+                .await
+                .entry(&session_id, &line_id)
+                .await?
+                .is_some()
+        {
+            remember_command(deps, &req, &session_id, &turn_id, &line_id).await;
+            return Ok(SendResponse {
+                deduplicated: Some(true),
+                cleared: Some(true),
+                ..answer(turn_id)
+            });
+        }
+        // Held to the end: the summary of one that ran meanwhile would land
+        // behind the line and bring the old session back.
+        let Some(_compacting) = deps.compactions.begin(&session_id, &line_id) else {
+            let message = "This chat is being compacted. Wait until that is done, then clear.";
+            return refuse("compacting", message);
+        };
+        let cleared = crate::fresh::begin(deps, &session_id, target, &line_id, true).await?;
         remember_command(deps, &req, &session_id, &turn_id, &line_id).await;
-        return Ok(SendResponse {
-            deduplicated: Some(true),
-            cleared: Some(true),
+        Ok(SendResponse {
+            cleared: Some(cleared),
             ..answer(turn_id)
-        });
-    }
-    // Held to the end: the summary of one that ran meanwhile would land
-    // behind the line and bring the old session back.
-    let Some(_compacting) = deps.compactions.begin(&session_id, &line_id) else {
-        let message = "This chat is being compacted. Wait until that is done, then clear.";
-        return refuse("compacting", message);
-    };
-    let cleared = crate::fresh::begin(deps, &session_id, target, &line_id, true).await?;
-    remember_command(deps, &req, &session_id, &turn_id, &line_id).await;
-    Ok(SendResponse {
-        cleared: Some(cleared),
-        ..answer(turn_id)
+        })
     })
 }
 
@@ -2552,7 +2555,7 @@ pub(crate) async fn deliver(
     };
     // One turn can't read them all: the new one goes behind them, and the queue starts.
     if held.iter().any(|row| row.alone.is_some()) && !d.caller_holds_session_lock {
-        return Box::pin(queue_behind_held(deps, cfg, session_id, &d, at)).await;
+        return queue_behind_held(deps, cfg, session_id, &d, at).await;
     }
     let held_first = (!held.is_empty()).then_some(at);
     let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
@@ -2571,45 +2574,47 @@ pub(crate) async fn deliver(
 /// The person's message in an idle chat whose held queue has one that stands alone
 /// ([`crate::stands_alone`]): it takes the last place, and the queue goes on as with
 /// Resume. It runs with the chat's options, as any queued message does.
-async fn queue_behind_held(
-    deps: &Deps,
-    cfg: &WorkerConfig,
-    session_id: &str,
-    d: &Delivery<'_>,
+fn queue_behind_held<'a>(
+    deps: &'a Deps,
+    cfg: &'a WorkerConfig,
+    session_id: &'a str,
+    d: &'a Delivery<'a>,
     at: i64,
-) -> Result<(StartOutcome, String), HarnessError> {
-    let entry_id = d.entry_id.unwrap_or_default().to_string();
-    let row = crate::state::QueuedMessage {
-        id: entry_id.clone(),
-        session_id: session_id.to_string(),
-        message: d.message.clone(),
-        entry_id: entry_id.clone(),
-        origin: d.origin.cloned(),
-        channel: Some(d.channel),
-        written_at: Some(at),
-        turn_opts: None,
-        voice: None,
-        hold_on_restart: d.hold_on_restart,
-        held: false,
-        alone: None,
-        queued_at: AgentMessage::now_ms(),
-    };
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
-    if let Err(error) = crate::held_queue::resume_iii(deps, session_id, at).await {
-        // Nothing would start it: whoever sent it has it, and hears why.
-        crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
-        return Err(error);
-    }
-    let turn = last_turn(deps, session_id, None).await?;
-    let outcome = StartOutcome {
-        session_id: session_id.to_string(),
-        turn_id: turn.map(|(id, _)| id).unwrap_or_default(),
-        merged: false,
-        queued: true,
-        deduplicated: false,
-        reasoning: None,
-    };
-    Ok((outcome, entry_id))
+) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
+    Box::pin(async move {
+        let entry_id = d.entry_id.unwrap_or_default().to_string();
+        let row = crate::state::QueuedMessage {
+            id: entry_id.clone(),
+            session_id: session_id.to_string(),
+            message: d.message.clone(),
+            entry_id: entry_id.clone(),
+            origin: d.origin.cloned(),
+            channel: Some(d.channel),
+            written_at: Some(at),
+            turn_opts: None,
+            voice: None,
+            hold_on_restart: d.hold_on_restart,
+            held: false,
+            alone: None,
+            queued_at: AgentMessage::now_ms(),
+        };
+        crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+        if let Err(error) = crate::held_queue::resume_iii(deps, session_id, at).await {
+            // Nothing would start it: whoever sent it has it, and hears why.
+            crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
+            return Err(error);
+        }
+        let turn = last_turn(deps, session_id, None).await?;
+        let outcome = StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: turn.map(|(id, _)| id).unwrap_or_default(),
+            merged: false,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        };
+        Ok((outcome, entry_id))
+    })
 }
 
 /// The tail of [`deliver`] for a message no running turn takes: append it,
