@@ -79,11 +79,10 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        // What the start needs and a part loaded later uses too, in one file.
-        // Without it every such part splits the start into more of them.
-        codeSplitting: {
-          groups: [{ name: 'app', tags: ['$initial'], minShareCount: 2 }],
-        },
+        // What every visit starts with stays one script and one stylesheet.
+        // Without this, code a late screen shares with the chat is cut into
+        // files of its own, and each new screen cuts it smaller.
+        codeSplitting: { groups: [{ name: 'app', tags: ['$initial'] }] },
       },
     },
   },
