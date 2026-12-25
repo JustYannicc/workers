@@ -42,7 +42,6 @@ export interface ProviderModelPickerProps
   disabled?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
-  popupAlign?: 'start' | 'end'
   triggerClassName?: string
   /** In place of the model's name, such as the choice that stores none. */
   triggerLabel?: string
@@ -61,7 +60,6 @@ export function ProviderModelPicker({
   disabled = false,
   open,
   onOpenChange,
-  popupAlign = 'end',
   triggerClassName,
   triggerLabel,
   triggerSuffix,
@@ -190,7 +188,8 @@ export function ProviderModelPicker({
         }}
         initialFocus={isCoarsePointer ? popupRef : searchInputRef}
         anchor={anchor}
-        align={popupAlign}
+        // The end the steady anchor holds.
+        align="end"
         // The popup opens above the composer and slides over it when that space is short,
         // so a short window gets its full height instead of a sliver.
         side="top"
