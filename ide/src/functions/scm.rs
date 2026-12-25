@@ -30,6 +30,8 @@ const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 
 /// No model configured and none passed by the caller.
 pub const CODE_NO_MODEL: &str = "NO_MODEL";
+/// A level only the model's provider knows, for a model named without one.
+pub const CODE_LEVEL_NEEDS_PROVIDER: &str = "LEVEL_NEEDS_PROVIDER";
 /// `changes` was empty or whitespace.
 pub const CODE_EMPTY_CHANGES: &str = "EMPTY_CHANGES";
 /// `router::complete` failed, or the model's turn ended in an error.
@@ -308,6 +310,17 @@ pub async fn commit_message(
         ));
     }
     let model = resolve_model(cfg, req.fallback_model.as_deref())?;
+    if let Some(level) = cfg.thinking.level()
+        && cfg.thinking.shared().is_none()
+        && split_model(&model).0.is_none()
+    {
+        return Err(fail(
+            CODE_LEVEL_NEEDS_PROVIDER,
+            format!(
+                "the thinking level {level} goes to the model's provider by name: set commit_messages.model to provider::{model}"
+            ),
+        ));
+    }
     let payload = build_payload(
         &model,
         &cfg.thinking,
@@ -719,6 +732,17 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(code(&err), CODE_EMPTY_CHANGES);
+        assert!(router.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_level_nobody_could_be_told_never_reaches_the_router() {
+        let router = StubRouter::saying("feat: a");
+        let c = cfg(Some("gpt-6-sol"), level("max"), "");
+        let err = commit_message(&c, &router, request("DIFF", None, None), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&err), CODE_LEVEL_NEEDS_PROVIDER);
         assert!(router.seen.lock().unwrap().is_empty());
     }
 

@@ -127,8 +127,11 @@ pub fn reasoning_effort_for(level: Option<ThinkingLevel>, model: &str) -> Option
 
 /// Read and validate an exact provider-native effort from this provider's
 /// `provider_options` slice. When catalog metadata is available it is the
-/// authority; an absent catalog keeps the option permissive for cold starts.
+/// authority; an absent catalog keeps the option permissive for cold starts. One
+/// the model lacks is left to `level`, the shared word beside it, if there is
+/// one: that says how near to come.
 pub fn native_reasoning_effort(
+    level: Option<ThinkingLevel>,
     provider_options: Option<&Value>,
     model_meta: Option<&Model>,
 ) -> Result<Option<String>, String> {
@@ -145,6 +148,9 @@ pub fn native_reasoning_effort(
     if let Some(supported) = model_meta.and_then(|model| model.reasoning_efforts.as_ref())
         && !supported.iter().any(|option| option.effort == effort)
     {
+        if level.is_some() {
+            return Ok(None);
+        }
         let allowed = supported
             .iter()
             .map(|option| option.effort.as_str())
@@ -327,18 +333,24 @@ mod tests {
         };
         assert_eq!(
             native_reasoning_effort(
+                None,
                 Some(&serde_json::json!({ "reasoning_effort": "ultra" })),
                 Some(&model),
             ),
             Ok(Some("ultra".into()))
         );
+        let minimal = serde_json::json!({ "reasoning_effort": "minimal" });
         assert!(
-            native_reasoning_effort(
-                Some(&serde_json::json!({ "reasoning_effort": "minimal" })),
-                Some(&model),
-            )
-            .unwrap_err()
-            .contains("choose one of: ultra")
+            native_reasoning_effort(None, Some(&minimal), Some(&model))
+                .unwrap_err()
+                .contains("choose one of: ultra")
+        );
+        // Prevents: a client that sends the shared word both ways failing on a
+        // model without it.
+        let level = Some(ThinkingLevel::Minimal);
+        assert_eq!(
+            native_reasoning_effort(level, Some(&minimal), Some(&model)),
+            Ok(None)
         );
     }
 }
