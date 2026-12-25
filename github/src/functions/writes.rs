@@ -82,7 +82,8 @@ const WORKED_OUT_WITHIN: Duration = Duration::from_secs(2);
 /// between, a moment, still goes in.
 ///
 /// GitHub is still working out whether it can go in: asking again later helps.
-/// Auto-merge waits by itself.
+/// Auto-merge waits by itself. REST does not say whether the branch has a merge
+/// queue, so one with a queue is refused as well.
 pub(crate) async fn may_go_in(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
     let waits = r.auto == Some(true);
     if waits && r.base.is_none() {

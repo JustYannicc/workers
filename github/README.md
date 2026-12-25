@@ -896,9 +896,11 @@ one by then; what changes in the moment between the look and the merge still
 goes in. While GitHub is still working out whether a pull request can go in, the
 worker looks again after two seconds and then refuses with `merge_unknown`: ask
 again later.
-A merge that waits for its checks (`auto`) holds only for the moment it is
-asked: what people with write access push later goes in too, once it passes.
-GitHub itself turns it off when somebody without write access pushes.
+On a branch with a merge queue gh turns auto-merge on by itself while required
+checks are missing. A merge that waits for its checks (`auto`) holds only for
+the moment it is asked: what people with write access push later goes in too,
+once it passes. GitHub itself turns it off when somebody without write access
+pushes.
 
 gh ends well, with a warning, when there was nothing to do: a pull request
 that somebody merged first, an issue that was closed already, one that waits

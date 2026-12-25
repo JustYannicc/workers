@@ -161,8 +161,8 @@ an address: another host is refused unless a person listed it in
 
 - `github::pr::*` — list, view, create, edit, merge, comment, review, diff,
   checks, files, viewed, revert, dismiss-review, disable-auto-merge, close,
-  reopen, ready, draft, update-branch, reviewers, leave-queue, resolve. Pass
-  `head_sha` and `base` to merge and `commit_sha` to review, as you read them
+  reopen, ready, draft, update-branch, reviewers, leave-queue, resolve. `merge`
+  needs `head_sha`; pass `base` too, and `commit_sha` to review, as you read them
   (whole commit ids): with a newer commit on the branch a merge, an approval
   and a request for changes are refused with `head_moved`, a merge into another
   branch than `base` with `base_moved`, and nothing is sent. Read what came,

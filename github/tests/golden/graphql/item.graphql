@@ -125,6 +125,7 @@ fragment PullRow on PullRequest {
   __typename id number title url state isDraft createdAt updatedAt
   headRefName baseRefName headRefOid baseRefOid isCrossRepository
   mergeable mergeStateStatus isInMergeQueue reviewDecision
+  autoMergeRequest { mergeMethod } mergeQueueEntry { position state }
   repository { nameWithOwner isPrivate }
   author { ...Somebody }
   milestone { number title }

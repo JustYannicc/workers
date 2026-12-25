@@ -37,7 +37,7 @@ an empty text or a zero.
 | `comments?`, `labels?` | A number, and `[{ name, color? }]` with `#rrggbb` |
 | `branch?` | `{ head, base, head_sha, base_sha?, fork? }` |
 | `review?` | `{ state, left?, wants_me? }`: `approved`, `changes_requested`, `waiting` or `none`, and whether this account's review is asked for |
-| `merge?` | `{ state, name? }`: `ready`, `conflict`, `waiting`, `blocked` or `unknown` |
+| `merge?` | `{ state, name?, auto?, queue? }`: `ready`, `conflict`, `waiting`, `blocked` or `unknown`. `auto: { method? }` while it goes in by itself, `queue: { position, state }` in a merge queue |
 | `size?` | `{ additions, deletions, files }` |
 | `private?`, `fields?` | Whether the place is, and what else there is: `[{ name, value }]` |
 
