@@ -13,6 +13,7 @@ by name with `engine::functions::list`, and a new service needs no new page.
 | `<worker>::items::read` | One item whole, with what can be done to it |
 | `<worker>::items::files` | What a pull request changes, file by file, with the threads on the code |
 | `<worker>::items::file` | One whole file of a pull request, before or after the change |
+| `<worker>::items::choices` | Names to choose from: people, labels, milestones |
 | `<worker>::items::on-change` | A private event: these items changed, read them again |
 
 A field that the service does not have is left out. Never fill one with a guess,
@@ -101,7 +102,8 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]`. A choice can have `needs` of its own |
 
 `of` says what goes into a field: a text when it is missing, `boolean`,
-`number`, `line`, `line_comments`, `people`, `labels` or `milestone`.
+`number`, `line`, `line_comments`, `people`, `labels` or `milestone`. The names
+for the last three are in `choices`, with the item's `id`.
 
 An entry of `talk` and an answer in a thread have a `can` as well, for what
 belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
@@ -178,6 +180,24 @@ A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, viewed
 - `path` is always the name it has now. The worker knows the one it had.
 - Outside the changed parts both sides are the same, so `new` is enough to open
   the lines around a change.
+
+## Names to choose from
+
+`choices` takes `{ kind, field, places?, id?, search? }`, where `field` is
+`author`, `assignee`, `reviewer`, `label` or `milestone`, and answers
+`{ choices: [{ id, name, avatar_url?, color? }], more?, problems }`.
+
+- `id` is exactly what a filter or a field in `needs` takes, and `name` what a
+  person reads. Nobody should have to know a login.
+- With `id`, an item: who or what can be set on this one. The author of a pull
+  request is not among its reviewers where the service refuses that. With
+  `places`: for the filters of a list, ten places at most. Without both: what
+  the lists read so far had in them, with `more: true` and without a question to
+  the service.
+- At most 50, and `more: true` when there are others.
+- `search` is called with every word that somebody types. Keep what was read for
+  some minutes, and answer from it when it already had all there are. A page
+  waits until nobody typed for 300 milliseconds.
 
 ## A change
 

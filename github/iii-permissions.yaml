@@ -79,3 +79,4 @@ rules:
   - github::items::read
   - github::items::files
   - github::items::file
+  - github::items::choices

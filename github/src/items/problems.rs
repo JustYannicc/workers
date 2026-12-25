@@ -67,6 +67,17 @@ pub(crate) fn failed(cfg: &Config, asked: &Asked, error: Error, place: &str) -> 
     Problem::of(cfg, asked, &error, Some(place)).into_error()
 }
 
+/// Nothing could be read. That is an answer too, with everything a problem says:
+/// a call that fails has only a code and a sentence. It fails when the question
+/// itself was wrong.
+pub(crate) fn unless_wrong(problems: &[Problem]) -> Result<(), Error> {
+    let wrong = |problem: &&Problem| problem.code == ProblemCode::Invalid;
+    match problems.iter().find(wrong) {
+        Some(problem) => Err(problem.clone().into_error()),
+        None => Ok(()),
+    }
+}
+
 /// What was asked for makes no sense. The words are for a person.
 pub(crate) fn invalid(message: impl Into<String>) -> Error {
     gh::failure("invalid", message)

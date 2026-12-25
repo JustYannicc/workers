@@ -907,6 +907,7 @@ every worker with such items answers, so the page needs to know none of them:
 | `github::items::read` | `{ id, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
 | `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
+| `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
 
 ```typescript
 const list = await iii.call('github::items::list', {
@@ -953,6 +954,19 @@ once where the branch began, which costs none, and reads the list when nobody
 has in the last ten minutes, for the name that the file had. A picture has no
 bytes here. For a merged pull request the old side is the one before the commit
 that merged it, and `unsupported` when GitHub does not name one.
+
+**Names to choose from.** With `id`, `github::items::choices` gives what can be
+set on that item; with `places`, up to ten, what a list of them can be filtered
+by; without both, what the lists read so far had in them, which asks GitHub
+nothing. A question costs 1 point, however many places, and stands for five
+minutes. While somebody types, GitHub is asked again only as long as there are
+more than a hundred that fit: a page should wait until nobody typed for 300
+milliseconds. Teams are not among the reviewers: name one as
+`organization/team`. Who wrote something in a repository is not a list that
+GitHub has, so `author` gives those in the lists first and then whoever can be
+mentioned there, always with `more`: an app is in no such list. What the lists
+had in them is offered for an hour, and no longer than the login can see the
+repository.
 
 **When to read again.** Observe `github::items::on-change`, with the
 repositories and kinds that the page shows, or without `places` for what

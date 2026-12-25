@@ -34,7 +34,7 @@ async fn file(day: &Day, more: Value) -> Result<FileResponse, Error> {
     whole_file(&day.cfg, &asked(of(more))).await
 }
 
-fn code<T: std::fmt::Debug>(refused: Result<T, Error>) -> String {
+pub(super) fn code<T: std::fmt::Debug>(refused: Result<T, Error>) -> String {
     match refused.unwrap_err() {
         Error::Remote { code, .. } => code,
         other => panic!("{other}"),

@@ -17,7 +17,11 @@ mod change;
 pub mod changes;
 #[cfg(all(test, unix))]
 mod changes_tests;
+pub mod choices;
+#[cfg(all(test, unix))]
+mod choices_tests;
 pub mod format;
+mod known;
 pub mod list;
 mod looks;
 #[cfg(all(test, unix))]
@@ -52,6 +56,7 @@ use crate::functions::{FunctionSpec, spec};
 use crate::reads::kept::Order;
 use crate::reads::register;
 pub(crate) use change::{wrote, wrote_in};
+use choices::ChoiceOf;
 use format::Kind;
 
 /// Something was written to GitHub: every list is read again, with the checks
@@ -104,6 +109,13 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         whole_file::FILE_DESC,
         |c, r| async move { whole_file::whole_file(&c, &r).await },
     );
+    register(
+        iii,
+        cell,
+        choices::CHOICES_ID,
+        choices::CHOICES_DESC,
+        |c, r| async move { choices::choices(&c, &r).await },
+    );
 }
 
 /// The wire surface, in registration order.
@@ -123,6 +135,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             whole_file::FILE_ID,
             whole_file::FILE_DESC,
         ),
+        spec::<choices::ChoicesRequest, choices::ChoicesResponse>(
+            choices::CHOICES_ID,
+            choices::CHOICES_DESC,
+        ),
     ]
 }
 
@@ -139,5 +155,22 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
         ("items list, issues", ask::query(Kind::Issue, 2, 1, host)),
         ("items parts", parts::query(Kind::PullRequest)),
         ("items parts, issues", parts::query(Kind::Issue)),
+        (
+            "choices, authors",
+            choices::query(ChoiceOf::Author, 2, false),
+        ),
+        (
+            "choices, people",
+            choices::query(ChoiceOf::Assignee, 1, false),
+        ),
+        (
+            "choices, reviewers",
+            choices::query(ChoiceOf::Reviewer, 1, true),
+        ),
+        ("choices, labels", choices::query(ChoiceOf::Label, 1, false)),
+        (
+            "choices, milestones",
+            choices::query(ChoiceOf::Milestone, 1, false),
+        ),
     ]
 }

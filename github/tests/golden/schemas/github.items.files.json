@@ -337,7 +337,7 @@
             "type": "string"
           },
           {
-            "description": "A list with the `id` of each, as `labels` is.",
+            "description": "A list with the `id` of each, as github::items::choices has them for this item. So are `labels`, and `milestone` is one.",
             "enum": [
               "people"
             ],

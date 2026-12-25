@@ -95,7 +95,8 @@ an address: another host is refused unless a person listed it in
   `can` has the calls that fit it now, with the commit that was read. What it
   changes: `github::items::files`, and a whole file before or after the change:
   `github::items::file`. To comment on a line, send the line back to
-  `github::pr::review` as `on`.
+  `github::pr::review` as `on`. Logins, labels and milestones by their names:
+  `github::items::choices`.
 - Read a file without a checkout, as it is at the commit you are looking at:
   `github::repo::file`. What a single commit changes: `github::commit::files`.
 - Read why a run failed without downloading its log: `github::run::failed-log`.

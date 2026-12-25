@@ -647,7 +647,9 @@ class Graph:
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
-            'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
+            # `crowd` of the state: so many more, whom nobody knows.
+            'assignableUsers': [self.person(p) for p in ('ana', 'leo', 'mira', *(f'c{n:03}' for n in range(self.s.get('crowd', 0))))],
+            'mentionableUsers': [self.person(p) for p in ('ana', 'leo', 'mira', 'zoe')],
             'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
         }
 
@@ -850,6 +852,9 @@ def carry_out(graph, query, variables, host='github.com'):
                 yield from names(s[2] if s[0] == 'on' else fragments[s[1]][1])
 
     def connection(rows, name, args):
+        if args.get('query') and name != 'search':
+            words = args['query'].lower()
+            rows = [r for r in rows if any(words in (r.get(k) or '').lower() for k in ('login', 'name', 'title', 'description'))]
         states = args.get('states')
         if states:
             rows = [r for r in rows if r.get('state', 'OPEN') in (states if isinstance(states, list) else [states])]

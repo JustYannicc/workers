@@ -81,7 +81,8 @@ pub enum Of {
     Line,
     /// Several comments, each `{ on, body }`.
     LineComments,
-    /// A list with the `id` of each, as `labels` is.
+    /// A list with the `id` of each, as github::items::choices has them for
+    /// this item. So are `labels`, and `milestone` is one.
     People,
     Labels,
     /// The `id` of one.
