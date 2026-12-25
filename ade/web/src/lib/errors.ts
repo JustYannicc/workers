@@ -11,6 +11,11 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 
 export { errorMessage as errText }
 
+/** Whether a rejected `iii.call` got no answer: it may have been carried out. */
+export function isUnanswered(err: unknown): boolean {
+  return errorCode(err) === 'TIMEOUT'
+}
+
 /**
  * Whether a rejected `iii.call` says the function is not registered at
  * all — the worker that owns it is not installed (or not up yet). Callers

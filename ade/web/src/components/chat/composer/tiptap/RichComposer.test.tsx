@@ -538,17 +538,42 @@ it("shows Claude Code's own mode in place of iii's", async () => {
 
 it('offers no choice of a mode this console may not change, and says why', async () => {
   const lockedReason = 'Not in the list.'
-  await render({ permissionModeLocked: lockedReason })
+  const ask = vi.fn()
+  await render({
+    permissionModeLocked: lockedReason,
+    onReadPermissionMode: ask,
+  })
   expect(button('approval mode')).toBeNull()
+  expect(ask).not.toHaveBeenCalled()
   await click('approval mode: Manual, locked')
   expect(document.body.textContent).toContain(lockedReason)
+  // It may hold no longer.
+  expect(ask).toHaveBeenCalledOnce()
+})
+
+it('keeps the keyboard where the lock and the choice of a mode change places', async () => {
+  await render()
+  await act(async () => button('approval mode').focus())
+  await render({ permissionModeLocked: 'Not in the list.' })
+  expect(document.activeElement).toBe(button('approval mode: Manual, locked'))
+  await render()
+  expect(document.activeElement).toBe(button('approval mode'))
+  // And takes it from nobody.
+  await act(async () => editor().view.focus())
+  await render({ permissionModeLocked: 'Not in the list.' })
+  expect(document.activeElement).toBe(field())
 })
 
 it('on a phone says why the mode cannot be changed, and lets nobody pick', async () => {
   phone = true
   const lockedReason = 'Not in the list.'
-  await render({ permissionModeLocked: lockedReason })
+  const ask = vi.fn()
+  await render({
+    permissionModeLocked: lockedReason,
+    onReadPermissionMode: ask,
+  })
   await click('Permissions: Manual')
+  expect(ask).toHaveBeenCalledOnce()
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
     lockedReason,
   )
@@ -556,6 +581,20 @@ it('on a phone says why the mode cannot be changed, and lets nobody pick', async
     ...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input'),
   ]
   expect(choices.map((choice) => choice.disabled)).toEqual([true, true, true])
+})
+
+it('on a phone leaves the question about Full when the mode gets locked', async () => {
+  phone = true
+  await render()
+  await click('Permissions: Manual')
+  await act(async () =>
+    document.querySelector<HTMLElement>('input[value="full"]')?.click(),
+  )
+  const sheet = () => document.querySelector('[role="dialog"]')?.textContent
+  expect(sheet()).toContain('Enable full')
+  await render({ permissionModeLocked: 'Not in the list.' })
+  expect(sheet()).not.toContain('Enable full')
+  expect(sheet()).toContain('Not in the list.')
 })
 
 it('a phone asked for the folder opens its settings, not the permissions', async () => {

@@ -1,5 +1,5 @@
 import { Settings2, Shield } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Select } from '@/components/ui/Select'
@@ -47,6 +47,8 @@ interface PermissionModePickerProps {
   loading?: boolean
   /** Why this console may not change it, when it may not. */
   lockedReason?: string | null
+  /** The reason is being read: ask whether it still holds. */
+  onReadAgain?: () => void
 }
 
 /**
@@ -61,19 +63,47 @@ export function PermissionModePicker({
   disabled: locked,
   loading = false,
   lockedReason,
+  onReadAgain,
 }: PermissionModePickerProps) {
   const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
   // Alone in a narrow composer, it has to tell the modes apart.
   const ModeIcon = loading ? Shield : PERMISSION_MODE_ICONS[value]
 
+  // The lock and the picker take each other's place, also under the keyboard.
+  const boxRef = useRef<HTMLSpanElement>(null)
+  const focusedRef = useRef(false)
+  const isLocked = Boolean(lockedReason)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when they change places
+  useLayoutEffect(() => {
+    if (focusedRef.current && document.activeElement === document.body)
+      boxRef.current?.querySelector('button')?.focus()
+  }, [isLocked])
+  const box = {
+    ref: boxRef,
+    onFocus: () => {
+      focusedRef.current = true
+    },
+    onBlur: () => {
+      focusedRef.current = false
+    },
+    // One pill like the model and agent beside it: icon, label, chevron,
+    // quiet until hovered. Auto carries a gear to the allowlist that decides
+    // what it runs.
+    className: 'inline-flex min-w-0 shrink-0 items-center',
+  }
+
   if (lockedReason)
     return (
-      <LockedModelLabel
-        name="approval mode"
-        label={MODES.find((mode) => mode.value === value)?.label ?? value}
-        hint={lockedHint(lockedReason)}
-      />
+      <span {...box}>
+        <LockedModelLabel
+          name="approval mode"
+          icon={ModeIcon}
+          label={MODES.find((mode) => mode.value === value)?.label ?? value}
+          hint={lockedHint(lockedReason)}
+          onOpen={onReadAgain}
+        />
+      </span>
     )
 
   function handleSelect(next: PermissionMode) {
@@ -87,10 +117,7 @@ export function PermissionModePicker({
 
   return (
     <>
-      {/* One pill like the model and agent beside it: icon, label, chevron,
-          quiet until hovered. Auto carries a gear to the allowlist that
-          decides what it runs. */}
-      <span className="inline-flex min-w-0 shrink-0 items-center">
+      <span {...box}>
         <Select<PermissionMode>
           value={value}
           onChange={handleSelect}

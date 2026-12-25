@@ -10,7 +10,10 @@ import {
   removeAlwaysAllow as rpcRemoveAlwaysAllow,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
-import { errText } from '@/lib/errors'
+import { errText, isUnanswered } from '@/lib/errors'
+
+/** How long the gate is asked for what holds, after a change that failed. */
+const READ_AGAIN = { timeoutMs: 10_000 }
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
@@ -21,6 +24,8 @@ interface UseApprovalSettingsResult {
   dismissModeError(): void
   /** Why this console may not change the mode; null when it may. */
   lockedReason: string | null
+  /** Asks the gate again what holds, and whether this console may change it. */
+  readAgain(): Promise<void>
   setMode(mode: PermissionMode): Promise<void>
   addAlwaysAllow(functionId: string): Promise<void>
   removeAlwaysAllow(functionId: string): Promise<void>
@@ -119,6 +124,19 @@ export function useApprovalSettings(
     }
   }, [sessionId, enabled])
 
+  const readAgain = useCallback(async () => {
+    const change = changeRef.current
+    const read = await getApprovalSettings(sessionId, READ_AGAIN).catch(
+      () => null,
+    )
+    if (!read || activeRef.current !== sessionId) return
+    // A change made meanwhile brings its own answer.
+    if (changeRef.current !== change) return
+    heldRef.current = read.settings
+    setLockedReason(read.lockedReason)
+    setSettings(read.settings)
+  }, [sessionId])
+
   const setMode = useCallback(
     async (mode: PermissionMode) => {
       // Optimistic — flip the UI now so the click feels responsive even
@@ -134,19 +152,20 @@ export function useApprovalSettings(
         if (last()) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
-        // What the gate holds, not what was shown before: that can be an
-        // earlier change it refused too. Its list of deciders may be new.
-        const read = await getApprovalSettings(sessionId).catch(() => null)
         if (!last()) return
-        if (read) {
-          heldRef.current = read.settings
-          setLockedReason(read.lockedReason)
-        }
+        // What the gate held last, at once: not what was shown before, which
+        // can be an earlier change it refused too.
         setSettings(heldRef.current)
-        setModeError(errText(err))
+        // Without an answer it may have been made all the same.
+        const unanswered = isUnanswered(err)
+        if (!unanswered) setModeError(errText(err))
+        // And what it holds now. Its list of deciders may be new.
+        await readAgain()
+        if (last() && unanswered && heldRef.current.mode !== mode)
+          setModeError(errText(err))
       }
     },
-    [sessionId],
+    [sessionId, readAgain],
   )
 
   const dismissModeError = useCallback(() => setModeError(null), [])
@@ -261,6 +280,7 @@ export function useApprovalSettings(
     modeError,
     dismissModeError,
     lockedReason,
+    readAgain,
     setMode,
     addAlwaysAllow,
     removeAlwaysAllow,

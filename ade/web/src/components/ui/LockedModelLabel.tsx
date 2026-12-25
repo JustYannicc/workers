@@ -1,4 +1,5 @@
-import { Lock } from '@iii-workers/icons'
+import { type IconProps, Lock } from '@iii-workers/icons'
+import type { ComponentType } from 'react'
 import {
   Popover,
   PopoverContent,
@@ -10,22 +11,28 @@ import { cn } from '@/lib/utils'
  * A side chat's model, in the composer where the model picker would be
  * (chat-projects §2.3.2): a lock, "Claude Opus 5.5 · High", no chevron. A
  * tap says why it cannot change instead of opening a picker. Also a
- * permission mode this console may not change.
+ * permission mode this console may not change: with an `icon` of its own the
+ * lock stands where a picker has its chevron, and folds as that does.
  */
 export function LockedModelLabel({
   label,
   name,
+  icon: Icon,
   hint,
+  onOpen,
   className,
 }: {
   label: string
   /** What the label is the value of, for its accessible name. */
   name?: string
+  icon?: ComponentType<IconProps>
   hint: string
+  /** The hint is shown. */
+  onOpen?: () => void
   className?: string
 }) {
   return (
-    <Popover>
+    <Popover onOpenChange={(open) => open && onOpen?.()}>
       <PopoverTrigger
         data-locked-model=""
         aria-label={`${name ? `${name}: ` : ''}${label}, locked`}
@@ -34,8 +41,24 @@ export function LockedModelLabel({
           className,
         )}
       >
-        <Lock aria-hidden className="size-4 shrink-0" />
-        <span className="min-w-0 truncate">{label}</span>
+        {Icon ? (
+          <Icon aria-hidden className="size-4 shrink-0" />
+        ) : (
+          <Lock aria-hidden className="size-4 shrink-0" />
+        )}
+        <span
+          data-slot={Icon ? 'select-label' : undefined}
+          className="min-w-0 truncate"
+        >
+          {label}
+        </span>
+        {Icon ? (
+          <Lock
+            aria-hidden
+            data-slot="select-chevron"
+            className="size-3 shrink-0"
+          />
+        ) : null}
       </PopoverTrigger>
       <PopoverContent
         side="top"
