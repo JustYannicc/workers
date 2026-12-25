@@ -23,6 +23,9 @@ interface FakeBackend {
   focus: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
+  reset: ReturnType<typeof vi.fn>
+  scrollToBottom: ReturnType<typeof vi.fn>
+  isAtBottom: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
 }
 const fallback = vi.hoisted(() => ({
@@ -39,6 +42,9 @@ vi.mock('./xterm-fallback', () => ({
       focus: vi.fn(),
       setTheme: vi.fn(),
       setFont: vi.fn(),
+      reset: vi.fn(),
+      scrollToBottom: vi.fn(),
+      isAtBottom: vi.fn(() => true),
       dispose: vi.fn(),
     }
     fallback.create(host, options)
@@ -57,6 +63,9 @@ interface FakeSurface {
   setSharedGrid: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
+  resetAndWrite: ReturnType<typeof vi.fn>
+  scrollToBottom: ReturnType<typeof vi.fn>
+  isAtBottom: ReturnType<typeof vi.fn>
   ready: () => Promise<void>
   fail: (error: Error) => Promise<void>
 }
@@ -85,6 +94,9 @@ beforeEach(() => {
         dispose: vi.fn(),
         setTheme: vi.fn(),
         setFont: vi.fn(async () => {}),
+        resetAndWrite: vi.fn(),
+        scrollToBottom: vi.fn(),
+        isAtBottom: vi.fn(() => true),
         ready: () =>
           act(async () =>
             resolve(surface as unknown as GhosttyTerminalSurface),
@@ -223,6 +235,22 @@ describe('SharedTerminal', () => {
     expect(fallback.backend.write).toHaveBeenCalledWith('before')
     terminal.write('after')
     expect(fallback.backend.write).toHaveBeenLastCalledWith('after')
+  })
+
+  it('routes scroll and reset to the backend, and holds them until it is there', async () => {
+    const terminal = mount()
+    // Before a backend: at the bottom by default, reset drops kept output.
+    expect(terminal.isAtBottom()).toBe(true)
+    terminal.write('kept')
+    terminal.reset()
+    await surfaces[0].ready()
+    expect(surfaces[0].write).not.toHaveBeenCalled()
+    terminal.reset()
+    terminal.scrollToBottom()
+    expect(surfaces[0].resetAndWrite).toHaveBeenLastCalledWith('')
+    expect(surfaces[0].scrollToBottom).toHaveBeenCalledOnce()
+    surfaces[0].isAtBottom.mockReturnValue(false)
+    expect(terminal.isAtBottom()).toBe(false)
   })
 
   it('does not load the engine until a terminal is shown', () => {

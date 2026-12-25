@@ -122,6 +122,17 @@ export function createXtermFallback(
     focus: () => {
       if (!disposed) terminal.focus()
     },
+    reset: () => {
+      if (!disposed) terminal.reset()
+    },
+    scrollToBottom: () => {
+      if (!disposed) terminal.scrollToBottom()
+    },
+    isAtBottom: () => {
+      if (disposed) return true
+      const buffer = terminal.buffer.active
+      return buffer.viewportY >= buffer.baseY
+    },
     setTheme: (theme) => {
       if (!disposed) terminal.options.theme = xtermTheme(theme)
     },

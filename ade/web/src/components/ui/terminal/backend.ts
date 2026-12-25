@@ -14,6 +14,11 @@ export interface TerminalBackend {
   focus(): void
   setTheme(theme: GhosttyTheme): void
   setFont(font: GhosttyTerminalFont): void
+  /** Clears the screen and scrollback: a replay that starts over. */
+  reset(): void
+  scrollToBottom(): void
+  /** Whether the viewport sits at the newest output. */
+  isAtBottom(): boolean
   /** Ends the backend for good. */
   dispose(): void
 }

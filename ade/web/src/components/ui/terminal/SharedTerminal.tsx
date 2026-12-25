@@ -60,6 +60,9 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
     setFont: (font) => {
       void surface.setFont(font)
     },
+    reset: () => surface.resetAndWrite(''),
+    scrollToBottom: () => surface.scrollToBottom(),
+    isAtBottom: () => surface.isAtBottom(),
     dispose: () => surface.dispose(),
   }
 }
@@ -74,6 +77,11 @@ export interface SharedTerminalHandle {
    */
   resize(cols: number, rows: number): void
   focus(): void
+  /** Clears the screen and scrollback, for a replay that starts over. */
+  reset(): void
+  scrollToBottom(): void
+  /** Whether the viewport sits at the newest output (true before a backend). */
+  isAtBottom(): boolean
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /**
@@ -168,6 +176,17 @@ export function SharedTerminal({
       focus() {
         if (backendRef.current) backendRef.current.focus()
         else pendingRef.current.focus = true
+      },
+      reset() {
+        // No backend yet: nothing is on screen, so drop what was kept for it.
+        if (backendRef.current) backendRef.current.reset()
+        else pendingRef.current.output = []
+      },
+      scrollToBottom() {
+        backendRef.current?.scrollToBottom()
+      },
+      isAtBottom() {
+        return backendRef.current?.isAtBottom() ?? true
       },
       dispose() {
         disposedRef.current = true

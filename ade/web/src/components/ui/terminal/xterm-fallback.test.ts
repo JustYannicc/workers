@@ -89,6 +89,17 @@ describe('createXtermFallback', () => {
     backend.dispose()
   })
 
+  it('scrolls to the bottom and reports being there', () => {
+    const opts = options()
+    const backend = createXtermFallback(host, opts)
+    expect(backend.isAtBottom()).toBe(true)
+    backend.scrollToBottom()
+    expect(backend.isAtBottom()).toBe(true)
+    backend.reset()
+    expect(backend.isAtBottom()).toBe(true)
+    backend.dispose()
+  })
+
   it('stops reporting after dispose', () => {
     const opts = options()
     const backend = createXtermFallback(host, opts)
