@@ -382,7 +382,8 @@ every device sees how far it is.
 | `shell::scm::on-publish-changed` | Observe it, with args `{ path? }`: called with `{ id, path, state, step }` each time a run gets further or ends. Ask `shell::scm::publish-status` for the rest. |
 
 `next` answers `{ root, branch?, head?, default_branch?, remote?, opens_into?,
-new_branch_address?, ahead, behind, changes, next, pull_request?, stops }`. The
+new_branch_address?, new_branch_opens_into?, ahead, behind, changes, next,
+pull_request?, stops }`. The
 word in `next` is `commit_push_open`, `commit_push`, `commit` (there is no
 remote), `push_open`, `push`, `open`, `pull` or `none`. It doesn't ask the git
 remote, so `ahead` and `behind` are of the last fetch or push. It does ask the
@@ -390,20 +391,26 @@ host's worker for the branch's pull request.
 
 `publish` takes:
 
-- `seen` (required): `{ branch, head, fingerprint, address }`, from `branch`,
-  `head`, `changes.fingerprint` and `remote.address` of `next`. When something
-  else is checked out, committed or changed by then, it stops before it writes.
+- `seen` (required): `{ branch, head, fingerprint, address, opens_into }`, from
+  `branch`, `head`, `changes.fingerprint`, `remote.address` and `opens_into` of
+  `next`. When something else is checked out, committed or changed by then, or
+  the push or the pull request would go elsewhere, it stops before it writes.
+  Without `address` nothing is pushed (`address_missing`), and without
+  `opens_into` no pull request is opened (`opens_into_missing`).
 - `steps`: only some of `commit`, `push`, `open`. `files`: commit only these.
 - `message`, `title`, `body`: left out, they are written from the changes, by
   the `writing` worker where it runs. Without it the message comes from
   `shell::scm::commit-message` (`fallback_model` is the chat's model), and the
   pull request gets its commits' subjects and the repository's template. A text
-  that can't be written stops it before the commit. What a file holds that looks
-  like a secret is sent to no model.
+  that can't be written stops it before the commit. A file that is named like a
+  secret is only named to a model, also when an earlier commit of the branch has
+  it, and so is one that is committed now and starts like a private key.
 - `new_branch`: make this branch from here and go on there. Empty: it is named
-  after the commit. A new branch can go to another address than the one that is
-  checked out, a fork for example; `next` then has it as `new_branch_address`,
-  and that is `seen.address`.
+  after the commit. The remote is asked first, and a name it has, or the name of
+  a default branch, is `branch_exists`. A new branch can go to another address
+  than the one that is checked out, a fork for example; `next` then has it as
+  `new_branch_address`, and that is `seen.address`. The same with
+  `new_branch_opens_into` and `seen.opens_into`.
 - `allow`: the stops below that the person said yes to.
 - `session_id`: handed on in the status, so that the console can link the pull
   request to the chat. It gives no right.
@@ -417,22 +424,30 @@ went wrong.
 |---|---|---|
 | `default_branch` | The branch is the default one, or nobody knows which one is. Pass `new_branch` instead to go on elsewhere. | yes |
 | `sensitive_files` | A file to commit looks like a secret, by its name or by the first line of a private key, or is over 10 MB. | yes |
-| `new_address` | Nobody has pushed from this clone to that remote, or its address isn't the one this worker pushed to last. | yes |
+| `new_address` | This worker didn't push from this clone to that address the last time. So it asks once in every clone, and again when the address changes. | yes |
 | `others_commits` | The remote's branch has commits by somebody else, which the push would sit on. | yes |
-| `diverged` | Both have new commits. | never |
+| `diverged` | The remote's branch has commits that aren't here. | never |
+| `branch_exists` | The new branch's name is taken here or on the remote, or the remote has a branch of this name that this clone doesn't know. | no |
 | `changed_meanwhile` | It isn't what was `seen` any more. | no |
-| `merge_running`, `detached`, `no_remote`, `nothing_to_do` | As they say. | no |
+| `merge_running` | A merge, rebase, cherry-pick or revert isn't finished, or files are in conflict. | no |
+| `detached`, `no_remote`, `nothing_to_do` | As they say. | no |
 | `hook_failed` | A hook here refused. `output` has its last 20 lines. | no |
-| `commit_failed`, `push_failed`, `open_failed` | With git's or the host's own reason. | no |
+| `commit_failed`, `push_failed`, `open_failed` | With git's or the host's own reason. `commit_failed` also comes before the commit when a file and a folder took each other's place, or a file is staged to be removed and still there: git can't commit those by name. | no |
 
 - **Nothing is ever pushed by force**, and no hook is skipped.
+- **What is staged stays staged** until there is a commit: a refused one leaves
+  the index as it was. The commit has the chosen files as they are in the
+  folder, whatever of them was staged, and nothing else.
 - A push goes to the branch's own name on its push remote, and the branch
   follows it there from then on. A branch that followed another one, such as
   `origin/develop`, isn't pushed into that: it is where the pull request goes.
   That is kept as `branch.<name>.gh-merge-base`, the setting `gh` uses too.
 - **Forks** have to be set up as remotes: the push goes to the fork, the pull
-  request to the original, which is the remote the branch follows or the one
-  called `upstream`.
+  request to the original. Which remote that is, in this order: the one noted
+  when the branch was pushed (`branch.<name>.iiiBaseRemote`), the one that
+  `gh repo set-default` chose, and the one the branch follows. A branch that
+  follows the remote it is pushed to has its pull request there. Only when none
+  of them says anything, a remote called `upstream` is taken.
 - **Pull requests** go through the `github` worker or, with an account of that
   GitLab connected, the `gitlab` worker. An open one of the branch is the answer
   (`open: "existing"`) instead of a second one. Without such a worker, and for a
@@ -446,9 +461,13 @@ went wrong.
   are kept in memory, the last of each checkout, for a day. **A restart of the
   worker loses them** (`no_such_run`), and `next` says what is left.
 - An agent may call `next` and `publish-status`. `publish` has to be approved,
-  needs `seen` with its address, and takes only `default_branch` in `allow`: the
-  other three are the person's to say (`not_for_agents`). A chat that may only
-  work in one folder can only publish a checkout that lies in it as a whole.
+  and takes only `default_branch` in `allow`: the other three are the person's to
+  say (`not_for_agents`). A chat that may only work in one folder can only
+  publish a checkout that lies in it as a whole. That is true for calls that the
+  harness makes for a chat. A call from a shell, such as `iii call`, says nothing
+  about an agent and counts as the person's.
+- git runs the filters that the clone's own configuration names
+  (`filter.<name>.clean`, as Git LFS does), also for `next`.
 
 ## Two surfaces, one contract
 

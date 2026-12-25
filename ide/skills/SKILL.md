@@ -125,8 +125,8 @@ agents, pair with the `skills` worker.
 - `shell::scm::next`: what is left to do with the git checkout `path` is in, to
   commit, push and open a pull request, and what would stop it. Read only.
 - `shell::scm::publish`: do that in one go. Pass `seen` with `branch`, `head`,
-  `changes.fingerprint` and `remote.address` of `shell::scm::next`; the person is
-  asked first. Write `message`, `title` and `body` yourself, since you know why
+  `fingerprint` (its `changes.fingerprint`), `address` (its `remote.address`) and
+  `opens_into` from `shell::scm::next`; the person is asked first. Write `message`, `title` and `body` yourself, since you know why
   the change was made. It answers `{ id }` at once: follow it with
   `shell::scm::publish-status`. When it ends with a `stop`, tell the person what
   it says. `sensitive_files`, `new_address` and `others_commits` are theirs to
