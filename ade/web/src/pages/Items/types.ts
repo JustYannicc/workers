@@ -356,18 +356,6 @@ export interface ChangedFile {
   can?: ItemAction[] | null
 }
 
-export interface FilesRequest {
-  id: string
-  /** The head the page shows. Fails with `head_moved` or `base_moved`. */
-  head_sha?: string
-  /** Only what this commit changes: without ticks, threads and comments. */
-  commit?: string
-  after?: string
-  path?: string
-  patches?: boolean
-  fresh?: boolean
-}
-
 export interface FilesAnswer {
   head_sha: string
   /** Which diff of this head it is, where a service has several. */
@@ -384,15 +372,6 @@ export interface FilesAnswer {
   read_at: string
   late?: Late | null
   refresh_after_ms: number
-}
-
-/** One side of a file; `old` is where the branch left its base. */
-export interface FileRequest {
-  id: string
-  /** Always the name it has now. */
-  path: string
-  head_sha: string
-  side?: 'new' | 'old'
 }
 
 export interface FileAnswer {
