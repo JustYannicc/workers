@@ -355,6 +355,7 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
     ] {
         for id in [
             "shell::pty::open",
+            "shell::servers::stop",
             "shell::scm::commit-message",
             "shell::ui-state::get",
             "shell::config-status",
