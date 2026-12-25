@@ -301,19 +301,19 @@ describe('what became of a write', () => {
   })
 
   it('knows that a thread is open again, also when nothing is said of it', () => {
-    const after = (resolved?: boolean) =>
+    const item = (resolved?: boolean) =>
       answerWith({ talk: [said('a', { kind: 'thread', resolved })] })
     const opened = (then: ReturnType<typeof answerWith>) =>
       outcomeOf({
         action: act('resolve', { input: { resolved: false } }),
         extra: {},
-        before: beforeOf(after(true)),
+        before: beforeOf(item(true)),
         after: then,
         failure: lost,
         about: 'a',
       }).became
-    expect(opened(after())).toBe('done')
-    expect(opened(after(true))).toBe('unsure')
+    expect(opened(item())).toBe('done')
+    expect(opened(item(true))).toBe('unsure')
   })
 
   it('doesn’t take a merge for having left the queue', () => {
