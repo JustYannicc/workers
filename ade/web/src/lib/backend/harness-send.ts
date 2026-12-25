@@ -57,6 +57,7 @@ export interface HarnessSendOptions {
   thinking_level?: HarnessThinkingLevel
   /** Provider-native options, namespaced by provider id. */
   provider_options?: Record<string, unknown>
+  model_options?: Array<{ id: string; value: string | boolean }>
   /** The harness picks the model's lowest effort; exclusive with the two above. */
   reasoning?: 'lowest'
   output?: HarnessOutputContract
@@ -137,6 +138,11 @@ export interface HarnessSendRequest {
    * the harness catalogue.
    */
   harness?: string
+  /**
+   * Starts a fresh session in the chat right before this message
+   * (`capabilities.clear`); refused with `clear_refused`, nothing written.
+   */
+  fresh_session?: true
   session?: HarnessSessionInit
   options?: HarnessSendOptions
 }
@@ -362,3 +368,6 @@ export function getTurnStatus(
     verbose: true,
   })
 }
+
+/** The words of a message that has only files: the harness takes no empty one. */
+export const ATTACHMENTS_ONLY = '(attachments only)'

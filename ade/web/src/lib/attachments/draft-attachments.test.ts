@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '@/types/chat'
 import {
+  asFresh,
   createDraftAttachmentStore,
   draftAttachmentIds,
+  draftAttachmentOffsets,
   draftAttachmentsFromMeta,
   mergeSyncedAttachments,
   reconcileDraftAttachments,
@@ -65,6 +67,51 @@ describe('createDraftAttachmentStore', () => {
     expect(kept.map((a) => a.attachmentId)).toEqual(['a_1', undefined])
     // A chip that left the composer cannot be patched.
     expect(store.patch('c', 'gone', { attachmentId: 'a_x' })).toBeUndefined()
+  })
+})
+
+describe('the places of chips in a draft', () => {
+  const store = createDraftAttachmentStore()
+  const places = () => store.get('c')?.map((a) => a.offset)
+
+  it('follow the text the composer reports, and outlive a report without them', () => {
+    store.set('c', [chip('a'), chip('b')])
+    const now = new Map([
+      ['a', 2],
+      ['b', 5],
+    ])
+    expect(store.place('c', 'one', 'one two', now)).toHaveLength(2)
+    expect(store.place('c', 'one two', 'one two', now)).toBeUndefined()
+    store.set('c', [chip('a'), chip('b'), chip('c')])
+    expect(places()).toEqual([2, 5, undefined])
+  })
+
+  it('hold for text put after the old one, and for no other', () => {
+    store.place('c', 'one two', 'one two\n\nthree')
+    expect(places()).toEqual([2, 5, undefined])
+    store.place('c', 'one two', 'something else')
+    expect(places()).toEqual([undefined, undefined, undefined])
+  })
+
+  it('travel by server id', () => {
+    const stored = chip('a', { attachmentId: 'a_1', offset: 3 })
+    const offsets = draftAttachmentOffsets([stored, chip('b', { offset: 1 })])
+    expect(offsets).toEqual({ a_1: 3 })
+    const meta = {
+      attachment_id: 'a_1',
+      session_id: 's',
+      name: 'a',
+      mime: 'text/plain',
+      size: 1,
+      sha256: '',
+      created_at: 0,
+    }
+    const [back] =
+      draftAttachmentsFromMeta({
+        draft_attachments: [meta],
+        draft_attachment_offsets: offsets,
+      }) ?? []
+    expect(back.offset).toBe(3)
   })
 })
 
@@ -216,5 +263,16 @@ describe('mergeSyncedAttachments', () => {
     ).toBe(current)
     expect(mergeSyncedAttachments(current, [])).toBe(current)
     expect(mergeSyncedAttachments([], [chip('a')])).toEqual([])
+  })
+})
+
+describe('asFresh', () => {
+  it('has a chip that comes back stored again, when its file is here', () => {
+    const file = new File(['x'], 'a.png')
+    expect(asFresh(chip('a', { attachmentId: 'a_a', file }))).toEqual(
+      chip('a', { file }),
+    )
+    const stored = chip('b', { attachmentId: 'a_b' })
+    expect(asFresh(stored)).toBe(stored)
   })
 })

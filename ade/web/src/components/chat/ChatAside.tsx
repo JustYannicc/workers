@@ -3,11 +3,9 @@ import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   BookmarkPlus,
-  Check,
   ChevronsDownUp,
   ChevronsUpDown,
   Clock,
-  Copy,
   EllipsisVertical,
   History,
   Layers,
@@ -20,7 +18,6 @@ import {
   X,
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import { Sheet, SheetClose, SheetPortal } from '@/components/shadcn/sheet'
@@ -78,7 +75,6 @@ import {
   sideChatsMadeHere,
   withSideChatQuote,
 } from '@/lib/chat-aside'
-import { copyTextToClipboard } from '@/lib/clipboard'
 import { composerForSession, insertIntoComposer } from '@/lib/composer-insert'
 import {
   allGroupsFolded,
@@ -100,8 +96,9 @@ import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
-import { ChatContextPanel } from './ChatContextPanel'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 import { ChatView } from './ChatView'
+import type { FolderRequest } from './ComposerFolderButton'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
 import {
@@ -125,6 +122,8 @@ export interface AsideRequest {
   quote?: SideChatQuote
   /** A Context section to unfold and scroll to (`observers`). */
   section?: string
+  /** Of the Project section: open its folder picker, or go to its branch. */
+  folder?: FolderRequest['part']
   /** Engine side chats: open a new one forked at this entry ("Side chat"). */
   fork?: { entryId?: string }
   /** Engine side chats: open this one (its mark in the transcript). */
@@ -214,6 +213,8 @@ interface ChatAsideProps {
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
   onAskAgent?: (text: string, send: boolean) => void
+  /** The chat's folder choice (see ChatContextPanel). */
+  folder?: ChatFolderChoice
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -260,6 +261,7 @@ export function ChatAside({
   onPendingQuoteChange,
   onJumpToMessage,
   onAskAgent,
+  folder,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -745,6 +747,8 @@ export function ChatAside({
 
   // An outside request (a message's "Ask in side chat", the palette).
   const handledRequest = useRef(0)
+  // What the Project section is asked to open; it takes it once in sight.
+  const [folderAsk, setFolderAsk] = useState<FolderRequest['part'] | null>(null)
   useEffect(() => {
     if (!request || request.seq === handledRequest.current) return
     handledRequest.current = request.seq
@@ -765,6 +769,7 @@ export function ChatAside({
     }
     if (engine && openIdRef.current) leaveRef.current()
     show(request.tab)
+    if (request.folder) setFolderAsk(request.folder)
     const section = request.section
     if (section) {
       revealGroup(section)
@@ -987,6 +992,9 @@ export function ChatAside({
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
+      folder={folder}
+      folderAsk={folderAsk}
+      onFolderAsk={setFolderAsk}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {
@@ -1714,148 +1722,6 @@ export function QuoteChip({
         </Button>
       ) : null}
     </div>
-  )
-}
-
-/** Half the toolbar's width, to keep it on screen near the edges. */
-const TOOLBAR_HALF = 112
-/** What a selection toolbar points at: the quote, where it is, and the
- *  transcript box it must stay inside. */
-export interface SelectedQuote {
-  quote: SideChatQuote
-  rect: DOMRect
-  bounds: DOMRect
-}
-
-/**
- * Floats Copy and "Ask in side chat" over text selected in the transcript.
- * `read` says what is selected (see `selectionQuote`); the toolbar shows
- * once the pointer lets go, follows the selection while it scrolls, and
- * hides on Escape, a press elsewhere, or the selection leaving the box.
- */
-export function SelectionToolbar({
-  read,
-  onAsk,
-}: {
-  read: () => SelectedQuote | null
-  onAsk: (quote: SideChatQuote) => void
-}) {
-  const [shown, setShown] = useState<SelectedQuote | null>(null)
-  const [copied, setCopied] = useState(false)
-  const readRef = useRef(read)
-  readRef.current = read
-  const toolbarRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    let pressed = false
-    let pressedInTranscript = false
-    let frame = 0
-    const update = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        if (pressed) return
-        const picked = readRef.current()
-        const visible =
-          picked &&
-          picked.rect.bottom > picked.bounds.top &&
-          picked.rect.top < picked.bounds.bottom
-        setShown((current) => {
-          // "Copied" belongs to the text it copied.
-          if (current?.quote.text !== picked?.quote.text) setCopied(false)
-          return visible ? picked : null
-        })
-      })
-    }
-    const down = (event: PointerEvent) => {
-      if (toolbarRef.current?.contains(event.target as Node)) return
-      pressed = true
-      pressedInTranscript = Boolean(
-        (event.target as Element).closest?.('[data-message-list]'),
-      )
-      setShown(null)
-    }
-    // Also on a cancelled press: dragging selected text ends in a drag, not
-    // a pointerup. A press elsewhere (a button, the sidebar) leaves the
-    // selection alone and does not bring the toolbar back.
-    const up = () => {
-      if (!pressed) return
-      pressed = false
-      if (pressedInTranscript) update()
-    }
-    const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setShown(null)
-    }
-    document.addEventListener('selectionchange', update)
-    document.addEventListener('pointerdown', down, true)
-    document.addEventListener('pointerup', up, true)
-    document.addEventListener('pointercancel', up, true)
-    document.addEventListener('dragend', up, true)
-    document.addEventListener('keydown', key)
-    window.addEventListener('scroll', update, true)
-    window.addEventListener('resize', update)
-    return () => {
-      cancelAnimationFrame(frame)
-      document.removeEventListener('selectionchange', update)
-      document.removeEventListener('pointerdown', down, true)
-      document.removeEventListener('pointerup', up, true)
-      document.removeEventListener('pointercancel', up, true)
-      document.removeEventListener('dragend', up, true)
-      document.removeEventListener('keydown', key)
-      window.removeEventListener('scroll', update, true)
-      window.removeEventListener('resize', update)
-    }
-  }, [])
-  if (!shown) return null
-  const { quote, rect, bounds } = shown
-  // Above the selection, or below it at the top of the transcript and on
-  // touch screens, where the system's own selection menu sits above.
-  const below =
-    rect.top - 48 < bounds.top ||
-    window.matchMedia?.('(pointer: coarse)').matches
-  const center = Math.min(
-    Math.max(rect.left + rect.width / 2, TOOLBAR_HALF + 8),
-    window.innerWidth - TOOLBAR_HALF - 8,
-  )
-  return createPortal(
-    <div
-      ref={toolbarRef}
-      role="toolbar"
-      aria-label="Selection"
-      data-selection-toolbar=""
-      className="fixed z-50 flex items-center gap-0.5 rounded-md bg-panel-raised p-0.5 shadow-floating"
-      style={{
-        left: center,
-        top: below ? rect.bottom + 8 : rect.top - 8,
-        translate: below ? '-50% 0' : '-50% -100%',
-      }}
-      // Keep the selection: a press on a button would collapse it.
-      onMouseDown={(event) => event.preventDefault()}
-    >
-      <Button
-        variant="quiet"
-        size="sm"
-        onClick={() => {
-          void copyTextToClipboard(quote.text).then((ok) => {
-            if (ok) setCopied(true)
-          })
-        }}
-      >
-        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-        {copied ? 'Copied' : 'Copy'}
-      </Button>
-      <Button
-        variant="quiet"
-        size="sm"
-        onClick={() => {
-          setShown(null)
-          window.getSelection()?.removeAllRanges()
-          onAsk(quote)
-        }}
-      >
-        <MessageSquareQuote aria-hidden />
-        Ask in side chat
-      </Button>
-    </div>,
-    document.body,
   )
 }
 

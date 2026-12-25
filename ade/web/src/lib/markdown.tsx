@@ -21,6 +21,7 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { CiteCard, useMessageCite } from '@/components/chat/cites/CiteCard'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
@@ -89,6 +90,16 @@ const MENTION_RE = new RegExp(
  actual pill rendering happens in the `span` component override below.
  Code / pre subtrees stay verbatim; anchors are skipped to avoid nesting
  interactive mentions inside links. */
+/** A worker's item, or in a sent message the quote that stood there. */
+function WorkerMention({ name, id }: { name: string; id: string }) {
+  const cite = useMessageCite(name, id)
+  return cite ? (
+    <CiteCard id={id} cite={cite} />
+  ) : (
+    <WorkerMentionPill name={name} id={id} openOnClick />
+  )
+}
+
 /** Transform prose mentions into pills while leaving literal code and link labels intact. */
 function rehypeFnMention() {
   return (tree: Root) => walk(tree)
@@ -910,7 +921,7 @@ const components: Components = {
       const name = data['data-mention-name']
       const id = data['data-mention-id']
       if (typeof name === 'string' && typeof id === 'string') {
-        return <WorkerMentionPill name={name} id={id} openOnClick />
+        return <WorkerMention name={name} id={id} />
       }
     }
     if (

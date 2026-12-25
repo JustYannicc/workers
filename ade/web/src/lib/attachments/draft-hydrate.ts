@@ -10,6 +10,7 @@
  * reloaded from history, and a send still ships its `file` reference.
  */
 
+import { isCiteAttachment } from '@/lib/cites/cite'
 import { getAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
 import { readPreview } from './from-files'
@@ -67,4 +68,23 @@ export async function hydrateDraftAttachments(
     }
   }
   return patches
+}
+
+/**
+ * The attachments with every quote's record in hand. A draft restored a
+ * moment ago can be sent before its bytes are here.
+ */
+export async function withCiteRecords(
+  sessionId: string,
+  attachments: Attachment[],
+  fetchAttachment?: FetchAttachmentFn,
+): Promise<Attachment[]> {
+  const bare = attachments.filter((a) => isCiteAttachment(a) && !a.dataUrl)
+  if (bare.length === 0) return attachments
+  const patches = await hydrateDraftAttachments(
+    sessionId,
+    bare,
+    fetchAttachment,
+  )
+  return attachments.map((a) => ({ ...a, ...patches.get(a.id) }))
 }
