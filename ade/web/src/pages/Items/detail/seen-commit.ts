@@ -50,7 +50,9 @@ export function keepSeen(seen: ItemAnswer, latest: ItemAnswer): ItemAnswer {
       const before = seen.can.find(
         (candidate) => actionKey(candidate, seenHead) === key,
       )
-      return before ? [{ ...action, input: before.input }] : []
+      return before
+        ? [{ ...action, input: before.input, also: before.also }]
+        : []
     }),
   }
 }

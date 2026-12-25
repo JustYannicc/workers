@@ -168,6 +168,9 @@ export function ActionDialog({
             {checks?.length ? (
               <Fact name="Checks">{summarizeChecks(checks).text}</Fact>
             ) : null}
+            {action.also?.length ? (
+              <Fact name="It also">{action.also.join('; ')}</Fact>
+            ) : null}
             {onLines.length > 0 ? (
               <Fact name="With it">
                 {onLines.length === 1

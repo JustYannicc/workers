@@ -324,6 +324,39 @@ it('says it above the tabs when merging deletes the branch', async () => {
   })
 })
 
+it('says before the click what a merge sets off, and starts anew when that changes', async () => {
+  const merge = (also: string[]) =>
+    act('merge', { ...METHODS, ...seenNow, also })
+  const at = (also: string[]) =>
+    answerWith({ can: [merge(also)] }, { merge: { state: 'ready' } })
+  await open(at(['Runs the nightly job']))
+  expect(text()).toContain('Merging it also does this: Runs the nightly job')
+  await press('Squash and merge')
+  answer = at(['Deploys to production and 2 more'])
+  await readAgain()
+  expect(text()).toContain('also does this: Deploys to production and 2 more')
+  // It asks about something else now, so this is a first click.
+  await confirm('Squash and merge')
+  expect(calls.runAction).not.toHaveBeenCalled()
+  await confirm('Squash aaaaaaa into main?')
+  expect(calls.runAction).toHaveBeenCalledTimes(1)
+})
+
+it('asks before anything else that sets something off', async () => {
+  const also = ['Deploys to staging']
+  await open(answerWith({ can: [act('update_branch', { also })] }))
+  await press('More')
+  await settle(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find((node) => node.textContent?.startsWith('Update branch'))
+      ?.click(),
+  )
+  expect(calls.runAction).not.toHaveBeenCalled()
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+    'Deploys to staging',
+  )
+})
+
 it('says what goes with it while it goes in by itself, whatever is ticked', async () => {
   const branch = {
     field: 'remove_source_branch',
