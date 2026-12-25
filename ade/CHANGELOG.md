@@ -38,6 +38,13 @@
   when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
   itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
   projects are still per browser. A session-manager without the two functions: as before.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -81,6 +88,14 @@
   The X on its row discards it, with five seconds to undo.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. The window has the chat without the chat list, at an address
+  of its own (`#/chat/<session id>`) that survives a reload and works as a bookmark; files,
+  terminals and side chats open beside the chat there and never touch the shared workspace layout.
+  Meanwhile the main window shows "This chat is in its own window" with **Bring back here** and
+  **Show window**. What was typed and attached but not sent goes along in both directions. Links to
+  other chats, a new chat and pages open in the main window, or in this one when there is no main
+  window. It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -148,6 +163,9 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

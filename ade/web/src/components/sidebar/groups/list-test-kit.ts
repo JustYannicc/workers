@@ -12,19 +12,13 @@ export const engine = {
   refuses: undefined as unknown,
   /** Set, putting a chat into a group that exists is refused with this. */
   refusesJoin: undefined as unknown,
-  /** Every change takes this long. */
-  delay: 0,
+  /** Set, every change waits for this. */
+  gate: undefined as Promise<void> | undefined,
   /** Groups that have no chat in the list. */
   others: [] as ChatGroup[],
 }
 
 /** An engine that keeps the groups on the chats that are engine.shown. */
-const answer = () =>
-  new Promise<void>((resolve) => {
-    if (engine.delay) setTimeout(resolve, engine.delay)
-    else resolve()
-  })
-
 export const grouping: ChatGrouping = {
   available: true,
   save: async (saved, joining, over) => {
@@ -42,7 +36,7 @@ export const grouping: ChatGrouping = {
   },
   assign: async (ids, to) => {
     engine.calls.push(`assign ${ids.join()} ${to?.name ?? '-'}`)
-    await answer()
+    await engine.gate
     const refused = (to && engine.refusesJoin) || engine.refuses
     if (refused) return { error: refused }
     engine.show(

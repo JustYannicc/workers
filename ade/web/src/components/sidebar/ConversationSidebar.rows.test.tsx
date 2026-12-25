@@ -107,7 +107,7 @@ describe('the chat list’s row forms', () => {
     render({ grouping: 'recent' })
     expect(variant('Webhooks')).toBe('card')
     expect(row('Webhooks').textContent).toContain('acme-web')
-    expect(row('Webhooks').querySelector('[data-provider-icon]')).not.toBeNull()
+    expect(row('Webhooks').querySelector('[data-logo]')).not.toBeNull()
     expect(row('Webhooks').getAttribute('aria-description')).toBe(
       'working: thinking, in acme-web',
     )

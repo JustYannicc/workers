@@ -1,5 +1,6 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
+  AppWindow,
   Archive,
   ArchiveRestore,
   ChevronRight,
@@ -41,6 +42,7 @@ import { useClockValue } from '@/hooks/use-clock-value'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
+import { useChatWindowEntry } from '@/lib/chat-windows-context'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import { limitWaitRowWords } from '@/lib/limit-wait-words'
@@ -142,6 +144,23 @@ interface ConversationRowProps {
   onDropFiles?: (files: File[]) => void
   /** How the list draws it; one line when it says nothing. */
   view?: ConversationRowView
+}
+
+/** "Open in its own window", where this browser can. */
+function ChatWindowItem({ conversation }: { conversation: Conversation }) {
+  const entry = useChatWindowEntry(conversation)
+  if (!entry) return null
+  return (
+    <ChatMenuItem disabled={entry.disabled} onClick={entry.run}>
+      <AppWindow aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        {entry.label}
+        {entry.hint ? (
+          <span className="text-xs text-ink-faint">{entry.hint}</span>
+        ) : null}
+      </span>
+    </ChatMenuItem>
+  )
 }
 
 /**
@@ -365,6 +384,7 @@ export function ConversationRow({
             <PinIcon aria-hidden />
             {pinned ? 'Unpin' : 'Pin'}
           </ChatMenuItem>
+          <ChatWindowItem conversation={conversation} />
           {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
           {group ? (
             <ChatMenuItem onClick={group.onAsk}>

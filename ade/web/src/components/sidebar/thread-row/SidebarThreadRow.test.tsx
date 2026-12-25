@@ -24,8 +24,8 @@ const line = (name: string) =>
 /** The harness marks on a line, in the order they are drawn. */
 const marks = (name: string) =>
   [
-    ...host.querySelectorAll(`[data-row-line="${name}"] [data-harness-mark]`),
-  ].map((mark) => mark.getAttribute('data-harness-mark'))
+    ...host.querySelectorAll(`[data-row-line="${name}"] [data-logo]`),
+  ].map((mark) => mark.getAttribute('data-logo'))
 const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
 
 beforeEach(() => {
@@ -46,7 +46,7 @@ describe('what stands on a card', () => {
     draw()
     expect(line('top')).toBe('acme-web5m')
     expect(line('middle')).toBe('Port the parser')
-    expect(marks('middle')).toEqual(['logo'])
+    expect(marks('middle')).toEqual(['openai'])
     // Nothing but the harness for the bottom line: it folds.
     expect(line('bottom')).toBeNull()
   })

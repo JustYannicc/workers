@@ -569,8 +569,8 @@ describe('the hover list', () => {
     // The scope stands in for a title nobody read yet: it is said once.
     expect(untitled.textContent).toBe('SHOP-8SHOPJira')
     expect(nowhere.textContent).toBe('T-1Ticket T-1')
-    expect(onGithub.querySelector('[data-provider-icon="mark"]')).not.toBeNull()
-    expect(onJira.querySelector('[data-provider-icon]')).toBeNull()
+    expect(onGithub.querySelector('[data-logo="github"]')).not.toBeNull()
+    expect(onJira.querySelector('[data-logo]')).toBeNull()
   })
 
   it('names the real host of an item that only says GitHub, without the logo', async () => {
@@ -579,7 +579,7 @@ describe('the hover list', () => {
       await hover([pr(1, 'open', { url }), pr(2, 'open')])
     ).querySelectorAll('[data-linked-item*="#1"]')
     expect(pull.textContent).toBe('#1Change 1github.example.org · acme/shop')
-    expect(pull.querySelector('[data-provider-icon]')).toBeNull()
+    expect(pull.querySelector('[data-logo]')).toBeNull()
   })
 
   it('reads a title in the direction of most of its words', async () => {

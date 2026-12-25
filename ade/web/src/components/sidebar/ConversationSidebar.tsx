@@ -1496,13 +1496,12 @@ export function ConversationSidebar({
           onToggleArchive: () => undoable.archiveProject(group.key),
         }
       : undefined
+    const harness = group.harnessId
+      ? harnessEntry(harnessCatalog, group.harnessId)
+      : undefined
     return (
       <ConversationGroupHeader
-        label={
-          group.harnessId
-            ? harnessEntry(harnessCatalog, group.harnessId).name
-            : group.label
-        }
+        label={harness?.name ?? group.label}
         title={group.title}
         count={item.count}
         countText={
@@ -1510,7 +1509,7 @@ export function ConversationSidebar({
             ? archiveCount(item.count, archive)
             : undefined
         }
-        harnessId={group.harnessId}
+        harness={harness}
         collapsed={isFolded(group)}
         onToggle={() => toggleGroup(group.key, startsFolded(group))}
         narrow={narrow}

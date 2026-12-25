@@ -328,8 +328,9 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
-  const carryOn =
-    useChatSettings(getDefaultBackend().id === 'real').carryOn !== null
+  const chatSettings = useChatSettings(getDefaultBackend().id === 'real')
+  const carryOn = chatSettings.carryOn !== null
+  const phoneNotices = chatSettings.phoneNotices !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -339,6 +340,8 @@ export function Configuration({
       carryOn,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      notices: chatCaps.notices,
+      phoneNotices,
     }),
     [
       chatCaps.projects,
@@ -349,6 +352,8 @@ export function Configuration({
       carryOn,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      chatCaps.notices,
+      phoneNotices,
     ],
   )
   const searchIndex = useMemo(() => {

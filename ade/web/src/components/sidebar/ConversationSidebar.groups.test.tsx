@@ -104,7 +104,7 @@ beforeEach(() => {
   engine.others = []
   engine.refuses = undefined
   engine.refusesJoin = undefined
-  engine.delay = 0
+  engine.gate = undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -261,8 +261,10 @@ describe('into a group and out of it', () => {
     ['the keyboard goes on from Undo, once the dialog is gone', 0, true],
     ['a pointer moves no focus there', 1, false],
   ])('%s', async (_, detail, onUndo) => {
-    // Longer than Undo waits before it takes the focus.
-    engine.delay = 60
+    let answer = () => {}
+    engine.gate = new Promise((resolve) => {
+      answer = resolve
+    })
     render([chat('a'), chat('r', { chatGroup: red })])
     await menuOf(row('a'))
     await click(line('Add to group…'))
@@ -272,7 +274,8 @@ describe('into a group and out of it', () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 40))))
     // The engine hasn't answered: the dialog keeps the focus.
     expect(dialog()?.contains(document.activeElement)).toBe(true)
-    await act(async () => void (await new Promise((r) => setTimeout(r, 80))))
+    await act(async () => answer())
+    await act(async () => void (await new Promise((r) => setTimeout(r, 40))))
     expect(dialog()).toBeNull()
     expect(currentUndo()).not.toBeNull()
     expect(document.activeElement?.textContent === 'Undo').toBe(onUndo)

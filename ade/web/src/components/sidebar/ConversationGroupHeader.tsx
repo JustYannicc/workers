@@ -19,6 +19,7 @@ import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import type { ConversationGroup } from '@/lib/conversation-groups'
+import type { HarnessEntry } from '@/lib/harnesses'
 import { cn } from '@/lib/utils'
 import type { ReorderHandlers } from './ConversationSidebar'
 import { FolderHoverCard } from './FolderHoverCard'
@@ -59,8 +60,9 @@ interface ConversationGroupHeaderProps {
   asks?: number
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
-  /** A harness's section (Group by Harness): its logo leads the label. */
-  harnessId?: string
+  /** A harness's section (Group by Harness): its whole catalogue row, so an
+   *  agent the console doesn't know shows the logo it brings. */
+  harness?: HarnessEntry
 }
 
 /**
@@ -86,7 +88,7 @@ export function ConversationGroupHeader({
   archived = false,
   shelf,
   reorder,
-  harnessId,
+  harness,
 }: ConversationGroupHeaderProps) {
   if (chatProject) {
     return (
@@ -119,20 +121,20 @@ export function ConversationGroupHeader({
       />
     )
   }
-  if (harnessId) {
+  if (harness) {
     // A harness's section: its logo in the rows' glyph column, so it sits
     // right above the chats' state dots, then its name in full ink.
     return (
       <Pressable
         aria-expanded={!collapsed}
         onClick={onToggle}
-        data-harness-section={harnessId}
+        data-harness-section={harness.id}
         className={cn(
           'conversation-group-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center gap-2.5 rounded-sm border-0 bg-transparent pr-3 pl-3 text-left font-inter text-sm font-medium text-ink transition-colors hover:bg-surface-hover',
           narrow ? 'min-h-11' : 'min-h-8',
         )}
       >
-        <HarnessMark harness={{ id: harnessId, name: label }} />
+        <HarnessMark harness={harness} />
         <span className="truncate">{label}</span>
         <ChevronRight
           aria-hidden

@@ -20,7 +20,6 @@ import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import type { LinkedItem, LinkedItemCategory } from '@/lib/linked-items'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
-import github from '../../../../../judge/assets/marks/github.svg?raw'
 import {
   foreignHost,
   type IssueState,
@@ -71,7 +70,7 @@ export function issueLook(state: IssueState | undefined): Look {
 /** The service's logo, where iii has one, beside its name. */
 function TrackerMark({ provider }: { provider: string }) {
   if (provider === 'github')
-    return <ProviderIcon iconSvg={github} label="GitHub" />
+    return <ProviderIcon providerId="github" label="GitHub" />
   if (provider === 'kanban')
     return <SquareKanban aria-hidden className="size-4 shrink-0" />
   return null

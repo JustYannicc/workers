@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ChatWindows } from '@/lib/chat-windows'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import type { Conversation } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
@@ -506,19 +508,31 @@ describe('ConversationRow gestures', () => {
     vi.unstubAllGlobals()
   })
 
-  function mount(props: Partial<Parameters<typeof ConversationRow>[0]> = {}) {
+  function mount(
+    props: Partial<Parameters<typeof ConversationRow>[0]> = {},
+    windows?: ChatWindows,
+  ) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     root = createRoot(document.body.appendChild(document.createElement('div')))
+    const row = (
+      <ConversationRow
+        conversation={conversation('Mobile chat')}
+        active={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onRemove={vi.fn()}
+        {...props}
+      />
+    )
     act(() =>
       root?.render(
-        <ConversationRow
-          conversation={conversation('Mobile chat')}
-          active={false}
-          onSelect={vi.fn()}
-          onRename={vi.fn()}
-          onRemove={vi.fn()}
-          {...props}
-        />,
+        windows ? (
+          <ChatWindowsProvider windows={windows} store={{} as never}>
+            {row}
+          </ChatWindowsProvider>
+        ) : (
+          row
+        ),
       ),
     )
     return document.querySelector(
@@ -558,6 +572,49 @@ describe('ConversationRow gestures', () => {
     )
     expect(document.querySelector('[data-row-menu]')).not.toBeNull()
     expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('offers its own window beside snooze, group and archive', () => {
+    vi.stubGlobal('BroadcastChannel', class {})
+    const windows = new ChatWindows({
+      own: null,
+      window,
+      openChannel: () => null,
+      become: vi.fn(),
+    })
+    const open = vi.spyOn(windows, 'open').mockImplementation(() => {})
+    const row = mount(
+      {
+        onTogglePin: vi.fn(),
+        onToggleArchive: vi.fn(),
+        snooze: { onSnooze: vi.fn() },
+        group: {
+          grouped: false,
+          onAsk: vi.fn(),
+          onLeave: vi.fn(),
+          onDragStart: vi.fn(),
+        },
+      },
+      windows,
+    )
+    send(
+      row,
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    const items = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Conversation details',
+      'Pin',
+      'Open in its own window',
+      'Snooze',
+      'Add to group…',
+      'Archive',
+      'Delete',
+    ])
+    act(() => items[2].click())
+    expect(open).toHaveBeenCalledOnce()
   })
 
   it('pins and archives from the row, without opening the chat', () => {
