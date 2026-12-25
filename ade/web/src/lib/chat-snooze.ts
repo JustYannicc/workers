@@ -13,6 +13,7 @@
  */
 import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { sideChatOf } from '@/lib/chat-aside'
+import { chatStance } from '@/lib/chat-row-activity'
 import type { Conversation } from '@/types/chat'
 
 /** `metadata.snoozed` of a main chat (epoch ms). */
@@ -61,13 +62,10 @@ function asksSince(chat: Asking, at: number): boolean {
 }
 
 /** Its own turn failed after `at`, as this tab heard it. */
-function failedSince(
-  chat: Pick<Conversation, 'status' | 'statusSince' | 'serverStatusUpdatedAt'>,
-  at: number,
-): boolean {
+function failedSince(chat: Conversation, at: number): boolean {
   return (
-    chat.status === 'error' &&
-    chat.statusSince?.status === 'error' &&
+    chatStance(chat) === 'failed' &&
+    chat.statusSince?.status === chat.status &&
     (chat.serverStatusUpdatedAt ?? 0) > at
   )
 }

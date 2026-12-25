@@ -10,7 +10,7 @@
  * (a watch can last for days). Left out: the list's own order while the section
  * is on, plan mode, guests and other machines.
  */
-import { rowActivity } from '@/lib/chat-row-activity'
+import { chatStance } from '@/lib/chat-row-activity'
 import { needsPerson } from '@/lib/chat-snooze'
 import type { ConvNode } from '@/lib/conversation-tree'
 import type { Conversation, Message } from '@/types/chat'
@@ -39,14 +39,11 @@ export interface WorkingInput {
   readonly updatedAt: number
 }
 
-function worksItself(chat: Conversation): boolean {
-  const activity = rowActivity(chat)
-  return (
-    chat.status === 'working' &&
-    activity !== 'approval' &&
-    activity !== 'question'
-  )
-}
+const works = (chat: Conversation) => chatStance(chat) === 'works'
+
+/** Something waits on the person, and the chat waits with it: one that goes on
+ *  with its question open is at work, as its row says. */
+const waitsForPerson = (chat: Conversation) => needsPerson(chat) && !works(chat)
 
 function someBelow(
   node: ConvNode,
@@ -76,13 +73,12 @@ function lastSentAt(chat: Conversation): number | undefined {
 export function workingInput(node: ConvNode, elsewhere: boolean): WorkingInput {
   const chat = node.conversation
   const actionable =
-    chat.status === 'error' ||
-    // One that goes on with its question open is at work, as its row says.
-    (needsPerson(chat) && !worksItself(chat)) ||
-    someBelow(node, (child) => needsPerson(child) && !worksItself(child))
+    chatStance(chat) === 'failed' ||
+    waitsForPerson(chat) ||
+    someBelow(node, waitsForPerson)
   return {
     id: chat.id,
-    working: !actionable && (worksItself(chat) || someBelow(node, worksItself)),
+    working: !actionable && (works(chat) || someBelow(node, works)),
     actionable,
     elsewhere,
     sentAt: lastSentAt(chat),
