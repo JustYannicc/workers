@@ -77,7 +77,6 @@ pub struct ReadResponse {
     /// `own_unsent_review`, a review this account began at GitHub and did not
     /// send; `labels` past the first 20; `ties`, `reviewers` and `approvals`
     /// past the first 10.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
     /// How many threads on the code are missing.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,7 +84,6 @@ pub struct ReadResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub milestone: Option<Milestone>,
     /// What GitHub kept back.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<Problem>,
     /// When GitHub was read (RFC 3339).
     pub read_at: String,

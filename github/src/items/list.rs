@@ -49,7 +49,6 @@ pub struct ListResponse {
     pub problems: Vec<Problem>,
     /// What was asked for and does not exist here. Then there are no items,
     /// rather than ones that do not fit.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unsupported: Vec<String>,
     /// When GitHub was read (RFC 3339), or tried.
     pub read_at: String,
