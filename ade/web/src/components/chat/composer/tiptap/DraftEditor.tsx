@@ -31,6 +31,7 @@ import {
   loadDraft,
   openWithChips,
   removeChips,
+  replaceDraft,
   type SentDraft,
   sentDraft,
 } from './draft'
@@ -56,6 +57,8 @@ export interface DraftEditorHandle {
   read: () => SentDraft
   /** Open another draft; it starts its own undo history. */
   load: (text: string, chips?: readonly DraftChip[]) => void
+  /** Text in the place of the draft, as one step that can be undone. */
+  replace: (text: string) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
   insertText: (text: string, chips?: DraftChip[]) => void
   /**
@@ -333,6 +336,14 @@ export function DraftEditor(props: DraftEditorProps) {
         known.current = { text, ids: attachmentIds(opened.current.doc) }
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)
+      },
+      replace: (text) => {
+        if (!onPage(editor)) return
+        opened.current = openWithChips(editor.schema, text, [])
+        known.current = { text, ids: [] }
+        replaceDraft(editor, opened.current)
+        showEnd(editor)
+        setEmpty(text === '')
       },
       insertText: (text, chips) => {
         if (onPage(editor)) insertDraftText(editor, text, { chips })

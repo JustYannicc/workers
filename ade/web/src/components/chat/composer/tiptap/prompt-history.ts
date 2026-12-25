@@ -1,11 +1,19 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
+import { ATTACHMENTS_ONLY } from '@/lib/backend/harness-send'
+import { isHandoffMessage } from '@/lib/chat-handoff'
+import { promptText } from '@/lib/conversation-import'
+import { parseCompactCommand } from '@/lib/slash-commands'
 import type { Message } from '@/types/chat'
 import type { SentPrompt } from '../host'
 
 /** What the person sent in a chat, oldest first, the same words in a row once. */
-export function sentPrompts(messages: readonly Message[]): SentPrompt[] {
+export function sentPrompts(
+  messages: readonly Message[],
+  /** From another app, whose records have its own additions in them. */
+  imported = false,
+): SentPrompt[] {
   const prompts: SentPrompt[] = []
   for (const message of messages) {
     if (message.role !== 'user') continue
@@ -16,8 +24,17 @@ export function sentPrompts(messages: readonly Message[]): SentPrompt[] {
       !message.spawn &&
       !message.validation &&
       !message.command
-    const text = message.content.trim()
-    if (!typed || !text) continue
+    const text = (
+      imported ? promptText(message.content) : message.content
+    ).trim()
+    if (
+      !typed ||
+      !text ||
+      text === ATTACHMENTS_ONLY ||
+      parseCompactCommand(text) ||
+      isHandoffMessage(text)
+    )
+      continue
     const prompt = {
       id: message.id,
       text,

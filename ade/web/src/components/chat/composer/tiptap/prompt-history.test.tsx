@@ -3,6 +3,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { handoffMessage } from '@/lib/chat-handoff'
 import type { Message, UserMessage } from '@/types/chat'
 import { RichComposerFromProps } from './like-classic/props.fixture'
 import { sentPrompts } from './prompt-history'
@@ -49,6 +50,7 @@ const user = (id: string, content: string, more: Partial<UserMessage> = {}) =>
   ({ id, role: 'user', content, createdAt: 0, ...more }) as Message
 const chat = (...messages: Message[]): Props['sent'] => ({
   prompts: () => sentPrompts(messages),
+  waits: false,
 })
 const render = (props: Partial<Props> = {}) =>
   act(async () =>
@@ -154,6 +156,92 @@ it('sends a recalled one as a new message, and says what stayed behind', async (
   expect(document.body.textContent).not.toContain('brought along')
 })
 
+it('waits for what waits elsewhere, and still walks once it does', async () => {
+  await render({ sent: { ...three!, waits: true } })
+  await press('ArrowUp')
+  expect(words()).toBe('')
+  await render({ sent: three })
+  await press('ArrowUp')
+  // Queued from this window, after the first press.
+  const queuedForEdit = [{ id: 'q', text: 'waits', attachments: [] }]
+  await render({
+    sent: { ...three!, waits: true },
+    queuedForEdit,
+    onEditQueued: vi.fn(),
+  })
+  await press('ArrowUp')
+  expect(words()).toBe('two')
+  await press('ArrowDown')
+  await press('ArrowDown')
+  expect(words()).toBe('')
+  await press('ArrowUp')
+  expect(words()).toBe('waits')
+})
+
+it('leaves a deleted draft one undo away', async () => {
+  await render({ sent: three })
+  await type('a long thought')
+  await act(async () => editor().commands.clearContent(true))
+  await press('ArrowUp')
+  expect(words()).toBe('three')
+  await act(async () => void editor().commands.undo())
+  await act(async () => void editor().commands.undo())
+  expect(words()).toBe('a long thought')
+})
+
+it('opens no menu on a recalled command, only once it is edited', async () => {
+  await render({
+    sent: chat(user('1', 'one'), user('2', '/comp')),
+    harness: 'claude-code',
+  })
+  const menu = () => document.querySelector('[data-composer-menu]')
+  await press('ArrowUp')
+  expect(words()).toBe('/comp')
+  expect(menu()).toBeNull()
+  await press('ArrowUp')
+  expect(words()).toBe('one')
+  await press('ArrowDown')
+  await type('a')
+  expect(menu()).not.toBeNull()
+})
+
+it('takes the line about files away with the words', async () => {
+  const file = { name: 'a.txt', size: 1, type: 'text/plain' }
+  const attachments = [{ ...file, id: 'a', attachmentId: 'a' }]
+  await render({
+    sent: chat(user('1', 'read this file please', { attachments })),
+  })
+  await press('ArrowUp')
+  await type(' now')
+  expect(document.body.textContent).toContain('brought along')
+  await act(async () => editor().commands.selectAll())
+  await type('something else')
+  expect(document.body.textContent).not.toContain('brought along')
+})
+
+it('looks through pages without a message of the person', async () => {
+  const loadEarlier = vi.fn()
+  const nothing = { prompts: () => [], waits: false, loadEarlier }
+  await render({ sent: nothing })
+  await press('ArrowUp')
+  await render({ sent: { ...nothing, loadingEarlier: true } })
+  await render({ sent: { ...nothing, loadingEarlier: false } })
+  expect(loadEarlier).toHaveBeenCalledTimes(2)
+  await render({ sent: { ...nothing, loadingEarlier: true } })
+  await render({ sent: three })
+  expect(words()).toBe('three')
+})
+
+it('stops at a page that could not be read', async () => {
+  const loadEarlier = vi.fn()
+  const nothing = { prompts: () => [], waits: false, loadEarlier }
+  await render({ sent: nothing })
+  await press('ArrowUp')
+  await render({ sent: { ...nothing, loadingEarlier: true } })
+  await render({ sent: { ...nothing, earlierFailed: true } })
+  expect(loadEarlier).toHaveBeenCalledOnce()
+})
+
 it('loads what came before, and shows it to who still waits', async () => {
   const loadEarlier = vi.fn()
   const now = chat(user('2', 'two'))!
@@ -168,14 +256,16 @@ it('loads what came before, and shows it to who still waits', async () => {
 
 it('drops a wait for older ones once the box holds other words', async () => {
   const loadEarlier = vi.fn()
-  await render({ sent: { prompts: () => [], loadEarlier } })
+  const nothing = { prompts: () => [], waits: false, loadEarlier }
+  await render({ sent: nothing })
   await press('ArrowUp')
-  await render({
-    sent: { prompts: () => [], loadEarlier, loadingEarlier: true },
-  })
+  await render({ sent: { ...nothing, loadingEarlier: true } })
   await type('mine')
+  await press('Enter')
   await render({ sent: three })
-  expect(words()).toBe('mine')
+  // The box is empty again, but not for that ↑.
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(words()).toBe('')
 })
 
 it('holds only what the person typed', () => {
@@ -188,6 +278,10 @@ it('holds only what the person typed', () => {
       user('5', 'try again', { validation: true }),
       user('6', '/compact', { command: true }),
       user('7', '  '),
+      user('9', '(attachments only)'),
+      // Another harness runs it as a message.
+      user('10', '/compact keep the plan'),
+      user('11', handoffMessage('All done.', { sessionId: 'c' })),
       user('8', 'same'),
     ]),
   ).toEqual([{ id: '8', text: 'same', files: 0 }])

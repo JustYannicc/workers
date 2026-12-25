@@ -40,6 +40,14 @@ import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
 import { filesLeftBehind, stepPrompt } from './prompt-history'
 
+/** Pages that one ↑ looks through for a message of the person's. */
+const MAX_PAGES = 8
+
+/** Whether nothing of the message `was` is left at either end of `text`. */
+function isAnother(text: string, was: string): boolean {
+  return !text.includes(was.slice(0, 12)) && !text.includes(was.slice(-12))
+}
+
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
   void offset
   return attachment
@@ -82,6 +90,8 @@ export function useDraftState(
   const browsedRef = useRef<string | null>(null)
   // The sent message in the box; the person's own again once they change it.
   const recalled = useRef<SentPrompt | null>(null)
+  // ↑ for a message that isn't loaded yet: how many pages it may still take.
+  const pagesLeft = useRef(0)
   // Each browse is numbered, so a late answer never settles a newer one.
   const browseCount = useRef(0)
   const browse = useCallback((id: string | null) => {
@@ -172,6 +182,7 @@ export function useDraftState(
         return
       }
       waiting.current = null
+      pagesLeft.current = 0
       if (browsed !== null) {
         queue?.onEdit(browsed, empty ? null : payload)
         browse(null)
@@ -209,7 +220,8 @@ export function useDraftState(
     (text: string, ids: string[]) => {
       textRef.current = text
       setHasText(text.trim() !== '')
-      if (recalled.current && text === '') {
+      pagesLeft.current = 0
+      if (recalled.current && isAnother(text, recalled.current.text)) {
         recalled.current = null
         setNotice(null)
       }
@@ -394,6 +406,8 @@ export function useDraftState(
       if (previous !== null && previous !== target.id) {
         hostRef.current.queue?.onRelease(previous)
       }
+      recalled.current = null
+      pagesLeft.current = 0
       browse(target.id)
       const count = browseCount.current
       show(target.attachments.map(withoutOffset))
@@ -417,8 +431,6 @@ export function useDraftState(
     if (id !== null && !queued?.some((message) => message.id === id)) drop()
   }, [queued, drop])
 
-  // ↑ for a message that isn't loaded yet, and the words it was pressed on.
-  const waitsForEarlier = useRef<string | null>(null)
   const recall = useCallback(
     (direction: 'up' | 'down'): boolean => {
       const { sent, draft: own } = hostRef.current
@@ -435,17 +447,17 @@ export function useDraftState(
       const next = stepPrompt(sent.prompts(), at, direction)
       if (next === undefined) {
         if (direction === 'down' || !sent.loadEarlier) return false
-        waitsForEarlier.current = textRef.current
+        pagesLeft.current = MAX_PAGES
         sent.loadEarlier()
         return true
       }
       recalled.current = next
       waiting.current = null
-      waitsForEarlier.current = null
+      pagesLeft.current = 0
       const text = next?.text ?? ''
       textRef.current = text
       setHasText(text !== '')
-      editor?.load(text)
+      editor?.replace(text)
       own.onTextChange(text)
       setNotice(next ? filesLeftBehind(next.files) : null)
       return true
@@ -453,38 +465,42 @@ export function useDraftState(
     [editorRef],
   )
 
-  const loadingEarlier = host.sent?.loadingEarlier
-  useEffect(() => {
-    if (loadingEarlier) return
-    const words = waitsForEarlier.current
-    waitsForEarlier.current = null
-    // Only where the person still waits for it.
-    if (words === null || words !== textRef.current) return
-    if (!editorRef.current?.hasFocus()) return
-    const prompts = hostRef.current.sent?.prompts() ?? []
-    const at = recalled.current?.text === words ? recalled.current : null
-    if (stepPrompt(prompts, at, 'up')) recall('up')
-  }, [loadingEarlier, editorRef, recall])
-
   const history = useCallback(
     (direction: 'up' | 'down') => {
-      const queued = hostRef.current.queue?.messages ?? []
+      const { queue, sent } = hostRef.current
+      const queued = queue?.messages ?? []
+      if (recalled.current?.text === textRef.current) return recall(direction)
       // What waits comes first: it is taken out of the queue, and one that
       // was sent is only copied, so one key must not mix them.
-      return queued.length > 0 || browsedRef.current !== null
-        ? load(
-            nextHistoryTarget(
-              queued,
-              browsedRef.current,
-              textRef.current,
-              direction,
-              filesRef.current,
-            ),
-          )
-        : recall(direction)
+      if (queued.length > 0 || browsedRef.current !== null) {
+        return load(
+          nextHistoryTarget(
+            queued,
+            browsedRef.current,
+            textRef.current,
+            direction,
+            filesRef.current,
+          ),
+        )
+      }
+      return sent?.waits ? false : recall(direction)
     },
     [load, recall],
   )
+
+  // The page that ↑ asked for is here. Whatever the person does meanwhile
+  // takes the wish back.
+  const loadingEarlier = host.sent?.loadingEarlier
+  useEffect(() => {
+    if (loadingEarlier || pagesLeft.current === 0) return
+    const { sent } = hostRef.current
+    const left = pagesLeft.current - 1
+    pagesLeft.current = 0
+    if (!sent || sent.earlierFailed || !editorRef.current?.hasFocus()) return
+    history('up')
+    // An agent's long turn can fill a page alone.
+    if (pagesLeft.current > 0) pagesLeft.current = left
+  }, [loadingEarlier, editorRef, history])
 
   // The queue's Edit. A request already here on mount was answered before.
   const { editQueuedRequest } = host

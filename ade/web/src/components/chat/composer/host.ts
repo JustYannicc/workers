@@ -242,9 +242,12 @@ export interface SentPrompt {
 export interface ComposerSentHost {
   /** Oldest first. Read on each press: the chat goes on meanwhile. */
   prompts: () => readonly SentPrompt[]
+  /** Something waits to be sent, here or in another window: that comes first. */
+  waits: boolean
   /** Load what is before them; absent when that is all. */
   loadEarlier?: () => void
   loadingEarlier?: boolean
+  earlierFailed?: boolean
 }
 
 /** The per-chat choices beside the model. */
