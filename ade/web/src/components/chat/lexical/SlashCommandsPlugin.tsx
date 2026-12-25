@@ -180,6 +180,11 @@ export function SlashCommandsPlugin({
     }
   }, [options, menuOpenRef])
 
+  const release = () => {
+    openRef.current = false
+    if (menuOpenRef) menuOpenRef.current = false
+  }
+
   /* The typeahead plugin wraps this callback in editor.update() and passes us
  the TextNode currently holding "/<query>". We replace it with the command
  pill and append a trailing space so the caret lands cleanly after it. */
@@ -220,6 +225,9 @@ export function SlashCommandsPlugin({
       onQueryChange={(next) => {
         setQuery(next)
         if (next !== null) setLeads($slashLeads())
+        // Typed on before the menu was drawn: the plugin calls no `onClose`,
+        // and Enter would do nothing from then on.
+        else if (openRef.current) release()
       }}
       onSelectOption={onSelectOption}
       onOpen={() => {
@@ -227,10 +235,7 @@ export function SlashCommandsPlugin({
         if (menuOpenRef) menuOpenRef.current = options.length > 0
         refresh()
       }}
-      onClose={() => {
-        openRef.current = false
-        if (menuOpenRef) menuOpenRef.current = false
-      }}
+      onClose={release}
       triggerFn={other ? agentSlashTriggerFn : slashTriggerFn}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
