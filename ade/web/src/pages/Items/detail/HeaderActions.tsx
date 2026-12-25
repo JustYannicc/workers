@@ -33,6 +33,7 @@ import {
   primaryOf,
   wordsOf,
 } from './allowed-actions'
+import { ChatActions } from './chat/ChatActions'
 import { REVIEW, useDraft } from './drafts'
 import { useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
@@ -242,6 +243,7 @@ export function HeaderActions({
       </span>
       <ApproveAction onFinishReview={onFinishReview} />
       <PrimaryAction />
+      <ChatActions />
       <ActionsMenu onRefresh={onRefresh} />
       <IconButton label="Close" size="xs" onClick={onClose}>
         <X />
