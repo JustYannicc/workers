@@ -70,6 +70,8 @@ const button = (name: string) =>
   [...document.querySelectorAll('button')].find(
     (each) => (each.getAttribute('aria-label') ?? each.textContent) === name,
   )
+const isOff = (name: string) =>
+  button(name)?.getAttribute('aria-disabled') === 'true'
 const click = async (name: string) => {
   const target = button(name)
   if (!target) throw new Error(`no button ${name}`)
@@ -181,16 +183,16 @@ it('says why a Stop did nothing, and can be pressed again', async () => {
   await show()
   await click('Stop')
   expect(lines()[0]).toContain("Couldn't stop: no such job")
-  expect(button('Stop')?.disabled).toBe(false)
+  expect(isOff('Stop')).toBe(false)
 })
 
 it('a Stop that takes its time can be pressed again after ten seconds', async () => {
   has(entry())
   await show()
   await click('Stop')
-  expect(button('Stopping…')?.disabled).toBe(true)
+  expect(isOff('Stopping…')).toBe(true)
   await pass(10_000)
-  expect(button('Stop')?.disabled).toBe(false)
+  expect(isOff('Stop')).toBe(false)
 })
 
 it("while a turn runs only older work shows, and its Stop is the turn's", async () => {
@@ -203,7 +205,7 @@ it("while a turn runs only older work shows, and its Stop is the turn's", async 
   await show({ running: true })
   expect(lines()).toHaveLength(1)
   expect(lines()[0]).toContain('Waiting · Run the tests')
-  expect(button('Stop')?.disabled).toBe(true)
+  expect(isOff('Stop')).toBe(true)
 })
 
 it('a sub-agent that asks comes first, and opens in one click', async () => {
@@ -314,6 +316,23 @@ it('a usage limit stands in the row with its buttons', async () => {
   expect(lines()[0]).toContain('Usage limit reached. Carries on at 23:00')
   await click('Try now')
   expect(press).toHaveBeenCalledExactlyOnceWith('try-now')
+  // The harness answers: other buttons, and the keyboard keeps its place.
+  button("Don't wait")?.focus()
   await show({ limit: { ...limit, busy: true } })
-  expect(button('Try now')?.disabled).toBe(true)
+  expect(isOff('Try now')).toBe(true)
+  await show({
+    limit: {
+      ...limit,
+      line: 'Usage limit reached. Back at 23:00',
+      actions: [{ action: 'carry-on', label: 'Carry on at 23:00' }],
+      error: 'The harness did not answer.',
+    },
+  })
+  expect(document.activeElement).toBe(button('Carry on at 23:00'))
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Usage limit reached. Back at 23:00',
+  )
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+    'The harness did not answer.',
+  )
 })

@@ -146,6 +146,25 @@ export const AtItsLimit: Story = {
   render: () => <AtTheEnd entries={[]} limit={limit} />,
 }
 
+export const AtItsLimitTomorrow: Story = {
+  name: 'at the usage limit, the long one',
+  render: () => (
+    <AtTheEnd
+      entries={[]}
+      limit={{
+        ...limit,
+        line: 'Usage limit reached. Back tomorrow at 09:00',
+        waits: false,
+        actions: [
+          { action: 'carry-on', label: 'Carry on tomorrow 09:00' },
+          { action: 'try-now', label: 'Try now' },
+        ],
+        error: 'The harness did not answer. Press again.',
+      }}
+    />
+  ),
+}
+
 export const Trouble: Story = {
   name: 'stuck, and something could not be checked',
   render: () => (

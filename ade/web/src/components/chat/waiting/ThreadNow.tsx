@@ -34,21 +34,33 @@ export interface ThreadNowItem {
   readonly description?: ReactNode
   readonly actions?: ReactNode
   readonly details?: ReactNode
+  /** The title is read in full: it wraps, and the actions go under it where
+   *  they no longer fit. For a line whose end is the point, such as a time. */
+  readonly wraps?: boolean
+  /** The title is spoken when it changes. */
+  readonly live?: boolean
+  /** What went wrong, under the line and spoken. */
+  readonly problem?: string
 }
 
 /** A word that is a button. It keeps the text's size and gets a finger-sized
- *  area on touch. */
+ *  area on touch. Off, it keeps the focus: a button that is pressed goes off
+ *  under the finger, and the keyboard must not lose its place. */
 export function InlineButton({
   tone = 'default',
   className,
+  disabled = false,
+  onClick,
   ...props
 }: ComponentProps<'button'> & { tone?: 'default' | 'muted' }) {
   return (
     <button
       type="button"
       data-slot="inline-button"
+      aria-disabled={disabled || undefined}
+      onClick={disabled ? undefined : onClick}
       className={cn(
-        'relative cursor-pointer rounded-xs font-medium underline-offset-2 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default disabled:no-underline disabled:opacity-50',
+        'relative cursor-pointer rounded-xs font-medium underline-offset-2 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 aria-disabled:cursor-default aria-disabled:no-underline aria-disabled:opacity-50',
         'pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1.5 pointer-coarse:after:-inset-y-3.5',
         tone === 'muted' ? 'text-ink-faint hover:text-ink' : 'text-ink',
         className,
@@ -69,6 +81,7 @@ function ThreadNowLine({
 }) {
   const [open, setOpen] = useState(false)
   const panelId = useId()
+  const lineRef = useRef<HTMLDivElement>(null)
   const textRef = useRef<HTMLSpanElement>(null)
   // Only layout knows whether the text fits. An action that would only repeat
   // the text shows when it does not.
@@ -77,7 +90,7 @@ function ThreadNowLine({
     const words = textRef.current
     if (!words) return
     const measure = () =>
-      words.parentElement?.toggleAttribute(
+      lineRef.current?.toggleAttribute(
         'data-text-cut-off',
         words.scrollWidth > words.clientWidth,
       )
@@ -90,28 +103,37 @@ function ThreadNowLine({
   return (
     <DisclosureContext value={{ open, setOpen, panelId }}>
       <div data-thread-now="">
-        <div className="group/now flex min-w-0 items-baseline gap-1.5 text-ink-faint text-sm">
-          <span
-            aria-hidden
-            className="flex size-4 shrink-0 items-center justify-center self-center [&_svg]:size-4"
-          >
-            {item.icon}
-          </span>
-          {/* The actions stay outside: a clock in here would be read out
-              every second. */}
-          <span
-            role={announce ? 'alert' : undefined}
-            dir="auto"
-            ref={textRef}
-            className="min-w-0 truncate"
-          >
-            {item.title}
-            {item.description ? (
-              <>
-                {' '}
-                <span className="ms-0.5 opacity-75">{item.description}</span>
-              </>
-            ) : null}
+        <div
+          ref={lineRef}
+          className={cn(
+            'group/now flex min-w-0 items-baseline gap-x-1.5 text-ink-faint text-sm',
+            item.wraps && 'flex-wrap gap-y-1',
+          )}
+        >
+          {/* One piece, so the icon never stands on a line without its words. */}
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span
+              aria-hidden
+              className="flex size-4 shrink-0 translate-y-0.5 items-center justify-center self-start [&_svg]:size-4"
+            >
+              {item.icon}
+            </span>
+            {/* The actions stay outside: a clock in here would be read out
+                every second. */}
+            <span
+              role={announce ? 'alert' : item.live ? 'status' : undefined}
+              dir="auto"
+              ref={textRef}
+              className={cn('min-w-0', !item.wraps && 'truncate')}
+            >
+              {item.title}
+              {item.description ? (
+                <>
+                  {' '}
+                  <span className="ms-0.5 opacity-75">{item.description}</span>
+                </>
+              ) : null}
+            </span>
           </span>
           {item.actions ? (
             <span className="ms-1.5 flex shrink-0 items-baseline gap-2.5">
@@ -119,6 +141,11 @@ function ThreadNowLine({
             </span>
           ) : null}
         </div>
+        {item.problem ? (
+          <p role="alert" className="mt-1 ps-5.5 text-alert text-sm">
+            {item.problem}
+          </p>
+        ) : null}
         {open ? item.details : null}
       </div>
     </DisclosureContext>

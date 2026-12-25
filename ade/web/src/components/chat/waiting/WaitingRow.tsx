@@ -280,12 +280,17 @@ export function WaitingRow({
       id: 'limit',
       icon: <Hourglass />,
       title: limit.line,
-      description: limit.error ?? undefined,
+      wraps: true,
+      live: true,
+      problem: limit.error ?? undefined,
       actions: readOnly
         ? undefined
-        : limit.actions.map(({ action, label }) => (
+        : limit.actions.map(({ action, label }, place) => (
             <InlineButton
-              key={action}
+              // By its place: a press replaces the buttons, and the focus stays
+              // on the one that stands there next.
+              // biome-ignore lint/suspicious/noArrayIndexKey: as above
+              key={place}
               disabled={limit.busy}
               onClick={() => void limit.press(action)}
             >
