@@ -489,14 +489,13 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
         && req.session_id.is_some()
         && req.idempotency_key.is_some()
         && command_of(req).is_none()
-        && !is_clear(req)
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
-/// none (attachments only) or was said aloud (`options.voice`): a card takes a
-/// tap, never a voice.
+/// none (attachments only), is `/clear`, or was said aloud (`options.voice`): a
+/// card takes a tap, never a voice.
 fn person_text(person: bool, req: &SendRequest) -> Option<String> {
-    let text = (person && !spoken(req)).then(|| message_text(&req.message))?;
+    let text = (person && !spoken(req) && !is_clear(req)).then(|| message_text(&req.message))?;
     (!text.is_empty()).then_some(text)
 }
 
@@ -3993,6 +3992,7 @@ mod tests {
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
             serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
             serde_json::json!({"session_id": "s", "message": "/compact", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "/clear", "idempotency_key": "msg-1"}),
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate",
                 "idempotency_key": "msg-1", "options": {"voice": {}}}),
             serde_json::json!({"session_id": "s", "message": "   ", "idempotency_key": "msg-1"}),

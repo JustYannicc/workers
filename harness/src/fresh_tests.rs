@@ -257,7 +257,9 @@ async fn a_sub_agents_chat_and_a_read_only_one_are_not_cleared() {
         json!({ "read_only": true }),
     ] {
         let stack = agents_chat().await;
-        stack.data.lock().unwrap().metadata = metadata;
+        // Only this chat's: with it on every chat, the parent would be its own parent.
+        let row = json!({ "session_id": "s1", "harness": "acp-fake", "metadata": metadata });
+        stack.data.lock().unwrap().sessions.insert("s1".into(), row);
         assert_eq!(refusal(&stack).await, "not_clearable");
         assert!(stack.calls("acp-fake::harness::release").is_empty());
     }
