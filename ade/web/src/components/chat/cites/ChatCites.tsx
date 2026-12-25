@@ -15,8 +15,9 @@ import { CiteOpenContext, startCite } from './context'
 import { SelectionToolbar } from './SelectionToolbar'
 import { useCiteSource } from './use-cite-source'
 
+/** A read that failed says nothing about the chat, so it is opened. */
 const stillThere = (sessionId: string) =>
-  getSession(sessionId).then(Boolean, () => false)
+  getSession(sessionId).then(Boolean, () => true)
 
 /**
  * Citing in one chat: the bar over marked text, the way from a quote back to

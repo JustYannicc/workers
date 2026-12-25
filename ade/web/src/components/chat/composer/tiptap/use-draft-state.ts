@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { uid } from '@/hooks/use-conversations'
 import {
+  asFresh,
   type DraftAttachmentChange,
   type DraftPlaces,
   mergeSyncedAttachments,
@@ -21,6 +22,7 @@ import {
   hasPromptOffsets,
   promptClipboardEntries,
   promptClipboardPayload,
+  promptWords,
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
@@ -201,7 +203,7 @@ export function useDraftState(
       const present = new Set(ids)
       const kept = filesRef.current.filter((file) => present.has(file.id))
       const gone = filesRef.current.filter((file) => !present.has(file.id))
-      for (const file of gone) deleted.current.set(file.id, file)
+      for (const file of gone) deleted.current.set(file.id, asFresh(file))
       if (gone.length > 0) reportFiles(kept, { reason: 'remove' })
       const known = new Set(kept.map((file) => file.id))
       const back = ids.flatMap((id) => {
@@ -331,7 +333,7 @@ export function useDraftState(
         if (attach([file])) setNotice(LONG_PASTE_NOTICE)
         return true
       }
-      const words = event.clipboardData?.getData('text/plain') ?? ''
+      const words = promptWords(event.clipboardData, payload)
       if (!words || inCode || !hasPromptOffsets(payload)) {
         // Into an empty draft the chips lead, as above the message they are from.
         const blank =

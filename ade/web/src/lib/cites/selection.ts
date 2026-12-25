@@ -19,14 +19,20 @@ export interface CiteAnchor {
   clickedAt?: { x: number; y: number }
 }
 
-const CONTROL_SELECTOR =
-  'button, input, textarea, select, [role=button], [contenteditable]'
+/** The words of a message, without its header, clock and buttons. */
+const BODY_SELECTOR = '.chat-prose'
+/** In the words these are a file's or a function's name, else the page's. */
+const CONTROL_SELECTOR = 'button, [role=button], [contenteditable]'
 const CHROME_SELECTOR = '.chat-code-block__head, .chat-code-block__copy'
-const EXCLUDED_SELECTOR = `${CONTROL_SELECTOR}, ${CHROME_SELECTOR}, [hidden], [aria-hidden=true], script, style, template, noscript, svg`
 const BLOCK_SELECTOR =
   'address, article, aside, blockquote, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, table, td, th, tr, ul'
 /** What must never go into a message, whoever marks it: a card for a secret. */
 const PRIVATE_SELECTOR = '[data-cite="off"]'
+const EXCLUDED_SELECTOR = `${CHROME_SELECTOR}, ${PRIVATE_SELECTOR}, input, textarea, select, [hidden], [aria-hidden=true], script, style, template, noscript, svg`
+
+const isExcluded = (element: Element) =>
+  element.matches(EXCLUDED_SELECTOR) ||
+  (element.matches(CONTROL_SELECTOR) && !element.closest(BODY_SELECTOR))
 
 interface TextChunk {
   node: Text
@@ -59,20 +65,30 @@ function readRowText(root: HTMLElement) {
     }
     if (node.nodeType !== 1) return
     const element = node as Element
-    if (element.matches(EXCLUDED_SELECTOR)) return
+    if (isExcluded(element)) {
+      separator ||= element.matches(PRIVATE_SELECTOR)
+      return
+    }
     const block = element.matches(BLOCK_SELECTOR)
     if (block || element.tagName === 'BR') separator = true
     for (const child of element.childNodes) visit(child)
     if (block) separator = true
   }
 
-  visit(root)
+  const bodies = [...root.querySelectorAll(BODY_SELECTOR)].filter(
+    (body) => !body.parentElement?.closest(BODY_SELECTOR),
+  )
+  for (const body of bodies.length > 0 ? bodies : [root]) {
+    separator = true
+    visit(body)
+  }
   return { text: parts.join(''), chunks }
 }
 
 function excludedAncestor(node: Node): Element | null {
-  const element = node.nodeType === 1 ? (node as Element) : node.parentElement
-  return element?.closest(`${EXCLUDED_SELECTOR}, ${PRIVATE_SELECTOR}`) ?? null
+  let element = node.nodeType === 1 ? (node as Element) : node.parentElement
+  while (element && !isExcluded(element)) element = element.parentElement
+  return element
 }
 
 function isUsableRange(root: HTMLElement, range: Range): boolean {
@@ -191,6 +207,9 @@ export function citeOfSelection(
       kind: 'reply',
       session_id: sessionId,
       entry_id: entryIdOfMessage(message.id),
+      ...(message.id === entryIdOfMessage(message.id)
+        ? {}
+        : { message_id: message.id }),
       before,
       after,
       ...(message.role === 'user' ? { said_by: 'person' } : {}),
@@ -252,11 +271,17 @@ export function findSource(
   anywhere = false,
 ): { source: HTMLElement; range: Range | null } | null {
   const place = placeOf(cite)
-  const entry = String((cite.source as { entry_id?: unknown }).entry_id ?? '')
+  const { entry_id: entry = '', message_id: message } = cite.source as {
+    entry_id?: string
+    message_id?: string
+  }
   const rows = [...viewport.querySelectorAll<HTMLElement>(ROW)]
-  const own = rows.filter((row) =>
-    rowIds(row).some((id) => belongsToEntry(id, entry)),
-  )
+  const isMessage = (row: HTMLElement) =>
+    message !== undefined && rowIds(row).includes(message)
+  // An entry can be several rows: the marked one first.
+  const own = rows
+    .filter((row) => rowIds(row).some((id) => belongsToEntry(id, entry)))
+    .sort((a, b) => Number(isMessage(b)) - Number(isMessage(a)))
   for (const source of own) {
     const range = quoteRange(source, place)
     if (range) return { source, range }

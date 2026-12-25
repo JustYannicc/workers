@@ -64,7 +64,7 @@ export function SelectionToolbar({
   onAskInSideChat?: (text: string, message: Message) => void
 }) {
   const [marked, setMarked] = useState<Marked | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [copiedText, setCopiedText] = useState<string | null>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(
     null,
@@ -129,7 +129,6 @@ export function SelectionToolbar({
       setMarked(null)
       return
     }
-    setCopied(false)
     setMarked({
       ...found,
       anchor: { source: captured.source, range: captured.range, viewport },
@@ -153,7 +152,10 @@ export function SelectionToolbar({
       restoreAfterScroll: true,
       immediateMultiClick: true,
       onSelection: (release) => read(release),
-      onDismiss: () => setMarked(null),
+      onDismiss: () => {
+        setMarked(null)
+        setCopiedText(null)
+      },
     })
     actionsRef.current = actions
     const key = (event: KeyboardEvent) => onKeyDown(event)
@@ -169,6 +171,7 @@ export function SelectionToolbar({
 
   if (!marked) return null
   const { cite: quote, message } = marked
+  const copied = copiedText === quote.text
   const tooLong = quote.text.length > MAX_QUOTE_CHARS
   const dismiss = () => {
     actionsRef.current?.cancel()
@@ -248,7 +251,7 @@ export function SelectionToolbar({
           size="sm"
           onClick={() => {
             void copyTextToClipboard(quote.text).then((ok) => {
-              if (ok) setCopied(true)
+              if (ok) setCopiedText(quote.text)
             })
           }}
         >

@@ -3,7 +3,13 @@
 // the look of iii's attachments.
 
 import { MessageSquareQuote, Pencil, X } from '@iii-workers/icons'
-import { useContext, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import {
   Popover,
   PopoverContent,
@@ -72,6 +78,21 @@ function anchorRect({ source, range, clickedAt }: CiteAnchor) {
   return new DOMRect(left, rect.top, right - left, rect.height)
 }
 
+/**
+ * Comments that are being written, by chip. The composer is drawn anew when
+ * another chat was open, and the half-written comment has to outlive that.
+ */
+const halfWritten = new Map<string, { comment: string; isNew: boolean }>()
+
+function CommentButton(props: ComponentProps<typeof Pressable>) {
+  return (
+    <Pressable
+      {...props}
+      className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
+    />
+  )
+}
+
 /** A cite in the composer, with its comment. */
 export function CiteChip({
   attachment,
@@ -88,12 +109,15 @@ export function CiteChip({
   const draft = useContext(CiteDraftContext)
   // Just taken from the transcript: its comment is asked for at once, there.
   const [fresh, setFresh] = useState(() => startedAnchor(cite))
-  const [open, setOpen] = useState(fresh !== null)
+  const [resumed, setResumed] = useState(
+    () => halfWritten.get(attachment.id) ?? null,
+  )
+  const [open, setOpen] = useState(fresh !== null || resumed !== null)
   const [gone, setGone] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<CommentEditorHandle>(null)
-  const written = useRef<string | null>(null)
+  const written = useRef<string | null>(resumed?.comment ?? null)
   const anchor = gone ? null : fresh
 
   useEffect(() => {
@@ -120,20 +144,22 @@ export function CiteChip({
     }
   }, [open, fresh, gone, cite])
 
-  const close = () => {
+  const isNew = fresh !== null || resumed?.isNew === true
+  const close = (focus = true) => {
     written.current = null
+    halfWritten.delete(attachment.id)
     setOpen(false)
     setFresh(null)
-    draft?.focus()
+    setResumed(null)
+    if (focus) draft?.focus()
   }
-  const save = (comment: string) => {
+  const save = (comment: string, focus = true) => {
     if (commentChanged(comment, cite.comment)) {
       draft?.change(attachment.id, citeAttachment(withComment(cite, comment)))
     }
-    close()
+    close(focus)
   }
   const label = citeLabel(cite)
-  const isNew = fresh !== null
 
   return (
     <span
@@ -181,7 +207,11 @@ export function CiteChip({
               details.cancel()
               return
             }
-            save(comment ?? cite.comment ?? '')
+            // It also takes the focus to where it was.
+            save(
+              comment ?? cite.comment ?? '',
+              details.reason === 'trigger-press',
+            )
           }}
         >
           <PopoverTrigger
@@ -189,9 +219,7 @@ export function CiteChip({
               cite.comment ? 'Edit the comment' : 'Comment on the quote'
             }
             data-cite-comment=""
-            render={
-              <Pressable className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset" />
-            }
+            render={<CommentButton />}
           >
             <Pencil size={14} aria-hidden />
           </PopoverTrigger>
@@ -247,10 +275,12 @@ export function CiteChip({
             >
               <CommentEditor
                 saved={cite.comment}
+                written={resumed?.comment ?? null}
                 inputRef={inputRef}
                 editorRef={editorRef}
                 onDraftChange={(comment) => {
                   written.current = comment
+                  halfWritten.set(attachment.id, { comment, isNew })
                 }}
                 onSave={save}
                 onSaveAndSend={(comment) => {
@@ -268,7 +298,10 @@ export function CiteChip({
       ) : null}
       {onRemove ? (
         <Pressable
-          onClick={() => onRemove(attachment.id)}
+          onClick={() => {
+            halfWritten.delete(attachment.id)
+            onRemove(attachment.id)
+          }}
           className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
           aria-label={`remove ${attachment.name}`}
         >

@@ -37,6 +37,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
+  asFresh,
   type DraftAttachmentChange,
   type DraftPlaces,
   mergeSyncedAttachments,
@@ -55,6 +56,7 @@ import {
   type PromptClipboardPayload,
   promptClipboardEntries,
   promptClipboardPayload,
+  promptWords,
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
@@ -978,7 +980,7 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          graveyardRef.current.set(id, asFresh(chip))
           next = next.filter((a) => a.id !== id)
           dropped = true
         }
@@ -1097,7 +1099,7 @@ export function Composer({
         setAttachNotice(LONG_PASTE_NOTICE)
         return true
       }
-      const words = event.clipboardData?.getData('text/plain') ?? ''
+      const words = promptWords(event.clipboardData, payload)
       if (words && hasPromptOffsets(payload) && pastePlaced(payload, words)) {
         event.preventDefault()
         return true
@@ -1113,7 +1115,7 @@ export function Composer({
       })
       // Chips alone carry no words: claim the paste, or Lexical would paste
       // copies of the chip nodes themselves.
-      if (!event.clipboardData?.getData('text/plain')) {
+      if (!words) {
         event.preventDefault()
         return true
       }

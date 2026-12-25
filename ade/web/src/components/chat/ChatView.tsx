@@ -517,10 +517,15 @@ const STOP_READS_QUEUE_MS = 2_000
  */
 const composerCleared = () => Promise.resolve()
 
-/** What a waiting message without words reads: its quote, if it has one. */
-function onlyAttached(attachments: readonly Attachment[] | undefined): string {
+/** What a waiting message reads: its words, and its first quote. */
+function waitingText(
+  text: string,
+  attachments: readonly Attachment[] | undefined,
+): string {
   const [cite] = (attachments ?? []).flatMap((file) => citeOf(file) ?? [])
-  return cite ? `“${citeLabel(cite)}”` : '(attachments only)'
+  const quote = cite && `“${citeLabel(cite)}”`
+  if (text.trim() === '') return quote ?? '(attachments only)'
+  return quote ? `${text} ${quote}` : text
 }
 
 /**
@@ -1628,13 +1633,13 @@ export function ChatView({
     for (const m of conversation.messages) seen.add(m.id)
     const drafts = queuedDrafts.map((d) => ({
       id: d.id,
-      text: d.content || onlyAttached(d.attachments),
+      text: waitingText(d.content, d.attachments),
     }))
     const server = serverQueued
       .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
       .map((row) => ({
         id: row.id,
-        text: row.text || onlyAttached(row.attachments),
+        text: waitingText(row.text, row.attachments),
       }))
     return [...drafts, ...server]
   }, [queuedDrafts, serverQueued, conversation.messages])

@@ -180,6 +180,16 @@ export function draftAttachmentOffsets(
   )
 }
 
+/**
+ * A chip taken out of the draft, for an undo to bring back. The store drops
+ * its bytes when it goes, so a file that is still here is stored again.
+ */
+export function asFresh(attachment: Attachment): Attachment {
+  if (!attachment.file) return attachment
+  const { attachmentId, ...fresh } = attachment
+  return fresh
+}
+
 /** Server ids of the chips already stored, in chip order. */
 export function draftAttachmentIds(attachments: Attachment[]): string[] {
   return attachments.flatMap((a) => (a.attachmentId ? [a.attachmentId] : []))

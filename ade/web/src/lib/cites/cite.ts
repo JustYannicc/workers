@@ -23,6 +23,8 @@ export type CiteSource =
       kind: 'reply'
       session_id: string
       entry_id: string
+      /** The row in the transcript, when the entry has several. */
+      message_id?: string
       /** Up to 32 characters around the quote, to find it again. */
       before: string
       after: string
@@ -87,6 +89,7 @@ const KNOWN: Record<CiteSource['kind'], (s: Fields) => boolean> = {
   reply: (s) =>
     filled(s.session_id) &&
     filled(s.entry_id) &&
+    optional(s.message_id) &&
     text(s.before) &&
     text(s.after) &&
     (s.said_by === undefined ||

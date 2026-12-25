@@ -26,6 +26,7 @@ export function commentChanged(draft: string, saved: string | undefined) {
 
 export function CommentEditor({
   saved,
+  written,
   inputRef,
   editorRef,
   onDraftChange,
@@ -34,6 +35,8 @@ export function CommentEditor({
   onCancel,
 }: {
   saved: string | undefined
+  /** What was written before the box was drawn anew, not saved yet. */
+  written: string | null
   inputRef: RefObject<HTMLTextAreaElement | null>
   editorRef: Ref<CommentEditorHandle>
   onDraftChange: (comment: string) => void
@@ -41,7 +44,7 @@ export function CommentEditor({
   onSaveAndSend: (comment: string) => void
   onCancel: () => void
 }) {
-  const [comment, setComment] = useState(saved ?? '')
+  const [comment, setComment] = useState(written ?? saved ?? '')
   const [confirming, setConfirming] = useState(false)
   const keepEditingRef = useRef<HTMLButtonElement>(null)
   const tooLong = comment.length > MAX_COMMENT_CHARS

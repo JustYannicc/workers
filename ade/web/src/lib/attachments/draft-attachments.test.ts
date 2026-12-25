@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '@/types/chat'
 import {
+  asFresh,
   createDraftAttachmentStore,
   draftAttachmentIds,
   draftAttachmentOffsets,
@@ -262,5 +263,16 @@ describe('mergeSyncedAttachments', () => {
     ).toBe(current)
     expect(mergeSyncedAttachments(current, [])).toBe(current)
     expect(mergeSyncedAttachments([], [chip('a')])).toEqual([])
+  })
+})
+
+describe('asFresh', () => {
+  it('has a chip that comes back stored again, when its file is here', () => {
+    const file = new File(['x'], 'a.png')
+    expect(asFresh(chip('a', { attachmentId: 'a_a', file }))).toEqual(
+      chip('a', { file }),
+    )
+    const stored = chip('b', { attachmentId: 'a_b' })
+    expect(asFresh(stored)).toBe(stored)
   })
 })

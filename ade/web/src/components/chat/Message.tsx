@@ -72,7 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
-import { MessageCitesContext, wordsWithCites } from './cites/CiteCard'
+import { CiteCard, MessageCitesContext, wordsWithCites } from './cites/CiteCard'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -615,6 +615,8 @@ function useComposerHandoff(
   }, [messageId, bubbleRef])
 }
 
+const NO_CITES_APART: ReadonlySet<string> = new Set()
+
 function UserMessage({
   message,
   sessionId,
@@ -635,9 +637,10 @@ function UserMessage({
     (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
   )
   // A quote stands in the words, everything else above them.
+  const [apart, setApart] = useState<ReadonlySet<string>>(NO_CITES_APART)
   const { text: content, cites } = useMemo(
-    () => wordsWithCites(message.content, message.attachments ?? []),
-    [message.content, message.attachments],
+    () => wordsWithCites(message.content, message.attachments ?? [], apart),
+    [message.content, message.attachments, apart],
   )
   const files = chips.filter((a) => !cites.has(a.id))
   // In a side chat, a question asked about a quote opens with that quote.
@@ -656,6 +659,19 @@ function UserMessage({
   )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
+  // Markdown draws no card in code or a link: that quote goes under the words.
+  useLayoutEffect(() => {
+    const bubble = bubbleRef.current
+    if (!bubble || cites.size === 0) return
+    const drawn = new Set(
+      Array.from(
+        bubble.querySelectorAll<HTMLElement>('[data-cite-card]'),
+        (card) => card.dataset.citeCard,
+      ),
+    )
+    const missing = [...cites.keys()].filter((id) => !drawn.has(id))
+    if (missing.length > 0) setApart((now) => new Set([...now, ...missing]))
+  }, [cites])
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
@@ -723,6 +739,11 @@ function UserMessage({
                   </Markdown>
                 </MessageCitesContext.Provider>
               ) : null}
+              {[...cites].map(([id, cite]) =>
+                apart.has(id) ? (
+                  <CiteCard key={id} id={id} cite={cite} />
+                ) : null,
+              )}
             </div>
             {/* The copy affordance rides the bubble's top-right edge and
  shows on hover; the bubble's shape already says who spoke. */}

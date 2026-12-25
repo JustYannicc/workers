@@ -94,7 +94,7 @@ const MENTION_RE = new RegExp(
 function WorkerMention({ name, id }: { name: string; id: string }) {
   const cite = useMessageCite(name, id)
   return cite ? (
-    <CiteCard cite={cite} />
+    <CiteCard id={id} cite={cite} />
   ) : (
     <WorkerMentionPill name={name} id={id} openOnClick />
   )

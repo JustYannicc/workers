@@ -15,6 +15,8 @@ const LOOK_EVERY_MS = 250
 /** Its row is drawn a moment after the request for it was met. */
 const MISSES = 4
 const GIVE_UP_AFTER = 80
+const FOLDED =
+  'The quoted text is folded away there, or has changed. Your quote is as you took it.'
 const GONE =
   'The source is no longer there. Your message keeps the quoted text.'
 
@@ -42,6 +44,7 @@ export function useCiteSource({
 
   useEffect(() => {
     if (!reveal) return
+    const from = reveal.cite.source as { session_id: string; said_by?: string }
     let looks = 0
     let misses = 0
     const timer = window.setInterval(() => {
@@ -51,19 +54,21 @@ export function useCiteSource({
       const waits =
         reveal.focusId !== null && getChatMessageFocus()?.id === reveal.focusId
       if (waits && looks < GIVE_UP_AFTER) return
-      const found = showSource(root, reveal.cite, reveal.focusId === null)
+      const found = showSource(root, reveal.cite, from.session_id !== sessionId)
       if (!found && ++misses < MISSES && !waits) return
       window.clearInterval(timer)
       if (!found) sayRef.current(GONE)
       if (found === 'changed') {
         sayRef.current(
-          'The quoted text has changed. Your quote is as you took it.',
+          from.said_by === 'function'
+            ? FOLDED
+            : 'The quoted text has changed. Your quote is as you took it.',
         )
       }
       clearCiteReveal(reveal.id)
     }, LOOK_EVERY_MS)
     return () => window.clearInterval(timer)
-  }, [reveal, rootRef])
+  }, [reveal, rootRef, sessionId])
 
   return useCallback(
     (cite) => {
@@ -75,7 +80,8 @@ export function useCiteSource({
       const viewport =
         rootRef.current?.querySelector<HTMLElement>(TRANSCRIPT) ?? null
       // A fork has the message under another id: its own copy comes first.
-      if (viewport && findSource(viewport, cite, true)?.range) {
+      const isFork = session_id !== sessionId
+      if (viewport && findSource(viewport, cite, isFork)?.range) {
         requestCiteReveal({ sessionId, cite, focusId: null })
         return
       }
@@ -86,7 +92,7 @@ export function useCiteSource({
         })
         requestCiteReveal({ sessionId: session_id, cite, focusId: focus.id })
       }
-      if (session_id === sessionId) {
+      if (!isFork) {
         go()
         return
       }

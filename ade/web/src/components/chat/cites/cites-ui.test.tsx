@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { CITE_MIME, type Cite, citeAttachment, citeOf } from '@/lib/cites/cite'
+import { requestCiteReveal } from '@/lib/cites/reveal'
 import {
   captureSelection,
   citeOfSelection,
@@ -11,11 +12,13 @@ import {
   quoteRange,
 } from '@/lib/cites/selection'
 import { attachToComposer } from '@/lib/composer-insert'
+import { openMentionSession } from '@/lib/mentions/open-session'
 import type { Attachment, Message as ChatMessage } from '@/types/chat'
 import { Composer } from '../Composer'
 import { RichComposerFromProps } from '../composer/tiptap/like-classic/props.fixture'
 import { Message } from '../Message'
 import { ChatCites } from './ChatCites'
+import { wordsWithCites } from './CiteCard'
 import { CiteOpenContext, startCite } from './context'
 import { SelectionToolbar } from './SelectionToolbar'
 
@@ -27,6 +30,10 @@ vi.mock('@/lib/iii-client', async (original) => ({
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<object>()),
   getSession,
+}))
+
+vi.mock('@/lib/mentions/open-session', () => ({
+  openMentionSession: vi.fn(() => true),
 }))
 
 let root: Root
@@ -120,8 +127,27 @@ describe('marked text', () => {
       kind: 'reply',
       session_id: 's',
       entry_id: 'e_1',
+      message_id: 'e_1:0',
     })
     expect(found?.cite.source).not.toHaveProperty('said_by')
+  })
+
+  it('has the names in the words, and not the header or a private card', () => {
+    const list = transcript(`<div data-message-row="e_1:0"><span>Agent</span>
+      <div class="chat-prose"><p>Call <button>web::fetch</button> now</p><p data-cite="off">token abc</p><p>twice</p></div>
+      <button>Copy</button></div>`)
+    const row = list.querySelector('[data-message-row]') as HTMLElement
+    const first = textIn(list, 'p')
+    const name = textIn(list, 'p button')
+    const captured = captureSelection(list, select(first, 0, name, 10))
+    expect(captured?.place).toEqual({
+      text: 'Call web::fetch',
+      before: '',
+      after: ' now twice',
+    })
+    expect(quoteRange(row, { text: 'token', before: '', after: '' })).toBeNull()
+    const last = list.querySelectorAll('p')[2].firstChild as Node
+    expect(captureSelection(list, select(first, 0, last, 5))).toBeNull()
   })
 
   it('says whose words they are', () => {
@@ -229,6 +255,61 @@ describe('the bar', () => {
       ),
     )
     expect(document.querySelector('[data-selection-toolbar]')).toBeNull()
+  })
+
+  it.each(['contextmenu', 'pointercancel', 'pointerup'])(
+    'shows after a long press that ends with %s',
+    async (end) => {
+      await show()
+      const node = textIn(document.body, 'b')
+      const touch = {
+        bubbles: true,
+        isPrimary: true,
+        button: 0,
+        pointerType: 'touch',
+      }
+      await act(async () => {
+        node.parentElement?.dispatchEvent(
+          new PointerEvent('pointerdown', touch),
+        )
+        select(node, 0, node, 5)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      await wait()
+      expect(document.querySelector('[data-selection-toolbar]')).toBeNull()
+      await act(async () => {
+        node.parentElement?.dispatchEvent(new PointerEvent(end, touch))
+      })
+      await wait()
+      expect(document.querySelector('[data-selection-toolbar]')).not.toBeNull()
+    },
+  )
+
+  it('stays through a scroll, and goes when its text is out of sight', async () => {
+    await show()
+    await mark('b')
+    const bar = document.querySelector('[data-selection-toolbar]')
+    const list = document.querySelector('[data-message-list]')
+    await act(async () => {
+      list?.dispatchEvent(new Event('scroll'))
+    })
+    expect(document.querySelector('[data-selection-toolbar]')).toBe(bar)
+    await wait()
+    expect(document.querySelector('[data-selection-toolbar]')).toBe(bar)
+    const away = new DOMRect(10, 900, 100, 20)
+    const back = Range.prototype.getBoundingClientRect
+    Range.prototype.getBoundingClientRect = () => away
+    await act(async () => {
+      list?.dispatchEvent(new Event('scroll'))
+    })
+    await wait()
+    expect(document.querySelector('[data-selection-toolbar]')).toBeNull()
+    Range.prototype.getBoundingClientRect = back
+    await act(async () => {
+      list?.dispatchEvent(new Event('scroll'))
+    })
+    await wait()
+    expect(document.querySelector('[data-selection-toolbar]')).not.toBeNull()
   })
 
   it('is reached with Tab', async () => {
@@ -396,6 +477,48 @@ describe.each([
     expect(attachments.map(citeOf)).toEqual([{ ...cite, comment: 'explain' }])
   })
 
+  it('keeps a half-written comment while another chat is open', async () => {
+    const draft = { initialAttachments: [citeAttachment(cite, 'half')] }
+    await render(draft)
+    await act(async () => button('Comment on the quote')?.click())
+    await wait()
+    await write('half a')
+    await act(async () => root.render(null))
+    expect(field()).toBeNull()
+    await render(draft)
+    await wait()
+    expect(field()?.value).toBe('half a')
+    await key({ key: 'Enter' })
+    await wait()
+    expect(files.map((file) => citeOf(file)?.comment)).toEqual(['half a'])
+    // Saved, so it doesn't open again.
+    await act(async () => root.render(null))
+    await render(draft)
+    await wait()
+    expect(field()).toBeNull()
+  })
+
+  it('leaves the focus where a press outside put it', async () => {
+    await render({ initialAttachments: [citeAttachment(cite, 'press')] })
+    const other = document.body.appendChild(document.createElement('input'))
+    await act(async () => button('Comment on the quote')?.click())
+    await wait()
+    await write('kept')
+    await act(async () => {
+      const press = { bubbles: true, cancelable: true, button: 0 }
+      other.dispatchEvent(new PointerEvent('pointerdown', press))
+      other.dispatchEvent(new MouseEvent('mousedown', press))
+      other.focus()
+      other.dispatchEvent(new PointerEvent('pointerup', press))
+      other.dispatchEvent(new MouseEvent('mouseup', press))
+      other.dispatchEvent(new MouseEvent('click', press))
+    })
+    await wait()
+    expect(field()).toBeNull()
+    expect(files.map((file) => citeOf(file)?.comment)).toEqual(['kept'])
+    expect(document.activeElement).toBe(other)
+  })
+
   it('gets another comment later', async () => {
     await render({
       initialText: 'why is  slow',
@@ -454,6 +577,30 @@ describe('a sent message', () => {
     expect(open).toHaveBeenCalledWith(quote)
   })
 
+  it('stands under the words when it was put into code', async () => {
+    const content = 'Look:\n```ts\nconst a = 1\nconst b = 2\n```'
+    await show([{ ...citeAttachment(cite, 'code-1'), offset: 24 }], content)
+    expect(document.querySelectorAll('[data-cite-card]')).toHaveLength(1)
+    expect(document.querySelector('.chat-user-bubble')?.textContent).toMatch(
+      /const a = 1\s*const b = 2[\s\S]*cache first/,
+    )
+    expect(document.body.textContent).not.toContain('@cite')
+  })
+
+  it('breaks no line that means something', () => {
+    const put = (text: string, offset: number) =>
+      wordsWithCites(text, [{ ...citeAttachment(cite, 'a'), offset }]).text
+    const token = '@cite(id="a")'
+    expect(put('# Title', 0)).toBe(`${token}\n\n# Title`)
+    expect(put('- one\n- two', 6)).toBe(`- one\n\n${token}\n\n- two`)
+    expect(put('```\nx\n```', 9)).toBe(`\`\`\`\nx\n\`\`\`\n\n${token}`)
+    expect(put('| a |\n| - |', 11)).toBe(`| a |\n| - |\n\n${token}`)
+    expect(put('ab cd', 1)).toBe(`a ${token} b cd`)
+    expect(put('ab cd', 2)).toBe(`ab ${token} cd`)
+    expect(put('ab', 2)).toBe(`ab ${token}`)
+    expect(put('', 0)).toBe(token)
+  })
+
   it('keeps files above the words, and a written token as text', async () => {
     await show(
       [
@@ -507,6 +654,26 @@ describe('the way back', () => {
     expect(document.activeElement?.getAttribute('data-message-row')).toBe(
       'e_1:0',
     )
+  })
+
+  it('says that the words of a call can be folded away', async () => {
+    const source = { ...cite.source, entry_id: 'e_3', said_by: 'function' }
+    await go(REPLY, cite)
+    const quote = { ...cite, text: 'nowhere', source } as Cite
+    await act(async () =>
+      requestCiteReveal({ sessionId: 's', cite: quote, focusId: null }),
+    )
+    await wait(400)
+    expect(said()).toContain('folded away')
+  })
+
+  it('opens another chat when nobody can say whether it is there', async () => {
+    getSession.mockRejectedValue(new Error('offline'))
+    vi.mocked(openMentionSession).mockClear()
+    const source = { ...cite.source, session_id: 'other' }
+    await go(REPLY, { ...cite, text: 'nowhere', source } as Cite, 50)
+    expect(openMentionSession).toHaveBeenCalledWith('other')
+    expect(said()).toBeUndefined()
   })
 
   it('says that another chat is gone', async () => {

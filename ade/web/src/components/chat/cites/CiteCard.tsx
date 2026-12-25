@@ -15,11 +15,11 @@ export const MessageCitesContext = createContext<ReadonlyMap<string, Cite>>(
 const flat = (text: string) => text.replace(/\s+/g, ' ')
 
 /** A quote in a sent message: a press goes to its source, the comment follows. */
-export function CiteCard({ cite }: { cite: Cite }) {
+export function CiteCard({ id, cite }: { id: string; cite: Cite }) {
   const openSource = useContext(CiteOpenContext)
   const { before, after } = placeOf(cite)
   return (
-    <span data-cite-card="" className="my-2 block first:mt-0 last:mb-0">
+    <span data-cite-card={id} className="my-2 block first:mt-0 last:mb-0">
       <button
         type="button"
         disabled={!openSource || cite.source.kind !== 'reply'}
@@ -50,27 +50,48 @@ export function useMessageCite(name: string, id: string): Cite | null {
   return name === 'cite' ? (cites.get(id) ?? null) : null
 }
 
+/** Lines that end with nothing else on them: a fence, a table row, a heading. */
+const OWN_LINE = /^\s*(?:`{3,}|~{3,}|\||#{1,6}\s)/
+
+/** `text` with `token` at `at`, touching nothing that has a meaning there. */
+function insertToken(text: string, at: number, token: string): string {
+  const head = text.slice(0, at)
+  const rest = text.slice(at)
+  const lineBefore = head.slice(head.lastIndexOf('\n') + 1)
+  const lineEnds = rest === '' || rest.startsWith('\n')
+  // A line's own start or end stays what it is, so the card gets a paragraph.
+  if (lineBefore.trim() === '' || (lineEnds && OWN_LINE.test(lineBefore))) {
+    const above = head.trimEnd()
+    const below = rest.replace(/^(?:[ \t]*\n)+/, '')
+    return `${above}${above ? '\n\n' : ''}${token}${below ? '\n\n' : ''}${below}`
+  }
+  const lead = /\s$/.test(head) ? '' : ' '
+  const trail = lineEnds || /^\s/.test(rest) ? '' : ' '
+  return `${head}${lead}${token}${trail}${rest}`
+}
+
 /**
  * The message's words with a token at each cite's place, for the Markdown to
- * draw the card there. A token never touches a letter, or it would be read as
- * part of the word.
+ * draw the card there. The cites in `apart` get none: theirs isn't drawn, in
+ * a code block for example.
  */
 export function wordsWithCites(
   text: string,
   attachments: readonly Attachment[],
+  apart: ReadonlySet<string> = new Set(),
 ): { text: string; cites: ReadonlyMap<string, Cite> } {
   const cites = new Map<string, Cite>()
   const placed = attachments.flatMap((attachment) => {
     const cite = citeOf(attachment)
     if (!cite) return []
     cites.set(attachment.id, cite)
+    if (apart.has(attachment.id)) return []
     const at = Math.min(attachment.offset ?? text.length, text.length)
     return [{ at, token: `@cite(id=${JSON.stringify(attachment.id)})` }]
   })
   let out = text
   for (const { at, token } of placed.sort((a, b) => a.at - b.at).reverse()) {
-    const lead = /[\p{L}\p{N}_]$/u.test(out.slice(0, at)) ? ' ' : ''
-    out = `${out.slice(0, at)}${lead}${token}${out.slice(at)}`
+    out = insertToken(out, at, token)
   }
   return { text: out, cites }
 }

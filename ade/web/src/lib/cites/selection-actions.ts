@@ -1,8 +1,9 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
-// From apps/web/src/lib/selectionActions.ts, unchanged but for its format.
+// From apps/web/src/lib/selectionActions.ts. Two things are iii's: a finger's
+// long press ends without a mouse event, and the actions follow a scroll, since
+// the transcript scrolls by itself while a reply comes in.
 
 export const SELECTION_MULTI_CLICK_INTERVAL_MS = 500
-const SELECTION_SCROLL_SETTLE_MS = 150
 const SELECTION_TOOLBAR_GAP = 6
 const SELECTION_TOOLBAR_MARGIN = 8
 // Where the cursor lands inside the toolbar: on its first action, past the border and padding.
@@ -193,7 +194,22 @@ export function observeSelectionActions({
     cancel()
     onDismiss('cancel')
   }
+  // A finger's long press marks a word, then the browser takes the gesture
+  // over: with a menu, or by cancelling the pointer. Neither ends the marking.
+  const endTouch = () => {
+    if (!gestureActive) return
+    pointerDown = gestureActive = dismissed = false
+    schedule(0)
+  }
+  const onPointerCancel = (event: PointerEvent) => {
+    if (event.pointerType === 'touch') endTouch()
+    else dismiss()
+  }
   const onContextMenu = () => {
+    if (touch) {
+      endTouch()
+      return
+    }
     cancel()
     onDismiss('interaction')
   }
@@ -234,7 +250,9 @@ export function observeSelectionActions({
   }
   const onPointerUp = (event: PointerEvent) => {
     // Preventing pointerdown (for example on a toolbar) can suppress mouseup.
-    if (event.isPrimary && event.button === 0) pointerDown = false
+    if (!event.isPrimary || event.button !== 0) return
+    pointerDown = false
+    if (event.pointerType === 'touch') endTouch()
   }
   const onMouseUp = (event: MouseEvent) => {
     if (event.button !== 0) return
@@ -244,8 +262,7 @@ export function observeSelectionActions({
     if (event.detail >= 2) {
       schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS)
     } else {
-      // Under a finger the actions would be hidden.
-      schedule(0, touch ? null : { x: event.clientX, y: event.clientY })
+      schedule(0, { x: event.clientX, y: event.clientY })
     }
   }
   const onKeyDown = (event: KeyboardEvent) => {
@@ -287,12 +304,16 @@ export function observeSelectionActions({
   const onScroll = () => {
     cancelPending()
     release = null
-    // Autoscroll during a drag must not cancel that gesture's eventual release.
-    if (!pointerDown) {
-      if (restoreAfterScroll && !dismissed && restorable)
-        schedule(SELECTION_SCROLL_SETTLE_MS)
-      else dismissed = true
+    if (restoreAfterScroll && !pointerDown && !dismissed && restorable) {
+      // The actions move along: hidden, they would blink through every reply.
+      frame = view.requestAnimationFrame(() => {
+        frame = null
+        onSelection(null)
+      })
+      return
     }
+    // Autoscroll during a drag must not cancel that gesture's eventual release.
+    if (!pointerDown) dismissed = true
     onDismiss('cancel')
   }
 
@@ -300,7 +321,7 @@ export function observeSelectionActions({
   element.addEventListener('pointerdown', onSelectionStart)
   view.addEventListener('pointerup', onPointerUp)
   view.addEventListener('mouseup', onMouseUp)
-  view.addEventListener('pointercancel', dismiss)
+  view.addEventListener('pointercancel', onPointerCancel)
   element.addEventListener('keydown', onKeyDown)
   document.addEventListener('keydown', onKeyDown)
   document.addEventListener('focusin', onFocusIn)
@@ -329,7 +350,7 @@ export function observeSelectionActions({
       element.removeEventListener('pointerdown', onSelectionStart)
       view.removeEventListener('pointerup', onPointerUp)
       view.removeEventListener('mouseup', onMouseUp)
-      view.removeEventListener('pointercancel', dismiss)
+      view.removeEventListener('pointercancel', onPointerCancel)
       element.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('focusin', onFocusIn)
