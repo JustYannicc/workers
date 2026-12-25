@@ -20,7 +20,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -355,10 +355,17 @@ async fn set(
     })
 }
 
+/// The key in a call's metadata under which the harness names the chat it calls
+/// for, before and after an approval alike.
+const SESSION_STAMP: &str = "__harness_session";
+
 /// The chat a call says it comes from: what the harness puts beside every call
 /// of a turn, else what the caller wrote.
-fn asking_chat(written: Option<String>) -> Option<String> {
-    iii_helpers::observability::get_baggage_entry("iii.session.id")
+fn asking_chat(metadata: Option<&Value>, written: Option<String>) -> Option<String> {
+    metadata
+        .and_then(|metadata| metadata.get(SESSION_STAMP))
+        .and_then(Value::as_str)
+        .map(str::to_string)
         .or(written)
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty() && id.len() <= 200)
@@ -451,7 +458,8 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
         RegisterFunction::new_async(move |mut input: AgentSetInput| {
             let (store, showing, iii) = (themes.clone(), windows.clone(), client.clone());
             async move {
-                let asking = asking_chat(input.session_id.take());
+                let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+                let asking = asking_chat(metadata.as_ref(), input.session_id.take());
                 let watched = iii.is_observed(ON_CHANGED_FN);
                 set(&store, &showing, input, asking, watched)
                     .await
@@ -748,16 +756,18 @@ mod tests {
         assert_eq!(all.theme, None);
     }
 
-    #[tokio::test]
-    async fn the_harness_word_comes_before_the_callers() {
-        assert_eq!(asking_chat(None), None);
-        assert_eq!(asking_chat(Some(" ".into())), None);
-        assert_eq!(asking_chat(Some("said".into())).as_deref(), Some("said"));
-        let stamped =
-            iii_helpers::observability::run_with_baggage(&[("iii.session.id", "chat-1")], async {
-                asking_chat(Some("said".into()))
-            })
-            .await;
-        assert_eq!(stamped.as_deref(), Some("chat-1"));
+    #[test]
+    fn the_harness_word_comes_before_the_callers() {
+        let said = || Some("said".to_string());
+        assert_eq!(asking_chat(None, None), None);
+        assert_eq!(asking_chat(None, Some(" ".into())), None);
+        assert_eq!(asking_chat(None, said()).as_deref(), Some("said"));
+        let stamped = json!({ SESSION_STAMP: "chat-1" });
+        assert_eq!(
+            asking_chat(Some(&stamped), said()).as_deref(),
+            Some("chat-1")
+        );
+        let broken = json!({ SESSION_STAMP: 7 });
+        assert_eq!(asking_chat(Some(&broken), said()).as_deref(), Some("said"));
     }
 }

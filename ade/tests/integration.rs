@@ -620,11 +620,16 @@ async fn themes(client: &IIIClient) {
     active(&observer, "the ade::themes::on-changed observer").await;
     assert_eq!(next_event(&mut rung, "the first ring").await, json!({}));
 
-    let asked = call(
-        client,
-        "set",
-        json!({ "name": "Forest", "dark": { "background": "#102018" }, "session_id": "chat-1" }),
-    );
+    // As the harness calls it for a chat.
+    let asked = async {
+        let request = CallRequest::new(
+            "ade::themes::set",
+            json!({ "name": "Forest", "dark": { "background": "#102018" } }),
+        )
+        .metadata(json!({ "__harness_session": "chat-1" }))
+        .timeout(Duration::from_secs(10));
+        client.call(request).await.expect("ade::themes::set failed")
+    };
     let window = async {
         loop {
             next_event(&mut rung, "the ring of a change").await;
