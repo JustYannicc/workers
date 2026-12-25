@@ -102,3 +102,28 @@ async fn a_try_makes_no_store_while_somebody_brings_a_backup() {
     seconds(30).await;
     assert!(in_use(&path));
 }
+
+#[tokio::test]
+async fn a_job_that_arrives_twice_is_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = tests::service(dir.path()).await;
+    s.config.enabled = false;
+    s.bus = Some(lifecycle_tests::MockBus::agreeing());
+    tests::seed(&s);
+    let sub =
+        json!({ "id": "s", "filter": { "watch_id": "w1", "notifications": { "profile": "all" } } });
+    let sub: Subscriber = serde_json::from_value(sub).unwrap();
+    let change = |d: &mut Data| {
+        d.subscribers.insert("s".into(), sub);
+        let watch = d.watches.get("w1").unwrap();
+        let event = normalize::make_event(watch, Category::Pr, "merged", "pr", 0, true);
+        normalize::persist_event(d, event, "source");
+        Ok(d.jobs.keys().next().unwrap().clone())
+    };
+    let job = s.store().unwrap().change(change).unwrap();
+    s.process(&job).await.unwrap();
+    s.process(&job).await.unwrap();
+    let calls = s.bus.as_ref().unwrap().calls();
+    let told = calls.iter().filter(|c| c.function == ON_EVENT_FN);
+    assert_eq!(told.count(), 1);
+}

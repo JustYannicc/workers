@@ -1,20 +1,21 @@
-//! Without webhooks, a store that is there and cannot be read is not an empty
-//! one: people hear of it, and nothing in it is changed. Over the loopback
-//! engine, so it runs everywhere.
+//! What a worker without webhooks makes of the store that it finds. One that
+//! cannot be read is not an empty one: people hear of it, and nothing in it is
+//! changed. What it holds goes on. Over the loopback engine, so it runs
+//! everywhere.
 
 #[path = "support/webhook_engine.rs"]
 #[allow(dead_code)]
 mod engine;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use engine::Engine;
+use engine::{Engine, wait};
 use github::{
     config::Config,
-    webhooks::{Watch, WebhookConfig, store::Store},
+    webhooks::{Job, Watch, WebhookConfig, store::Store},
 };
-use iii_sdk::{CallRequest, Error, IIIClient};
+use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -28,6 +29,9 @@ struct Worker {
 
 impl Worker {
     async fn start(dir: &Path, path: &Path) -> Self {
+        Self::on(Engine::start().await, dir, path).await
+    }
+    async fn on(mut engine: Engine, dir: &Path, path: &Path) -> Self {
         let state = dir.join("github.json");
         let pr = json!({
             "number": 1, "title": "Add a cache", "url": "https://github.com/owner/repo/pull/1",
@@ -49,7 +53,6 @@ impl Worker {
             },
             ..Default::default()
         };
-        let mut engine = Engine::start().await;
         let worker = engine.client(NAMESPACE).await;
         let caller = engine.client(NAMESPACE).await;
         github::webhooks::register(&worker, &Arc::new(RwLock::new(Arc::new(config)))).await;
@@ -215,5 +218,46 @@ async fn without_a_store_nothing_is_watched_and_none_is_made() {
     assert!(missing.contains("watch not found"), "{missing}");
     assert_eq!(worker.storage_error().await, Value::Null);
     assert!(!path.exists() && !path.parent().unwrap().exists());
+    worker.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_left_behind_is_published_again_once_the_queue_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store/store.sqlite3");
+    let job = json!({ "kind": "inbox", "repo": "owner/repo", "event": "status", "delivery": "1", "body": {} });
+    let job: Job = serde_json::from_value(job).unwrap();
+    let insert = |d: &mut github::webhooks::Data| {
+        d.jobs.insert("left".into(), job);
+        Ok(())
+    };
+    Store::open(&path).unwrap().change(insert).unwrap();
+
+    // Like the queue worker, it takes what nobody listens to, and that is lost.
+    let mut engine = Engine::start().await;
+    let queue = engine.client(NAMESPACE).await;
+    let published: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = published.clone();
+    queue.register_function(
+        "iii::durable::publish",
+        RegisterFunction::new(move |message: Value| {
+            log.lock().unwrap().push(message["data"]["job_id"].clone());
+            Ok::<_, Error>(Value::Null)
+        }),
+    );
+    engine.function(NAMESPACE, "iii::durable::publish").await;
+    let worker = Worker::on(engine, dir.path(), &path).await;
+    let count = || published.lock().unwrap().len();
+    wait(|| count() == 1).await;
+
+    // Nothing else publishes: there is no cron worker here.
+    queue.register_function(
+        "queue::on-message",
+        RegisterFunction::new(|message: Value| Ok::<_, Error>(message))
+            .args_format_value(json!({ "type": "object" }))
+            .private(),
+    );
+    wait(|| count() == 2).await;
+    assert_eq!(*published.lock().unwrap(), ["left", "left"]);
     worker.engine.shutdown().await;
 }

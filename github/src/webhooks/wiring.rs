@@ -582,6 +582,9 @@ async fn keep_observed(
                     );
                     record_activation_error(&s, Some(error), None).await;
                 }
+                if s.polls() && source.function_id() == "queue::on-message" {
+                    publish_again(s).await;
+                }
                 return;
             }
             Err(e) => e,
@@ -616,6 +619,22 @@ async fn keep_observed(
         let _ = handle.dispose().await;
         tokio::time::sleep(retry).await;
         retry = (retry * 2).min(std::time::Duration::from_secs(REOBSERVE_MAX_SECS));
+    }
+}
+
+/// Publish what is pending once more, now that the queue has a subscriber: what
+/// came before went to nobody, and its turn would come after a minute. A job
+/// that arrives twice is done once, as `process` finds it gone.
+async fn publish_again(s: Arc<Service>) {
+    let published = storage_task(async move {
+        s.store()?.change(|d| {
+            d.publications.clear();
+            Ok(())
+        })?;
+        s.publish_pending().await
+    });
+    if let Err(e) = published.await {
+        tracing::warn!(error = %e, "publishing again failed; durable jobs retained");
     }
 }
 
