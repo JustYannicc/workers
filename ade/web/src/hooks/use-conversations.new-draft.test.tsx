@@ -6,6 +6,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { getIiiClient } from '@/lib/iii-client'
 import { onDraftReplaced } from '@/lib/live-drafts'
+import { settleStashedIn } from '@/lib/prompt-stash'
 import {
   ensureSession,
   fetchTranscriptTail,
@@ -36,6 +37,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   patchSessionMeta: vi.fn(),
   setSessionDraft: vi.fn(),
   setSessionMeta: vi.fn(),
+}))
+vi.mock('@/lib/prompt-stash', async (original) => ({
+  ...(await original<typeof import('@/lib/prompt-stash')>()),
+  settleStashedIn: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
@@ -254,6 +259,30 @@ describe('unsent chats', () => {
       await new Promise((resolve) => setTimeout(resolve, 300))
     })
   }
+
+  it('the stash lets go of a prompt only once the browser holds it here', async () => {
+    await boot()
+    const { id } = newChat()
+    vi.mocked(settleStashedIn).mockClear()
+    const real = Storage.prototype.setItem
+    const full = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key.startsWith(KEY))
+          throw new DOMException('', 'QuotaExceededError')
+        real.call(this, key, value)
+      })
+    try {
+      await act(async () => api.setDraftText(id, 'back from the stash'))
+      expect(isOnlyInTab(id)).toBe(true)
+      expect(settleStashedIn).not.toHaveBeenCalled()
+    } finally {
+      full.mockRestore()
+    }
+    await act(async () => api.setDraftText(id, 'back from the stash, and on'))
+    expect(record(id).text).toBe('back from the stash, and on')
+    expect(settleStashedIn).toHaveBeenCalledWith(id)
+  })
 
   it('follows what another tab writes, and never writes back what it sent', async () => {
     await boot()
