@@ -2430,11 +2430,16 @@ impl Turn {
         self.writer.apply(writes).await;
         // Set only when the agent ended its prompt with no stop sent to it,
         // and never with `empty`: an early stop is not `StopReason::End`.
-        let early_stop = self.early_stop.take();
+        let mut early_stop = self.early_stop.take();
         // Codex ends its turn for a no as for a cancel, and its adapter names both the
         // same: after a no the person decides how to go on.
-        let by = if self.said_no { "person" } else { "agent" };
-        let by = (status == Cancelled && early_stop.is_some()).then_some(by);
+        let mut by = None;
+        if let Some(notice) = early_stop.as_mut().filter(|_| status == Cancelled) {
+            by = Some(if self.said_no { "person" } else { "agent" });
+            if self.said_no {
+                notice["message"] = json!("The agent ended the turn after your no.");
+            }
+        }
         if status == Cancelled {
             // A turn the agent stopped itself was not stopped by the person.
             // Both notices go under one id: the harness writes "stopped by

@@ -269,6 +269,12 @@ async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
         let completed = s.completed("s1", "t1").await;
         assert_eq!(completed["status"], "cancelled");
         assert_eq!(completed["stopped_by"], by, "{said}");
+        let notice = entry(&s, "e_t1_stopped").expect("the stopped notice");
+        let says = match by {
+            "person" => "The agent ended the turn after your no.",
+            _ => "The agent stopped the turn itself.",
+        };
+        assert_eq!(notice["custom"]["data"]["message"], says, "{said}");
     }
 }
 
