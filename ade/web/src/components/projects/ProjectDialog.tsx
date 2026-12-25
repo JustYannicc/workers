@@ -655,6 +655,9 @@ export function ProjectDialog({
           {worktrees ? (
             <ProjectScriptsSection
               value={scripts}
+              // The harness that tidies up runs these too; an older one
+              // stores the choice and does nothing.
+              whenDone={worktrees.tidyAfterDays !== undefined}
               onChange={(next) => {
                 setScripts(next)
                 if (errors.scripts) {

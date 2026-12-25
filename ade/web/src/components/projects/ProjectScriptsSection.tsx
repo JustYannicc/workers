@@ -13,6 +13,7 @@ import {
   SCRIPT_COMMAND_MAX,
   SCRIPT_NAME_MAX,
   WORKTREE_DIR_ENV,
+  withDoneScript,
   withSetupScript,
 } from '@/lib/project-scripts'
 
@@ -24,10 +25,13 @@ import {
 export function ProjectScriptsSection({
   value,
   onChange,
+  whenDone,
   error,
 }: {
   value: readonly ProjectScript[]
   onChange: (next: ProjectScript[]) => void
+  /** The harness runs a script when a chat is archived. */
+  whenDone: boolean
   error?: string
 }) {
   const ids = useId()
@@ -111,6 +115,17 @@ export function ProjectScriptsSection({
                     name={`Wait for ${name} before the agent starts`}
                     checked={script.wait === true}
                     onChange={(wait) => patch(script.id, { wait })}
+                  />
+                ) : null}
+                {whenDone ? (
+                  <ScriptCheck
+                    id={`${ids}-${script.id}-done`}
+                    label="Run in a chat's worktree when it is archived"
+                    name={`Run ${name} when a chat is archived`}
+                    checked={script.on_done === true}
+                    onChange={(on) =>
+                      onChange(withDoneScript(value, script.id, on))
+                    }
                   />
                 ) : null}
               </li>

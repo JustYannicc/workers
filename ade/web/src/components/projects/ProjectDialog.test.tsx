@@ -987,12 +987,12 @@ describe('Scripts', () => {
     later: { a: 1 },
   }
   const project = { ...billing, scripts: [setup, check] }
-  const withWorktrees = () =>
+  const withWorktrees = (more = {}) =>
     act(() => {
       setChatCapabilitiesForTests({ projects: true, chatSettings: true })
       seedChatSettingsForTests({
         descriptions: { agent_writes: true },
-        worktrees: { new_chats: true, from_remote: true },
+        worktrees: { new_chats: true, from_remote: true, ...more },
       })
     })
   const section = () =>
@@ -1026,6 +1026,22 @@ describe('Scripts', () => {
   it('shows no scripts on a harness without the worktree setting', () => {
     render({ project })
     expect(section()).toBeNull()
+  })
+
+  it('sets the script for archived chats where the harness runs one', async () => {
+    withWorktrees()
+    const { save } = render({ project })
+    expect(box(0, 'Run Setup when a chat is archived')).toBeFalsy()
+    withWorktrees({ tidy_after_days: null })
+    expect(
+      box(1, 'Run Check when a chat is archived')?.getAttribute('aria-checked'),
+    ).toBe('true')
+    act(() => box(0, 'Run Setup when a chat is archived')?.click())
+    await submit()
+    const { on_done: _, ...rest } = check
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ scripts: [{ ...setup, on_done: true }, rest] }),
+    )
   })
 
   it('moves "each new worktree" to another script and keeps every other field', async () => {

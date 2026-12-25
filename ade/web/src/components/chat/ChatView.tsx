@@ -53,6 +53,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useMoveToWorktree } from '@/hooks/use-move-to-worktree'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useScriptHolds } from '@/hooks/use-script-runs'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
@@ -185,6 +186,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { projectOfChat } from '@/lib/project-scripts'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -4224,7 +4226,7 @@ export function ChatView({
   // lock); a change after the chat has started drops a visible marker so the
   // directory the agent operates in is never silently swapped.
   const handleWorkingDirChange = useCallback(
-    (next: string) => {
+    (next: string, opts?: { remember?: boolean; keep?: boolean }) => {
       // While it starts, its worktree is made of the folder it had.
       if (readOnly || isChatStarting(conversation.id)) return
       const id = conversation.id
@@ -4235,7 +4237,7 @@ export function ChatView({
       // A worktree picked for a new chat is where it works, not where one more
       // is made from.
       const keep = pickedWorktreeRef.current === next
-      onUpdateWorkingDir(id, next, keep ? { keep, remember: false } : undefined)
+      onUpdateWorkingDir(id, next, keep ? { keep, remember: false } : opts)
       // The editor follows the chat: picking a folder here repoints the
       // shared editor workspace so the editor page shows this project.
       void syncEditorWorkspace(next)
@@ -4259,6 +4261,32 @@ export function ChatView({
       onAppendMessage,
     ],
   )
+
+  const mover = useMoveToWorktree({
+    dir: conversation.workingDir,
+    // Not while it works: what the agent writes next would stay behind.
+    enabled:
+      workingDirEnabled &&
+      !conversation.draft &&
+      !side &&
+      !streamingIndicator &&
+      conversation.status !== 'working',
+    onMoved: (made, from) => {
+      const project = projectOfChat(conversation, chatProjects.projects)
+      handleWorkingDirChange(made.folder, { keep: true, remember: false })
+      // The new folder lies outside the project's.
+      if (project && !conversation.projectId)
+        void conversationsCtx?.moveToProject(conversation.id, project.id)
+      if (made.note)
+        onAppendMessage(conversation.id, makeSystemNotice(made.note))
+      void setUpWorktree(conversation.id, {
+        ...made,
+        origin: { dir: from, project },
+      })
+    },
+    onFailed: (message) =>
+      onAppendMessage(conversation.id, makeSystemNotice(message, 'error')),
+  })
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and so does the next new chat until a folder is picked again. A chat
@@ -5570,7 +5598,9 @@ export function ChatView({
               onAskAgent={askAgent}
               onNewChatHere={newChatHere}
               claudeAccount={accountResolution?.account ?? undefined}
+              onMoveToWorktree={mover.move}
             />
+            {mover.dialog}
           </>
         ) : null}
       </div>

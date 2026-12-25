@@ -35,6 +35,18 @@
   command finds the project's own folder in `III_PROJECT_DIR` and the worktree's in
   `III_WORKTREE_DIR`, such as `ln -s "$III_PROJECT_DIR/dev.env" .env && pnpm install`. Scripts need
   `sh` on the IDE worker's machine.
+- **A script for when a chat is done.** One of a project's scripts can run in the chat's worktree
+  when the chat is archived, to stop what it started or to take a database away. Needs a harness
+  that runs it (the one with `worktrees.tidy_after_days`).
+- **Move to a new worktree.** The menu of the folder row in a chat's side panel moves a chat that has
+  started into a worktree of its own, made from the commit its folder is at. If files have changes
+  that are not committed, it asks first: they stay behind. The next message runs in the new folder,
+  and the project's script for new worktrees runs there.
+- **Unused worktrees go by themselves.** Settings › Chat › "Remove unused worktrees" (never by
+  default) takes away, after the days you pick, the worktrees made for chats that no open chat works
+  in. One with changes, ignored files such as `.env`, or commits that are nowhere else stays, and so
+  does one something still runs in. Needs a harness with
+  `worktrees.tidy_after_days` and an IDE worker with `shell::worktree::sweep`.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
   and neither does the chat that carries on after another agent profile is picked.

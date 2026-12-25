@@ -238,6 +238,9 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
           ...(patch.fromRemote === undefined
             ? {}
             : { from_remote: patch.fromRemote }),
+          ...(patch.tidyAfterDays === undefined
+            ? {}
+            : { tidy_after_days: patch.tidyAfterDays }),
         }
         if (before) {
           const shown = before.worktrees as Record<string, unknown> | undefined
