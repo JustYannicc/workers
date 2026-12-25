@@ -285,7 +285,7 @@ describe('each entry leads to its choice and back', () => {
     showWorkingDir: true,
     workingDir: '/work/repo',
     folderRow: false,
-    folderInPane: false,
+    folderButton: true,
     ...withAgents([DEFAULT, REVIEWER], { started: true }),
   }
 
@@ -365,14 +365,20 @@ describe('each entry leads to its choice and back', () => {
   })
 })
 
-it('leaves the folder to the row above and to the Context pane', async () => {
+it('leaves the folder to the row above and to an open Context pane', async () => {
   const folder = { showWorkingDir: true, workingDir: '/work/repo' }
-  await render({ ...folder, folderRow: true })
+  await render({ ...folder, folderRow: true, folderButton: true })
   await openMenu()
   expect(row('Working directory')).toBeUndefined()
   await render({ ...folder, folderRow: false, folderInPane: true })
   expect(row('Working directory')).toBeUndefined()
-  await render({ ...folder, folderRow: false, folderInPane: false })
+  // Closed, the pane shows it to nobody.
+  await render({
+    ...folder,
+    folderRow: false,
+    folderInPane: true,
+    folderButton: true,
+  })
   expect(row('Working directory')).toBeDefined()
 })
 
