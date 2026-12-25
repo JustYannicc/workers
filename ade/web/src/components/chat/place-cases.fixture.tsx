@@ -221,6 +221,55 @@ export function describePlaces(
     })
   })
 
+  // As the chat draws them: the side chat inside the main one's pane, and
+  // closed to what pages write.
+  describe('a side chat beside its chat', () => {
+    const both = async () => {
+      drafts.set('one', 'main ')
+      drafts.set('side', 'aside ')
+      await show(
+        <section key="pane">
+          {chat('one')}
+          <aside>{chat('side', { externalInput: false })}</aside>
+        </section>,
+      )
+      // The main one was used last.
+      await select(5)
+    }
+    const drawn = () => [draft('one'), draft('side')]
+
+    it('DI23: gets what is said into its own mic', async () => {
+      await both()
+      const mic = document.querySelector('aside button') as Element
+      await run(() => (document.activeElement as HTMLElement).blur())
+      await put(await hold(mic), 'here')
+      expect(drawn()).toEqual(['main ', 'aside here'])
+      expect(box('side').contains(document.activeElement)).toBe(true)
+    })
+
+    it('gets what is said while the caret is in it', async () => {
+      await both()
+      await select(6, 6, 'side')
+      await put(await hold(), 'here')
+      expect(drawn()).toEqual(['main ', 'aside here'])
+    })
+
+    it('leaves the main one its own', async () => {
+      await both()
+      const mic = document.querySelector('[data-chat="one"] button') as Element
+      await put(await hold(mic), 'here')
+      expect(drawn()).toEqual(['main here', 'aside '])
+    })
+
+    it('gets nothing a page writes', async () => {
+      await both()
+      await run(() => box('side').focus())
+      await run(() => insertIntoComposer('From a page'))
+      expect(draft('side')).toBe('aside ')
+      expect(draft('one')).toContain('From a page')
+    })
+  })
+
   describe('while the person goes on', () => {
     it('DI10: moves along with what is typed before it', async () => {
       await open('Check now')

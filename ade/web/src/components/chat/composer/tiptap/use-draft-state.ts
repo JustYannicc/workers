@@ -478,6 +478,21 @@ export function useDraftState(
 
   // The insert bus: IDE, browser, voice, question cards and worker pages.
   const { composerId, externalInput, sessionId } = chat
+  // Dictation goes where the caret was (`lib/composer-place`). A side chat has
+  // a mic as well, so it keeps places too, though no page may write into it.
+  useEffect(
+    () =>
+      registerPlaceKeeper(composerId, {
+        chatId: sessionId,
+        element: () => editorRef.current?.editor()?.view.dom ?? null,
+        hold: () => editorRef.current?.holdPlace() ?? null,
+        holdAt: (place) => editorRef.current?.holdPlace(place) ?? null,
+        text: () => editorRef.current?.text() ?? null,
+        subject: () => browsedRef.current,
+        focus: () => editorRef.current?.focus(),
+      }),
+    [composerId, editorRef, sessionId],
+  )
   useEffect(() => {
     if (!externalInput) return
     // A page hands a longer text over line by line. Written as one, its blank
@@ -493,14 +508,6 @@ export function useDraftState(
     }
     const off = [
       registerComposer(composerId, sessionId),
-      registerPlaceKeeper(composerId, {
-        chatId: sessionId,
-        element: () => editorRef.current?.editor()?.view.dom ?? null,
-        hold: () => editorRef.current?.holdPlace() ?? null,
-        holdAt: (place) => editorRef.current?.holdPlace(place) ?? null,
-        text: () => editorRef.current?.text() ?? null,
-        subject: () => browsedRef.current,
-      }),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
       onComposerFocusRequest(() => editorRef.current?.focus(), composerId),
       onComposerInsert(({ text, inline, submit: sends, focus }) => {

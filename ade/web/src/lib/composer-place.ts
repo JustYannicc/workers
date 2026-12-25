@@ -10,7 +10,7 @@
  */
 
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { composerTarget, requestComposerFocus } from './composer-insert'
+import { composerTarget } from './composer-insert'
 
 export interface PlaceAround {
   before: string
@@ -70,6 +70,7 @@ export interface PlaceKeeper {
   text(): string | null
   /** The queued message in the editor; null for the person's own draft. */
   subject(): string | null
+  focus(): void
 }
 
 /** The drafts of chats that are not on screen. */
@@ -341,10 +342,9 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
           return true
         }
         place.here?.insert(text, dictation)
-        const at = [...keepers].find(([, each]) => each === place.keeper)?.[0]
         // Who writes in another field by now goes on writing there.
-        const box = place.keeper?.element() ?? null
-        if (at !== undefined && !typesOutside(box)) requestComposerFocus(at)
+        const { keeper: box } = place
+        if (box && !typesOutside(box.element())) box.focus()
         release()
         return true
       }

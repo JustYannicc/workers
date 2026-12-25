@@ -32,6 +32,8 @@ function placeAt(editor: Editor, count: number): number {
 const driver: EditorDriver = {
   select(dom, from, to = from) {
     const editor = editorOf(dom)
+    // Whoever sets a caret is in the box.
+    editor.view.focus()
     editor.view.dispatch(
       editor.state.tr.setSelection(
         TextSelection.create(

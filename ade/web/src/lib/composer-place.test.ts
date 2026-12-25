@@ -46,6 +46,7 @@ function box(id: string, chatId: string, start: string) {
       at(place ? place.start.before.length : state.text.length),
     text: () => state.text,
     subject: () => state.subject,
+    focus: vi.fn(),
   }
   const off = [registerComposer(id, chatId), registerPlaceKeeper(id, keeper)]
   const leave = () => {

@@ -1268,9 +1268,9 @@ export function Composer({
     [composerId, externalInput, sessionId],
   )
   // Text that comes later (dictation) goes where the caret was, see
-  // `lib/composer-place`.
+  // `lib/composer-place`. A side chat has a mic as well, so it keeps places
+  // too, though no page may write into it.
   useEffect(() => {
-    if (!externalInput) return
     const hold = (saved?: SavedPlace | null) =>
       lexicalEditorRef.current
         ? holdLexicalPlace(lexicalEditorRef.current, saved)
@@ -1283,8 +1283,9 @@ export function Composer({
       text: () =>
         lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null,
       subject: () => browseIdRef.current,
+      focus: () => lexicalEditorRef.current?.focus(),
     })
-  }, [composerId, externalInput, sessionId])
+  }, [composerId, sessionId])
   // Once a queued message left the editor, the draft takes what waited for it.
   useEffect(() => {
     if (browseId !== null) return
