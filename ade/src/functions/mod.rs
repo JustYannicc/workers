@@ -11,6 +11,7 @@ mod doorbell;
 pub mod mentions;
 pub mod status;
 pub mod subscribe;
+mod theme_showing;
 pub mod themes;
 pub mod working_directory;
 pub mod workspace;
