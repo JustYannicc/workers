@@ -1,5 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import type { WorkerSource } from '../data/queries'
+import type { WorkerSource } from '../api/queries'
 import type {
   ItemFilters,
   ItemKind,

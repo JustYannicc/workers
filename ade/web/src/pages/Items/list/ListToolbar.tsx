@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
 import { SearchField } from '@/components/ui/SearchField'
-import type { WorkerSource } from '../data/queries'
+import type { WorkerSource } from '../api/queries'
 import type { ItemKind } from '../types'
 import { FiltersMenu } from './FiltersMenu'
 import { MenuText, RadioRows } from './MenuParts'

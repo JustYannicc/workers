@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/PageChrome'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
-import { useItemSources, useItemsChange, useItemWorkers } from './data/queries'
+import { useItemSources, useItemsChange, useItemWorkers } from './api/queries'
 import { ItemDetail } from './detail/ItemDetail'
 import { ItemsList } from './list/ItemsList'
 import type { ItemKind, ItemRow } from './types'

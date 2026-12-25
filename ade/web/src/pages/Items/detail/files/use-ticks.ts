@@ -1,6 +1,6 @@
 import { type InfiniteData, useQueryClient } from '@tanstack/react-query'
 import { useState, useSyncExternalStore } from 'react'
-import { runAction } from '../../data/calls'
+import { runAction } from '../../api/calls'
 import type { ChangedFile, FilesAnswer } from '../../types'
 import { findAction } from '../allowed-actions'
 import { failureOf } from './actions'

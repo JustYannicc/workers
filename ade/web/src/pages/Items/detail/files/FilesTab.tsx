@@ -9,7 +9,7 @@ import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
-import { callWorker } from '../../data/calls'
+import { callWorker } from '../../api/calls'
 import type {
   ChangedFile,
   FileAnswer,

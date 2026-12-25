@@ -1,6 +1,6 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
-import type { ListPage, MergedList } from '../data/merge-lists'
-import type { WorkerSource } from '../data/queries'
+import type { ListPage, MergedList } from '../api/merge-lists'
+import type { WorkerSource } from '../api/queries'
 import type { ItemKind, Problem } from '../types'
 
 type WorkerProblem = Problem & { worker: string }

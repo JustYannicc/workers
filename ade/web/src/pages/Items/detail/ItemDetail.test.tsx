@@ -12,8 +12,8 @@ const calls = vi.hoisted(() => ({
   callWorker: vi.fn(),
   runAction: vi.fn(),
 }))
-vi.mock('../data/calls', async (original) => ({
-  ...(await original<typeof import('../data/calls')>()),
+vi.mock('../api/calls', async (original) => ({
+  ...(await original<typeof import('../api/calls')>()),
   ...calls,
 }))
 vi.mock('./files/FilesTab', () => ({ FilesTab: () => null }))

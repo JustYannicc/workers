@@ -12,7 +12,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
-import type { WorkerSource } from '../data/queries'
+import type { WorkerSource } from '../api/queries'
 import type { ItemFilters, ItemKind } from '../types'
 import { CandidateMenu } from './CandidateMenu'
 import { MenuText, RadioSubmenu } from './MenuParts'

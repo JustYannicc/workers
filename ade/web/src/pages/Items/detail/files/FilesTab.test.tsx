@@ -18,7 +18,7 @@ const calls = vi.hoisted(() => ({
   runAction: vi.fn(),
   comment: (_id: string, _line: number) => {},
 }))
-vi.mock('../../data/calls', async (original) => ({
+vi.mock('../../api/calls', async (original) => ({
   ...(await original<object>()),
   callWorker: calls.callWorker,
   runAction: calls.runAction,

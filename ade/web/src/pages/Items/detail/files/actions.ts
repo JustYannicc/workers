@@ -1,4 +1,4 @@
-import { gotNoAnswer, problemOf, runAction } from '../../data/calls'
+import { gotNoAnswer, problemOf, runAction } from '../../api/calls'
 import type { ItemAction, LineComment } from '../../types'
 import { findAction } from '../allowed-actions'
 import type { DraftComment } from './review-drafts'

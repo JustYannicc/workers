@@ -10,8 +10,8 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/DropdownMenu'
-import { callWorker } from '../data/calls'
-import type { WorkerSource } from '../data/queries'
+import { callWorker } from '../api/calls'
+import type { WorkerSource } from '../api/queries'
 import type { ChoicesAnswer, ChoicesRequest, ItemKind } from '../types'
 import { abilityNote, MenuSearch, MenuText } from './MenuParts'
 import { PersonAvatar } from './presentation'

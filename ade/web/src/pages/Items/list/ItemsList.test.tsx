@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import type { WorkerSource } from '../data/queries'
+import type { WorkerSource } from '../api/queries'
 import type { Item, ListAnswer, ListRequest } from '../types'
 import { ItemsList } from './ItemsList'
 ;(
@@ -16,8 +16,8 @@ const answers = vi.hoisted(
   () => ({}) as Record<string, (request: never) => unknown>,
 )
 const calls = vi.hoisted(() => [] as [string, string, object][])
-vi.mock('../data/calls', async (original) => ({
-  ...(await original<typeof import('../data/calls')>()),
+vi.mock('../api/calls', async (original) => ({
+  ...(await original<typeof import('../api/calls')>()),
   callWorker: async (worker: string, name: string, input: never) => {
     calls.push([worker, name, input])
     if (name !== 'list') throw new Error('no such function')

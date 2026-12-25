@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { WorkerSource } from '../data/queries'
+import type { WorkerSource } from '../api/queries'
 import type { ItemRow } from '../types'
 import { rowStatus } from './row-status'
 import { findRow, groupRows, narrowRows, sortRows } from './rows'

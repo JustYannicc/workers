@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { runAction } from '../../data/calls'
+import { runAction } from '../../api/calls'
 import type { Item, ItemAction } from '../../types'
 
 interface Question {

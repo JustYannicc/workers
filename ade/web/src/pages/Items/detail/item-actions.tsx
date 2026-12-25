@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, use, useRef, useState } from 'react'
-import { runAction } from '../data/calls'
+import { runAction } from '../api/calls'
 import type { ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
 import { opensDialog } from './allowed-actions'

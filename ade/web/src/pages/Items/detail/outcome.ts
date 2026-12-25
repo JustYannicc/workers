@@ -1,4 +1,4 @@
-import { gotNoAnswer, problemOf } from '../data/calls'
+import { gotNoAnswer, problemOf } from '../api/calls'
 import type { ItemAction, ItemAnswer, Problem, Talk } from '../types'
 import { wordsOf } from './allowed-actions'
 

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { callWorker, problemOf } from '../data/calls'
+import { callWorker, problemOf } from '../api/calls'
 import type { ItemAnswer, Problem, Talk } from '../types'
 
 export interface TalkSoFar {

@@ -15,7 +15,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/DropdownMenu'
-import type { WorkerSource } from '../data/queries'
+import type { WorkerSource } from '../api/queries'
 import type { Option } from './options'
 import { type Ability, lacking } from './view'
 

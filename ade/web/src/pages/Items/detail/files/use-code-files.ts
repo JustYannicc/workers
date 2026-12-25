@@ -4,8 +4,8 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { callWorker, problemOf } from '../../data/calls'
-import { useItemFiles } from '../../data/queries'
+import { callWorker, problemOf } from '../../api/calls'
+import { useItemFiles } from '../../api/queries'
 import type { ChangedFile, FilesAnswer, Talk } from '../../types'
 
 const NO_FILES: ChangedFile[] = []
