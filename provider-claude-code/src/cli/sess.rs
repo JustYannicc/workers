@@ -169,6 +169,12 @@ impl Turn {
         }
     }
 
+    /// Whether the message the turn types has not reached Claude Code yet:
+    /// what ends now came before it.
+    pub fn to_be_read(&self) -> bool {
+        self.want.is_some() && !self.prompt_seen && !self.stopping
+    }
+
     /// Whether the turn is still at a message or a command of its own:
     /// nothing else goes into it.
     pub fn at_its_own(&self) -> bool {

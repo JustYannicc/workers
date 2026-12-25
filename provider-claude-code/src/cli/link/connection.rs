@@ -41,6 +41,17 @@ pub enum Failed {
     Gone,
 }
 
+impl Failed {
+    /// For the log: Claude Code's words may name private things.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Refused(_) => "refused",
+            Self::Silent => "silent",
+            Self::Gone => "gone",
+        }
+    }
+}
+
 type Waiting = HashMap<String, oneshot::Sender<Result<Value, String>>>;
 
 /// The requests under way; `None` once nothing can answer them any more.

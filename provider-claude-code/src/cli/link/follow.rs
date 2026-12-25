@@ -76,10 +76,16 @@ impl Worker {
                 // Chat, whose answer opened another. The regular look ends the
                 // Chat's turn when Claude Code is gone.
                 News::Ended(_, end) => {
-                    // The Chat's turn is about a message still to be answered:
-                    // this end is not its own.
-                    let current = self.with(id, |s| s.turn_id()).flatten();
-                    if current.as_deref().is_some_and(|turn| open.waits(turn)) {
+                    let current = self.with(id, |s| {
+                        let turn = s.turn.as_ref()?;
+                        Some((turn.id.clone(), turn.to_be_read()))
+                    });
+                    let (current, to_be_read) = current.flatten().unzip();
+                    // The Chat's turn is about a message still to be sent or
+                    // answered: this end is not its own.
+                    if to_be_read == Some(true)
+                        || current.as_deref().is_some_and(|turn| open.waits(turn))
+                    {
                         continue;
                     }
                     if let End::Failed(failure) = &end {

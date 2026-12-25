@@ -127,13 +127,16 @@ impl Worker {
         };
         let (id, stop) = (id.to_string(), open.stop());
         tokio::spawn(async move {
-            match stop.await {
-                Ok(_) => {}
-                Err(Failed::Silent) => {
-                    tracing::warn!(session = %id, "Claude Code did not take the Stop: it ends");
-                    open.end().await;
-                }
-                Err(error) => tracing::info!(session = %id, ?error, "nothing to stop"),
+            let Err(failed) = stop.await else {
+                return;
+            };
+            let kind = failed.kind();
+            // One that says no has nothing to stop, or goes on with it.
+            if failed == Failed::Silent || open.stopping() {
+                tracing::warn!(session = %id, kind, "Claude Code did not take the Stop: it ends");
+                open.end().await;
+            } else {
+                tracing::info!(session = %id, kind, "nothing to stop");
             }
         });
         true
@@ -377,12 +380,17 @@ impl Worker {
     fn not_started(&self, id: &str, error: NotStarted, skipping: bool, skips: bool) -> EnsureError {
         let why = match error {
             NotStarted::NotTrusted => return EnsureError::NotTrusted,
-            NotStarted::NoHandshake(printed) if skips && skip::refused_text(&printed) => {
+            NotStarted::NoHandshake(_, printed) if skips && skip::refused_text(&printed) => {
                 return skip::refusal_error(&printed, skipping, &self.config.claude_args);
             }
-            NotStarted::NoHandshake(printed) => {
-                tracing::warn!(session = %id, %printed, "Claude Code did not get ready");
-                "it did not get ready (see the provider-claude-code log)".into()
+            NotStarted::NoHandshake(kind, printed) => {
+                tracing::warn!(session = %id, kind, bytes = printed.len(), "Claude Code did not get ready");
+                let what = match kind {
+                    "gone" => "it ended before it was ready",
+                    "silent" => "it was not ready in time",
+                    _ => "it refused to start",
+                };
+                format!("{what}; run `claude` in this folder to see why")
             }
             NotStarted::NoProgram(error) => format!("the program could not be run ({error})"),
             NotStarted::InBackground => {

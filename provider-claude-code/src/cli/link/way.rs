@@ -25,8 +25,7 @@ pub enum Next {
     /// It runs as it did.
     Stay(Way),
     /// It runs as it did, though the setting says otherwise by now: something
-    /// still runs in it, and Claude Code opens a session only once. The person
-    /// is told.
+    /// still runs in it, and Claude Code opens a session only once.
     Held(Way),
     /// It moves here, in the same Claude session, once the old one has let go.
     Move(Way),

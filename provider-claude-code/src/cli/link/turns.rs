@@ -78,6 +78,8 @@ pub struct Turns {
     names: bool,
     /// The person pressed Stop.
     stopping: bool,
+    /// The answer to a card ends the open turn.
+    cut: bool,
     /// The plan's limit is reached, as the provider said last.
     at_limit: bool,
     own: u64,
@@ -105,6 +107,16 @@ impl Turns {
     /// go on with the messages this gives back as [`Step::Unread`].
     pub fn stop(&mut self) {
         self.stopping = self.running();
+    }
+
+    /// Whether what [`Turns::stop`] was called for still runs.
+    pub fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    /// The answer to a card says that the turn that asked ends (`interrupt`).
+    pub fn cut_short(&mut self) {
+        self.cut = self.open.is_some();
     }
 
     /// Whether a turn runs or is about to.
@@ -303,7 +315,8 @@ impl Turns {
         }
         let reason = message["terminal_reason"].as_str().unwrap_or_default();
         let aborted = reason.starts_with("aborted");
-        if aborted && !self.stopping && open.answers.len() + open.unread.len() > 1 {
+        let stopped = self.stopping || self.cut;
+        if aborted && !stopped && open.answers.len() + open.unread.len() > 1 {
             // Cut short for a message sent into it, and it goes on with that.
             return;
         }
@@ -317,8 +330,11 @@ impl Turns {
                 None => End::Done,
             }
         };
-        // Claude Code has it and reads it next, after a failure too.
-        if !open.unread.is_empty() && !matches!(end, End::Stopped { .. }) {
+        // Claude Code has it and reads it next, after a failure too, and after
+        // a card: only a Stop gives it back.
+        let given_back = matches!(end, End::Stopped { .. }) && (self.stopping || !self.cut);
+        if !open.unread.is_empty() && !given_back {
+            self.cut = false;
             open.held = Some(end);
             return;
         }
@@ -330,6 +346,7 @@ impl Turns {
             return;
         };
         self.stopping = false;
+        self.cut = false;
         steps.extend(open.unread.into_iter().map(Step::Unread));
         steps.push(Step::Ended(open.id, end));
     }

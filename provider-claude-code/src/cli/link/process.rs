@@ -44,8 +44,9 @@ pub enum NotStarted {
     /// There is no such session to go on in.
     NoSession,
     /// It ended, refused or said nothing before the handshake was through:
-    /// for the log, since the words may name private things.
-    NoHandshake(String),
+    /// which of them ([`Failed::kind`]), and its words. Those may name private
+    /// things and go nowhere, not into the log either.
+    NoHandshake(&'static str, String),
 }
 
 /// A `claude` that has answered the handshake. Dropped without
@@ -114,7 +115,7 @@ fn why(failed: &Failed, printed: &str) -> NotStarted {
     } else if printed.contains("No conversation found with session ID") {
         NotStarted::NoSession
     } else {
-        NotStarted::NoHandshake(format!("{failed:?}: {}", printed.trim()))
+        NotStarted::NoHandshake(failed.kind(), format!("{failed:?}: {}", printed.trim()))
     }
 }
 
@@ -343,7 +344,7 @@ printf '{"type":"control_response","response":{"subtype":"success","request_id":
             ),
             (
                 "unknown option",
-                NotStarted::NoHandshake("Gone: unknown option".into()),
+                NotStarted::NoHandshake("gone", "Gone: unknown option".into()),
             ),
         ] {
             let (_dir, launch) = stand_in(&format!("echo '{words}' >&2\nexit 1\n"), true);
@@ -362,7 +363,7 @@ printf '{"type":"control_response","response":{"subtype":"success","request_id":
         let (_dir, mut launch) = stand_in("echo $$ > child\nexec sleep 300\n", true);
         launch.limit = Duration::from_secs(1);
         let error = started(&launch).await.unwrap_err();
-        assert_eq!(error, NotStarted::NoHandshake("Silent: ".into()));
+        assert_eq!(error, NotStarted::NoHandshake("silent", "Silent: ".into()));
         assert!(gone(pid_in(&launch.folder.join("child")).await).await);
     }
 }

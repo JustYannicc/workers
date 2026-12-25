@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Answers every message with "ok", one that says `wait` only once it is
-/// stopped, and one that says `busy` after the end of a turn of its own. Knows the background session until it is told to stop it.
+/// stopped, and one that says `busy` after the end of a turn of its own. One
+/// that says `refuse` or `ignore` runs on, whatever becomes of its Stop. Knows
+/// the background session until it is told to stop it.
 const CLAUDE: &str = r##"#!/bin/bash
 root=ROOT
 echo "$*" >> "$root/calls"
@@ -30,10 +32,17 @@ stop) touch "$root/stopped" ;;
     case "$line" in
     *'"subtype":"initialize"'*) answered ;;
     *'"subtype":"interrupt"'*)
+      case "$last" in
+      *refuse*)
+        printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"no"}}\n' "$(field request_id)"
+        continue ;;
+      *ignore*) while :; do sleep 0.2; done ;;
+      esac
       answered
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
     *'"type":"user"'*)
       uuid=$(field uuid)
+      last=$line
       case "$line" in *busy*)
         printf '{"type":"command_lifecycle","state":"queued","command_uuid":"%s"}\n' "$uuid"
         echo '{"type":"result","subtype":"success","is_error":false,"result":"The build is done.","num_turns":1,"origin":{"kind":"task-notification"}}'
@@ -41,7 +50,7 @@ stop) touch "$root/stopped" ;;
       esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
       printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
-      case "$line" in *wait*) continue ;; esac
+      case "$line" in *wait*|*refuse*|*ignore*) continue ;; esac
       said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
       echo "$said" >> "$file"
       echo "$said"
@@ -143,13 +152,106 @@ async fn a_stop_ends_the_turn_and_the_next_message_goes_to_the_same_claude() {
     let root = dir.path().canonicalize().unwrap();
     let w = worker(&root);
     send(&w, "t1", "wait").await;
-    let stop = json!({ "session_id": "c1", "turn_id": "t1" });
-    assert_eq!(w.on_cancel(stop).await["cancelling"], true);
+    stop(&w, "t1").await;
     let began = std::time::Instant::now();
     assert_eq!(end_of(&w, "t1").await["status"], "cancelled");
     assert!(began.elapsed() < Duration::from_secs(5), "waited it out");
     send(&w, "t2", "bake").await;
     assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 1);
+    w.stop();
+}
+
+async fn stop(w: &Arc<Worker>, turn: &str) {
+    let stop = json!({ "session_id": "c1", "turn_id": turn });
+    assert_eq!(w.on_cancel(stop).await["cancelling"], true);
+}
+
+// Prevents: a turn the Chat calls stopped whose Claude Code works on.
+#[tokio::test]
+async fn a_claude_that_refuses_a_stop_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "refuse").await;
+    stop(&w, "t1").await;
+    let began = std::time::Instant::now();
+    assert_eq!(end_of(&w, "t1").await["status"], "cancelled");
+    assert!(began.elapsed() < Duration::from_secs(5), "waited it out");
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 2);
+    w.stop();
+}
+
+// Prevents: "Could not reach Claude Code" for the message after a Stop that
+// Claude Code did not hear.
+#[tokio::test]
+async fn the_message_after_a_stop_nobody_heard_starts_another_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "ignore").await;
+    stop(&w, "t1").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "cancelled");
+    let old = w.links.get("c1");
+    assert!(old.is_none_or(|open| open.ending()));
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 2);
+    w.stop();
+}
+
+// Prevents: a retry told as done, with no answer, because the turn before it
+// ended only now.
+#[tokio::test]
+async fn a_late_end_is_none_of_a_turn_whose_message_is_still_to_be_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "wait").await;
+    // A retry is not marked as a message on its way.
+    let mut retry = Turn::new("t2", 0);
+    retry.want = Some(Want::default());
+    w.with("c1", |s| s.turn = Some(retry));
+    let open = w.links.get("c1").expect("it runs");
+    open.stop().await.unwrap();
+    while open.at_work() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(w.turn_is("c1", "t2"), "{:?}", calls(&w));
+
+    let message = json!({ "role": "user", "content": [{ "type": "text", "text": "bake" }] });
+    w.run_turn("c1", "t2", &message, None, Want::default(), None)
+        .await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    w.stop();
+}
+
+// Prevents: a message sent beside an open card dropped once the card is
+// answered.
+#[tokio::test]
+async fn a_message_that_waited_for_a_card_goes_to_the_same_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "bake").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    // As the turn that answered the card leaves it.
+    let waits = json!({ "message": { "role": "user", "content": "with rye" }, "entry": "e2" });
+    let waits = serde_json::from_value(waits).unwrap();
+    w.with("c1", |s| {
+        let mut turn = Turn::new("t2", 0);
+        turn.prompt_seen = true;
+        s.turn = Some(turn);
+        s.behind = vec![waits];
+    });
+    w.behind_tick("c1").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    let file = w.jsonl_path("c1").expect("its transcript");
+    let said = std::fs::read_to_string(file).unwrap();
+    assert!(said.contains("with rye"), "{said}");
     assert_eq!(starts(&root).len(), 1);
     w.stop();
 }

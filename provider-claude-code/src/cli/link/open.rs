@@ -16,8 +16,9 @@ use std::time::Duration;
 /// How long Claude Code has to end by itself, and again after a signal.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// How long it has to take a Stop, which is what the turn waits for it too.
-const STOP: Duration = Duration::from_millis(crate::cli::turns::CANCEL_GRACE_MS);
+/// How long it has to take a Stop: a little less than the turn waits for it, so
+/// the next message finds this one ending.
+const STOP: Duration = Duration::from_millis(crate::cli::turns::CANCEL_GRACE_MS - 500);
 
 /// The open connections, by conversation.
 #[derive(Debug, Default)]
@@ -75,6 +76,9 @@ struct Sent {
 struct Course {
     turns: Turns,
     sent: HashMap<String, Sent>,
+    /// The Chat's turn whose message Claude read into the answer it was giving
+    /// already: that answer is this turn's now.
+    joined: Option<String>,
     /// The permission mode Claude Code runs in, once it said so.
     mode: Option<String>,
 }
@@ -109,10 +113,11 @@ impl Course {
                         Id::Message(uuid) => self.sent.remove(uuid).and_then(|sent| sent.turn),
                         Id::Own(_) => None,
                     };
-                    news.push(News::Ended(turn, end));
+                    news.push(News::Ended(self.joined.take().or(turn), end));
                 }
                 Step::Read(uuid) => {
-                    self.sent.remove(&uuid);
+                    let turn = self.sent.remove(&uuid).and_then(|sent| sent.turn);
+                    self.joined = turn.or(self.joined.take());
                 }
                 Step::Unread(uuid) => match self.sent.remove(&uuid) {
                     Some(sent) if sent.stopped => {
@@ -213,8 +218,9 @@ impl Open {
     /// Whether the message of the Chat's turn `turn` still waits for its answer.
     pub fn waits(&self, turn: &str) -> bool {
         let course = self.course();
-        let mut sent = course.sent.values();
-        sent.any(|sent| sent.turn.as_deref() == Some(turn))
+        let sent = course.sent.values().map(|sent| &sent.turn);
+        sent.chain([&course.joined])
+            .any(|own| own.as_deref() == Some(turn))
     }
 
     /// Stops what runs, for the person. A message sent into it that Claude did
@@ -229,6 +235,16 @@ impl Open {
         let link = self.link.clone();
         let fields = Map::from_iter([("cancel_queued".to_string(), Value::Bool(true))]);
         async move { link.ask("interrupt", fields, STOP).await }
+    }
+
+    /// Whether what [`Open::stop`] was called for still runs.
+    pub fn stopping(&self) -> bool {
+        self.course().turns.stopping()
+    }
+
+    /// The answer to a card ends the turn that asked, with no [`Open::stop`].
+    pub fn cut_short(&self) {
+        self.course().turns.cut_short();
     }
 
     /// The permission mode Claude Code runs in, as it said last.
@@ -385,6 +401,25 @@ mod tests {
         assert_eq!(text, "with rye");
         assert_ne!(again, steered);
         assert_eq!(claude.state(&again, "cancelled"), [News::Lost(None)]);
+    }
+
+    // Prevents: a turn that never ends, because Claude read its message into the
+    // answer to the one before.
+    #[tokio::test]
+    async fn an_answer_to_two_messages_ends_the_later_ones_turn() {
+        let mut claude = Claude::new();
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
+        let (first, ..) = claude.heard().await;
+        claude.state(&first, "started");
+        claude.open.say(Some("t2"), "with rye", || true).unwrap();
+        let (second, ..) = claude.heard().await;
+        assert!(claude.state(&second, "started").is_empty());
+        assert!(claude.open.waits("t2"));
+        assert_eq!(
+            claude.result(&first),
+            [News::Ended(Some("t2".into()), End::Done)]
+        );
+        assert!(!claude.open.waits("t2") && !claude.open.at_work());
     }
 
     // Prevents: a Stop before Claude began sending the stopped message again.

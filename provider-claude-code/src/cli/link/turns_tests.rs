@@ -313,6 +313,37 @@ fn stop_says_who_and_gives_back_the_rest() {
     assert_eq!(told.all.last().unwrap(), "m1 done", "nothing ran to stop");
 }
 
+// Prevents: a turn that never ends, when the person's answer to a card ends it
+// after Claude read a message sent into it.
+#[test]
+fn a_turn_a_card_ends_is_over_with_every_message_it_read() {
+    let aborted = || {
+        json!({ "type": "result", "subtype": "error_during_execution", "is_error": true,
+            "terminal_reason": "aborted_tools", "num_turns": 1 })
+    };
+    let mut told = Told::running();
+    told.steer("b").life("b", "started");
+    told.turns.cut_short();
+    told.hear(aborted());
+    assert_eq!(told.all, ["m2 read", "m1 says", "m1 stopped by Claude"]);
+    assert!(!told.turns.running());
+
+    // One it had not read is read next, and the turn goes on with it.
+    let mut told = Told::running();
+    told.steer("b");
+    told.turns.cut_short();
+    told.hear(aborted());
+    assert!(told.turns.running());
+    told.life("b", "started").reply().done(json!(["b"]));
+    assert_eq!(told.all.last().unwrap(), "m1 done");
+    // Or never, and the turn is over.
+    let mut told = Told::running();
+    told.steer("b");
+    told.turns.cut_short();
+    told.hear(aborted()).life("b", "cancelled");
+    assert_eq!(told.all, ["m1 says", "m2 unread", "m1 stopped by Claude"]);
+}
+
 #[test]
 fn a_message_taken_up_in_claudes_own_turn_gets_its_answer() {
     let mut told = Told::default();

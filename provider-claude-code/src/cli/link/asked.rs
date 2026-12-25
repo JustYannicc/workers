@@ -64,7 +64,11 @@ impl Worker {
         tokio::spawn(async move {
             let output = me.on_hook(event, abort.clone()).await;
             if !abort.aborted() {
-                let _ = open.link.answer(&asked, Ok(answer(output, &request)));
+                let answer = answer(output, &request);
+                if answer["interrupt"] == true {
+                    open.cut_short();
+                }
+                let _ = open.link.answer(&asked, Ok(answer));
             }
         });
     }
