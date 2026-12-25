@@ -283,9 +283,13 @@ async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
 #[tokio::test]
 async fn a_no_counts_to_the_end_of_the_turn() {
     for opens in [true, false] {
-        let mut script = asks_both(json!({}));
-        script["prompts"][0]["then"] = json!("end");
-        script["prompts"][0]["stop_reason"] = json!("cancelled");
+        // The agent waits for the answer to its second request, then ends.
+        let mut last = permission(allow_reject());
+        last["id"] = json!("last");
+        let mut script = asks_both(json!({"permission": last, "then": "end",
+            "stop_reason": "cancelled"}));
+        let raw = &mut script["prompts"][0]["raw"];
+        raw.as_array_mut().unwrap().truncate(1);
         let s = boot(script, json!({}), fast_run()).await;
         ask_open_echo(&s.host);
         s.turn("s1", "t1", json!({})).await.unwrap();
