@@ -1,0 +1,294 @@
+import { describe, expect, it } from 'vitest'
+import { menuGroups, primaryOf } from './allowed-actions'
+import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
+import { joinTalk, putBefore } from './earlier-talk'
+import { missingWords, noticesOf } from './notice-words'
+import { outcomeOf } from './outcome'
+import { adfText, readableMarkdown } from './readable-markdown'
+import { reviewSteps, verdictsOf } from './review-steps'
+import { keepSeen, movedTo } from './seen-commit'
+import { newestFirst, timelineRows } from './talk-order'
+
+const merge = act('merge', {
+  asks: true,
+  blocked: { why: 'A review is missing.' },
+})
+const names = (groups: ReturnType<typeof menuGroups>) =>
+  groups.map((group) => group.map(({ action }) => action))
+
+describe('the main button', () => {
+  it('keeps the order: how it ended, conflicts, ready, on its way, merge', () => {
+    const can = [merge, act('ready'), act('stop_auto_merge')]
+    const primary = (item: Parameters<typeof answerWith>[1], actions = can) =>
+      primaryOf(answerWith({ can: actions }, item))
+    const conflict = { state: 'conflict' as const }
+
+    expect(primary({ state: { category: 'merged' }, merge: conflict })).toEqual(
+      { kind: 'state' },
+    )
+    expect(
+      primary({ state: { category: 'draft' }, merge: conflict }),
+    ).toMatchObject({ kind: 'link', label: 'Resolve conflicts' })
+    expect(primary({ state: { category: 'draft' } })).toMatchObject({
+      kind: 'action',
+      action: { action: 'ready' },
+    })
+    expect(primary({})).toMatchObject({ kind: 'waits' })
+    expect(primary({}, [merge])).toEqual({
+      kind: 'link',
+      label: 'Merge',
+      why: 'A review is missing.',
+    })
+    expect(primary({}, [])).toBeNull()
+  })
+
+  it('leaves merging and reverting out of the menu, and what it shows itself', () => {
+    const can = [
+      merge,
+      act('auto_merge'),
+      act('revert'),
+      act('close'),
+      act('comment'),
+      act('ready'),
+      act('deploy'),
+    ]
+    expect(
+      names(menuGroups(answerWith({ can }, { state: { category: 'draft' } }))),
+    ).toEqual([['deploy'], ['close']])
+  })
+})
+
+describe('a push while somebody reads', () => {
+  const approve = (sha: string) =>
+    act('approve', { input: { commit_sha: sha } })
+  const seen = answerWith({ can: [approve(HEAD), act('close')], checks: [] })
+  const branch = { head: 'winter', base: 'main', head_sha: NEWER }
+  const latest = answerWith(
+    {
+      can: [
+        approve(NEWER),
+        act('update_branch', { input: { sha: NEWER } }),
+        act('close'),
+      ],
+      talk: [said('new')],
+    },
+    { branch, state: { category: 'closed' } },
+  )
+
+  it('keeps the commit for actions, while the conversation goes on', () => {
+    expect(movedTo(seen, latest)).toBe('head')
+    const shown = keepSeen(seen, latest)
+    expect(shown.item.branch?.head_sha).toBe(HEAD)
+    expect(shown.can).toEqual([approve(HEAD), act('close')])
+    expect(shown.talk).toHaveLength(1)
+    expect(shown.item.state.category).toBe('closed')
+  })
+
+  it('notices another base as well', () => {
+    const base = { head: 'winter', base: 'trunk', head_sha: HEAD }
+    expect(movedTo(seen, answerWith({}, { branch: base }))).toBe('base')
+    expect(movedTo(seen, answerWith())).toBeNull()
+  })
+})
+
+describe('what became of a write', () => {
+  const close = act('close')
+  const before = answerWith()
+  const closed = answerWith({}, { state: { category: 'closed' } })
+  const lost = { code: 'timeout', message: 'No answer in 30 seconds.' }
+  const became = (
+    after: typeof before | null,
+    failure: unknown,
+    extra: Record<string, unknown> = {},
+  ) => outcomeOf({ action: close, extra, before, after, failure })
+
+  it('looks after a timeout, and says when it is not known', () => {
+    expect(became(closed, lost).became).toBe('done')
+    expect(became(before, lost)).toMatchObject({ became: 'unsure' })
+    expect(became(before, lost).text).toContain('may have been done')
+    expect(became(null, lost).became).toBe('unsure')
+  })
+
+  it('tells a refusal from what was done all the same', () => {
+    const refusal = { code: 'forbidden', message: 'You may not close it.' }
+    expect(became(before, refusal)).toMatchObject({ became: 'refused' })
+    expect(became(before, refusal).text).not.toMatch(/sign in/i)
+    expect(became(closed, refusal).became).toBe('done')
+  })
+
+  it('says which of a comment and the closing happened', () => {
+    const failure = { code: 'invalid', message: 'The service said no.' }
+    const body = { markup: 'markdown', value: 'Not needed' }
+    const extra = { comment: 'Not needed' }
+    const posted = answerWith({ talk: [said('mine', { body })] })
+    expect(became(posted, failure, extra)).toMatchObject({
+      became: 'refused',
+      note: 'posted',
+    })
+    expect(became(closed, failure, extra)).toMatchObject({
+      became: 'done',
+      note: 'missing',
+    })
+  })
+
+  it('asks again when the commit has moved', () => {
+    const moved = { code: 'head_moved', message: 'The newest is bbbbbbb.' }
+    expect(became(before, moved).became).toBe('moved')
+  })
+})
+
+describe('the conversation', () => {
+  const review = said('review', { kind: 'review', name: 'commented' })
+  // A thread stands at its review, with the time of its first comment.
+  const thread = said('thread', { kind: 'thread', at: '2026-11-01T10:00:00Z' })
+  const talk = [said('first'), review, thread, said('last')]
+
+  it('stays in the service’s order, also from its other end', () => {
+    const ids = (entries: typeof talk) => entries.map(({ id }) => id)
+    expect(ids(newestFirst(talk))).toEqual([
+      'last',
+      'review',
+      'thread',
+      'first',
+    ])
+    expect(timelineRows(talk).map(({ kind }) => kind)).toEqual([
+      'comments',
+      'entry',
+      'entry',
+      'comments',
+    ])
+  })
+
+  it('keeps what was loaded before when something new comes', () => {
+    const held = putBefore(
+      { talk: [said('c'), said('d')], earlier: 'x' },
+      { talk: [said('a'), said('b'), said('c')], earlier: null },
+    )
+    const ids = (part: typeof held) => part.talk.map(({ id }) => id)
+    expect(ids(held)).toEqual(['a', 'b', 'c', 'd'])
+    expect(
+      ids(joinTalk(held, { talk: [said('d'), said('e')], earlier: 'y' })),
+    ).toEqual(['a', 'b', 'c', 'd', 'e'])
+    // Nothing in common: there may be a gap, so it isn't glued together.
+    expect(joinTalk(held, { talk: [said('z')], earlier: 'y' })).toEqual({
+      talk: [said('z')],
+      earlier: 'y',
+    })
+  })
+})
+
+it('says what is missing', () => {
+  const words = missingWords(
+    { unread: ['threads', 'own_unsent_review'], more: 12 },
+    'Harbor',
+  )
+  expect(words).toEqual([
+    '12 threads are missing.',
+    "A review you began on Harbor isn't sent.",
+  ])
+})
+
+it('says once why an answer is old, and until when', () => {
+  const problem = {
+    code: 'rate_limited' as const,
+    message: 'Too many requests.',
+    retry_at: '2026-12-02T10:30:00Z',
+  }
+  const since = '2026-12-02T09:50:00Z'
+  const old = answerWith({ late: { since, problem }, problems: [problem] })
+  const now = Date.parse('2026-12-02T10:00:00Z')
+  const texts = noticesOf(old, null, 'Harbor', now).map(({ text }) => text)
+  expect(texts).toHaveLength(1)
+  expect(texts[0]).toMatch(
+    /^Harbor allows no more until .* This is from 10m ago\.$/,
+  )
+})
+
+describe('a review', () => {
+  const comment = {
+    id: 'one',
+    on: { path: 'a.ts', new_line: 3, head_sha: HEAD },
+    body: 'Why?',
+  }
+  const lines = {
+    field: 'comments',
+    name: 'On lines',
+    required: false,
+    of: 'line_comments' as const,
+  }
+  const event = {
+    field: 'event',
+    name: 'What',
+    required: true,
+    values: ['comment'],
+  }
+  const review = act('review', {
+    choices: [{ id: 'comment', name: 'Comment' }],
+    needs: [event, { field: 'body', name: 'Review', required: false }, lines],
+  })
+  const approve = act('approve')
+
+  it('goes as one where the service takes the lines with it', () => {
+    const can = [review, approve]
+    const [plain, approval] = verdictsOf(can)
+    const together = { on: comment.on, body: 'Why?' }
+    expect(reviewSteps(can, plain, 'Look', [comment])).toEqual([
+      {
+        action: review,
+        extra: { event: 'comment', body: 'Look', comments: [together] },
+        sent: ['one'],
+      },
+    ])
+    expect(
+      reviewSteps(can, approval, '', [comment]).map(({ action }) => action),
+    ).toEqual([review, approve])
+  })
+
+  it('goes line by line elsewhere, the verdict last', () => {
+    const on = {
+      field: 'on',
+      name: 'Line',
+      required: false,
+      of: 'line' as const,
+    }
+    const body = { field: 'body', name: 'Comment', required: true }
+    const say = act('comment', { needs: [body, on] })
+    const can = [say, approve]
+    expect(reviewSteps(can, verdictsOf(can)[0], '', [comment])).toEqual([
+      { action: say, extra: { on: comment.on, body: 'Why?' }, sent: ['one'] },
+      { action: approve, extra: {}, sent: [] },
+    ])
+  })
+})
+
+describe('text of others', () => {
+  it('says what HTML says, and leaves code alone', () => {
+    const source = [
+      '<!-- Fill this in -->',
+      '<details><summary>The log</summary>',
+      '',
+      'Use `<details>` and Array<string>.',
+      '</details>',
+      '<img width="4" alt="Quay" src="https://pics.example/q.png">',
+      '```html',
+      '<!-- kept -->',
+      '```',
+    ].join('\n')
+    const text = readableMarkdown(source)
+    expect(text).not.toContain('Fill this in')
+    expect(text).toContain('**The log**')
+    expect(text).toContain('`<details>` and Array<string>')
+    expect(text).toContain('![Quay](<https://pics.example/q.png>)')
+    expect(text).toContain('```html\n<!-- kept -->\n```')
+  })
+
+  it('shows the words of Atlassian’s format', () => {
+    const paragraph = (text: string) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    })
+    const doc = { type: 'doc', content: [paragraph('One'), paragraph('Two')] }
+    expect(adfText(JSON.stringify(doc))).toBe('One\nTwo')
+    expect(adfText('not JSON')).toBe('not JSON')
+  })
+})

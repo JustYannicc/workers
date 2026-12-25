@@ -1,0 +1,80 @@
+import { cloneElement, isValidElement, type ReactNode } from 'react'
+import { markdownTree } from '@/lib/markdown'
+import { cn } from '@/lib/utils'
+import type { ItemText } from '../types'
+import { useItemActions } from './item-actions'
+import { adfText, readableMarkdown } from './readable-markdown'
+import { ServiceLink } from './ServiceLink'
+
+interface Linked {
+  href?: unknown
+  src?: unknown
+  children?: ReactNode
+}
+
+function absolute(address: unknown, base: string): string | null {
+  if (typeof address !== 'string' || !address) return null
+  if (/^[a-z][a-z\d+.-]*:/i.test(address)) return null
+  try {
+    return new URL(address, base).href
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Leads relative links and pictures to the service. Without that they would
+ * start from the console's own address.
+ */
+export function onBase(node: ReactNode, base: string): ReactNode {
+  if (Array.isArray(node)) return node.map((child) => onBase(child, base))
+  if (!isValidElement<Linked>(node)) return node
+  const { href, src, children } = node.props
+  const link = absolute(href, base)
+  const picture = absolute(src, base)
+  return cloneElement(
+    node,
+    {
+      ...(link ? { href: link } : {}),
+      ...(picture ? { src: picture } : {}),
+    },
+    ...(children === undefined ? [] : [onBase(children, base)]),
+  )
+}
+
+/**
+ * What somebody wrote, drawn by the chat's Markdown: a picture from another
+ * host waits for a click, HTML is never drawn.
+ */
+export function SaidText({
+  text,
+  className,
+}: {
+  text: ItemText
+  className?: string
+}) {
+  const { answer } = useItemActions()
+  const { markup, value, base_url, cut } = text
+  return (
+    <div dir="auto" className={cn('min-w-0 text-ink wrap-anywhere', className)}>
+      {markup === 'markdown' ? (
+        onBase(
+          markdownTree(readableMarkdown(value), true),
+          base_url || answer.item.url,
+        )
+      ) : (
+        <p className="text-sm whitespace-pre-wrap">
+          {markup === 'adf' ? adfText(value) : value}
+        </p>
+      )}
+      {cut ? (
+        <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-ink-faint">
+          This is only the start of a long text.
+          <ServiceLink variant="link" size="xs">
+            Read all of it
+          </ServiceLink>
+        </p>
+      ) : null}
+    </div>
+  )
+}

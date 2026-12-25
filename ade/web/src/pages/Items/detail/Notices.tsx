@@ -1,0 +1,113 @@
+import { X } from '@iii-workers/icons'
+import type { ReactNode } from 'react'
+import { Button } from '@/components/shadcn/button'
+import { IconButton } from '@/components/ui/IconButton'
+import { cn } from '@/lib/utils'
+import type { Problem } from '../types'
+import { useNow } from './Ago'
+import { useItemActions } from './item-actions'
+import { noticesOf } from './notice-words'
+import { ServiceLink } from './ServiceLink'
+
+const TONES = {
+  plain: 'bg-surface text-ink-faint',
+  good: 'bg-ok-muted text-ok-strong',
+  warn: 'bg-warn-muted text-warn-strong',
+  bad: 'bg-alert-muted text-alert-strong',
+}
+
+function Strip({
+  tone,
+  role = 'status',
+  action,
+  children,
+}: {
+  tone: keyof typeof TONES
+  role?: 'status' | 'alert'
+  action?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div
+      role={role}
+      className={cn(
+        'flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-1.5 text-xs',
+        TONES[tone],
+      )}
+    >
+      <span dir="auto" className="min-w-0 flex-1 basis-48 wrap-anywhere">
+        {children}
+      </span>
+      {action}
+    </div>
+  )
+}
+
+const OUTCOMES = {
+  done: 'good',
+  moved: 'warn',
+  unsure: 'warn',
+  refused: 'bad',
+} as const
+
+/** Above the tabs: what became of an action, what is new, old or missing. */
+export function Notices({
+  failed,
+  onLoad,
+}: {
+  failed: Problem | null
+  /** Loads the newer commits. */
+  onLoad: () => void
+}) {
+  const { answer, service, moved, outcome, dismiss } = useItemActions()
+  const now = useNow()
+  const { branch } = answer.item
+  const notices = noticesOf(answer, failed, service, now)
+  if (!outcome && !moved && notices.length === 0) return null
+  return (
+    <div className="space-y-1.5 px-4 pb-2">
+      {outcome ? (
+        <Strip
+          tone={OUTCOMES[outcome.became]}
+          role={outcome.became === 'done' ? 'status' : 'alert'}
+          action={
+            <IconButton label="Dismiss" size="xs" onClick={dismiss}>
+              <X />
+            </IconButton>
+          }
+        >
+          {outcome.text}
+        </Strip>
+      ) : null}
+      {moved && branch ? (
+        <Strip
+          tone="warn"
+          action={
+            <Button size="xs" variant="secondary" onClick={onLoad}>
+              {moved === 'head' ? 'Load new commits' : 'Load it'}
+            </Button>
+          }
+        >
+          {moved === 'head'
+            ? `New commits were pushed. What you do here still applies to ${branch.head_sha.slice(0, 7)}.`
+            : `It goes into another branch now, no longer into ${branch.base}.`}
+        </Strip>
+      ) : null}
+      {notices.map(({ key, text, signInUrl }) => (
+        <Strip
+          key={key}
+          tone="warn"
+          action={
+            signInUrl ? (
+              <ServiceLink url={signInUrl} size="xs" variant="secondary">
+                Sign in
+              </ServiceLink>
+            ) : null
+          }
+        >
+          {text}
+        </Strip>
+      ))}
+    </div>
+  )
+}

@@ -1,0 +1,111 @@
+// From T3 Code (MIT), see ade/NOTICE.
+import { FileCode, Trash2 } from '@iii-workers/icons'
+import { type ReactNode, useState } from 'react'
+import { IconButton } from '@/components/ui/IconButton'
+import { cn } from '@/lib/utils'
+import { MetaLine, PersonLabel } from '../list/presentation'
+import type { OnLines, Talk, TalkReply } from '../types'
+import { Ago } from './Ago'
+import { findAction } from './allowed-actions'
+import { CommentBody } from './CommentBody'
+import { EditButton } from './EditButton'
+import { textField } from './files/actions'
+import { useItemActions } from './item-actions'
+import { TextEditor } from './TextEditor'
+import { placeOf, verdictOf } from './talk-order'
+
+/** Whose it is, and from when. */
+export function SaidHead({
+  entry,
+  children,
+}: {
+  entry: Talk | TalkReply
+  children?: ReactNode
+}) {
+  const verdict = 'kind' in entry ? verdictOf(entry) : null
+  return (
+    <h3 className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-faint">
+      <PersonLabel person={entry.who} nameClassName="font-medium text-ink" />
+      {verdict ? (
+        <span className={cn('font-medium', verdict.tone)}>{verdict.label}</span>
+      ) : null}
+      <Ago at={entry.at} />
+      {children}
+    </h3>
+  )
+}
+
+export function Place({ on }: { on: OnLines }) {
+  return (
+    <MetaLine className="text-xs text-ink-faint">
+      <span className="flex min-w-0 items-center gap-1">
+        <FileCode aria-hidden className="size-3.5 shrink-0" />
+        <span dir="ltr" className="min-w-0 truncate font-code">
+          {placeOf(on)}
+        </span>
+      </span>
+      {on.outdated ? <span className="shrink-0">Outdated</span> : null}
+    </MetaLine>
+  )
+}
+
+/** Its text, with what its own `can` allows: change it, delete it. */
+export function SaidBody({
+  entry,
+  className,
+}: {
+  entry: Talk | TalkReply
+  className?: string
+}) {
+  const { busy, run, ask } = useItemActions()
+  const [from, setFrom] = useState<string | null>(null)
+  const edit = findAction(entry.can, 'edit')
+  const remove = findAction(entry.can, 'delete')
+  const value = entry.body?.value ?? ''
+  if (from !== null && edit)
+    return (
+      <div className={className}>
+        <TextEditor
+          value={from}
+          label="Edit the comment"
+          busy={!!busy}
+          changed={value !== from}
+          onCancel={() => setFrom(null)}
+          onSave={(text) =>
+            void run(edit, { [textField(edit)]: text }, entry.id).then(
+              ({ became }) => {
+                if (became === 'done') setFrom(null)
+              },
+            )
+          }
+        />
+      </div>
+    )
+  if (!entry.body && !edit && !remove) return null
+  return (
+    <div className={cn('group flex min-w-0 items-start gap-1', className)}>
+      {entry.body ? (
+        <CommentBody text={entry.body} className="flex-1" />
+      ) : (
+        <span className="flex-1" />
+      )}
+      <EditButton
+        action={edit}
+        label="Edit the comment"
+        onClick={() => setFrom(value)}
+      />
+      {remove ? (
+        <span className="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none">
+          <IconButton
+            label={remove.blocked?.why ?? 'Delete the comment'}
+            size="xs"
+            disabled={!!busy || !!remove.blocked}
+            onClick={() => ask({ action: remove, filled: {}, about: entry.id })}
+          >
+            <Trash2 />
+          </IconButton>
+        </span>
+      ) : null}
+    </div>
+  )
+}
