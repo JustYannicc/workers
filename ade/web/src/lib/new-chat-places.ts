@@ -103,11 +103,24 @@ export function newChatPlaces(
 
 /** Where this chat is now; null while it has no folder and nothing was said. */
 export function currentPlace(
-  chat: Pick<Conversation, 'workingDir' | 'projectId' | 'noProject'>,
+  chat: Pick<
+    Conversation,
+    'workingDir' | 'keepFolder' | 'projectId' | 'noProject'
+  >,
   projects: readonly ChatProject[],
   savedFolders: readonly SavedFolder[],
 ): NewChatPlace | null {
   if (chat.noProject) return NO_PROJECT_PLACE
+  const place = placeOf(chat, projects, savedFolders)
+  // A row of its own: the same project below it is a fresh start there.
+  return place && chat.keepFolder ? { ...place, id: 'own' } : place
+}
+
+function placeOf(
+  chat: Pick<Conversation, 'workingDir' | 'projectId'>,
+  projects: readonly ChatProject[],
+  savedFolders: readonly SavedFolder[],
+): NewChatPlace | null {
   const dir = chat.workingDir
   const project =
     projects.find((p) => p.id === chat.projectId) ??

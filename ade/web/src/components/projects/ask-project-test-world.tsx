@@ -96,12 +96,13 @@ function World({ first, ready }: { first: Conversation[]; ready: boolean }) {
         edit(id, {
           workingDir: dir,
           workingDirPrefilled: undefined,
+          keepFolder: undefined,
           noProject: undefined,
         })
       }}
       onNoProject={(id) => {
         spies.onNoProject(id)
-        edit(id, { workingDir: null, noProject: true })
+        edit(id, { workingDir: null, noProject: true, keepFolder: undefined })
       }}
       onMoveToProject={async (id, projectId) => {
         spies.onMoveToProject(id, projectId)

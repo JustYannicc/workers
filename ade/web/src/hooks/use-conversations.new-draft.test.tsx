@@ -6,6 +6,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
 import { heldMessages, holdMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
+import { placeWasChosen } from '@/lib/new-chat-places'
 import {
   ensureSession,
   fetchTranscriptTail,
@@ -286,6 +287,35 @@ describe('the new chat across a browser restart', () => {
       keepFolder: true,
       projectId: 'prj_a',
     })
+  })
+
+  it('gives a chat in a kept folder a fresh start when a place is picked', async () => {
+    await boot()
+    const { id } = newChat()
+    const goOn = () => api.setWorkingDir(id, '/w/acme.chat-1', { keep: true })
+    await act(async () => goOn())
+    expect(newChat().keepFolder).toBe(true)
+    await act(async () => api.setWorkingDir(id, '/w/acme.chat-1'))
+    expect(newChat()).toMatchObject({ workingDir: '/w/acme.chat-1' })
+    expect(newChat().keepFolder).toBeUndefined()
+    await act(async () => goOn())
+    await act(async () => api.chooseNoProject(id))
+    expect(newChat().keepFolder).toBeUndefined()
+  })
+
+  it('brings a stopped message back as one whose place was chosen', async () => {
+    hold('c-held', 'Go', {
+      workingDir: '/w/acme',
+      workingDirPrefilled: true,
+      projectId: 'prj_a',
+    })
+    await boot()
+    expect(newChat()).toMatchObject({
+      workingDir: '/w/acme',
+      projectId: 'prj_a',
+    })
+    expect(placeWasChosen(newChat())).toBe(true)
+    expect(newChat().workingDirPrefilled).toBeUndefined()
   })
 
   it('starts empty once what was typed was sent', async () => {
