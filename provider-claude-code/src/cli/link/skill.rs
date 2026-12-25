@@ -120,9 +120,12 @@ pub fn needs_own_turn(content: &[Value]) -> bool {
         .is_some_and(is_command)
 }
 
+/// A path is none: `/Users/ada/notes.md is wrong`.
 fn is_command(text: &str) -> bool {
-    let name = text.trim_start().strip_prefix('/');
-    name.is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
+    let word = text.split_whitespace().next().unwrap_or_default();
+    word.strip_prefix('/').is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic()) && !name.contains('/')
+    })
 }
 
 /// A skill's block: its id and its own text, without what the client wrote

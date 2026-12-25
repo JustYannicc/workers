@@ -173,7 +173,13 @@ fn a_command_needs_a_turn_of_its_own() {
     assert!(!needs_own_turn(&content));
     assert!(needs_own_turn(&blocks(&content, &known()).unwrap()));
     assert!(needs_own_turn(&[text("/review")]));
-    for words in ["see /review", "/ 2", "/2", ""] {
+    for words in [
+        "see /review",
+        "/ 2",
+        "/2",
+        "/Users/ada/notes.md is wrong",
+        "",
+    ] {
         assert!(!needs_own_turn(&[text(words)]), "{words}");
     }
     assert!(!needs_own_turn(&[]));
