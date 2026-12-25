@@ -10,11 +10,11 @@ test.describe('sidebar window', () => {
   const MAX_MOUNTED_ITEMS = 70
 
   const openList = async (page: Page, count: number) => {
-  // Three in the afternoon: the chats are an hour apart, and shortly after
-  // midnight a date heading would stand between the first few.
-  const time = new Date()
-  time.setHours(15, 0, 0, 0)
-  await page.clock.setFixedTime(time)
+    // The chats are an hour apart: at any other time a date heading may stand
+    // between two that a test takes for neighbors.
+    const time = new Date()
+    time.setHours(15, 0, 0, 0)
+    await page.clock.setFixedTime(time)
     await page.goto(`/transcript-stress.html?sidebar=${count}`)
     await page.waitForSelector(ITEM)
     await atRest(page, LIST)
@@ -281,23 +281,35 @@ test.describe('sidebar window', () => {
     expect(margins[1]).toBe('6px')
   })
 
-  test('a chat changing section keeps its open dialog', async ({ page }) => {
-    await openList(page, 300)
-    // 26 hours old: an older bucket, and new activity moves it to Today.
-    await page.locator(chat(26)).dblclick()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog).toBeVisible()
-    await page.keyboard.press('ControlOrMeta+a')
-    await page.keyboard.type('Draft title')
-    await page.evaluate(() => window.__sidebar?.touch('chat-26'))
-    // Once the row stands in its new section: remounted, it would have taken
-    // the dialog with it, or left it on its way out.
-    await atRest(page, LIST)
-    await expect(dialog).toHaveAttribute('data-open', '')
-    await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue(
-      'Draft title',
-    )
-  })
+  for (const place of ['in sight', 'far above'] as const)
+    test(`a chat changing section keeps its open dialog (${place})`, async ({
+      page,
+    }) => {
+      // Over a day old: an older bucket, and new activity moves it to Today.
+      const index = place === 'in sight' ? 26 : 100
+      // Tall enough for both of its places, whatever the height of a row.
+      if (place === 'in sight')
+        await page.setViewportSize({ width: 1440, height: 2400 })
+      await openList(page, 300)
+      if (place === 'far above') {
+        const { scrollHeight } = await listMetrics(page)
+        await scrollListTo(page, (scrollHeight / 300) * index - 400)
+        await expect(page.locator(chat(0))).toHaveCount(0)
+      }
+      await page.locator(chat(index)).dblclick()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog).toBeVisible()
+      await page.keyboard.press('ControlOrMeta+a')
+      await page.keyboard.type('Draft title')
+      await page.evaluate((id) => window.__sidebar?.touch(id), `chat-${index}`)
+      // Once the row stands in its new section: remounted, it would have taken
+      // the dialog with it, or left it on its way out.
+      await atRest(page, LIST)
+      await expect(dialog).toHaveAttribute('data-open', '')
+      await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue(
+        'Draft title',
+      )
+    })
 
   test('rows taller than estimated scroll up without a jump', async ({
     page,
