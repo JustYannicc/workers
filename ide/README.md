@@ -115,8 +115,8 @@ sandbox:
   enabled: true              # false -> every target: sandbox call returns S210
 
 commit_messages:             # the Commit panel's Generate button (read live on every call)
-  model: null                # router model id ("provider::model" or bare); null = the chat's default model, passed by the panel
-  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override
+  model: null                # router model id ("provider::model" or bare); null = the small model of the `writing` worker, or the chat's model without that worker
+  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the `writing` worker has its own setting
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
 code:
@@ -208,7 +208,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::write` | Write a file. Simplest form passes inline string `content` (host target only): `{ path, content: "file text" }`, with `mode` (octal, default `"0644"`) and `parents: true` to create parents. A `ContentRef` object in `content` instead streams large/staged payloads through an SDK channel (temp file + atomic rename) and is **required** for sandbox targets — an inline string on a sandbox target returns `S210`. Batch form: pass `files: [{ path, content, mode?, parents? }, ...]` (host, inline per file) to write several files in one call; the response then carries per-file `files: [{ path, bytes_written }]`. A single-file write leaves `files` empty and returns `{ bytes_written, path }`. Supplying both single `path`/`content` and `files` returns `S210`. |
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `writing::draft` unless a model is set: `{ changes, recent_subjects?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -329,41 +329,52 @@ no output arrived from one whose frames the browser dropped.
 
 ## Commit messages (`shell::scm::*`)
 
-The Commit panel's **Generate** button writes a commit message with an LLM.
-The page runs git and prepares the diff text; this worker reads its live
-`commit_messages` config (model, reasoning effort, extra instructions), builds
-the prompt and calls `router::complete` on the `llm-router` worker (120 s
-timeout, at most 1024 output tokens). Both functions are console-only
-(`internal: true`, denied to agents in `iii-permissions.yaml`: a call spends
-model budget outside the harness loop's accounting). Install and configure a
-provider on `llm-router` first.
+The Commit panel's **Generate** button writes a commit message for the ticked
+changes. By default the [`writing`](https://github.com/iii-hq/workers/blob/main/writing/README.md)
+worker writes it: one small model, in the style you set there. The page runs git
+and prepares the diff text, and this worker brings the rules for a commit
+message. Both functions are console-only (`internal: true`, denied to agents in
+`iii-permissions.yaml`: a call spends model budget outside the harness loop's
+accounting). Every way needs a provider on `llm-router`.
+
+Who writes:
+
+1. The model in `commit_messages.model`, when you set one.
+2. `writing::draft`, with its own model, thinking and style.
+3. The chat's model (`fallback_model`), when no `writing` worker runs. `writing`
+   is not a dependency of this worker.
+
+After a message was written, **Shorter** and **Try again** under the field change
+it, and **Undo** steps back through the versions to what you had typed. When you
+edit a written message it is yours: the versions between are gone, and **Restore
+draft** swaps it with what you had typed before.
 
 | Function | Request | Response |
 |---|---|---|
 | `shell::scm::commit-message-config` | `{}` | `{ "model": string \| null, "thinking": string, "instructions": string }` from the live config (`model` trimmed, blank → `null`). |
-| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "fallback_model"?: string \| null }` | `{ "message": string, "model": string }`, `model` being the id actually used. |
+| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "fallback_model"?: string \| null, "previous"?: string, "change"?: "shorter" \| "again" }` | `{ "message": string, "model": string }`, `model` being the one that wrote it. |
 
-- **Model**: `commit_messages.model` when set, else `fallback_model` (the
-  panel passes the chat's default model), else `NO_MODEL`. `provider::model`
-  is split on the first `::` into the router's `provider` and `model`; a bare
-  id sends only `model`.
-- **Thinking**: sent to the router as `thinking_level`; `default` omits it.
-- **Prompt**: a fixed system prompt (imperative summary of at most 72
-  characters, optional 72-column body, no preamble or fences) followed by
-  `commit_messages.instructions` under "The repository's own instructions win
-  over the rules above:". The user turn lists `recent_subjects` for style,
-  then `changes`, cut at 60000 characters with a trailing `[diff truncated]`.
-- **Result**: the text blocks of the answer, trimmed, with a whole-text
-  Markdown fence and one pair of wrapping quotes removed.
+- **Change a message**: `previous` is the message, `change` says how: `shorter`,
+  or `again` for another version. Without `previous`, `change` is ignored.
+- **Rules**: an imperative summary of at most 72 characters, an optional
+  72-column body, in the style of `recent_subjects`. They are the kind `commit` of
+  `writing`, so its settings for that kind count too.
+  `commit_messages.instructions` win over all of these.
+- **Your own model, or the chat's**: asked through `router::complete` (120 s
+  timeout, at most 1024 output tokens). `provider::model` is split on the first
+  `::` into the router's `provider` and `model`; a bare id sends only `model`.
+  `commit_messages.thinking` is sent as `thinking_level`; `default` omits it.
+- **A long diff**: 60000 characters are read. `writing` keeps the start and the
+  end; the other ways keep the start and mark the cut with `[diff truncated]`.
 
 Errors carry `{ code, message }`:
 
 | Code | Meaning |
 |---|---|
-| `NO_MODEL` | `commit_messages.model` is unset and no `fallback_model` was passed. |
+| `NO_MODEL` | Nothing can write now: `writing` found no model that answers, or it doesn't run and no model was set or passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
-| `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
-| `EMPTY_MESSAGE` | The model answered with no text. |
+| `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `writing` only a code, never your text. |
+| `EMPTY_MESSAGE` | The model answered with no usable text. |
 
 ## Two surfaces, one contract
 

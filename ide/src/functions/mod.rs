@@ -1,3 +1,4 @@
+pub mod commit_draft;
 pub mod exec;
 pub mod exec_bg;
 pub mod kill;

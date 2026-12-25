@@ -1,10 +1,10 @@
 /* Generate: the worker writes a commit message for the ticked changes.
    The page describes them (a stat and a unified diff, via git.ts plumbing)
-   and hands the text to `shell::scm::commit-message`, which reads the
-   worker's `commit_messages` settings (model, reasoning, instructions) and
-   asks the router. With no model configured the worker falls back to the
-   model the chat composer has picked, which only the console knows, so it
-   rides along as `fallback_model`. */
+   and hands the text to `shell::scm::commit-message`, which picks who writes:
+   the model set in the worker's `commit_messages` settings, else the shared
+   `writing` worker. Without that worker it asks the model the chat composer
+   has picked, which only the console knows, so it rides along as
+   `fallback_model`. */
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
@@ -22,6 +22,9 @@ export type GenerateState =
   | { phase: 'idle' }
   | { phase: 'writing'; files: number }
   | { phase: 'error'; message: string; noModel: boolean }
+
+/** What to do with a message that was written before. */
+export type MessageChange = 'shorter' | 'again'
 
 export interface GeneratedMessage {
   message: string
@@ -59,7 +62,10 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
   useEffect(() => loadConfig(), [loadConfig])
 
   const generate = useCallback(
-    async (entries: readonly GitComparisonEntry[]): Promise<GeneratedMessage | null> => {
+    async (
+      entries: readonly GitComparisonEntry[],
+      revision?: { previous: string; change: MessageChange },
+    ): Promise<GeneratedMessage | null> => {
       if (root === null || entries.length === 0) return null
       const seq = ++seqRef.current
       setState({ phase: 'writing', files: entries.length })
@@ -70,8 +76,8 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
         ])
         const out = await host.iii.call<GeneratedMessage>(
           'shell::scm::commit-message',
-          { changes, recent_subjects: subjects, fallback_model: fallbackModel() },
-          // The router may take a while on a large diff; the worker caps it at 120 s.
+          { changes, recent_subjects: subjects, fallback_model: fallbackModel(), ...revision },
+          // A model may take a while on a large diff; the worker caps it at 120 s.
           { timeoutMs: 150_000 },
         )
         if (seqRef.current !== seq) return null
@@ -93,16 +99,13 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
     setState({ phase: 'idle' })
   }, [])
 
-  const effectiveModel = config?.model ?? fallbackModel()
-
   return {
     state,
     config,
     loadConfig,
     generate,
     stop,
-    /** The model Generate will use, and whether it is the chat's. */
-    model: effectiveModel,
-    usesChatDefault: !config?.model,
+    /** The model set for commit messages; null when the default writes. */
+    model: config?.model ?? null,
   }
 }
