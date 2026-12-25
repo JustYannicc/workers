@@ -95,6 +95,8 @@ export type ProblemCode =
   | 'half_done'
   /** The service doesn't know yet whether it can go in: nothing was merged. */
   | 'merge_unknown'
+  /** No connection was made: nothing was sent. */
+  | 'offline'
 
 export interface Problem {
   code: ProblemCode

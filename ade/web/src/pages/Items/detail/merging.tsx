@@ -2,8 +2,9 @@
 // From apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx and
 // PullRequestActionsMenu.tsx.
 import { GitMerge } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { MergeButton } from '@/components/pull-request/MergeButton'
+import { PressAgain } from '@/components/pull-request/PressAgain'
 import { useSecondClick } from '@/components/pull-request/use-second-click'
 import {
   DropdownMenuCheckboxItem,
@@ -74,17 +75,23 @@ export function useMethod() {
 }
 export type Method = ReturnType<typeof useMethod>
 
+const alsoOf = ({ switches, on }: Pick<Method, 'switches' | 'on'>) =>
+  switches
+    .filter(({ field }) => on.includes(field))
+    .map(({ name }) => name)
+    .join(', ')
+
 /**
  * What a merge does besides, such as deleting the branch: said where it is
  * always seen, since it can be ticked already when the item comes.
  */
 export function MergeNote({ method: { switches, on } }: { method: Method }) {
   const { answer } = useItemActions()
-  const also = switches.filter(({ field }) => on.includes(field))
-  if (also.length === 0 || !canGoIn(answer)) return null
+  const also = alsoOf({ switches, on })
+  if (!also || !canGoIn(answer)) return null
   return (
     <p dir="auto" className="px-4 pb-1 text-xs text-warn-strong wrap-anywhere">
-      Merging it also does this: {also.map(({ name }) => name).join(', ')}
+      Merging it also does this: {also}
     </p>
   )
 }
@@ -101,24 +108,33 @@ export function MainMergeButton({
 }) {
   const { answer, busy, run } = useItemActions()
   const { item } = answer
+  const place = useRef<HTMLSpanElement>(null)
+  // Merged, the button goes, and the focus would go with it.
+  useLayoutEffect(() => {
+    const here = place.current
+    return () => {
+      if (here?.contains(document.activeElement))
+        document.querySelector<HTMLElement>('[data-item-more]')?.focus()
+    }
+  }, [])
   return (
-    <MergeButton
-      does={does}
-      name={`${item.label} in ${item.scope}`}
-      commit={item.branch?.head_sha ?? ''}
-      base={item.branch?.base ?? ''}
-      method={method.method}
-      provider={item.provider}
-      why={action.blocked?.why}
-      busy={!!busy}
-      sending={busy?.action === action.action}
-      onConfirm={async () => {
-        await run(action, mergeInput(action, method.method, method.on))
-        // Merged, the button is gone, and the focus with it.
-        if (document.activeElement === document.body)
-          document.querySelector<HTMLElement>('[data-item-more]')?.focus()
-      }}
-    />
+    <span ref={place} className="contents">
+      <MergeButton
+        does={does}
+        name={`${item.label} in ${item.scope}`}
+        commit={item.branch?.head_sha ?? ''}
+        base={item.branch?.base ?? ''}
+        method={method.method}
+        provider={item.provider}
+        also={alsoOf(method)}
+        why={action.blocked?.why}
+        busy={!!busy}
+        sending={busy?.action === action.action}
+        onConfirm={() =>
+          void run(action, mergeInput(action, method.method, method.on))
+        }
+      />
+    </span>
   )
 }
 
@@ -164,10 +180,14 @@ export function MergeMenu({
         ]
       : []),
   ]
+  const also = alsoOf({ switches, on })
   const hasMethods = isOpen && !!now && (all.length > 1 || switches.length > 0)
   if (twice.length === 0 && !off && !hasMethods) return null
   return (
     <>
+      <PressAgain
+        isArmed={twice.some(({ action }) => second.isArmed(action.action))}
+      />
       <DropdownMenuSeparator />
       {twice.map(({ action, label, does }) => {
         const isArmed = second.isArmed(action.action)
@@ -178,7 +198,7 @@ export function MergeMenu({
             closeOnClick={isArmed}
             disabled={!!busy || !!why}
             data-agent-confirm={`${label} ${item.label} in ${item.scope}`}
-            aria-description={`${methodLabel(method)}: ${item.label} in ${item.scope}, commit ${item.branch?.head_sha.slice(0, 7)} into ${item.branch?.base}.`}
+            aria-description={`${methodLabel(method)}: ${item.label} in ${item.scope}, commit ${item.branch?.head_sha.slice(0, 7)} into ${item.branch?.base}.${also ? ` It also does this: ${also}.` : ''}`}
             {...second.props(
               action.action,
               () => void run(action, mergeInput(action, method, on)),

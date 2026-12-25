@@ -119,6 +119,16 @@ describe('the main button', () => {
 describe('a push while somebody reads', () => {
   const approve = (sha: string) =>
     act('approve', { input: { commit_sha: sha } })
+  it('says of auto-merge and the queue what is so now', () => {
+    const merge = (more: object) =>
+      answerWith({}, { merge: { state: 'blocked', ...more } })
+    const auto = { auto: { method: 'squash' } }
+    expect(waitLabel(keepSeen(merge(auto), merge({})))).toBeNull()
+    expect(waitLabel(keepSeen(merge({}), merge(auto)))).toContain('is on')
+    const queue = { queue: { position: 2, state: 'queued' } }
+    expect(waitLabel(keepSeen(merge(queue), merge({})))).toBeNull()
+  })
+
   const seen = answerWith({ can: [approve(HEAD), act('close')], checks: [] })
   const branch = { head: 'winter', base: 'main', head_sha: NEWER }
   const latest = answerWith(

@@ -37,7 +37,11 @@ export function keepSeen(seen: ItemAnswer, latest: ItemAnswer): ItemAnswer {
       branch: seen.item.branch,
       checks: seen.item.checks,
       size: seen.item.size,
-      merge: seen.item.merge,
+      // A push turns auto-merge off, or takes it out of a queue: that is now.
+      merge:
+        seen.item.merge && latest.item.merge
+          ? { ...latest.item.merge, state: seen.item.merge.state }
+          : seen.item.merge,
     },
     checks: seen.checks,
     can: latest.can.flatMap((action) => {
