@@ -44,6 +44,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLimitWaitEntry } from '@/hooks/use-limit-wait-entry'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -338,6 +339,8 @@ import {
 } from './use-queued-edits'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
+import { useWaiting } from './waiting/use-waiting'
+import { WaitingRow, waitingSummary } from './waiting/WaitingRow'
 
 /**
  * Order the header's injected chips deterministically. The registry appends
@@ -1112,6 +1115,16 @@ export function ChatView({
     // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
+  // One row at the end of the chat for all it waits for, in every harness.
+  const showsWaiting = chatCaps.waiting && !conversation.draft
+  const waiting = useWaiting({
+    conversationId: conversation.id,
+    enabled: showsWaiting,
+    waitingList: backend.waitingList,
+    onWaitingChanged: backend.onWaitingChanged,
+    stopWaiting: backend.stopWaiting,
+  })
+  const limitWait = useLimitWaitEntry(conversation.id, realBackend)
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
   // covers the gap before the first status event lands.
@@ -1130,6 +1143,12 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  // What the running turn started is its own work, and the turn shows it.
+  const turnStartedMs = useMemo(() => {
+    if (!streamingIndicator) return null
+    const asked = conversation.messages.filter((m) => m.role === 'user').at(-1)
+    return asked?.createdAt ?? 0
+  }, [streamingIndicator, conversation.messages])
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -5021,6 +5040,27 @@ export function ChatView({
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
                           messages={shownMessages}
+                          now={
+                            showsWaiting || limitWait ? (
+                              <WaitingRow
+                                key={conversation.id}
+                                conversationId={conversation.id}
+                                waiting={waiting}
+                                limit={limitWait}
+                                turnStartedMs={turnStartedMs}
+                                readOnly={readOnly}
+                                onOpenSession={
+                                  conversationsCtx?.openConversationInPanel
+                                }
+                                background={backgroundStore}
+                              />
+                            ) : undefined
+                          }
+                          nowSummary={waitingSummary(
+                            waiting,
+                            conversation.id,
+                            turnStartedMs,
+                          )}
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
@@ -5122,6 +5162,7 @@ export function ChatView({
                   chips and monitor cards open. */}
               <ConversationBackground
                 store={backgroundStore}
+                tray={!showsWaiting}
                 onShowInTranscript={showBackgroundCall}
               />
               <p className="text-sm text-ink-faint">
@@ -5141,7 +5182,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
-              {conversationsCtx ? (
+              {conversationsCtx && !showsWaiting ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
                   conversations={conversationsCtx.conversations}
@@ -5152,6 +5193,7 @@ export function ChatView({
               ) : null}
               <ConversationBackground
                 store={backgroundStore}
+                tray={!showsWaiting}
                 onShowInTranscript={showBackgroundCall}
               />
               <ChecklistStatus key={conversation.id} lists={checklists} />

@@ -170,6 +170,11 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** What the chat does now, as its last lines (`WaitingRow`). They scroll
+   *  with it. */
+  now?: ReactNode
+  /** The same in a word or two, for the button that jumps to the end. */
+  nowSummary?: string | null
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -572,6 +577,8 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  now,
+  nowSummary = null,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1646,6 +1653,7 @@ export function MessageList({
     }),
     [],
   )
+  const cardOutOfView = offscreenQuestions.count > 0
   useEffect(() => {
     onQuestionsOffscreen?.(offscreenQuestions, questionJumps)
   }, [offscreenQuestions, onQuestionsOffscreen, questionJumps])
@@ -1995,6 +2003,7 @@ export function MessageList({
               </div>
             </div>
           ) : null}
+          {now}
         </div>
       </section>
       {opening ? (
@@ -2014,18 +2023,24 @@ export function MessageList({
       {tailState === 'paused' ? (
         <div className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
           <JumpPill
-            tone={hasPendingApproval ? 'warn' : 'default'}
+            tone={hasPendingApproval || cardOutOfView ? 'warn' : 'default'}
             onClick={
-              hasPendingApproval ? handleJumpToAction : handleJumpToLatest
+              hasPendingApproval
+                ? handleJumpToAction
+                : cardOutOfView
+                  ? questionJumps.next
+                  : handleJumpToLatest
             }
             aria-label={
-              hasPendingApproval
-                ? 'jump to action required'
-                : 'jump to latest message'
+              hasPendingApproval || cardOutOfView
+                ? 'waits for you: jump to it'
+                : `jump to latest message${nowSummary ? `: ${nowSummary}` : ''}`
             }
             icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >
-            {hasPendingApproval ? 'action required' : 'latest'}
+            {hasPendingApproval || cardOutOfView
+              ? 'Waits for you'
+              : (nowSummary ?? 'latest')}
           </JumpPill>
         </div>
       ) : null}

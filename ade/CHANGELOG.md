@@ -26,6 +26,12 @@
 
 ### Added
 
+- **The end of the chat says what it waits for,** in every harness: "Waiting on 2 sub-agents and 1
+  command", with a clock, Details and Stop, or "Running" for a dev server nobody waits for. A
+  sub-agent that asks you something comes first, and a usage limit stands there with its buttons.
+  When you have scrolled up, the button that jumps to the end says it too ("Waits for you",
+  "Waiting"). It takes the place of the background tray and the sub-agent chips above the
+  composer, which stay with a harness that has no `harness::waiting::list`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -19,6 +19,10 @@ import type {
   FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
 import {
+  parseWaitingList,
+  type WaitingList,
+} from '@/components/chat/waiting/waiting-list'
+import {
   type PlacedFileBlock,
   placeFileBlocks,
 } from '@/lib/attachments/placement'
@@ -70,6 +74,7 @@ import {
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
   startTurnEventsSubscription,
+  startWaitingChangedSubscription,
 } from './turn-events-live'
 import type {
   ApprovalStreamEvent,
@@ -790,6 +795,54 @@ function realOnQueuedMessage(
  * `connected` transition fires one catch-up event (the same repair TracesV2
  * uses).
  */
+async function realWaitingList(sessionId: string): Promise<WaitingList> {
+  const client = await getIiiClient()
+  const answer = await client.call(
+    'harness::waiting::list',
+    { session_id: sessionId },
+    { timeoutMs: 15_000 },
+  )
+  return parseWaitingList(answer, Date.now())
+}
+
+async function realStopWaiting(
+  sessionId: string,
+  id: string,
+  asked: boolean,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call(
+    'harness::waiting::stop',
+    { session_id: sessionId, id, asked },
+    { timeoutMs: 30_000 },
+  )
+}
+
+/** The same shape as `realOnObserversChanged`: read again when the connection
+ *  is back, for what rang meanwhile. */
+function realOnWaitingChanged(
+  sessionId: string,
+  onEvent: () => void,
+): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startWaitingChangedSubscription(client, sessionId, onEvent)
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConn?.()
+  }
+}
+
 function realOnObserversChanged(
   sessionId: string,
   onEvent: () => void,
@@ -1244,6 +1297,9 @@ export const realBackend: ChatBackend = {
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,
   listObservers: realListObservers,
+  waitingList: realWaitingList,
+  onWaitingChanged: realOnWaitingChanged,
+  stopWaiting: realStopWaiting,
   onObserversChanged: realOnObserversChanged,
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,

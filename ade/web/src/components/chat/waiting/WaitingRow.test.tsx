@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { LimitWaitEntry } from '@/hooks/use-limit-wait-entry'
+import { useWaiting } from './use-waiting'
+import { WaitingRow, type WaitingRowProps } from './WaitingRow'
+import type { WaitingEntry, WaitingList } from './waiting-list'
+
+let root: Root
+let host: HTMLElement
+let list: WaitingList
+let ring = () => {}
+const waitingList = vi.fn(async (_id: string) => list)
+const stopWaiting = vi.fn(
+  async (_id: string, _entry: string, _asked: boolean) => {},
+)
+const onOpenSession = vi.fn()
+const onWaitingChanged = (_id: string, listener: () => void) => {
+  ring = listener
+  return () => {}
+}
+const entry = (more: Partial<WaitingEntry> = {}): WaitingEntry => ({
+  id: 'command:b1',
+  kind: 'command',
+  state: 'waiting',
+  title: 'Run the tests',
+  sinceMs: Date.now() - 65_000,
+  canStop: true,
+  askFirst: false,
+  ...more,
+})
+const has = (...entries: WaitingEntry[]) => {
+  list = { entries, unknown: [], skewMs: 0 }
+}
+
+function Chat(more: Partial<WaitingRowProps>) {
+  const waiting = useWaiting({
+    conversationId: 's1',
+    enabled: true,
+    waitingList,
+    onWaitingChanged,
+    stopWaiting,
+  })
+  return (
+    <WaitingRow
+      conversationId="s1"
+      waiting={waiting}
+      limit={null}
+      turnStartedMs={null}
+      readOnly={false}
+      onOpenSession={onOpenSession}
+      {...more}
+    />
+  )
+}
+const pass = (ms = 0) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+const show = async (more: Partial<WaitingRowProps> = {}) => {
+  await act(async () => root.render(<Chat {...more} />))
+  await pass()
+}
+const lines = () =>
+  [...host.querySelectorAll('[data-thread-now]')].map(
+    (line) => line.textContent,
+  )
+const button = (name: string) =>
+  [...document.querySelectorAll('button')].find(
+    (each) => (each.getAttribute('aria-label') ?? each.textContent) === name,
+  )
+const click = async (name: string) => {
+  const target = button(name)
+  if (!target) throw new Error(`no button ${name}`)
+  await act(async () => target.click())
+  await pass()
+}
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  has()
+  waitingList.mockReset().mockImplementation(async () => list)
+  stopWaiting.mockReset().mockResolvedValue(undefined)
+  onOpenSession.mockReset()
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.replaceChildren()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+it('a chat with nothing going on has no row', async () => {
+  await show()
+  expect(host.textContent).toBe('')
+})
+
+it('says what it waits for with a clock, and goes when it ends', async () => {
+  has(entry())
+  await show()
+  expect(lines()[0]).toContain('Waiting · Run the tests')
+  expect(lines()[0]).toContain('1:05')
+  // The clock stands outside the text that is read out.
+  expect(host.querySelector('[dir="auto"]')?.textContent).toBe(
+    'Waiting · Run the tests',
+  )
+  has()
+  // Nobody rings when a command ends: the row looks by itself.
+  await pass(5_000)
+  expect(host.textContent).toBe('')
+  const reads = waitingList.mock.calls.length
+  await pass(60_000)
+  expect(waitingList).toHaveBeenCalledTimes(reads)
+  has(entry({ kind: 'timer', id: 'observer:t' }))
+  await act(async () => ring())
+  await pass()
+  expect(lines()).toHaveLength(1)
+})
+
+it('a reading that fails leaves what was known', async () => {
+  has(entry())
+  await show()
+  waitingList.mockRejectedValue(new Error('connection lost'))
+  await act(async () => ring())
+  await pass()
+  expect(lines()).toHaveLength(1)
+})
+
+it('Details name each thing, open a sub-agent and stop one entry', async () => {
+  const child = entry({
+    id: 'agent:c1',
+    kind: 'subagent',
+    title: 'Read the docs',
+    sessionId: 'c1',
+  })
+  has(entry(), child)
+  await show()
+  await click('Details')
+  expect(host.querySelectorAll('[data-waiting-entry]')).toHaveLength(2)
+  await click('Read the docs')
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('c1')
+  await click('Stop Read the docs')
+  expect(stopWaiting).toHaveBeenCalledExactlyOnceWith('s1', 'agent:c1', false)
+})
+
+it('Stop ends what it promises: no server, and nothing that wants a question', async () => {
+  has(
+    entry(),
+    entry({ id: 'command:v', kind: 'server', state: 'running', title: 'vite' }),
+    entry({ id: 'command:o', askFirst: true, title: 'theirs' }),
+  )
+  await show()
+  await click('Stop')
+  expect(stopWaiting.mock.calls).toEqual([['s1', 'command:b1', false]])
+})
+
+it('asks before it ends something iii did not start', async () => {
+  has(entry({ askFirst: true, kind: 'server', title: 'vite' }))
+  await show()
+  await click('Details')
+  await click('Stop vite')
+  expect(stopWaiting).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('Stop vite?')
+  const confirm = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      '[role="alertdialog"] button',
+    ),
+  ].find((each) => each.textContent === 'Stop')
+  await act(async () => confirm?.click())
+  await pass()
+  expect(stopWaiting).toHaveBeenCalledExactlyOnceWith('s1', 'command:b1', true)
+})
+
+it('says why a Stop did nothing, and can be pressed again', async () => {
+  has(entry())
+  stopWaiting.mockRejectedValue(new Error('no such job'))
+  await show()
+  await click('Stop')
+  expect(lines()[0]).toContain("Couldn't stop: no such job")
+  expect(button('Stop')?.disabled).toBe(false)
+})
+
+it('a Stop that takes its time can be pressed again after ten seconds', async () => {
+  has(entry())
+  await show()
+  await click('Stop')
+  expect(button('Stopping…')?.disabled).toBe(true)
+  await pass(10_000)
+  expect(button('Stop')?.disabled).toBe(false)
+})
+
+it("while a turn runs only older work shows, and its Stop is the turn's", async () => {
+  const now = Date.now()
+  has(
+    entry({ sinceMs: now - 9_000 }),
+    entry({ id: 'command:b2', sinceMs: now, title: 'this turn' }),
+  )
+  await show({ turnStartedMs: now - 5_000 })
+  expect(lines()).toHaveLength(1)
+  expect(lines()[0]).toContain('Waiting · Run the tests')
+  expect(button('Stop')?.disabled).toBe(true)
+})
+
+it('a sub-agent that asks comes first, and opens in one click', async () => {
+  const asks = entry({
+    id: 'q',
+    kind: 'question',
+    state: 'needs_you',
+    title: 'Which tree?',
+    sessionId: 'c1',
+  })
+  has(entry(), asks)
+  await show()
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+    'A sub-agent asks you Which tree?',
+  )
+  expect(lines()).toHaveLength(2)
+  await click('Open question')
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('c1')
+})
+
+it('who may only read sees it without Stop', async () => {
+  has(entry())
+  await show({ readOnly: true })
+  expect(button('Stop')).toBeUndefined()
+  await click('Details')
+  expect(button('Stop Run the tests')).toBeUndefined()
+})
+
+it('says what could not be checked, never nothing', async () => {
+  list = { entries: [], unknown: ['commands'], skewMs: 0 }
+  await show()
+  expect(lines()).toEqual(["Couldn't check background commands"])
+})
+
+it('a usage limit stands in the row with its buttons', async () => {
+  const press = vi.fn(async () => {})
+  const limit: LimitWaitEntry = {
+    line: 'Usage limit reached. Carries on at 23:00',
+    waits: true,
+    untilMs: 1,
+    actions: [
+      { action: 'dont-wait', label: "Don't wait" },
+      { action: 'try-now', label: 'Try now' },
+    ],
+    busy: false,
+    error: null,
+    press,
+  }
+  await show({ limit })
+  expect(lines()[0]).toContain('Usage limit reached. Carries on at 23:00')
+  await click('Try now')
+  expect(press).toHaveBeenCalledExactlyOnceWith('try-now')
+  await show({ limit: { ...limit, busy: true } })
+  expect(button('Try now')?.disabled).toBe(true)
+})
