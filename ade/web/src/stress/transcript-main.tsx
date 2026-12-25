@@ -1,7 +1,7 @@
 /**
- * The transcript stress page (`/transcript-stress.html`, dev server only): the
- * real `MessageList` over a generated transcript, with no engine behind it.
- * `pnpm test:stress` drives it to prove what jsdom cannot, since it has no
+ * The transcript stress page (`/transcript-stress.html`, not in the console's
+ * build): the real `MessageList` over a generated transcript, with no engine.
+ * `pnpm test:lists` drives it to prove what jsdom cannot, since it has no
  * layout: the window stays bounded while a session grows, and scrolling keeps
  * the reader's place.
  *
@@ -77,6 +77,7 @@ function call(
     input: { command: id },
     output: { ok: true },
     functionCallId: `fc_${id}`,
+    durationMs: 1_200,
     createdAt: 0,
     ...extra,
   }

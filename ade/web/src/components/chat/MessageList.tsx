@@ -126,6 +126,7 @@ import {
   rowIndexByEntryId,
   rowSlot,
   rowsWithSpacers,
+  TOP_LEVEL_ROW_SELECTOR,
   topLevelRowKey,
   useSelectedRowKeys,
   WINDOW_MIN_ROWS,
@@ -1345,11 +1346,27 @@ export function MessageList({
  cascades in on a short first page. `didInitialScrollRef` is left alone,
  this is not the open. */
   const prevMetricsRef = useRef<PrependScrollMetrics | null>(null)
+  // The first row that starts in view, and its place in the list. A page
+  // landing above can also change a row in view (the first reply hands its
+  // agent's name to an older one), and then the list grew by something else
+  // than this row moved.
+  const rowInViewRef = useRef<{ node: HTMLElement; offset: number } | null>(
+    null,
+  )
   const recordScrollMetrics = useCallback((container: HTMLElement) => {
     prevMetricsRef.current = {
       scrollTop: container.scrollTop,
       scrollHeight: container.scrollHeight,
     }
+    const box = container.getBoundingClientRect()
+    const rows = container.querySelectorAll<HTMLElement>(TOP_LEVEL_ROW_SELECTOR)
+    const node = Array.from(rows).find(
+      (row) => row.getBoundingClientRect().top >= box.top,
+    )
+    rowInViewRef.current =
+      node && node.getBoundingClientRect().top < box.bottom
+        ? { node, offset: node.offsetTop }
+        : null
   }, [])
   useLayoutEffect(() => {
     const container = containerRef.current
@@ -1361,14 +1378,16 @@ export function MessageList({
     if (!container) return
     const previous = prevMetricsRef.current
     if (previous !== null && isHistoryPrepend(prevFirstId, rawMessages)) {
+      const seen = rowInViewRef.current
+      const [before, now] =
+        tailStateRef.current === 'paused' && seen?.node.isConnected
+          ? [seen.offset, seen.node.offsetTop]
+          : [previous.scrollHeight, container.scrollHeight]
       writeScrollTop(
         container,
         scrollTopAfterPrepend(
-          {
-            scrollTop: container.scrollTop,
-            scrollHeight: previous.scrollHeight,
-          },
-          container.scrollHeight,
+          { scrollTop: container.scrollTop, scrollHeight: before },
+          now,
         ),
       )
     }
