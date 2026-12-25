@@ -15,9 +15,23 @@ fn listed(row: Option<&Model>) -> Option<Vec<&str>> {
     (!levels.is_empty()).then_some(levels)
 }
 
+/// The provider's own word for off, where `row` lists it: left out, the model
+/// would reason at its default.
+fn off(row: Option<&Model>) -> Option<String> {
+    let efforts = row?.reasoning_efforts.as_ref()?;
+    let none = efforts.iter().any(|level| level.effort == "none");
+    none.then(|| "none".to_string())
+}
+
+/// Whether `word`, from a worker's own table, may go out: `row` lists it, or
+/// lists nothing.
+pub fn takes(word: &str, row: Option<&Model>) -> bool {
+    listed(row).is_none_or(|levels| levels.contains(&word))
+}
+
 /// The exact level of `provider_options.<provider>.reasoning_effort`. `None`
-/// leaves it to `level`, the shared word: none was named, it is off, or the
-/// model lacks it and the shared word says how near to come. `Err` for one the
+/// leaves it to `level`, the shared word: none was named, it is off and the row
+/// has no word for that, or the model lacks it and the shared word says how near to come. `Err` for one the
 /// model lacks with nothing else to go by: it must not run, and bill, at
 /// another level.
 pub fn exact(
@@ -34,8 +48,10 @@ pub fn exact(
             ));
         }
     };
-    if ["", "default", "off", "none"].contains(&named.as_str()) {
-        return Ok(None);
+    match named.as_str() {
+        "" | "default" => return Ok(None),
+        "off" | "none" => return Ok(off(row)),
+        _ => {}
     }
     let Some(listed) = listed(row) else {
         // Nobody says which ones there are: as asked, unless a shared word
@@ -55,10 +71,11 @@ pub fn exact(
 }
 
 /// The level of `row` nearest to the shared word `level`: that one, else the
-/// next lower, else the lowest. `None` when the row lists none or `level` is off.
+/// next lower, else the lowest. `None` when the row lists none, or has no word for
+/// off.
 pub fn nearest(level: ThinkingLevel, row: Option<&Model>) -> Option<String> {
     let word = match level {
-        ThinkingLevel::Off => return None,
+        ThinkingLevel::Off => return off(row),
         ThinkingLevel::Minimal => "minimal",
         ThinkingLevel::Low => "low",
         ThinkingLevel::Medium => "medium",
@@ -105,8 +122,12 @@ mod tests {
         };
         assert_eq!(ask(None, "warp"), Ok(Some("warp".to_string())));
         assert_eq!(ask(None, " Max "), Ok(Some("max".to_string())));
-        for off in ["", "default", "off", "none"] {
-            assert_eq!(ask(None, off), Ok(None), "{off}");
+        for unsaid in ["", "default"] {
+            assert_eq!(ask(None, unsaid), Ok(None), "{unsaid}");
+        }
+        // Prevents: Off picked, and the model reasons and bills all the same.
+        for off in ["off", "none"] {
+            assert_eq!(ask(None, off), Ok(Some("none".to_string())), "{off}");
         }
         // A shared word beside it says how near to come; alone it is a typo.
         assert_eq!(ask(Some(ThinkingLevel::High), "high"), Ok(None));
@@ -126,7 +147,7 @@ mod tests {
     fn a_shared_word_goes_to_the_nearest_listed_level() {
         let row = row(&["none", "low", "warp", "high", "max"]);
         for (level, want) in [
-            (ThinkingLevel::Off, None),
+            (ThinkingLevel::Off, Some("none")),
             (ThinkingLevel::Minimal, Some("low")),
             (ThinkingLevel::Medium, Some("low")),
             (ThinkingLevel::Xhigh, Some("high")),
@@ -134,5 +155,8 @@ mod tests {
             assert_eq!(nearest(level, Some(&row)).as_deref(), want, "{level:?}");
         }
         assert_eq!(nearest(ThinkingLevel::High, None), None);
+        assert_eq!(nearest(ThinkingLevel::Off, None), None);
+        assert!(takes("low", Some(&row)) && !takes("medium", Some(&row)));
+        assert!(takes("medium", None));
     }
 }

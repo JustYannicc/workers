@@ -43,13 +43,7 @@ pub fn parse_live_models(json: &Value) -> Vec<Model> {
                 return None;
             }
             let mut model = enrich(id);
-            let thinks = model.supports_thinking;
             listed::read(&mut model, row);
-            // A bare yes would offer levels the model does not take. Those that
-            // do take some are in the router's model file.
-            if model.supports_thinking == Some(true) {
-                model.supports_thinking = thinks;
-            }
             Some(model)
         })
         .collect()

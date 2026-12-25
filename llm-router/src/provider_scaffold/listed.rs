@@ -94,7 +94,9 @@ pub fn read(model: &mut Model, row: &Value) {
     }
     if let Some(window) = first(row, WINDOW, number) {
         model.context_window = window;
-        model.max_output_tokens = model.max_output_tokens.min(window);
+        if model.max_output_tokens >= window {
+            model.max_output_tokens = (window / 2).max(1);
+        }
     }
     if let Some(output) = first(row, OUTPUT, number) {
         let half = (model.context_window / 2).max(1);
@@ -106,22 +108,28 @@ pub fn read(model: &mut Model, row: &Value) {
     if let Some(input) = first(row, INPUT, number) {
         model.input_limit = Some(input);
     }
-    if let Some(reasons) = first(row, REASONS, Value::as_bool) {
-        model.supports_thinking = Some(reasons);
-    }
     // A row that describes its reasoning and names no level has none to pick.
     let none = || {
         row.pointer("/capabilities/reasoning/supported")
             .map(|_| Vec::new())
     };
-    if let Some(efforts) = efforts(row).or_else(none) {
+    let efforts = efforts(row).or_else(none);
+    let names = efforts.as_ref().is_some_and(|efforts| !efforts.is_empty());
+    if let Some(efforts) = efforts {
         let has = |name: &str| efforts.iter().any(|level| level.effort == name);
         model.supports_xhigh = Some(has("xhigh"));
         model.supports_thinking_off = Some(has("none"));
-        if !efforts.is_empty() {
-            model.supports_thinking = Some(true);
-        }
         model.reasoning_efforts = Some(efforts);
+    }
+    let reasons = first(row, REASONS, Value::as_bool).filter(|_| !names);
+    if names {
+        model.supports_thinking = Some(true);
+    } else if let Some(reasons) = reasons
+        // A bare yes would offer levels the model may not take. Those that do
+        // take some are in the router's model file.
+        && (!reasons || model.reasoning_efforts.is_some())
+    {
+        model.supports_thinking = Some(reasons);
     }
     if let Some(tools) = first(row, TOOLS, Value::as_bool) {
         model.supports_tools = Some(tools);
@@ -201,6 +209,15 @@ mod tests {
             (kimi.supports_vision, kimi.supports_thinking),
             (Some(false), Some(true))
         );
+        // Nobody named a level of this one.
+        let mut open = Model {
+            reasoning_efforts: None,
+            ..model()
+        };
+        super::read(&mut open, &json!({ "supports_reasoning": true }));
+        assert_eq!(open.supports_thinking, None);
+        super::read(&mut open, &json!({ "supports_reasoning": false }));
+        assert_eq!(open.supports_thinking, Some(false));
     }
 
     #[test]
@@ -224,5 +241,9 @@ mod tests {
         assert_eq!(after(row).max_output_tokens, PLANNED_OUTPUT);
         let small = json!({ "context_length": 8000, "max_output_tokens": 8000 });
         assert_eq!(after(small).max_output_tokens, 4000);
+        let window_alone = json!({ "max_model_len": 80 });
+        assert_eq!(after(window_alone).max_output_tokens, 40);
+        let roomy = json!({ "max_model_len": 200 });
+        assert_eq!(after(roomy).max_output_tokens, 100);
     }
 }

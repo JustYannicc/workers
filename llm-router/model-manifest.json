@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-24T23:26:00Z",
+  "updated_at": "2026-12-25T09:00:00Z",
   "providers": {
     "anthropic": {
       "models": [
@@ -86,7 +86,10 @@
         { "id": "gemini-3.1-pro-preview-customtools", "efforts": ["low", "medium", "high"], "thinking": true, "thinking_off": false },
         { "id": "gemini-3.1-flash-lite", "efforts": ["minimal", "low", "medium", "high"], "thinking": true, "thinking_off": false },
         { "id": "gemini-3.1-flash-lite-preview", "efforts": ["minimal", "low", "medium", "high"], "thinking": true, "thinking_off": false },
-        { "id": "gemini-3-flash-preview", "efforts": ["minimal", "low", "medium", "high"], "thinking": true, "thinking_off": false }
+        { "id": "gemini-3-flash-preview", "efforts": ["minimal", "low", "medium", "high"], "thinking": true, "thinking_off": false },
+        { "id": "gemini-flash-latest", "efforts": ["low", "medium", "high"], "thinking": true, "thinking_off": false },
+        { "id": "gemini-flash-lite-latest", "efforts": ["low", "medium", "high"], "thinking": true, "thinking_off": false },
+        { "id": "gemini-pro-latest", "efforts": ["low", "medium", "high"], "thinking": true, "thinking_off": false }
       ]
     }
   }

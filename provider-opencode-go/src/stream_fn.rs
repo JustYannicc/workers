@@ -136,8 +136,12 @@ async fn run_stream_call(
                 return;
             }
         };
-        // The curated table first where it knows the word, then the row.
-        let curated = || reasoning_effort_for(input.thinking_level, &model).map(str::to_string);
+        // The curated table first where the row has its word, then the row.
+        let curated = || {
+            let word = reasoning_effort_for(input.thinking_level, &model);
+            word.filter(|word| effort::takes(word, row))
+                .map(str::to_string)
+        };
         let nearest = || effort::nearest(input.thinking_level?, row);
         let effort = exact.or_else(curated).or_else(nearest);
         if input.thinking_level.is_some() && effort.is_none() {
