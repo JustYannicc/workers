@@ -296,7 +296,16 @@ export type CompactResult =
 
 export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
-  | { status: 'refused'; code: string | null; message: string }
+  | {
+      status: 'refused'
+      code: string | null
+      message: string
+      /** Why, as the harness names it (`not_switchable`, `turn_running` …). */
+      reason?: string
+      /** The old agent's worker isn't there and nothing was touched: the same
+       *  switch with `anyway` moves the chat without it. */
+      workerGone?: true
+    }
 
 /**
  * Preview of a message parked in the harness's server-side queue while a step
@@ -576,5 +585,6 @@ export interface ChatBackend {
   switchHarness?(
     sessionId: string,
     harness: string,
+    options?: { anyway?: boolean },
   ): Promise<HarnessSwitchResult>
 }

@@ -21,6 +21,7 @@ import type {
 } from '@/lib/sessions/handover'
 import { HandoffDetails } from './HandoffDetails'
 import { HarnessMark } from './HarnessMark'
+import { modelNameOfId } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
 import { TimelineSystemDivider } from './TimelineSystemDivider'
 
@@ -112,9 +113,9 @@ function HandoffEndpoint({
   agent: HandoverAgent
 }) {
   const more = [
-    agent.model,
+    agent.model ?? (agent.modelId && modelNameOfId(agent.modelId)),
     agent.account ? `account ${agent.account}` : undefined,
-  ].filter((part) => part !== undefined)
+  ].filter(Boolean)
   return (
     <span className="inline-flex min-w-0 items-start gap-1.5">
       {/* As high as one line of the text, so a long name wraps below it. */}

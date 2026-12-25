@@ -36,8 +36,13 @@ describe('parseHarnessSwitch', () => {
         state: 'done',
         moved: true,
         now: 'opencode',
-        oldAgent: { name: 'Codex', model: 'GPT-6 Astra', account: 'Work' },
-        newAgent: { name: 'OpenCode', model: 'big-pickle' },
+        oldAgent: {
+          name: 'Codex',
+          model: 'GPT-6 Astra',
+          modelId: 'gpt-6-astra',
+          account: 'Work',
+        },
+        newAgent: { name: 'OpenCode', modelId: 'big-pickle' },
         earlier: {
           messages: 42,
           calls: 76,

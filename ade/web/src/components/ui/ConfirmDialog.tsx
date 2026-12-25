@@ -168,7 +168,11 @@ export function ConfirmDialog({
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
             disabled={busy}
-            onClick={confirm}
+            onClick={(event) => {
+              // The second half of a double click meant what was here before.
+              if (tone === 'danger' && event.detail > 1) return
+              confirm()
+            }}
           >
             {busy && busyLabel
               ? busyLabel
@@ -199,6 +203,9 @@ export function useConfirm(): {
   dialog: React.ReactNode
 } {
   const [options, setOptions] = React.useState<ConfirmOptions | null>(null)
+  // Each question is a dialog of its own: one asked while the last still
+  // closes must not take over its focused confirm control.
+  const [question, setQuestion] = React.useState(0)
   const resolveRef = React.useRef<((confirmed: boolean) => void) | null>(null)
   const resolve = (confirmed: boolean) => {
     resolveRef.current?.(confirmed)
@@ -210,6 +217,7 @@ export function useConfirm(): {
         resolveRef.current?.(false)
         resolveRef.current = resolvePromise
         setOptions(next)
+        setQuestion((n) => n + 1)
       }),
     [],
   )
@@ -218,6 +226,7 @@ export function useConfirm(): {
   // only onConfirm/onCancel settle the promise.
   const dialog = (
     <ConfirmDialog
+      key={question}
       open={options !== null}
       onOpenChange={(open) => {
         if (!open) setOptions(null)

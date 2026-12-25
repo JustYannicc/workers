@@ -22,7 +22,9 @@ export type LeftBehind = 'profile' | 'instructions' | 'skills' | 'hooks'
 export interface HandoverAgent {
   /** Its name at the time; absent, the catalogue's stands in. */
   name?: string
+  /** The model's name; without one, `modelId` is all there is. */
   model?: string
+  modelId?: string
   /** Only when the harness has more than one account. */
   account?: string
   profile?: string
@@ -85,7 +87,8 @@ function agentOf(value: unknown): HandoverAgent {
   const model = fields(agent.model)
   return {
     name: text(agent.name),
-    model: text(model.name) ?? text(model.id),
+    model: text(model.name),
+    modelId: text(model.id),
     account: text(agent.account),
     profile: text(agent.profile),
   }

@@ -365,8 +365,33 @@ describe('CompactionMarker', () => {
   })
 })
 
+describe('who wrote a reply', () => {
+  const by = (agent?: string) =>
+    renderToStaticMarkup(
+      <Message
+        agentName="Reviewer"
+        message={{
+          id: 'a1',
+          role: 'assistant',
+          content: 'Done.',
+          agent,
+          createdAt: 0,
+        }}
+      />,
+    )
+
+  it('is an agent by its name, not its id', () => {
+    expect(by('acp-codex')).toContain('<span class="chat-agent-name">Codex<')
+    expect(by('claude-code')).toContain('"chat-agent-name">Claude Code<')
+  })
+
+  it('is the chat’s profile when no agent is named', () => {
+    expect(by()).toContain('<span class="chat-agent-name">Reviewer<')
+  })
+})
+
 describe('HarnessSwitchDivider', () => {
-  it('reads the switch with catalogue names, and the id of one the catalogue lacks', () => {
+  it('reads the switch with catalogue names, also of one the catalogue lacks', () => {
     const html = renderToStaticMarkup(
       <ReplyHarnessContext.Provider
         value={{
@@ -402,7 +427,7 @@ describe('HarnessSwitchDivider', () => {
     )
     expect(html).toContain('data-harness-switch=""')
     expect(html).toContain('role="separator"')
-    expect(html).toContain('Switched from codex to Claude Code')
+    expect(html).toContain('Switched from Codex to Claude Code')
   })
 })
 

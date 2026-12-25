@@ -36,6 +36,13 @@
   several. It opens to how many messages and calls the new agent got, what was left out for size,
   what stayed behind, and the text itself on demand. A handover from before, and an unfinished one
   in a copied chat, reads "Switched from … to …" as until now. The line is T3 Code's.
+- **A chat of iii's own agent can go on in another one.** The harness pick offers the move wherever the
+  harness worker allows it, and says before it what stays with iii. The new agent doesn't get iii's
+  model or profile. When the old agent's worker isn't running, the console says what would be lost
+  and offers "Hand over anyway"; when a chat can never go there, it offers a new chat in that agent
+  and the same folder, which takes the half-written words and attached files along. An agent is
+  shown by its name, not its id, also on its replies and when the list lacks it. It needs a
+  `harness` worker that hands iii's chats over; with an older one the pick is as before.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.

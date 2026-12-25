@@ -152,6 +152,18 @@ describe('the line of a handover', () => {
     expect(text()).toContain('always allowed in this chat has ended')
   })
 
+  it('names a model by its id when nobody sent a name', async () => {
+    for (const [id, name] of [
+      ['claude-opus-5-6', 'Opus 5.6'],
+      ['claude-sonnet-4-5-20250929', 'Sonnet 4.5'],
+      ['gpt-6-astra', 'GPT-6 Astra'],
+      ['opencode/big-pickle', 'Big Pickle'],
+    ]) {
+      await show({ ...done, new_agent: { name: 'OpenCode', model: { id } } })
+      expect(line().textContent).toContain(`OpenCode · ${name}`)
+    }
+  })
+
   it('says "got" only once the agent has read it', async () => {
     const { message: _, ...rest } = done
     for (const state of ['handing_over', 'failed']) {
@@ -185,7 +197,7 @@ describe('the line of a handover', () => {
       expect(container.querySelector('[data-handover]')).toBeNull()
       expect(
         container.querySelector('[data-harness-switch]')?.textContent,
-      ).toBe('Switched from acp-codex to acp-opencode')
+      ).toBe('Switched from Codex to OpenCode')
     }
   })
 })

@@ -157,6 +157,7 @@ import {
   harnessPickable,
   harnessStateLabel,
   harnessSwitchBlock,
+  profileInUse,
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
@@ -445,7 +446,7 @@ interface ChatViewProps {
    * in a chat that has started (the text is a summary of this one). Absent,
    * a started chat's profile cannot be changed.
    */
-  onStartNewChat?: (draft: NewChatDraft) => void
+  onStartNewChat?: (draft: NewChatDraft, options?: { send?: boolean }) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -563,13 +564,6 @@ export function ChatView({
   asideSide = 'right',
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
-  // Beside the title in the header: read-only, or a non-default agent.
-  const headerAside = readOnly
-    ? 'Read-only'
-    : conversation.agentProfile &&
-        conversation.agentProfile.id !== DEFAULT_AGENT_ID
-      ? conversation.agentProfile.name
-      : null
   const imported =
     typeof conversation.sessionMetadata?.external_source === 'string'
   const [importedTurnEstablished, setImportedTurnEstablished] = useState<
@@ -616,12 +610,6 @@ export function ChatView({
     if (onboardingWizardAvailable()) requestOnboardingWizard('models')
     else handleOpenModelPicker()
   }, [handleOpenModelPicker])
-  /* An agent profile that pins the model locks model, effort and speed: the
-     picker opens to look, and says this. */
-  const modelLocked = Boolean(conversation.agentProfile?.model)
-  const profileLock = modelLocked
-    ? `The agent profile “${conversation.agentProfile?.name}” sets the model and effort for this chat.${conversation.draft ? ' Choose another agent to change them.' : ''}`
-    : null
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
@@ -669,6 +657,24 @@ export function ChatView({
       (conversation.draft ? harnessCatalog.default : DEFAULT_HARNESS_ID))
     : DEFAULT_HARNESS_ID
   const harness = harnessEntry(harnessCatalog, harnessId)
+  // A chat handed on from iii: its next turns don't run under the profile.
+  // The replies above still do, so the message list keeps the chat's own.
+  const agentProfile = profileInUse(
+    harnessUi ? harnessId : conversation.harness,
+    conversation.agentProfile,
+  )
+  /* An agent profile that pins the model locks model, effort and speed: the
+     picker opens to look, and says this. */
+  const modelLocked = Boolean(agentProfile?.model)
+  const profileLock = modelLocked
+    ? `The agent profile “${agentProfile?.name}” sets the model and effort for this chat.${conversation.draft ? ' Choose another agent to change them.' : ''}`
+    : null
+  // Beside the title in the header: read-only, or a non-default agent.
+  const headerAside = readOnly
+    ? 'Read-only'
+    : agentProfile && agentProfile.id !== DEFAULT_AGENT_ID
+      ? agentProfile.name
+      : null
   const harnessControls = harnessUi
     ? harness.capabilities
     : ALL_HARNESS_CAPABILITIES
@@ -1968,6 +1974,7 @@ export function ChatView({
   const harnessSwitch = useHarnessSwitch({
     backend,
     sessionId: conversation.id,
+    harness: harnessId,
     catalog: harnessCatalog,
     onSwitched: (to, pick) => {
       conversationsCtx?.setHarness(conversation.id, to)
@@ -1981,6 +1988,37 @@ export function ChatView({
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
     },
+    onNewChat:
+      onStartNewChat &&
+      ((to, pick) => {
+        const { id, workingDir } = conversation
+        const files = conversationsCtx?.getDraftAttachments(id) ?? []
+        // One whose bytes this page doesn't have yet is stored with this chat
+        // and stays here.
+        const [stay, go] = [true, false].map((left) =>
+          files.filter((file) => needsHydration(file) === left),
+        )
+        onStartNewChat(
+          {
+            // What was being written was meant for that agent.
+            text: conversationsCtx?.getDraftText(id) ?? '',
+            harness: to,
+            model: pick?.model ?? null,
+            thinkingLevel: pick?.effort ?? DEFAULT_THINKING_LEVEL,
+            workingDir: workingDir ?? null,
+            ...(workingDir ? {} : { noProject: true }),
+            systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+            // The new chat stores its own copy.
+            attachments: go.map(({ attachmentId: _, ...file }) => file),
+          },
+          { send: false },
+        )
+        conversationsCtx?.setDraftText(id, '')
+        if (go.length > 0) {
+          conversationsCtx?.setDraftAttachments(id, stay, { reason: 'remove' })
+        }
+        setComposerGeneration((generation) => generation + 1)
+      }),
   })
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
@@ -2036,7 +2074,7 @@ export function ChatView({
       )
       // Left out means the model's own, but not where the agent profile names
       // an effort: there the person's Default has to be said.
-      const { reasoningEffort } = conversation.agentProfile ?? {}
+      const { reasoningEffort } = agentProfile ?? {}
       return list &&
         reasoningEffort &&
         offered.some(isEffort) &&
@@ -2055,7 +2093,7 @@ export function ChatView({
     effectiveModel,
     agentKeepsOptions,
     conversation.modelOptions,
-    conversation.agentProfile,
+    agentProfile,
     thinkingLevel,
     speed,
     chatCaps.harnessModels,
@@ -2255,7 +2293,7 @@ export function ChatView({
         setMetadata,
         workingDir: conversationWorkingDir,
         locked: streamingIndicator || harnessBlocked,
-        agentProfile: conversation.agentProfile,
+        agentProfile,
       },
       hasAgentPicker,
     )
@@ -2265,7 +2303,7 @@ export function ChatView({
     backend.id,
     conversation.id,
     conversation.sessionMetadata,
-    conversation.agentProfile,
+    agentProfile,
     conversationWorkingDir,
     streamingIndicator,
     harnessBlocked,
@@ -3024,23 +3062,30 @@ export function ChatView({
       // prompt + skills itself; suppressing the client-side selection also
       // covers pre-upgrade drafts whose persisted namedBody would otherwise
       // collide with the agent field.
-      const agentId = conversation.agentProfile
-        ? turnEstablished || willQueue
-          ? undefined
-          : conversation.agentProfile.id
-        : agentIdForSend(effectiveSystemPrompt, {
-            turnEstablished,
-            willQueue,
-          })
-      const systemPrompt = agentId
-        ? null
-        : selectionForSend(effectiveSystemPrompt, turnEstablished)
-      const skills = agentId
+      // All three are iii's own: another agent gets none of them, also from
+      // a chat that was handed on before its first turn.
+      const onIii = harnessId === DEFAULT_HARNESS_ID
+      const agentId = !onIii
         ? undefined
-        : skillSelectionForSend(conversation.skills, {
-            turnEstablished,
-            willQueue,
-          })
+        : agentProfile
+          ? turnEstablished || willQueue
+            ? undefined
+            : agentProfile.id
+          : agentIdForSend(effectiveSystemPrompt, {
+              turnEstablished,
+              willQueue,
+            })
+      const systemPrompt =
+        agentId || !onIii
+          ? null
+          : selectionForSend(effectiveSystemPrompt, turnEstablished)
+      const skills =
+        agentId || !onIii
+          ? undefined
+          : skillSelectionForSend(conversation.skills, {
+              turnEstablished,
+              willQueue,
+            })
 
       if (!willQueue) {
         bindComposerHandoff(userMsg.id)
@@ -3762,7 +3807,8 @@ export function ChatView({
       conversationsCtx,
       restoreDraft,
       conversation.id,
-      conversation.agentProfile,
+      agentProfile,
+      harnessId,
       conversation.model,
       conversation.skills,
       conversation.workingDir,
@@ -4885,10 +4931,7 @@ export function ChatView({
         : undefined,
       idlePlaceholder:
         side?.placeholder ??
-        idleComposerPlaceholder(
-          conversation.agentProfile,
-          conversation.messages.length > 0,
-        ),
+        idleComposerPlaceholder(agentProfile, conversation.messages.length > 0),
       inputLabel: side?.placeholder,
       autoFocus:
         (composerGeneration > 0 && refilled.generation === composerGeneration

@@ -387,6 +387,16 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
   )
 }
 
+/** Who wrote a reply, by name. An agent worker puts its id on the message; the
+ * harness's own turns name nobody. */
+function useAuthor(
+  { agent }: AssistantMessageType,
+  agentName?: string,
+): string | undefined {
+  const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
+  return agent ? harnessEntry(catalog, agent).name : agentName
+}
+
 /** Where a conversation moved to another harness and more isn't known: an old
  * entry, or an unfinished one in a copied chat. Named from the catalogue (a harness it lacks reads
  * as its id). */
@@ -823,6 +833,7 @@ function AssistantMessage({
   const copySource = copyText ?? (message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
   const replyProviderId = message.provider || replyProvider(message.model)
+  const author = useAuthor(message, agentName)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
   const sideReplies = useContext(SideChatRepliesContext)
   if (
@@ -849,13 +860,10 @@ function AssistantMessage({
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
-              {/* An agent worker names itself on the message; the harness's own
- turns do not. Fall back to the session's configured profile
- name, then to the literal "Agent" — a model id is not a name,
- since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
+              {/* Without an agent's name the session's configured profile
+ stands in, then the literal "Agent" — a model id is not a name, since
+ two agents can run the same model. */}
+              <span className="chat-agent-name">{author || 'Agent'}</span>
               {message.model ? (
                 <ReplyModel
                   model={message.model}
@@ -1080,6 +1088,7 @@ function ReplyFooter({
   useDateTimeFormat()
   const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
+  const author = useAuthor(message, agentName)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
   const openFile = useOpenMessageFile()
@@ -1180,7 +1189,7 @@ function ReplyFooter({
                 sideChat.ask({
                   messageId: message.id,
                   text: message.content,
-                  agent: message.agent || agentName,
+                  agent: author,
                 })
               }
             >
