@@ -19,6 +19,7 @@ export const GENERAL_ANCHOR = {
   sendKey: 'settings-general-send-key',
   composer: 'settings-general-composer',
   skillPhrases: 'settings-general-skill-phrases',
+  chatDetail: 'settings-general-chat-detail',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -144,6 +145,24 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'Words in your message take a skill along.',
     keywords: ['skills', 'triggers', 'babysit', 'highlight', 'composer'],
     anchor: A.skillPhrases,
+  },
+  {
+    key: 'chat-detail',
+    label: 'Detail in chats',
+    trail: ['Chat'],
+    description:
+      'Show all, hide successful calls, hide all calls, or Zen: only your messages and the final reply.',
+    keywords: [
+      'zen',
+      'hide',
+      'function calls',
+      'tool calls',
+      'thoughts',
+      'steps',
+      'quiet',
+      'verbosity',
+    ],
+    anchor: A.chatDetail,
   },
 ]
 
