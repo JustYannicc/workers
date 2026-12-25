@@ -58,3 +58,10 @@ web/src/components/ui/FileDiff.tsx take the names and values of its diff
 settings, its rule for whitespace, its blue and orange, and its words for screen
 readers; web/src/pages/Configuration/tabs/DiffsSection.tsx its settings rows.
 T3 Code is under the MIT License above.
+
+web/src/pages/Items, the pull requests page and the issues page, take their
+layout, their rules and much of their code from T3 Code
+(https://github.com/pingdotgg/t3code, commit
+2fe9a2bc0c5, apps/web/src/components/pullRequest, components/issue and
+components/diffs, packages/client-runtime/src). The files that do say so in
+their first line. They are under the MIT License above.

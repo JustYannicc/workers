@@ -1,0 +1,326 @@
+// From T3 Code (MIT), see ade/NOTICE.
+// A service gives patches, and `ui/FileDiff` compares two whole files. So this
+// uses the same library's `CodeView`, which draws only the lines near the view.
+import { useDiffPrefs } from '@iii-workers/editor-prefs'
+import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
+import { useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { Button } from '@/components/shadcn/button'
+import { Skeleton } from '@/components/shadcn/skeleton'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { callWorker } from '../../data/calls'
+import type { ChangedFile, FileAnswer, ItemAnswer } from '../../types'
+import { findAction } from '../allowed-actions'
+import { wayToComment } from './actions'
+import { CodeToolbar } from './CodeToolbar'
+import { CodeUnavailable } from './CodeUnavailable'
+import { CommitMenu, commitsOf } from './CommitMenu'
+import { type Code, CodeContext } from './code-context'
+import { DiffView, type DiffViewHandle } from './DiffView'
+import { FileTree } from './FileTree'
+import { NO_FOLDS, withFold } from './folds'
+import { LostThreads } from './LostThreads'
+import { oldTextOf, onOf } from './lines'
+import { ReviewBar } from './ReviewBar'
+import { changeDrafts, draftsKey, NO_DRAFTS, useDrafts } from './review-drafts'
+import { useAct } from './use-act'
+import { useCodeFiles } from './use-code-files'
+import { useCodeItems } from './use-code-items'
+import { useTicks } from './use-ticks'
+
+/** Below this the tree would leave no room for the code. */
+const TREE_MIN_WIDTH = 860
+
+/** The code of a pull request: its files, their diffs, what is said on lines. */
+export function FilesTab({
+  worker,
+  answer,
+  visible,
+}: {
+  worker: string
+  answer: ItemAnswer
+  visible: boolean
+}) {
+  const { item } = answer
+  const head = item.branch?.head_sha
+  const drafts = draftsKey(worker, item.id)
+  const [prefs] = useDiffPrefs()
+  const [placeRef, narrow] = useContainerNarrow(TREE_MIN_WIDTH)
+  const [treeOpen, setTreeOpen] = useState(true)
+  const [folds, setFolds] = useState(NO_FOLDS)
+  const [wrap, setWrap] = useState(true)
+  const [whitespace, setWhitespace] = useState<boolean | null>(null)
+  const [inView, setInView] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const view = useRef<DiffViewHandle>(null)
+  const [chosen, setChosen] = useState<string | null>(null)
+  const commits = commitsOf(answer)
+  // One that a force-push took away counts as all of them.
+  const commit = commits.find(({ sha }) => sha === chosen)
+
+  const { act, ask, readAgain, dialog } = useAct(worker, item)
+  const { isViewed, hasChanged, tick } = useTicks(worker, item.id, setNotice)
+  const code = useCodeFiles(worker, item.id, head, commit?.sha, visible)
+  const { query, files, problem, first, threads, large, load } = code
+  const written = useDrafts(drafts)
+  const hideWhitespace = whitespace ?? prefs.diffIgnoreWhitespace
+  const { items, lost, writingIsLost } = useCodeItems({
+    files,
+    large,
+    threads,
+    drafts: commit ? NO_DRAFTS : written,
+    folds,
+    hideWhitespace,
+    isViewed,
+    hasChanged,
+  })
+
+  const commitMenu = (
+    <CommitMenu
+      commits={commits}
+      more={!!answer.earlier}
+      chosen={commit}
+      onChoose={(sha) => {
+        setChosen(sha)
+        setInView(null)
+        setNotice(null)
+      }}
+    />
+  )
+  const nothing = !first ? (
+    problem ? (
+      <CodeUnavailable
+        problem={problem}
+        item={item}
+        onRetry={() => void query.refetch()}
+      />
+    ) : head === undefined ? (
+      <EmptyState
+        title="No code to show"
+        description="The service doesn’t say which commit this is about."
+      />
+    ) : (
+      <Loading />
+    )
+  ) : files.length === 0 &&
+    !query.hasNextPage &&
+    first.problems.length === 0 ? (
+    <EmptyState
+      title="No file has changed"
+      description={
+        commit
+          ? 'This commit changes no file.'
+          : 'Both branches have the same files.'
+      }
+    />
+  ) : null
+  if (!first || nothing)
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col">
+        {/* Out of a commit that can't be read, back to all of them. */}
+        {commit ? <div className="shrink-0 px-3 py-2">{commitMenu}</div> : null}
+        <div className="min-h-0 flex-1 overflow-y-auto">{nothing}</div>
+      </div>
+    )
+
+  const way = wayToComment(answer.can)
+  // Its lines have other numbers than those of the whole change.
+  const canComment = way !== null && !way.action.blocked && !commit
+  const fold = (path: string, folded: boolean) =>
+    setFolds((now) => withFold(now, path, folded))
+  const select = (path: string) => {
+    // It has to be open before the viewer can say where it begins.
+    flushSync(() => {
+      fold(path, false)
+      setInView(path)
+    })
+    view.current?.goTo(path)
+  }
+  const context: Code = {
+    answer,
+    drafts,
+    head: first.head_sha,
+    canComment: canComment && !written.writing,
+    fold,
+    tick: (file, viewed) => {
+      setNotice(null)
+      // Folds with the tick, unless everything was folded or unfolded.
+      setFolds((now) => {
+        const own = new Map(now.own)
+        own.delete(file.path)
+        return now.all === null
+          ? { ...now, own }
+          : withFold(now, file.path, viewed)
+      })
+      tick(file, viewed)
+    },
+    load,
+    choose: (path) => {
+      flushSync(() => fold(path, false))
+      view.current?.choose(path)
+    },
+    act,
+    next: {
+      more: query.hasNextPage,
+      loading: query.isFetchingNextPage,
+      failed: query.isFetchNextPageError ? (problem?.message ?? '') : null,
+      load: () => void query.fetchNextPage(),
+      loaded: files.length,
+    },
+  }
+
+  const comment = (path: string, range: SelectedLineRange) => {
+    const file = items.find(({ id }) => id === path)?.file
+    const on = file && onOf(file, range, first)
+    setNotice(
+      on ? null : 'A comment goes on lines of one changed part, not around it.',
+    )
+    if (on)
+      changeDrafts(drafts, (now) => ({ ...now, writing: { on, body: '' } }))
+  }
+  const loadLines = async (diff: FileDiffMetadata) => {
+    try {
+      const { kind, text } = await callWorker<FileAnswer>(worker, 'file', {
+        id: item.id,
+        path: diff.name,
+        head_sha: first.head_sha,
+        side: 'new',
+      })
+      if (kind !== 'text' || text == null) throw new Error(`It is ${kind}.`)
+      return {
+        oldFile: {
+          name: diff.prevName ?? diff.name,
+          contents: oldTextOf(diff, text),
+        },
+        newFile: { name: diff.name, contents: text },
+      }
+    } catch (error) {
+      setNotice(`The other lines of ${diff.name} couldn’t be read.`)
+      throw error
+    }
+  }
+
+  const tree = {
+    files,
+    current: inView ?? files[0]?.path ?? null,
+    isViewed,
+    onSelect: select,
+  }
+  const hasTicks = files.some((file) => findAction(file.can, 'view_file'))
+  const allFolded = items.every(({ collapsed }) => collapsed)
+  return (
+    <CodeContext value={context}>
+      <div ref={placeRef} className="flex h-full min-h-0 flex-1 flex-col">
+        <CodeToolbar
+          tree={tree}
+          commits={commitMenu}
+          total={Math.max(first.total, files.length)}
+          size={(commit ? null : item.size) ?? sizeOf(files)}
+          viewed={hasTicks ? files.filter(isViewed).length : null}
+          narrow={narrow}
+          treeOpen={treeOpen}
+          onTreeOpen={setTreeOpen}
+          allFolded={allFolded}
+          onFoldAll={(all) => setFolds({ all, own: new Map() })}
+          wrap={wrap}
+          onWrap={setWrap}
+          hideWhitespace={hideWhitespace}
+          onHideWhitespace={setWhitespace}
+        />
+        <Troubles
+          texts={[
+            ...(query.data?.pages ?? []).flatMap(({ problems }) =>
+              problems.map(({ message }) => message),
+            ),
+            ...(first.late
+              ? [`Read a while ago: ${first.late.problem.message}`]
+              : []),
+            ...(problem && !query.isFetchNextPageError
+              ? [`This may be old: ${problem.message}`]
+              : []),
+            ...(notice ? [notice] : []),
+          ]}
+          onRetry={
+            problem && !query.isFetchNextPageError
+              ? () => void query.refetch()
+              : undefined
+          }
+        />
+        <LostThreads threads={lost} missing={first.more_threads ?? 0} />
+        <div className="flex min-h-0 flex-1">
+          <DiffView
+            ref={view}
+            items={items}
+            wrap={wrap}
+            canComment={context.canComment}
+            onComment={comment}
+            onInView={setInView}
+            loadLines={commit ? null : loadLines}
+          />
+          {treeOpen && !narrow ? (
+            <div className="w-72 shrink-0 overflow-y-auto border-l border-border p-1.5">
+              <FileTree {...tree} />
+            </div>
+          ) : null}
+        </div>
+        <ReviewBar
+          way={way}
+          ask={ask}
+          readAgain={readAgain}
+          writingIsLost={writingIsLost || (!!commit && !!written.writing)}
+        />
+      </div>
+      {dialog}
+    </CodeContext>
+  )
+}
+
+const sizeOf = (files: readonly ChangedFile[]) =>
+  files.reduce(
+    (sum, file) => ({
+      additions: sum.additions + file.additions,
+      deletions: sum.deletions + file.deletions,
+    }),
+    { additions: 0, deletions: 0 },
+  )
+
+function Troubles({
+  texts,
+  onRetry,
+}: {
+  texts: string[]
+  onRetry?: () => void
+}) {
+  if (texts.length === 0) return null
+  return (
+    <div
+      role="alert"
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-warn-muted px-3 py-2 text-xs text-ink"
+    >
+      <div className="min-w-0 flex-1 break-words">
+        {[...new Set(texts)].map((text) => (
+          <p key={text}>{text}</p>
+        ))}
+      </div>
+      {onRetry ? (
+        <Button size="xs" variant="secondary" onClick={onRetry}>
+          Try again
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function Loading() {
+  return (
+    <div role="status" aria-label="Reading the code" className="p-3">
+      {[1, 2, 3].map((part) => (
+        <div key={part} className="mb-4 flex flex-col gap-2">
+          <Skeleton className="h-5 w-1/2" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ))}
+    </div>
+  )
+}

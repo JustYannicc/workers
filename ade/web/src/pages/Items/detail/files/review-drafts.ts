@@ -1,0 +1,107 @@
+// From T3 Code (MIT), see ade/NOTICE.
+import { createPrefStore } from '@iii-workers/editor-prefs'
+import type { LineComment, OnLines } from '../../types'
+
+export interface DraftComment extends LineComment {
+  id: string
+}
+
+/** What somebody has written on one item and not sent. */
+export interface ReviewDrafts {
+  comments: DraftComment[]
+  /** The comment being written; it stands on a line like the others. */
+  writing?: { on: OnLines; body: string }
+  /** Answers being written, by the id of their thread. */
+  answers: Record<string, string>
+}
+
+export const NO_DRAFTS: ReviewDrafts = { comments: [], answers: {} }
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isComment = (value: unknown): value is LineComment =>
+  isObject(value) &&
+  typeof value.body === 'string' &&
+  isObject(value.on) &&
+  typeof value.on.path === 'string' &&
+  typeof value.on.head_sha === 'string'
+
+function parse(value: Record<string, unknown>): Record<string, ReviewDrafts> {
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, drafts]) => {
+      if (!isObject(drafts)) return []
+      const { comments, writing, answers } = drafts
+      const kept: ReviewDrafts = {
+        comments: (Array.isArray(comments) ? comments : []).filter(
+          (one): one is DraftComment =>
+            isComment(one) && 'id' in one && typeof one.id === 'string',
+        ),
+        ...(isComment(writing) ? { writing } : {}),
+        answers: isObject(answers)
+          ? Object.fromEntries(
+              Object.entries(answers).filter(
+                (entry): entry is [string, string] =>
+                  typeof entry[1] === 'string' && entry[1] !== '',
+              ),
+            )
+          : {},
+      }
+      const empty =
+        kept.comments.length === 0 &&
+        !kept.writing &&
+        Object.keys(kept.answers).length === 0
+      return empty ? [] : [[key, kept]]
+    }),
+  )
+}
+
+/** One entry for each item, so that a reload or a push loses nothing. */
+const store = createPrefStore<Record<string, ReviewDrafts>>({
+  key: 'iii::items-review-drafts',
+  event: 'iii:items-review-drafts',
+  defaults: {},
+  parse,
+})
+
+export const draftsKey = (worker: string, id: string) => `${worker} ${id}`
+
+export function readDrafts(key: string): ReviewDrafts {
+  return store.read()[key] ?? NO_DRAFTS
+}
+
+export function useDrafts(key: string): ReviewDrafts {
+  return store.use()[0][key] ?? NO_DRAFTS
+}
+
+/** Reads afresh, so that what another tab or a running send did stays. */
+export function changeDrafts(
+  key: string,
+  change: (drafts: ReviewDrafts) => ReviewDrafts,
+): void {
+  store.write({ [key]: change(readDrafts(key)) })
+}
+
+/** Moves the comment being written to those that wait for the review. */
+export function keepComment(key: string): void {
+  changeDrafts(key, ({ writing, ...drafts }) => {
+    const body = writing?.body.trim()
+    if (!writing || !body) return drafts
+    const comment = { id: crypto.randomUUID(), on: writing.on, body }
+    return { ...drafts, comments: [...drafts.comments, comment] }
+  })
+}
+
+export function dropComments(key: string, ids: readonly string[]): void {
+  changeDrafts(key, (drafts) => ({
+    ...drafts,
+    comments: drafts.comments.filter(({ id }) => !ids.includes(id)),
+  }))
+}
+
+export function setAnswer(key: string, thread: string, body: string): void {
+  changeDrafts(key, (drafts) => ({
+    ...drafts,
+    answers: { ...drafts.answers, [thread]: body },
+  }))
+}
