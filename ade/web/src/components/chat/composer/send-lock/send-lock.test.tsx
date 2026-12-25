@@ -216,6 +216,22 @@ describe.each([
     expect(field().textContent).toContain('a long text')
   })
 
+  it('takes back a send decided before the chat opened', async () => {
+    // As `lib/composer-insert` hands it out: once.
+    let decided: string | undefined = 'a long text'
+    const claimDraftSend = () => {
+      const text = decided
+      decided = undefined
+      return text
+    }
+    await render({ submitBlocked: true, claimDraftSend })
+    await act(async () => shackle().click())
+    await act(async () => shackle().click())
+    await render({ claimDraftSend })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(field().textContent).toContain('a long text')
+  })
+
   it('an answer waits beside a locked empty box, and goes by itself', async () => {
     toggleSendLock('chat')
     const heldSends = { current: [] }

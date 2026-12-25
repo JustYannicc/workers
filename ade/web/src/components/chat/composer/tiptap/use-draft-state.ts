@@ -119,10 +119,12 @@ export function useDraftState(
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
   const waitsForFiles = useRef<string | null>(null)
-  // Closing the send lock takes back a send that waits.
+  // Closing the send lock takes back a send that waits, also one that was
+  // decided before the chat opened.
   useEffect(() => {
     if (!sendLocked) return
     waiting.current = null
+    hostRef.current.send.claimDraftSend()
     if (waitsForFiles.current === null) return
     waitsForFiles.current = null
     setNotice(null)

@@ -824,10 +824,13 @@ export function Composer({
   const sendLocked = lock?.on === true
   const sendLockedRef = useRef(sendLocked)
   sendLockedRef.current = sendLocked
-  // Closing the send lock takes back a send that waits.
+  // Closing the send lock takes back a send that waits, also one that was
+  // decided before the chat opened.
   useEffect(() => {
-    if (sendLocked) pendingSubmitRef.current = null
-  }, [sendLocked])
+    if (!sendLocked) return
+    pendingSubmitRef.current = null
+    claimDraftSend?.()
+  }, [sendLocked, claimDraftSend])
   const handleSubmit = useCallback(() => {
     if (sendLocked) return
     if (submitDisabled) {
