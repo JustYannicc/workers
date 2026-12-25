@@ -4605,7 +4605,7 @@ async fn finalize_failed(
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
     if waits {
-        Box::pin(crate::limit_wait::queue::hold(deps, &record.session_id)).await;
+        crate::limit_wait::queue::hold(deps, &record.session_id).await;
     }
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     if late && !drained_message {

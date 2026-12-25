@@ -2045,8 +2045,8 @@ message; so do those of a client that shows held messages after a restart. A
 chat that does not wait goes on with its queue as after any failed turn.
 
 What joins the queue of a waiting iii chat is read with the options of its last
-turn. A send that names a folder boundary, a budget ledger or skills the turn
-does not have is refused, and `harness::spawn` gives a waiting sub-agent no new
+turn. A send that names another folder, a folder boundary, a budget ledger or
+skills the turn does not have is refused, and `harness::spawn` gives a waiting sub-agent no new
 task (`child_waits_for_limit`).
 
 The clock on the wall counts, at least once a minute, so a time that passed

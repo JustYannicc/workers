@@ -670,6 +670,12 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| ids::queued_entry_id(&id));
+            // It waits behind a message that is handed over once more.
+            let ahead = if persons && !was_running && !arrives_held {
+                crate::held_queue::ahead_of_the_limit(deps, &session_id).await?
+            } else {
+                None
+            };
             let row = QueuedMessage {
                 id,
                 session_id: session_id.clone(),
@@ -687,15 +693,17 @@ pub async fn send(
                 } else {
                     arrives_held.then_some(HeldFor::Stop)
                 },
-                queued_at: AgentMessage::now_ms(),
+                queued_at: ahead.unwrap_or_else(AgentMessage::now_ms),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             // The Stop may have come while the row was written.
             if !arrives_held && expected_held(&session_id) {
                 crate::held_queue::hold_again(deps, vec![row.clone()]).await;
             }
-            if at_limit {
-                joined_at_limit(deps, &session_id).await;
+            // "Don't wait" needs no lock, so it can have come meanwhile: then it
+            // is paused. Or the message ahead of it was refused once more.
+            if at_limit || waits_for_limit(deps, last.as_ref()).await? {
+                crate::limit_wait::queue::hold(deps, &session_id).await;
             }
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
@@ -791,7 +799,8 @@ pub(crate) async fn inject(
     {
         let held_for = Some(HeldFor::Limit);
         queue_notification(deps, session_id, message, entry_id, origin, held_for).await?;
-        joined_at_limit(deps, session_id).await;
+        // Paused, should "Don't wait" have come meanwhile: it needs no lock.
+        crate::limit_wait::queue::hold(deps, session_id).await;
         return Ok(outcome(last.turn_id.clone(), true, false));
     }
     let (route, stored) = super::harnesses::resolve_route(deps, None, Some(session_id)).await?;
@@ -935,14 +944,6 @@ async fn waits_for_limit(deps: &Deps, last: Option<&ExtTurnRecord>) -> Result<bo
         return Ok(false);
     };
     crate::limit_wait::queue::waits_since(deps, &last.session_id, &last.turn_id).await
-}
-
-/// A message was just queued behind the session's usage limit. "Don't wait"
-/// needs no lock, so it can have come meanwhile: then it stays paused.
-async fn joined_at_limit(deps: &Deps, session_id: &str) {
-    if !crate::limit_wait::queue::still_waits(deps, session_id).await {
-        crate::limit_wait::queue::pause(deps, session_id).await;
-    }
 }
 
 /// Park a notification in the session's queue, behind the turn it waits for.

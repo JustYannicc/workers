@@ -8,20 +8,23 @@ use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
+use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 /// Read which chats have a record, before any turn can start or end. A read
-/// that goes on failing is only logged: the loop reads them again.
-pub async fn recover(deps: &Deps) {
+/// that goes on failing is only logged: the loop reads them again. Answers the
+/// messages it paused, for [`crate::held_queue::announce`].
+pub async fn recover(deps: &Deps) -> Vec<QueuedMessage> {
     let read = || async { store::all(deps).await };
     let what = "read the chats that wait for a usage limit";
     if let Err(error) = crate::needs_you::at_boot(what, read).await {
         tracing::warn!(%error, "could not read the chats that wait for a usage limit");
     }
-    if let Err(error) = queue::recover(deps).await {
+    queue::recover(deps).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "could not look for messages held for a usage limit that is over");
-    }
+        Vec::new()
+    })
 }
 
 /// A turn is about to start on the chat. Says so on its record, if it has one.
@@ -268,7 +271,12 @@ pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) -> Result<(), Harn
                 return Ok(());
             }
             // Nor did it start the message that was to follow.
-            Box::pin(crate::functions::ext_turn::start_waiting(deps, record)).await
+            let started = Box::pin(crate::functions::ext_turn::start_waiting(deps, record)).await;
+            if started.is_err() {
+                // Nobody looks again: the wait is over.
+                queue::hold(deps, &record.session_id).await;
+            }
+            started
         }
     }
 }

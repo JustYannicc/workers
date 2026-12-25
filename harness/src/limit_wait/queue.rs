@@ -11,7 +11,7 @@
 //!
 //! What a send calls here hands out its own box, as in [`crate::held_queue`].
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -20,6 +20,7 @@ use super::{Wait, WaitState, control, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::held_queue::{self, HeldFor};
+use crate::state::QueuedMessage;
 
 /// A turn ended and left the chat's record as `wait`. `waited`: the chat waited
 /// until then. `got_through`: the turn has an answer. Says whether it waits now.
@@ -48,16 +49,18 @@ pub(super) async fn after_turn(
 
 /// Hold what waits behind the limit. Says whether the chat still waits; else
 /// what is held stays paused.
-pub(crate) async fn hold(deps: &Deps, session_id: &str) -> bool {
-    warn(
-        session_id,
-        held_queue::hold_for_limit(deps, session_id).await,
-    );
-    let waits = still_waits(deps, session_id).await;
-    if !waits {
-        pause(deps, session_id).await;
-    }
-    waits
+pub(crate) fn hold<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, bool> {
+    Box::pin(async move {
+        warn(
+            session_id,
+            held_queue::hold_for_limit(deps, session_id).await,
+        );
+        let waits = still_waits(deps, session_id).await;
+        if !waits {
+            pause(deps, session_id).await;
+        }
+        waits
+    })
 }
 
 /// The wait is over and the chat did not carry on: what waited for it goes on
@@ -136,27 +139,22 @@ pub(crate) fn may_start<'a>(
 }
 
 /// Pause what a harness that went down left held for a limit nobody waits for.
-pub(super) async fn recover(deps: &Deps) -> Result<(), HarnessError> {
+/// Answers those messages: clients can't ask for the queue yet.
+pub(super) async fn recover(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let mut held: BTreeSet<String> = crate::state::list_all_queued(&deps.iii, timeout)
-        .await?
+    let mut rows = crate::state::list_all_queued(&deps.iii, timeout).await?;
+    rows.retain(|row| row.held && row.held_for == Some(HeldFor::Limit));
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let mut waits = store::all(deps).await?;
+    waits.retain(|wait| wait.shown.state == WaitState::Waiting);
+    let waits: HashSet<String> = waits
         .into_iter()
-        .filter(|row| row.held && row.held_for == Some(HeldFor::Limit))
-        .map(|row| row.session_id)
+        .map(|wait| wait.shown.session_id)
         .collect();
-    if held.is_empty() {
-        return Ok(());
-    }
-    // After the queue: a chat that began to wait since is among them.
-    for wait in store::all(deps).await? {
-        if wait.shown.state == WaitState::Waiting {
-            held.remove(&wait.shown.session_id);
-        }
-    }
-    for session_id in held {
-        pause(deps, &session_id).await;
-    }
-    Ok(())
+    rows.retain(|row| !waits.contains(&row.session_id));
+    held_queue::hold(deps, rows, HeldFor::Stop).await
 }
 
 /// A sub-agent that waits takes no new task: its parent is told of the end of

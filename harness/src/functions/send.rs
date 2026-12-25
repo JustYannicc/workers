@@ -1962,11 +1962,16 @@ async fn try_enqueue(
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
             merged(r.turn_id)
         }
-        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
+        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d)
+            .await
+            .and_then(|seeded| match seeded {
+                Some(outcome) => Ok(Some(outcome)),
+                None => check_waits_along(&existing, options, &d).map(|()| None),
+            }) {
             // A turn that holds the session began meanwhile: what it refuses
-            // doesn't wait for it to read either.
-            Err(refused @ HarnessError::InvalidRequest(_)) => {
-                if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+            // doesn't wait for it to read either. Nor for a usage limit.
+            Err(refused @ (HarnessError::InvalidRequest(_) | HarnessError::Rejected(_))) => {
+                if crate::held_queue::take_back(deps, session_id, &entry_id).await? {
                     crate::held_queue::hold_again(deps, released).await;
                     return Err(refused);
                 }
@@ -2003,21 +2008,27 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
 
 /// A chat that waits for its usage limit reads what joins its queue with the
 /// options of its last turn, as a running one does. What a send asks for and
-/// would not get then is refused, never dropped.
+/// would not get then is refused, never dropped. So is a sub-agent's new task
+/// ([`crate::limit_wait::queue::refuse_task`]).
 fn check_waits_along(
     last: &TurnRecord,
     incoming: &TurnOptions,
     d: &Delivery<'_>,
 ) -> Result<(), HarnessError> {
-    let folder = incoming.keeps_to_folder() && !last.options.keeps_to_folder();
+    // Only a spawn names whose turn it is: any other message continues the chat's.
+    if d.lineage.parent.is_some() || d.lineage.display_parent_session_id.is_some() {
+        return Err(crate::limit_wait::queue::refuse_task(&last.session_id));
+    }
+    let folder = filesystem_root_refresh_needed(&last.options, incoming)
+        || (incoming.keeps_to_folder() && !last.options.keeps_to_folder());
     let ledger = d.budget_ledger.is_some() && last.options.budget_ledger.is_none();
     if !folder && !ledger && !d.skills_explicit {
         return Ok(());
     }
     Err(HarnessError::InvalidRequest(format!(
-        "session {} waits for its usage limit and reads this with the options it has: a folder \
-         boundary, a budget ledger or skills of its own can't be added. Send this when the chat \
-         has carried on, or to a new session.",
+        "session {} waits for its usage limit and reads this with the options it has: another \
+         folder or folder boundary, a budget ledger or skills can't come with it. Send this when \
+         the chat has carried on, or to a new session.",
         last.session_id
     )))
 }

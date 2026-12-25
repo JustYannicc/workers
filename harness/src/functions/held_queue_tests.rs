@@ -742,13 +742,58 @@ async fn a_message_that_meets_the_end_of_the_wait_takes_nothing_along() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_a_waiting_chat_could_not_keep_to_is_refused() {
     let stack = at_the_limit().await;
-    let mut confined = request("s", "agent", None, None);
-    confined.options.as_mut().unwrap().metadata = Some(json!({ "fs_scope": {
-        "root": "/work", "boundary": "workspace" } }));
+    for scope in [
+        json!({ "root": "/work", "boundary": "workspace" }),
+        json!({ "root": "/elsewhere" }),
+    ] {
+        let mut confined = request("s", "agent", None, None);
+        confined.options.as_mut().unwrap().metadata = Some(json!({ "fs_scope": scope }));
 
-    let refused = handle_call(&stack.deps, confined).await.unwrap_err();
+        let refused = handle_call(&stack.deps, confined).await.unwrap_err();
 
-    assert!(refused.to_string().contains("usage limit"), "{refused}");
+        assert!(refused.to_string().contains("usage limit"), "{refused}");
+        assert_eq!(rows(&stack).await.len(), 2);
+    }
+}
+
+// Prevents: a parent that waits for a task its sub-agent never began, because the
+// child came to its limit just as the task was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_meets_the_limit_is_refused() {
+    let stack = at_the_limit().await;
+    let cfg = stack.deps.cfg().await;
+    let task = AgentMessage::user_text("next task");
+    let lineage = TurnLineage {
+        display_parent_session_id: Some("above".into()),
+        ..Default::default()
+    };
+    let options = turn(&stack).await.options;
+    let sent = deliver(
+        &stack.deps,
+        &cfg,
+        "s",
+        options,
+        Delivery {
+            channel: DeliveryChannel::InvokedAgent,
+            continuation_entry_id: None,
+            message: &task,
+            entry_id: None,
+            origin: None,
+            lineage: &lineage,
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            written_at: None,
+            keyed: false,
+            inherits_prompt: false,
+            budget_ledger: None,
+            voice: None,
+            hold_on_restart: false,
+        },
+    )
+    .await;
+
+    let code = sent.err().and_then(|refused| refused.rejected_code());
+    assert_eq!(code.as_deref(), Some("child_waits_for_limit"));
     assert_eq!(rows(&stack).await.len(), 2);
 }
 

@@ -69,6 +69,16 @@ async fn carries_on(stack: &Stack) -> String {
     stack.record("s1").await.turn_id
 }
 
+/// The answer got through, and the harness goes down before it does more.
+async fn completes_unnoted(stack: &Stack) {
+    let running = stack.record("s1").await;
+    let mut done = running.clone();
+    done.status = TurnStatus::Completed;
+    done.ended_at = Some(AgentMessage::now_ms());
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&done)).await;
+    assert!(swapped.unwrap());
+}
+
 const BOTH: [&str; 2] = ["e_idem_second", "e_idem_third"];
 
 // Prevents: a queue that runs message by message into the same limit, and one
@@ -203,17 +213,47 @@ async fn a_chat_that_gives_up_leaves_its_queue_paused() {
 async fn an_answer_nobody_noted_still_lets_the_queue_go() {
     let stack = hit_with_a_queue().await;
     carries_on(&stack).await;
-    let running = stack.record("s1").await;
-    let mut done = running.clone();
-    done.status = TurnStatus::Completed;
-    done.ended_at = Some(AgentMessage::now_ms());
-    let swapped = swap_record(&stack.deps, Some(&running), Some(&done)).await;
-    assert!(swapped.unwrap());
+    completes_unnoted(&stack).await;
 
     carries_on(&stack).await;
 
     assert_eq!(started_with(&stack)[2], BOTH[0]);
     assert_eq!(rows(&stack).await, [(BOTH[1].to_string(), None)]);
+}
+
+// Prevents: the same queue left with nobody who looks at it, when its first message
+// can't start then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_that_cannot_start_after_an_answer_nobody_noted_is_paused() {
+    let stack = hit_with_a_queue().await;
+    carries_on(&stack).await;
+    completes_unnoted(&stack).await;
+    stack.data.lock().unwrap().fail_append = true;
+
+    carries_on(&stack).await;
+
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: what the person writes read after the whole queue, because the message
+// before it never reached the agent and goes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn behind_a_message_handed_over_again_the_persons_next_goes_ahead_of_the_queue() {
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    says(&stack, "second").await;
+    let mut refused = at_limit(AgentMessage::now_ms() + HOUR);
+    refused["undelivered"] = json!(true);
+    end(&stack, "s1", &turn, refused).await;
+
+    says(&stack, "now").await;
+
+    let order: Vec<String> = rows(&stack).await.into_iter().map(|row| row.0).collect();
+    assert_eq!(order, ["e_idem_now", BOTH[0]]);
+    let handed_over = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &handed_over, json!({})).await;
+    assert_eq!(started_with(&stack)[2], "e_idem_now");
 }
 
 // Prevents: a parent that waits for hours for a task its sub-agent never began.
