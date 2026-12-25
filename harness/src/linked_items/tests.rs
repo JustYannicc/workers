@@ -22,164 +22,34 @@ fn read(url: &str) -> Option<LinkedItem> {
     .ok()
 }
 
+/// The cases that the console's own reading of addresses runs too.
+fn addresses(list: &str) -> Vec<Value> {
+    let file: Value =
+        serde_json::from_str(include_str!("../../tests/golden/item-addresses.json")).unwrap();
+    file[list].as_array().unwrap().clone()
+}
+
 #[test]
 fn an_address_names_its_item() {
-    for (url, id, provider, label, own) in [
-        (
-            "https://github.com/Acme/Shop/pull/482/files#diff-1",
-            "pull_request:github.com/acme/shop#482",
-            "github",
-            "#482",
-            "https://github.com/Acme/Shop/pull/482",
-        ),
-        (
-            "https://github.com/acme/shop/issues/7?x=1",
-            "issue:github.com/acme/shop#7",
-            "github",
-            "#7",
-            "https://github.com/acme/shop/issues/7",
-        ),
-        (
-            "https://code.example.com:8443/acme/shop/pull/3",
-            "pull_request:code.example.com:8443/acme/shop#3",
-            "github",
-            "#3",
-            "https://code.example.com:8443/acme/shop/pull/3",
-        ),
-        (
-            "https://gitlab.example.com/a/b/shop/-/merge_requests/12/diffs",
-            "pull_request:gitlab.example.com/a/b/shop#12",
-            "gitlab",
-            "!12",
-            "https://gitlab.example.com/a/b/shop/-/merge_requests/12",
-        ),
-        (
-            "https://code.example.com/a/shop/-/issues/incident/5",
-            "issue:code.example.com/a/shop#5",
-            "gitlab",
-            "#5",
-            "https://code.example.com/a/shop/-/issues/5",
-        ),
-        (
-            "https://gitlab.com/a/shop/-/work_items/5",
-            "issue:gitlab.com/a/shop#5",
-            "gitlab",
-            "#5",
-            "https://gitlab.com/a/shop/-/work_items/5",
-        ),
-        (
-            "https://bitbucket.org/acme/shop/pull-requests/9/diff",
-            "pull_request:bitbucket.org/acme/shop#9",
-            "bitbucket",
-            "#9",
-            "https://bitbucket.org/acme/shop/pull-requests/9",
-        ),
-        (
-            "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12/overview",
-            "pull_request:code.example.com/git/shop/till#12",
-            "bitbucket",
-            "#12",
-            "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12",
-        ),
-        (
-            "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
-            "pull_request:code.example.com/repos/shop/till#12",
-            "bitbucket",
-            "#12",
-            "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
-        ),
-        (
-            "https://code.example.com/users/ada/repos/till/pull-requests/3",
-            "pull_request:code.example.com/~ada/till#3",
-            "bitbucket",
-            "#3",
-            "https://code.example.com/users/ada/repos/till/pull-requests/3",
-        ),
-        (
-            "https://codeberg.org/acme/shop/issues/4",
-            "issue:codeberg.org/acme/shop#4",
-            "forgejo",
-            "#4",
-            "https://codeberg.org/acme/shop/issues/4",
-        ),
-        (
-            "https://acme.atlassian.net/browse/shop-7?focusedCommentId=1",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "https://acme.atlassian.net/jira/software/projects/SHOP/boards/1?selectedIssue=SHOP-7",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues/SHOP-7",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "https://acme.atlassian.net/jira/core/projects/SHOP/issues/?selectedIssue=shop-7",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "http://jira.example.com/jira/browse/SHOP-7",
-            "issue:jira.example.com/jira/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "http://jira.example.com/jira/browse/SHOP-7",
-        ),
-        (
-            "https://linear.app/acme/issue/ENG-123/fix-the-till",
-            "issue:linear.app/acme#eng-123",
-            "linear",
-            "ENG-123",
-            "https://linear.app/acme/issue/ENG-123",
-        ),
-    ] {
+    for case in addresses("items") {
+        let of = |field: &str| case[field].as_str().unwrap();
+        let url = of("address");
         let item = read(url).unwrap_or_else(|| panic!("{url} names an item"));
-        assert_eq!(item.id, id, "{url}");
-        assert_eq!(item.provider, provider, "{url}");
-        assert_eq!(item.label, label, "{url}");
-        assert_eq!(item.url.as_deref(), Some(own), "{url}");
+        assert_eq!(item.id, of("id"), "{url}");
+        assert_eq!(item.kind, of("kind"), "{url}");
+        assert_eq!(item.provider, of("provider"), "{url}");
+        assert_eq!(item.label, of("label"), "{url}");
+        assert_eq!(item.url.as_deref(), Some(of("page")), "{url}");
         // The page it names is the same item.
-        assert_eq!(read(own).map(|again| again.id), Some(item.id), "{url}");
+        let again = read(of("page")).map(|again| again.id);
+        assert_eq!(again, Some(item.id), "{url}");
     }
 }
 
 #[test]
 fn an_address_that_names_no_item_is_refused() {
-    for url in [
-        "https://github.com/acme/shop",
-        "https://github.com/acme/shop/pulls",
-        "https://github.com/acme/shop/pull/0",
-        "https://github.com/acme/shop/pull/7a",
-        // Anybody's path, on a host that says nothing.
-        "https://example.com/acme/shop/issues/7",
-        // A group's own work item, such as an epic.
-        "https://gitlab.com/groups/acme/shop/-/work_items/5",
-        // GitHub's list of them, not one.
-        "https://github.com/acme/shop/pulls/7",
-        // A file of a self-hosted Bitbucket.
-        "https://code.example.com/projects/SHOP/repos/till/browse/release-7",
-        "https://notlinear.app/acme/issue/ENG-1",
-        "https://example.com/browse/main",
-        "https://example.com/?selectedIssue=SHOP-7",
-        "https://example.com/jira/software/c/projects/SHOP/issues/SHOP-7",
-        "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues",
-        "javascript:alert(1)",
-        "file:///etc/passwd",
-        "acme/shop#7",
-    ] {
-        assert!(read(url).is_none(), "{url}");
+    for url in addresses("none") {
+        assert!(read(url.as_str().unwrap()).is_none(), "{url}");
     }
 }
 
