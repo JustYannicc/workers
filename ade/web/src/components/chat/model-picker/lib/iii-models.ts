@@ -35,7 +35,7 @@ const EFFORT = 'effort'
 const FAST_MODE = 'fastMode'
 const SERVICE_TIER = 'serviceTier'
 /** The levels known by name, least to most. */
-const EFFORT_ORDER = [
+export const EFFORT_ORDER = [
   'none',
   'minimal',
   'low',
@@ -290,9 +290,14 @@ export function nextEffort(
   const levels = levelsOf(descriptors).filter(({ id }) => !levelNote(id))
   if (levels.length < 2) return null
   const now = effortOn(descriptors, level)
-  const at = levels.findIndex(({ id, isDefault }) =>
-    now === DEFAULT ? isDefault : id === now,
-  )
+  // Nothing chosen: what the row says is in use, else the model's default.
+  const inUse = descriptors.find(isEffort)?.currentValue
+  const at =
+    now !== DEFAULT || levels.some(({ id }) => id === DEFAULT)
+      ? levels.findIndex(({ id }) => id === now)
+      : levels.findIndex(({ id, isDefault }) =>
+          inUse === undefined ? isDefault : id === inUse,
+        )
   return levels[(at + 1) % levels.length].id
 }
 

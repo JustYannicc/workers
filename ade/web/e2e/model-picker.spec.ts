@@ -215,6 +215,27 @@ test('⌘2 picks the second row, and the arrows bring a far one into sight', asy
   await expect(page.locator('[data-highlighted]')).toBeInViewport({ ratio: 1 })
 })
 
+test('without options it stays in a short or a narrow window, and its list scrolls', async ({
+  page,
+}) => {
+  for (const [width, height] of [
+    [1180, 760],
+    [1180, 300],
+    [340, 300],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await openPicker(page, '?plain')
+    await tab(page, 'iii').click()
+    const box = await boxOf(page)
+    expect(box.y, `${width}x${height}`).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height).toBeLessThanOrEqual(height)
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(width)
+    const list = await page.locator('[data-model-picker-content]').boundingBox()
+    expect(list?.height).toBeLessThanOrEqual(box.height)
+  }
+})
+
 test('on a phone the effort is under the list, nothing wider than the screen', async ({
   page,
 }) => {

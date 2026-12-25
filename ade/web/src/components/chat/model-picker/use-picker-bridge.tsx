@@ -196,10 +196,16 @@ export function usePickerBridge(
         ...(entry.id === DEFAULT_HARNESS_ID &&
         list.state === 'ready' &&
         list.options.length === 0
-          ? {
-              notice: 'No models yet. Add a provider to get some.',
-              setupLabel: 'Add a provider',
-            }
+          ? list.providers.length > 0
+            ? {
+                notice:
+                  'No models yet. One of your providers has to be set up.',
+                setupLabel: 'Open providers',
+              }
+            : {
+                notice: 'No models yet. Add a provider to get some.',
+                setupLabel: 'Add a provider',
+              }
           : list.options.length > 0 && offered.length === 0
             ? {
                 notice: `You hid all models of ${entry.name}.`,
@@ -414,8 +420,12 @@ export function usePickerBridge(
               } else if (input.onAddProvider) input.onAddProvider()
               else {
                 onClose()
+                const { options: models, providers } = listOf(
+                  ownEntry(instanceId, choice),
+                )
+                // One that is there but not set up is found among the others.
                 requestModelLibrary(
-                  listOf(ownEntry(instanceId, choice)).options.length > 0
+                  models.length > 0 || providers.length > 0
                     ? { view: 'library' }
                     : { view: 'add-provider' },
                 )
@@ -443,16 +453,8 @@ export function usePickerBridge(
       optionsDisabled: fixed,
       ...(showReasoningEffort
         ? {
-            effortColumn: (
-              <fieldset disabled={fixed} className="contents">
-                <ComposerEffortColumn traits={traits} />
-              </fieldset>
-            ),
-            footer: (
-              <fieldset disabled={fixed} className="contents">
-                <ComposerPickerFooter traits={traits} />
-              </fieldset>
-            ),
+            effortColumn: <ComposerEffortColumn traits={traits} />,
+            footer: <ComposerPickerFooter traits={traits} />,
           }
         : {}),
     },

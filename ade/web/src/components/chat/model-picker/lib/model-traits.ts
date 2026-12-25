@@ -44,6 +44,14 @@ export function isReasoningSelect(
   return descriptor.type === 'select' && isReasoningControl(descriptor)
 }
 
+/** The reasoning, wherever it stands in the list, else the first select. */
+export const primarySelect = (
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+) =>
+  descriptors.find(isReasoningSelect) ??
+  descriptors.find((descriptor) => descriptor.type === 'select') ??
+  null
+
 export function replaceDescriptorCurrentValue(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
   descriptorId: string,
@@ -85,8 +93,7 @@ export function getPromptControlledTraits(
   prompt: string,
   allowPromptInjectedEffort = true,
 ) {
-  const primarySelectDescriptor =
-    descriptors.find((descriptor) => descriptor.type === 'select') ?? null
+  const primarySelectDescriptor = primarySelect(descriptors)
   const ultrathinkPromptControlled =
     allowPromptInjectedEffort &&
     (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&

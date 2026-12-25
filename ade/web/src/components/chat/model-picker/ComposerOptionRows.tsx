@@ -71,6 +71,8 @@ export function OptionMenuRow(props: {
   tabStop: boolean
 }) {
   const { descriptor, traits } = props
+  // The fieldset stops the row, not a menu that is open already.
+  const { disabled } = use(DockedPickerContext)
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
@@ -79,7 +81,7 @@ export function OptionMenuRow(props: {
   const current = choices.find((choice) => choice.id === value)?.label ?? ''
   return (
     <DropdownMenu
-      open={open}
+      open={open && !disabled}
       // A modal menu would cover the picker, so the next click there would only close it.
       modal={false}
       onOpenChange={setOpen}
