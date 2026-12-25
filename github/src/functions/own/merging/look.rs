@@ -34,7 +34,8 @@ const ROOT: &str = "tree { entries { name type mode oid } }";
 fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
     let mut takes = String::from("$owner: String!, $name: String!, $number: Int!");
     let mut item = String::from(
-        "title repository { id nameWithOwner } state isDraft headRefOid baseRefName mergeStateStatus isMergeQueueEnabled",
+        "title repository { id nameWithOwner } state isDraft headRefOid headRefName baseRefName mergeStateStatus isMergeQueueEnabled
+        body closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } }",
     );
     if !on_host {
         item.push_str(" stack { id }");
@@ -43,9 +44,8 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
     if about != About::Asked {
         item.push_str(&format!(
             "
-        author {{ ... on User {{ id }} ... on Bot {{ id }} }} isCrossRepository headRepository {{ id }} headRefName createdAt
+        author {{ ... on User {{ id }} ... on Bot {{ id }} }} isCrossRepository headRepository {{ id }} createdAt
         baseRef {{ target {{ oid ... on Commit {{ {ROOT} }} }} }} mergeable reviewDecision isInMergeQueue
-        body closingIssuesReferences(first: 100) {{ totalCount nodes {{ repository {{ id }} }} }}
         autoMergeRequest(includeStack: true) {{ enabledAt }}
         headRef {{
           ever: associatedPullRequests {{ totalCount }}

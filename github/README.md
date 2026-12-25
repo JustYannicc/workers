@@ -398,8 +398,9 @@ say counts as missing:
 
 It merges exactly the commit it looked at (`--match-head-commit`), whether the
 call named it or not. GitHub ties a merge to nothing but the commit, so while one
-is looked at and merged, `github::pr::edit` and `github::pr::edit-any` wait, which
-can send it into another branch, and a merge waits for them. Who waits longer than
+is looked at and merged, `github::pr::edit`, `github::issue::edit` and the `-any`
+of both wait, which can send it into another branch or change what it closes, and
+a merge waits for them. Who waits longer than
 `default_timeout_ms` is refused with `busy`, and nothing was written.
 
 **`queue`** is for a repository where a bot lands. There `github::pr::merge`
@@ -425,9 +426,9 @@ bot lands, and these ask everywhere.
 **`github::pr::merge-any`** needs `head_sha` and `base`, and merges that commit
 into that branch or nothing. The refusal of the other one has both. Its line says
 them, the commit by its first 16 letters and the branch whole, how it is merged,
-whether the branch is deleted, whether it goes past a bot, also when nobody can
-tell, whether it closes issues in other repositories, and why it asks. `refuse`
-holds for it too. Where the branch has a merge queue it needs `auto: true`
+whether the branch is deleted, whether it goes past a bot and whether it closes
+issues in other repositories, both also when nobody can tell, and why it asks.
+`refuse` holds for it too. Where the branch has a merge queue it needs `auto: true`
 (`merge_queue`): gh leaves it to the queue then, which merges later, with whatever
 is pushed until then.
 
@@ -484,6 +485,10 @@ Whatever the repository, these ask too:
   `contains(github.event.head_commit.message, '[skip ci]')` for a message without
   it; with letters outside of ASCII on either side they are not. A job that runs a
   workflow of another repository asks too.
+- **A title or a text that closes an issue of another repository** with the merge
+  of the pull request, in `github::pr::edit` and `github::issue::edit`: a word like
+  `Fixes` before it, also at the end of what stands before it in the message of
+  the merge, such as the title.
 - **Somebody who is told:** a call that assigns somebody or takes them off, and
   any `@` in a title or a text, also written as `&commat;` or as a number
   (`&#64;`). An e-mail address is one as well, but not in a commit's message: an
@@ -516,12 +521,13 @@ name or the number means, `…-any` is refused too, with `github_error`.
 Each `…-any` has its describer, `…-any::describe`, marked `read_only`. Its line
 says what is done, where, to which number and to whom it is assigned; what that
 can set off, in words that are always the same; whom it names, as many as fit
-and how many more; then the title and the texts as far as they fit, or how many
-there are. When the first two don't fit, the call is refused with `too_long`. A
-commit is shown by its first 16 letters.
+and how many more; then the title and the texts as far as they fit, and how many
+more there are. When what it does doesn't fit, with the first 12 letters of the
+first text or, for a commit, with room for its message and its paths, the call is
+refused with `too_long`. A commit is shown by its first 16 letters.
 
 Of a call that a landing bot may take for its sign (its label put on or taken off,
-another base, any text on a pull request) the line says so, also when nobody can
+another base, any comment, answer or review) the line says so, also when nobody can
 tell whether one lands there.
 
 The line also has the title of the pull request or the issue, the name of a run
@@ -541,8 +547,8 @@ A person presses the button there, so with the flag the pages call `…-any`. Fo
 what reaches others or can't be taken back (a comment, an answer, a review, a new
 issue, closing one, assigning, running a workflow again, and whatever may start a
 workflow) they show that line first and take a second click. A merge has its own
-sheet, and takes a second click only where a bot lands. This guards against
-slips. It is no protection against an agent that uses the person's own browser:
+sheet, and takes a second click only where a bot lands. Running again what failed
+and merging then is one question, before either. This guards against slips. It is no protection against an agent that uses the person's own browser:
 nothing tells its clicks from theirs, and no approval gate is in between.
 
 ### Limits of the flag
@@ -625,8 +631,11 @@ nothing tells its clicks from theirs, and no approval gate is in between.
   a note there. No function asks for that: not in a private repository, not in
   the message of a commit to a public one, and not in the edit of a pull request
   elsewhere. With a word like `Fixes` before it, it closes that one, once it is in
-  the default branch: a merge asks for that, and `github::commit::create` to the
-  default branch does not.
+  the default branch. `github::commit::create` always refuses that branch
+  (`default_branch`): a commit to another one closes nothing until it is merged,
+  and the merge asks.
+- A run of gh that is stopped at its time limit may have sent its write already.
+  It can still arrive at GitHub then, after the next edit or merge began.
 - The line does not show the content of a commit's files, nor on which lines the
   comments of a review are.
 

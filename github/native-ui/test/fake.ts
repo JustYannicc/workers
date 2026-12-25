@@ -292,6 +292,7 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
       return { summary, may_start: w.starts }
     }
     calls[`${fn}-any`] = (p: Json) => {
+      fails(`${fn}-any`)
       if (!w.rules) throw new HostError('function_not_found', `${fn}-any`)
       if (p.add_labels || p.remove_labels) throw new HostError('labels_apart', 'Labels have a function of their own')
       if (fn === 'github::pr::merge' && !(p.head_sha && p.base)) throw new HostError('no_commit', 'It needs head_sha')

@@ -2,6 +2,7 @@
 
 use super::super::super::line::{Heard, LINE, quoted, short, whole};
 use super::super::super::pr::{MergeMethod, MergeRequest};
+use super::closing;
 
 pub(super) const TOO_LONG: &str =
     "The repository and the branch have to fit into the line a person reads, and here they don't.";
@@ -10,7 +11,7 @@ const MAYBE: &str = ", maybe past a landing bot";
 const ELSEWHERE: &str = ", closes issues elsewhere";
 /// A merge queue decides how it merges.
 const QUEUE: &str = ", by its merge queue";
-const MAYBE_QUEUE: &str = " or by a merge queue";
+const MAYBE_QUEUE: &str = " or by a queue";
 
 /// What is merged, which commit and into what: whole, or none. Then the title and
 /// why it asks, as far as they fit. `bot`: whether one lands there otherwise. What
@@ -28,7 +29,7 @@ pub(super) fn line(call: &MergeRequest, heard: &Heard, bot: Option<bool>) -> Opt
     let is_auto = call.auto == Some(true);
     let method = match call.method {
         MergeMethod::Merge => ", with a merge commit",
-        MergeMethod::Squash => ", squashed into one commit",
+        MergeMethod::Squash => ", squashed",
         MergeMethod::Rebase => ", rebased",
     };
     let way = match heard.queue {
@@ -38,15 +39,15 @@ pub(super) fn line(call: &MergeRequest, heard: &Heard, bot: Option<bool>) -> Opt
     };
     let mut after = String::new();
     if call.delete_branch == Some(true) {
-        after.push_str(", then delete its branch");
+        after.push_str(", deleting its branch");
     }
     if is_auto {
-        after.push_str(", now or later by itself, with what is pushed by then");
+        after.push_str(", now or later, with what is pushed by then");
     }
     // Room for the longest of it always: a call is not refused by what a list or
     // GitHub says, or does not say in time.
     let longest = long(method) + if is_auto { long(MAYBE_QUEUE) } else { 0 };
-    let longest = longest.max(long(QUEUE)) + long(MAYBE) + long(ELSEWHERE);
+    let longest = longest.max(long(QUEUE)) + long(MAYBE) + long(closing::MAYBE);
     let mut left = LINE.checked_sub(long(&line) + long(&how) + long(&after) + longest)?;
     how.push_str(&way);
     how.push_str(&after);
@@ -61,9 +62,11 @@ pub(super) fn line(call: &MergeRequest, heard: &Heard, bot: Option<bool>) -> Opt
         Some(false) => "",
         None => MAYBE,
     });
-    if heard.elsewhere {
-        line.push_str(ELSEWHERE);
-    }
+    line.push_str(match heard.elsewhere {
+        Some(true) => ELSEWHERE,
+        Some(false) => "",
+        None => closing::MAYBE,
+    });
     const SINCE: &str = ". It asks since ";
     if let Some(why) = heard.why.as_ref().filter(|_| left > SINCE.len() + 12) {
         line.push_str(SINCE);

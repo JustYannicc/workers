@@ -162,8 +162,10 @@ fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
         }
         Err(Github::NotTold) => return asks("GitHub does not say whether it changes .github"),
     }
-    if let Some(why) = closing::elsewhere(seen) {
-        return asks(why);
+    match closing::elsewhere(seen) {
+        Ok(false) => {}
+        Ok(true) => return asks(closing::CLOSES),
+        Err(why) => return asks(why),
     }
     let mut later = Ok(());
     match of_checks(item) {

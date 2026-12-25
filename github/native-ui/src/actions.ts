@@ -2,7 +2,7 @@
 
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import type { Card, ChangedFile, Check, Item, Person, Problem, Ref, Remark } from './model/api'
-import { endsOf, failureText, nameOf } from './model/say'
+import { endsOf, failureText, listed, nameOf } from './model/say'
 import { type Goal, quoted } from './model/text'
 import { askedAgain, askRules, changed, FN, failOf, forgetRerun, itemSlot, rerunTaken, rulesOn } from './store'
 
@@ -49,21 +49,27 @@ const FINAL = [
   FN.issueCreate,
 ] as string[]
 
+/** The line that a person reads who is asked about an agent's call; null when it does not come in time. */
+const lineOf = (fn: string, payload: JsonObject): Promise<JsonObject | null> =>
+  iii
+    .call<JsonObject>(`${ASKED[fn]}::describe`, { arguments: payload, within_ms: 3_000 }, { timeoutMs: 5_000 })
+    .catch(() => null)
+const UNREAD = 'What it may set off could not be read.'
+const UNREAD_BOT = 'Whether a bot lands there could not be read.'
+
 let asking: Promise<unknown> = Promise.resolve()
 /**
  * The second click, over the line that a person reads who is asked about an
  * agent's call: what exactly will happen, and what it may set off.
  */
 async function sure(what: string, fn: string, payload: JsonObject): Promise<boolean> {
-  const line = await iii
-    .call<JsonObject>(`${ASKED[fn]}::describe`, { arguments: payload, within_ms: 3_000 }, { timeoutMs: 5_000 })
-    .catch(() => null)
+  const line = await lineOf(fn, payload)
   const assigns = !!(payload.add_assignees || payload.remove_assignees)
   if (!FINAL.includes(fn) && !assigns && line?.may_start === false) return true
   const ask = () =>
     iii.ui.confirm({
       title: `${what[0].toUpperCase()}${what.slice(1)}?`,
-      message: String(line?.summary || 'What it may set off could not be read.'),
+      message: String(line?.summary || UNREAD),
       confirm: 'Do it',
     })
   // One question at a time: several checks can run again with one press.
@@ -83,7 +89,12 @@ async function send(fn: string, payload: JsonObject, repo: string): Promise<Answ
     changed(repo)
   }
 }
-const whyNot = ({ code, message }: Problem): string => {
+const whyNot = ({ code, message }: Problem, repo: string): string => {
+  // The worker's words for these are for an agent, who has a person to go to.
+  const list = 'the list of repositories where iii opens and merges nothing'
+  if (code === 'takes_none') return `${repo} is on ${list}. Do it on GitHub yourself.`
+  if (code === 'rules_unreadable')
+    return `Whether ${repo} is on ${list} could not be read. Try again later, or do it on GitHub yourself.`
   const { title, detail } = failureText(code, message)
   return ['github_error', 'not_connected', ''].includes(code) ? message : `${title}. ${detail}`
 }
@@ -91,25 +102,39 @@ const whyNot = ({ code, message }: Problem): string => {
 /**
  * Calls a write; a failure is a toast that begins with `what`. So is an answer
  * that nothing was done, since somebody was faster: `lost` says what of the
- * person's did not get there.
+ * person's did not get there. `part`: of something that the person said yes to as
+ * a whole, so it asks no more; what already went stays, and a failure offers to
+ * take that back.
  */
-async function act(what: string, fn: string, payload: JsonObject, repo: string, lost = ''): Promise<JsonObject | null> {
+async function act(
+  what: string,
+  fn: string,
+  payload: JsonObject,
+  repo: string,
+  lost = '',
+  part?: { stays: string; undo: () => unknown },
+): Promise<JsonObject | null> {
   const on = !!ASKED[fn] && (await rulesOn())
-  if (on) {
+  const say = (text: string, kind: 'info' | 'error' = 'info') => {
+    if (!part) return toast(text, kind)
+    void iii.ui.toast(`${text.replace(/\.$/, '')}. ${part.stays}`, { kind, action: 'Undo' }).then((undo) => {
+      if (undo) void part.undo()
+    })
+  }
+  if (on && !part) {
     try {
       if (!(await sure(what, fn, payload))) return null
     } catch (e) {
-      toast(`Couldn’t ${what}: ${whyNot(failOf(e))}`, 'error')
+      toast(`Couldn’t ${what}: ${whyNot(failOf(e), repo)}`, 'error')
       return null
     }
   }
   const { said, failed } = await send(on ? ASKED[fn] : (PLAIN[fn] ?? fn), payload, repo)
   // The worker started again since this page asked.
   if (['ask_first', 'labels_apart', 'function_not_found'].includes(failed?.code ?? '')) void askRules()
-  if (failed?.code === 'timeout')
-    toast(`GitHub took too long to ${what}. See whether it is there before you do it again`)
-  else if (failed) toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
-  else if (said.unchanged) toast(`Nothing to do: ${[said.note, lost].filter(Boolean).join('. ')}`)
+  if (failed?.code === 'timeout') say(`GitHub took too long to ${what}. See whether it is there before you do it again`)
+  else if (failed) say(`Couldn’t ${what}: ${whyNot(failed, repo)}`, 'error')
+  else if (said.unchanged) say(`Nothing to do: ${[said.note, lost].filter(Boolean).join('. ')}`)
   else return said
   return null
 }
@@ -148,9 +173,14 @@ export async function copy(text: string, what: string): Promise<void> {
 
 // ── Checks ──────────────────────────────────────────────────────────────────
 
-export async function runAgain(r: Ref, run: number, name: string): Promise<boolean> {
+const failedOf = (r: Ref, run: number): JsonObject => ({ repo: r.repo, run_id: run, failed: true })
+/** `merging`: it was asked about together with the merge, which waits for it now. */
+export async function runAgain(r: Ref, run: number, name: string, merging = false): Promise<boolean> {
   askedAgain({ ...r, run, name, at: Date.now(), taken: null, old: endsOf(itemSlot(r).value(), run) || null })
-  const ok = await act(`run ${name} again`, FN.rerun, { repo: r.repo, run_id: run, failed: true }, r.repo)
+  const part = merging
+    ? { stays: `#${r.number} still goes in by itself once it passes`, undo: () => stopAuto(r) }
+    : undefined
+  const ok = await act(`run ${name} again`, FN.rerun, failedOf(r, run), r.repo, '', part)
   if (ok) rerunTaken(run)
   else forgetRerun(run)
   return !!ok
@@ -257,15 +287,22 @@ export interface Way {
   auto: boolean
 }
 
+const payloadOf = (r: Ref, way: Way): JsonObject => ({
+  ...at(r),
+  method: way.method,
+  head_sha: way.sha,
+  base: way.base,
+  ...(way.auto ? { auto: true } : {}),
+  ...(way.deleteBranch ? { delete_branch: true } : {}),
+})
+
 /** Whether a person wants what a bot would land there to go in past it. Asked also when nobody can tell. */
 async function past(r: Ref, payload: JsonObject): Promise<boolean> {
-  const line = await iii
-    .call<JsonObject>(`${ASKED[FN.merge]}::describe`, { arguments: payload, within_ms: 3_000 }, { timeoutMs: 5_000 })
-    .catch(() => null)
+  const line = await lineOf(FN.merge, payload)
   if (line?.past_bot === false) return true
   return iii.ui.confirm({
     title: `Merge ${whole(r)} yourself?`,
-    message: String(line?.summary || 'Whether a bot lands there could not be read.'),
+    message: String(line?.summary || UNREAD_BOT),
     confirm: 'Merge',
   })
 }
@@ -275,14 +312,12 @@ async function past(r: Ref, payload: JsonObject): Promise<boolean> {
  * number. What became of it is read from GitHub: gh also ends well when it
  * merged at once what was to wait, put it in a queue, or did nothing. With the
  * repository rules it goes past a bot that lands there: that takes a second
- * click, since the sheet does not say so.
+ * click, since the sheet does not say so. `asked`: that was asked already.
  */
-export async function merge(r: Ref, way: Way): Promise<Went | null> {
-  const payload: JsonObject = { ...at(r), method: way.method, head_sha: way.sha, base: way.base }
-  if (way.auto) payload.auto = true
-  if (way.deleteBranch) payload.delete_branch = true
+export async function merge(r: Ref, way: Way, asked = false): Promise<Went | null> {
+  const payload = payloadOf(r, way)
   const on = await rulesOn()
-  if (on && !(await past(r, payload))) return null
+  if (on && !asked && !(await past(r, payload))) return null
   const { said, failed } = await send(on ? ASKED[FN.merge] : FN.merge, payload, r.repo)
   if (['no_commit', 'no_base', 'ask_first', 'function_not_found'].includes(failed?.code ?? '')) void askRules()
   const slot = itemSlot(r)
@@ -290,13 +325,14 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
   const item = slot.error() || slot.value()?.late ? null : slot.value()
   const n = `#${r.number}`
   if (item?.card.state === 'MERGED') {
-    if (failed && failed.code !== 'timeout') toast(`${n} is in, but not all of it was done: ${whyNot(failed)}`, 'error')
+    if (failed && failed.code !== 'timeout')
+      toast(`${n} is in, but not all of it was done: ${whyNot(failed, r.repo)}`, 'error')
     else if (said?.unchanged) toast(`${n} was in already`)
     else toast(`${n} is in`, 'success')
     return 'in'
   }
   if (failed && failed.code !== 'timeout') {
-    toast(`Couldn’t merge ${n}: ${whyNot(failed)}`, 'error')
+    toast(`Couldn’t merge ${n}: ${whyNot(failed, r.repo)}`, 'error')
     return null
   }
   if (item?.pull?.inQueue) {
@@ -315,6 +351,32 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
       : `Sent, but whether ${n} is in could not be read`,
   )
   return 'unknown'
+}
+
+/** One of `brokenRuns`. */
+type Broken = { run: number; name: string }
+/**
+ * Merges once what failed ran again and passed. With the repository rules one
+ * question stands before both, so that a no leaves nothing behind.
+ */
+export async function runAgainThenMerge(r: Ref, way: Way, broken: Broken[]): Promise<Went | null> {
+  const on = await rulesOn()
+  if (on) {
+    const [merges, ...runs] = await Promise.all([
+      lineOf(FN.merge, payloadOf(r, way)),
+      ...broken.map(({ run }) => lineOf(FN.rerun, failedOf(r, run))),
+    ])
+    const names = broken.length > 3 ? `the ${broken.length} failed checks` : listed(broken.map(({ name }) => name))
+    const yes = await iii.ui.confirm({
+      title: `Run ${names} again, and merge #${r.number} by itself once its checks pass?`,
+      message: [merges?.summary || UNREAD_BOT, ...runs.map((line) => line?.summary || UNREAD)].join('\n\n'),
+      confirm: 'Do both',
+    })
+    if (!yes) return null
+  }
+  const went = await merge(r, way, on)
+  if (went === 'later') await Promise.all(broken.map(({ run, name }) => runAgain(r, run, name, on)))
+  return went
 }
 
 export async function stopAuto(r: Ref): Promise<JsonObject | null> {

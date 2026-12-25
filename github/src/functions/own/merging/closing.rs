@@ -5,44 +5,84 @@
 use serde_json::Value;
 
 use super::look::Seen;
+use crate::repo::Repo;
 
 const WORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
 ];
 
 pub(super) const CLOSES: &str = "it closes issues in other repositories";
+/// On a line, where nobody knows that it does not.
+pub(in super::super) const MAYBE: &str = ", may close issues elsewhere";
 
-/// Why it is not known to close only its own: none when it is.
-pub(super) fn elsewhere(seen: &Seen) -> Option<&'static str> {
+/// Whether it does, or why nobody can tell. One that is known to does, whatever
+/// else GitHub left out.
+pub(super) fn elsewhere(seen: &Seen) -> Result<bool, &'static str> {
     let (there, item) = (seen.there(), seen.item());
     let tied = &item["closingIssuesReferences"];
-    let here = there["id"].as_str();
-    let is_told = |nodes: &&Vec<Value>| tied["totalCount"] == nodes.len() && here.is_some();
-    let Some(nodes) = tied["nodes"].as_array().filter(is_told) else {
-        return Some("GitHub does not say which issues it closes, or there are too many");
+    let nodes = tied["nodes"].as_array();
+    let (Some(here), Some(name)) = (there["id"].as_str(), there["nameWithOwner"].as_str()) else {
+        return Err("GitHub does not say which repository that is");
     };
-    if nodes
-        .iter()
-        .any(|one| one["repository"]["id"].as_str() != here)
-    {
-        return Some(CLOSES);
+    let is_other = |one: &Value| one["repository"]["id"].as_str() != Some(here);
+    if nodes.is_some_and(|nodes| nodes.iter().any(is_other)) {
+        return Ok(true);
     }
     let messages = seen.ends.as_ref().and_then(|ends| ends.messages.as_ref());
-    let (Some(name), Some(title), Some(messages)) = (
-        there["nameWithOwner"].as_str(),
-        item["title"].as_str(),
-        messages,
-    ) else {
-        return Some("GitHub does not say what the messages of its commits are");
-    };
+    let (head, title) = (item["headRefName"].as_str(), item["title"].as_str());
     // `null` for one without a text.
     let body = item["body"].as_str().unwrap_or_default();
-    let mut texts = [title, body]
-        .into_iter()
-        .chain(messages.iter().map(String::as_str));
-    texts
-        .any(|text| closes_another(text, name))
-        .then_some(CLOSES)
+    let title = title.unwrap_or_default();
+    let squashed = messages.into_iter().flatten().map(String::as_str);
+    let squashed: Vec<&str> = std::iter::once(title).chain(squashed).collect();
+    let merged = [head.unwrap_or_default(), title, body];
+    if [&merged[..], &squashed]
+        .iter()
+        .any(|texts| closes_another(&joined(texts), name))
+    {
+        return Ok(true);
+    }
+    if nodes.is_none_or(|nodes| tied["totalCount"] != nodes.len()) {
+        return Err("GitHub does not say which issues it closes, or there are too many");
+    }
+    if head.is_none() || title.is_empty() || messages.is_none() {
+        return Err("GitHub does not say what the messages of its commits are");
+    }
+    Ok(false)
+}
+
+/// Whether the merge of a pull request closes one once it has this title and this
+/// text; the other one of the two stays as it is. Nothing merges an issue.
+pub(in super::super) fn after_edit(there: &Value, [title, body]: [Option<&str>; 2]) -> bool {
+    let item = &there["item"];
+    let now = |new: Option<&str>, field: &str| {
+        let text = new.or(item[field].as_str());
+        text.unwrap_or_default().to_string()
+    };
+    let texts = [
+        now(None, "headRefName"),
+        now(title, "title"),
+        now(body, "body"),
+    ];
+    let own = there["nameWithOwner"].as_str().unwrap_or_default();
+    item["__typename"] != "Issue"
+        && closes_another(&joined(&texts.each_ref().map(String::as_str)), own)
+}
+
+/// The same by what the call says alone, for its line.
+pub(in super::super) fn says(repo: &Repo, texts: [Option<&str>; 2]) -> &'static str {
+    let (_, owner, name) = repo.parts();
+    let text = joined(&texts.map(Option::unwrap_or_default));
+    match closes_another(&text, &format!("{owner}/{name}")) {
+        true => MAYBE,
+        false => "",
+    }
+}
+
+/// As GitHub puts them into the message of the merge: a word at the end of one
+/// stands before what the next one begins with.
+fn joined(texts: &[&str]) -> String {
+    texts.join("\n\n")
 }
 
 /// Whether one of the words stands before an issue of another repository than

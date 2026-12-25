@@ -209,6 +209,38 @@ fn what_each_row_needs() {
     }
 }
 
+/// A merge goes by the text that is there when it lands, which a bot does later.
+#[test]
+fn a_text_that_closes_elsewhere_asks() {
+    let asks = |title: Option<&str>, body: Option<&str>, change: &dyn Fn(&mut Value)| {
+        let mut seen = seen();
+        change(&mut seen.data["r0"]);
+        let needs = Needs {
+            words: Some([title, body]),
+            ..needs(Lets::OwnPull)
+        };
+        judge(Lets::OwnPull, &needs, &seen).is_some_and(|why| why.contains("closes issues"))
+    };
+    let same = |_: &mut Value| {};
+    assert!(asks(Some("Fixes acme/other#1"), None, &same));
+    assert!(asks(None, Some("Fixes acme/other#1"), &same));
+    assert!(!asks(Some("Fixes mira/shop#1"), Some("Fixes #2"), &same));
+    // Under the name it has now.
+    let moved = |there: &mut Value| there["nameWithOwner"] = json!("mira/store");
+    assert!(asks(None, Some("Fixes mira/shop#1"), &moved));
+    // With what stays: the branch and the title stand before the text.
+    let titled = |there: &mut Value| there["item"]["title"] = json!("What it fixes");
+    let branch = |there: &mut Value| there["item"]["headRefName"] = json!("ana/fix");
+    let text = |there: &mut Value| there["item"]["body"] = json!("acme/other#1 is slow");
+    assert!(asks(None, Some("acme/other#1 is slow"), &titled));
+    assert!(asks(Some("acme/other#1 is slow"), None, &branch));
+    assert!(asks(Some("What it fixes"), None, &text));
+    assert!(!asks(None, Some("acme/other#1 is slow"), &same));
+    // Nothing merges an issue.
+    let issue = |there: &mut Value| there["item"]["__typename"] = json!("Issue");
+    assert!(!asks(None, Some("Fixes acme/other#1"), &issue));
+}
+
 #[test]
 fn an_issue_has_no_auto_merge() {
     let mut seen = seen();
@@ -319,7 +351,7 @@ fn the_line_says_what_is_done_and_where() {
             said::<commits::CommitRequest>(commit(json!({
                 "files": [{ "path": "a.ts", "content": "" }], "delete": ["b.ts"]
             }))),
-            r#"commit to branch "fix" in "acme/shop" after "9f2c1ab9f2c1ab9f", which may start a workflow with the repository's secrets, or merge with auto-merge on: "Fix it", writing "a.ts", deleting "b.ts""#,
+            r#"commit to branch "fix" in "acme/shop" after "9f2c1ab9f2c1ab9f", which may start a workflow with the repository's secrets, or auto-merge it: "Fix it", writing "a.ts", deleting "b.ts""#,
         ),
         (
             said::<commits::CommitRequest>(commit(
@@ -329,13 +361,13 @@ fn the_line_says_what_is_done_and_where() {
         ),
         (
             said::<pr::EditRequest>(seven(json!({ "title": "New", "base": "next" }))),
-            r#"change pull request #7 in "acme/shop", to go into "next", which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there: new title "New""#,
+            r#"change pull request #7 in "acme/shop", to go into "next", which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign: new title "New""#,
         ),
         (
             said::<pr::LabelRequest>(seven(
                 json!({ "add_labels": ["a", "b"], "remove_labels": ["c"] }),
             )),
-            r#"change the labels of pull request #7 in "acme/shop", adding "a", "b", removing "c", which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there"#,
+            r#"change the labels of pull request #7 in "acme/shop", adding "a", "b", removing "c", which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign"#,
         ),
         (
             said::<issue::LabelRequest>(seven(json!({ "add_labels": ["a"] }))),
@@ -364,7 +396,7 @@ fn the_line_says_what_is_done_and_where() {
             said::<issue::EditRequest>(seven(
                 json!({ "add_assignees": ["mira"], "remove_milestone": true }),
             )),
-            r#"change issue or pull request #7 in "acme/shop", assigning "mira", out of its milestone, which may start a workflow with the repository's secrets, or merge with auto-merge on"#,
+            r#"change issue or pull request #7 in "acme/shop", assigning "mira", out of its milestone, which may start a workflow with the repository's secrets, or auto-merge it"#,
         ),
         (
             said::<issue::CloseRequest>(seven(json!({ "reason": "not-planned", "comment": "No" }))),
@@ -380,22 +412,37 @@ fn the_line_says_what_is_done_and_where() {
         ),
         (
             said::<pr::CommentRequest>(seven(json!({ "body": "Yes" }))),
-            r#"comment on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, or be a sign for a bot, if one lands there: "Yes""#,
+            r#"comment on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, or maybe be a landing bot's sign: "Yes""#,
         ),
         (
             said::<attention::ReplyRequest>(seven(json!({ "comment_id": 9, "body": "Yes" }))),
-            r#"answer comment 9 on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, or be a sign for a bot, if one lands there: "Yes""#,
+            r#"answer comment 9 on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, or maybe be a landing bot's sign: "Yes""#,
         ),
         (
             said::<pr::ReviewRequest>(seven(json!({
                 "event": "approve", "commit_sha": "9f2c1ab0", "comments": [{ "path": "a", "line": 1, "body": "One" }]
             }))),
-            r#"approve pull request #7 in "acme/shop", at commit "9f2c1ab0", comments on lines: 1, which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there: "One""#,
+            r#"approve pull request #7 in "acme/shop", at "9f2c1ab0", 1 comment, which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign: "One""#,
         ),
     ] {
         let line = line.unwrap();
         assert_eq!(line, format!("GitHub: {wants}"));
         assert!(line.chars().count() <= LINE, "{line}");
+    }
+    // Why a text is asked about, by any name: the person reads a part of it.
+    let closes = ", may close issues elsewhere";
+    for (more, is_said) in [
+        (json!({ "body": "Fixes acme/other#1" }), true),
+        (json!({ "title": "It fixes", "body": "acme/other#1" }), true),
+        (json!({ "body": "Fixes ACME/shop#1" }), false),
+        (json!({ "title": "Like acme/other#1" }), false),
+    ] {
+        for line in [
+            said::<pr::EditRequest>(seven(more.clone())),
+            said::<issue::EditRequest>(seven(more.clone())),
+        ] {
+            assert_eq!(line.unwrap().contains(closes), is_said, "{more}");
+        }
     }
     // What has to be read whole, and is too long for it.
     let many: Vec<String> = (0..40).map(|n| format!("label-{n}")).collect();
@@ -438,8 +485,8 @@ fn what_it_may_set_off_is_never_left_out() {
         let line = said::<pr::ReviewRequest>(call).expect("it fits");
         assert!(line.chars().count() <= LINE, "{line}");
         for part in [
-            "\"a-long-owner/a-project\", at commit \"9f2c1ab09f2c1ab0\"",
-            "which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there",
+            "\"a-long-owner/a-project\", at \"9f2c1ab09f2c1ab0\"",
+            "which may start a workflow with the repository's secrets, auto-merge it, or maybe be a landing bot's sign",
         ] {
             assert!(line.contains(part), "{many}: {line}");
         }

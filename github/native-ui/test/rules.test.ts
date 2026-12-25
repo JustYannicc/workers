@@ -129,6 +129,109 @@ it('the sheet of a merge is question enough, but not past a bot that lands there
   expect(wrote()).toEqual([])
 })
 
+const again = async (w: World, options: Json) => {
+  await item(482, w, options)
+  await press('merge')
+  await press('merge-go')
+}
+const BOTH = ['github::pr::merge-any', 'github::run::rerun-any']
+
+it('running again and then merging is one question, before either', async () => {
+  await again(world({ rules: true }), answers(true))
+  expect(asked).toEqual([
+    {
+      title: 'Run e2e phone again, and merge #482 by itself once its checks pass?',
+      message: 'GitHub: github::pr::merge on acme/shop#482\n\nGitHub: github::run::rerun on acme/shop#482001',
+      confirm: 'Do both',
+    },
+  ])
+  expect(wrote()).toEqual(BOTH)
+  expect(host.toasts).toMatchObject([{ text: '#482 goes in when it passes', action: 'Undo' }])
+  host.dispose()
+  // Also past a bot, and when neither line can be read.
+  const silent = (fn: string): [string, HostError] => [`${fn}-any::describe`, new HostError('timeout', 'no')]
+  const broken = Object.fromEntries(['github::pr::merge', 'github::run::rerun'].map(silent))
+  await again(world({ rules: true, bot: true, broken }), answers(true))
+  expect(asked.map((q) => q.message)).toEqual([
+    'Whether a bot lands there could not be read.\n\nWhat it may set off could not be read.',
+  ])
+  expect(wrote()).toEqual(BOTH)
+})
+
+it('a no to that leaves nothing behind', async () => {
+  const w = world({ rules: true })
+  await again(w, answers(false))
+  expect(asked).toHaveLength(1)
+  expect([wrote(), host.toasts]).toEqual([[], []])
+  expect(itemOf(w, 482).pull.auto_method).toBe(null)
+})
+
+it('nothing runs again when it does not merge by itself then', async () => {
+  const broken = { 'github::pr::merge-any': new HostError('head_moved', 'no') }
+  await again(world({ rules: true, broken }), answers(true))
+  expect(wrote()).toEqual(['github::pr::merge-any'])
+  expect(host.toasts.map((t) => t.text)).toEqual([
+    'Couldn’t merge #482: Somebody pushed since you looked. Nothing was sent.',
+  ])
+})
+
+it('a check that does not run again says that the merge still waits, and offers to undo it', async () => {
+  const broken = { 'github::run::rerun-any': new HostError('forbidden', 'Must have admin rights.') }
+  let undo = false
+  const toast = (t: unknown) => undo && (t as Json).kind === 'error'
+  const w = world({ rules: true, broken })
+  await again(w, answers(true, { toast }))
+  expect(asked).toHaveLength(1)
+  expect(host.toasts.at(-1)).toMatchObject({
+    text: 'Couldn’t run e2e phone again: GitHub did not allow it. Must have admin rights. #482 still goes in by itself once it passes',
+    kind: 'error',
+    action: 'Undo',
+  })
+  expect(wrote()).toEqual(BOTH)
+  host.dispose()
+  undo = true
+  await again(world({ rules: true, broken }), answers(true, { toast }))
+  expect(called(host, 'github::pr::disable-auto-merge-any')).toEqual([{ repo: 'acme/shop', number: 482 }])
+})
+
+it('without the rules both go as before, with no question', async () => {
+  const broken = { 'github::run::rerun': new HostError('forbidden', 'Must have admin rights.') }
+  await again(world({ broken }), answers(true))
+  expect(asked).toEqual([])
+  expect(wrote()).toEqual(['github::pr::merge', 'github::run::rerun'])
+  expect(host.toasts.map((t) => [t.text, t.action])).toEqual([
+    ['#482 goes in when it passes', 'Undo'],
+    ['Couldn’t run e2e phone again: GitHub did not allow it. Must have admin rights.', undefined],
+  ])
+})
+
+it('where iii opens and merges nothing, that is said to a person', async () => {
+  const words = 'acme/shop is on the list of repositories where iii opens and merges nothing. Do it on GitHub yourself.'
+  const unread =
+    'Whether acme/shop is on the list of repositories where iii opens and merges nothing could not be read. Try again later, or do it on GitHub yourself.'
+  for (const [code, said] of [
+    ['takes_none', words],
+    ['rules_unreadable', unread],
+  ]) {
+    const no = new HostError(code, 'Give the change to your person instead.')
+    const w = world({ rules: true, broken: { 'github::pr::merge-any': no, 'github::issue::create-any': no } })
+    itemOf(w, 477).pull.merge_state = 'CLEAN'
+    await item(477, w)
+    await press('merge')
+    await press('merge-go')
+    expect(host.toasts.map((t) => t.text)).toEqual([`Couldn’t merge #477: ${said}`])
+    host.dispose()
+    host = await app(w, answers(true))
+    await host.mount('repo', { repo: 'acme/shop' })
+    await host.settle()
+    await press('new-issue')
+    await host.type('issue-title', 'It broke')
+    await press('create-issue')
+    expect(host.toasts.map((t) => t.text)).toEqual([`Couldn’t open the issue: ${said}`])
+    if (code === 'takes_none') host.dispose()
+  }
+})
+
 it('Home draws no question: it opens the page that asks', async () => {
   host = await app(world({ rules: true }), answers(true))
   await host.mountWidget('stopped', { size: 'S' })

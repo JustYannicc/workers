@@ -9,7 +9,7 @@
 //! GitHub lets such an account through then.
 
 mod checks;
-mod closing;
+pub(super) mod closing;
 mod decision;
 mod github;
 mod landing;
@@ -145,6 +145,9 @@ async fn merge(
         true => None,
         false => who::account(cfg, None).await.ok(),
     };
+    // Until it is merged: no edit sends it into another branch meanwhile. Before
+    // the lists are read, which may change while it waits.
+    let _turn = turn(cfg, NOTHING).await?;
     let began = Instant::now();
     let mut standing = rules::standing(iii, cfg, &written, asked, NOTHING).await?;
     if written.parts().0.is_some() {
@@ -170,8 +173,6 @@ async fn merge(
         ));
     }
     let label = bot.map(|bot| bot.label.as_str());
-    // Until it is merged: no edit sends it into another branch meanwhile.
-    let _turn = turn(cfg, NOTHING).await?;
     let mut seen = look(cfg, &written, &call, about, label).await?;
     let rests = !asked && !matches!(standing, Standing::Asks(_));
     if call.auto != Some(true) && is_working(&seen, rests) {
@@ -211,7 +212,7 @@ async fn merge(
             let key = key.and(&ways(&call, head, base));
             let heard = Heard {
                 queue: item["isMergeQueueEnabled"].as_bool(),
-                elsewhere: closing::elsewhere(&seen) == Some(closing::CLOSES),
+                elsewhere: closing::elsewhere(&seen).ok(),
                 title: item["title"].as_str().map(str::to_string),
                 why: Some(why.to_string()),
                 ..Heard::default()
@@ -280,7 +281,9 @@ async fn describe(iii: &IIIClient, cfg: &Config, held: Held) -> (String, bool) {
     (said.unwrap_or_default(), bot != Some(false))
 }
 
-/// What the open one saw a moment ago, or the title when it comes in time.
+/// What the open one saw a moment ago, or what GitHub says when it comes in time.
+/// That it closes nothing elsewhere takes the messages too, which are not asked
+/// for here.
 async fn hear(cfg: &Config, call: &MergeRequest, until: tokio::time::Instant) -> Heard {
     let host = call.repo.parts().0;
     let account = tokio::time::timeout_at(until, who::account(cfg, host)).await;
@@ -295,8 +298,10 @@ async fn hear(cfg: &Config, call: &MergeRequest, until: tokio::time::Instant) ->
     let seen = look(cfg, &call.repo, call, About::Asked, None);
     let seen = tokio::time::timeout_at(until, seen).await;
     let seen = seen.ok().and_then(Result::ok);
+    let elsewhere = seen.as_ref().and_then(|it| closing::elsewhere(it).ok());
     let item = seen.map(|seen| seen.item().clone()).unwrap_or_default();
     Heard {
+        elsewhere,
         title: item["title"].as_str().map(str::to_string),
         queue: item["isMergeQueueEnabled"].as_bool(),
         ..Heard::default()

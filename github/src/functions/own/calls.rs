@@ -13,6 +13,7 @@ use super::super::commits::{self, BranchRequest, BranchResponse, CommitRequest, 
 use super::super::line::{Said, may_name, may_name_in_commit, short, whole};
 use super::super::writes::{DISABLE_AUTO_ID, DisableAutoRequest, disable_auto_args, whole_commit};
 use super::super::{OK, TextResponse, actions, expect_ok, issue, pr, send_review};
+use super::merging::closing;
 use super::workflows::{Acts, Also, Event};
 use crate::config::{Config, Landing};
 use crate::events::summarize_args;
@@ -37,6 +38,9 @@ pub(super) struct Needs<'a> {
     pub merges: bool,
     /// What a bot that lands pull requests could take for its sign.
     pub bot: Option<ForBot<'a>>,
+    /// The new title and the new text of a pull request, by which its merge may
+    /// close an issue.
+    pub words: Option<[Option<&'a str>; 2]>,
     /// Why a person is asked, wherever it is.
     pub asks: Option<&'static str>,
     /// Why neither of the two takes it: the code, and the words.
@@ -240,6 +244,10 @@ fn changed(title: &Option<String>, body: &Option<String>) -> Vec<(&'static str, 
     new.collect()
 }
 
+fn words<'a>(title: &'a Option<String>, body: &'a Option<String>) -> [Option<&'a str>; 2] {
+    [title.as_deref(), body.as_deref()]
+}
+
 /// An empty text is not seen on the line, and takes away the one there is.
 fn emptied(body: &Option<String>) -> &'static str {
     match body {
@@ -264,12 +272,14 @@ by_gh! {
         does: format!("change pull request #{}", r.number),
         how: inside(&r.repo)
             + &r.base.iter().map(|b| format!(", to go into {}", whole(b))).collect::<String>()
-            + emptied(&r.body),
+            + emptied(&r.body)
+            + closing::says(&r.repo, words(&r.title, &r.body)),
         texts: changed(&r.title, &r.body),
         ..Said::default()
     },
     |r| Needs {
         refused: (some(&r.add_labels) || some(&r.remove_labels)).then_some(PR_LABELS),
+        words: (r.title.is_some() || r.body.is_some()).then(|| words(&r.title, &r.body)),
         merges: true,
         // One that waits for the bot would be landed there, with the same commit.
         bot: r.base.is_some().then_some(ForBot::Text),
@@ -333,12 +343,14 @@ by_gh! {
             + &list("no longer assigning", &r.remove_assignees)
             + &r.milestone.iter().map(|m| format!(", into milestone {}", whole(m))).collect::<String>()
             + if r.remove_milestone == Some(true) { ", out of its milestone" } else { "" }
-            + emptied(&r.body),
+            + emptied(&r.body)
+            + closing::says(&r.repo, words(&r.title, &r.body)),
         texts: changed(&r.title, &r.body),
         ..Said::default()
     },
     |r| Needs {
         refused: (some(&r.add_labels) || some(&r.remove_labels)).then_some(ISSUE_LABELS),
+        words: (r.title.is_some() || r.body.is_some()).then(|| words(&r.title, &r.body)),
         merges: true,
         asks: (some(&r.add_assignees) || some(&r.remove_assignees)).then_some(ASSIGNS),
         ..about_pull(r.number, EDIT_OF_EITHER, None)
@@ -422,9 +434,10 @@ impl Write for pr::ReviewRequest {
         let comments = self.comments.as_deref().unwrap_or_default();
         let at = self.commit_sha.iter();
         let mut how = inside(&self.repo);
-        how.extend(at.map(|sha| format!(", at commit {}", short(sha))));
+        how.extend(at.map(|sha| format!(", at {}", short(sha))));
         if !comments.is_empty() {
-            how.push_str(&format!(", comments on lines: {}", comments.len()));
+            let many = if comments.len() == 1 { "" } else { "s" };
+            how.push_str(&format!(", {} comment{many}", comments.len()));
         }
         let mut texts = optional(&self.body);
         texts.extend(comments.iter().map(|c| ("", c.body.clone())));

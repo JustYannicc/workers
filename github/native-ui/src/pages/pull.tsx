@@ -45,6 +45,7 @@ import {
   open,
   revert,
   runAgain,
+  runAgainThenMerge,
   stopAuto,
   type Went,
   whole,
@@ -868,18 +869,16 @@ export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onS
     if (busy()) return
     setBusy(true)
     const { step } = now()
-    // All that failed, each run once: with one left out it would wait for ever.
-    const broken = brokenRuns(pull())
-    const went = await merge(card(), {
+    const way = {
       method: method(),
       sha: props.seen.sha(),
       base: props.seen.base(),
       deleteBranch: step === 'merge' && own() && drop(),
       // Into the queue of the branch it goes later, whatever is pushed until then.
       auto: step !== 'merge',
-    })
-    if (went === 'later' && step === 'rerun')
-      await Promise.all(broken.map(({ run, name }) => runAgain(card(), run, name)))
+    }
+    // All that failed, each run once: with one left out it would wait for ever.
+    const went = step === 'rerun' ? await runAgainThenMerge(card(), way, brokenRuns(pull())) : await merge(card(), way)
     setBusy(false)
     if (!went) return
     if (here()) props.onDone()

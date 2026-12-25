@@ -183,6 +183,9 @@ fn question(lets: Option<Lets>, workflows: bool, needs: &Needs) -> String {
         if lets.is_some() && needs.merges {
             more.push_str(" autoMergeRequest(includeStack: true) { enabledAt }");
         }
+        if lets.is_some() && needs.words.is_some() {
+            more.push_str(" headRefName body");
+        }
         if workflows && matches!(needs.acts.also, Some(Also::Pull(_))) {
             more.push_str(&format!(
                 " headRefOid commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }} baseRef {{ target {OF_COMMIT} }}"
@@ -261,6 +264,7 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
     };
     let edit = Needs {
         merges: true,
+        words: Some([None, None]),
         ..item(Some(Also::Pull(Some(""))))
     };
     let start = Needs {
@@ -402,6 +406,12 @@ fn judge(lets: Lets, needs: &Needs, seen: &Seen) -> Option<String> {
         if seen.invited.as_array().is_none_or(|all| !all.is_empty()) {
             return Some("somebody is invited to it, or GitHub does not say".into());
         }
+    }
+    if needs
+        .words
+        .is_some_and(|words| merging::closing::after_edit(there, words))
+    {
+        return Some("with that text its merge closes issues in other repositories".into());
     }
     if needs.acts.any()
         && let Some(why) = workflows::start(there, &needs.acts)
@@ -603,10 +613,11 @@ fn place(
         .map_err(|why: &str| failure("github_error", why))
 }
 
-/// GitHub ties a merge to a commit and never to the branch it goes into. So no
-/// merge looks while an edit is at work, which may send the pull request into
-/// another branch, and no edit while a merge is: one lock for all of them, since
-/// a repository can have more than one name. It is let go of however a call ends.
+/// GitHub ties a merge to a commit, and never to its text or the branch it goes
+/// into. So no merge looks while an edit is at work, which may send the pull
+/// request into another branch or have it close an issue elsewhere, and no edit
+/// while a merge is: one lock for all of them, since a repository can have more
+/// than one name. It is let go of however a call ends.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Waits for it as long as one run of gh may take.
@@ -663,7 +674,8 @@ async fn write<W: Write>(
     };
     // Until it is written.
     let _turn = match row.id {
-        pr::EDIT_ID => Some(turn(cfg, NOTHING).await?),
+        // The edit of an issue takes the number of a pull request too.
+        pr::EDIT_ID | issue::EDIT_ID => Some(turn(cfg, NOTHING).await?),
         _ => None,
     };
     let began = Instant::now();
@@ -842,6 +854,9 @@ fn open_desc(row: &Row) -> String {
     let except = match row.id {
         commits::COMMIT_ID => ", but for a change under .github",
         pr::REVIEW_ID => "; an approval needs commit_sha",
+        pr::EDIT_ID | issue::EDIT_ID => {
+            ", but for a text by which its merge closes an issue of another repository"
+        }
         _ => "",
     };
     format!(

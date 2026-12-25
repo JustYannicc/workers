@@ -575,6 +575,22 @@ fn issues_of_other_repositories_are_not_closed_by_the_way() {
         closes(judged(&said, json!({}), about), other);
         said.ends.as_mut().unwrap().messages = None;
         closes(judged(&said, json!({}), about), "messages of its commits");
+        // As GitHub joins them: a word at the end of one stands before the next.
+        let first = "acme/other#1 is slow";
+        for (head, title, body, messages) in [
+            ("ana/fix", first, "", vec!["Work"]),
+            ("backoff", "What it fixes", first, vec!["Work"]),
+            ("backoff", "What it fixes", "", vec![first]),
+            ("backoff", "Retry", "", vec!["What it fixes", first]),
+        ] {
+            let mut said = seen(good());
+            set(&mut said.data, &item("headRefName"), json!(head));
+            set(&mut said.data, &item("title"), json!(title));
+            set(&mut said.data, &item("body"), json!(body));
+            let messages = messages.into_iter().map(String::from).collect();
+            said.ends.as_mut().unwrap().messages = Some(messages);
+            assert_eq!(closing::elsewhere(&said), Ok(true), "{head} {title}");
+        }
         for unsaid in [
             json!({ "totalCount": 2, "nodes": [] }),
             json!({}),
@@ -588,23 +604,36 @@ fn issues_of_other_repositories_are_not_closed_by_the_way() {
             closes(got, "which issues it closes");
         }
     }
+    // Without the messages of its commits a yes is known, and never a no.
+    let mut quick = seen(good());
+    quick.ends = None;
+    assert!(closing::elsewhere(&quick).is_err());
+    set(&mut quick.data, &item("body"), json!("Fixes acme/other#1"));
+    assert_eq!(closing::elsewhere(&quick), Ok(true));
     // It is on the line, whole, also with everything else there is.
-    let heard = Heard {
-        elsewhere: true,
+    let heard = |elsewhere| Heard {
+        elsewhere,
         title: Some("T".repeat(300)),
         why: Some("w".repeat(300)),
         ..Heard::default()
     };
     for bot in [Some(true), Some(false), None] {
         let call = call(
-            json!({ "repo": "a-long-owner/a-project", "number": 1234, "head_sha": HEAD, "base": "main", "auto": true }),
+            json!({ "repo": "a-long-owner/a-project", "number": 1234, "head_sha": HEAD, "base": "main", "auto": true, "delete_branch": true }),
         );
-        let said = line(&call, &heard, bot).unwrap();
-        assert!(said.contains(", closes issues elsewhere"), "{said}");
-        assert!(
-            said.chars().count() <= super::super::super::line::LINE,
-            "{said}"
-        );
+        for (elsewhere, words) in [
+            (Some(true), ", closes issues elsewhere"),
+            (None, ", may close issues elsewhere"),
+            (Some(false), ""),
+        ] {
+            let said = line(&call, &heard(elsewhere), bot).unwrap();
+            assert!(said.contains(words), "{said}");
+            assert_eq!(said.contains("elsewhere"), !words.is_empty(), "{said}");
+            assert!(
+                said.chars().count() <= super::super::super::line::LINE,
+                "{said}"
+            );
+        }
     }
 }
 
@@ -944,22 +973,25 @@ fn the_line_has_the_commit_and_the_branch_whole() {
             .extend(more.as_object().unwrap().clone());
         call(all)
     };
-    let none = Heard::default();
-    let plain = r#"GitHub: merge pull request #482 in "acme/shop", commit "9f2c1ab000000000", into "main", squashed into one commit"#;
+    let none = Heard {
+        elsewhere: Some(false),
+        ..Heard::default()
+    };
+    let plain = r#"GitHub: merge pull request #482 in "acme/shop", commit "9f2c1ab000000000", into "main", squashed"#;
     assert_eq!(line(&read(json!({})), &none, Some(false)).unwrap(), plain);
     let heard = Heard {
         title: Some("Retry".into()),
         why: Some("the check \"e2e\" ended as \"FAILURE\"".into()),
-        ..Heard::default()
+        ..none.clone()
     };
     let all = json!({ "method": "rebase", "delete_branch": true, "auto": true });
     assert_eq!(
         line(&read(json!({})), &heard, Some(true)).unwrap(),
-        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", commit "9f2c1ab000000000", into "main", squashed into one commit, past its landing bot. It asks since the check "e2e" ended as "FAILURE""#
+        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", commit "9f2c1ab000000000", into "main", squashed, past its landing bot. It asks since the check "e2e" ended as "FAILURE""#
     );
     let said = line(&read(all), &none, Some(false)).unwrap();
     assert!(
-        said.ends_with(", rebased or by a merge queue, then delete its branch, now or later by itself, with what is pushed by then"),
+        said.ends_with(", rebased or by a queue, deleting its branch, now or later, with what is pushed by then"),
         "{said}"
     );
     // Every field changes it.
@@ -998,7 +1030,13 @@ fn the_line_has_the_commit_and_the_branch_whole() {
     for auto in [false, true] {
         for length in 1..=250 {
             let call = read(json!({ "base": "b".repeat(length), "auto": auto }));
-            let all = [&none, &long, &queued].into_iter();
+            // The most there is to say: what nobody knows, and what is known to be.
+            let unknown = Heard::default();
+            let full = Heard {
+                elsewhere: Some(true),
+                ..queued.clone()
+            };
+            let all = [&none, &long, &queued, &unknown, &full].into_iter();
             let all = all.flat_map(|heard| [Some(false), Some(true), None].map(|bot| (heard, bot)));
             let fits = line(&call, &none, Some(false)).is_some();
             refused += usize::from(!fits && !auto);
@@ -1021,16 +1059,12 @@ fn the_line_has_the_commit_and_the_branch_whole() {
                     bot.is_none(),
                     "{said}"
                 );
-                assert_eq!(said.contains("later by itself, with what"), auto, "{said}");
+                assert_eq!(said.contains("later, with what"), auto, "{said}");
                 // How it is merged there is not up to the call.
                 let is_queue = heard.queue == Some(true);
                 assert_eq!(said.contains(", by its merge queue"), is_queue, "{said}");
                 assert_eq!(said.contains("squashed"), !is_queue, "{said}");
-                assert_eq!(
-                    said.contains(" or by a merge queue"),
-                    auto && !is_queue,
-                    "{said}"
-                );
+                assert_eq!(said.contains(" or by a queue"), auto && !is_queue, "{said}");
             }
         }
     }
