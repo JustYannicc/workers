@@ -9,7 +9,11 @@
 
 import { optionChanges } from '@/components/chat/agent-options/use-agent-options'
 import type { ComposerSubmitPayload } from '@/components/chat/composer/host'
-import { effectiveSpeed, speedOptionsFor } from '@/components/chat/SpeedControl'
+import {
+  turnEffort,
+  turnModelOptions,
+} from '@/components/chat/model-picker/lib/turn-options'
+import { effectiveSpeed, speedOptionsFor } from '@/components/chat/speed'
 import {
   agentIdForSend,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -51,6 +55,7 @@ import { setUpWorktree } from '@/lib/setup-script'
 import { expandSlashInvocations } from '@/lib/slash-commands'
 import {
   type Conversation,
+  DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
   type ModelOption,
 } from '@/types/chat'
@@ -76,10 +81,15 @@ export interface BackgroundDeps {
   >
   /** `harness::send` without following the answer. */
   send: NonNullable<ChatBackend['queueMessage']>
-  /** The models offered now. */
-  models: readonly ModelOption[]
+  /** The chat's model; undefined when nothing offers it any more. */
+  modelOf: (
+    chat: Conversation,
+  ) => ModelOption | undefined | Promise<ModelOption | undefined>
   /** The harness a send names; undefined on an engine without the catalogue. */
   harnessOf: (chat: Conversation) => string | undefined
+  /** Its agent keeps the model's options itself (`options::set`): a turn that
+      carries them is refused. */
+  keepsOptions: (chat: Conversation) => boolean
   /** The mode the person sees; `stored` while it is still being read, which
       keeps the chat's own, else the engine's default. Null without a gate. */
   permissionMode: PermissionMode | 'stored' | null
@@ -103,6 +113,7 @@ export function draftLike(
   return {
     ...empty,
     harness: chat.harness,
+    modelOptions: chat.modelOptions,
     agentProfile: chat.agentProfile,
     systemPrompt: chat.systemPrompt,
     skills: chat.skills,
@@ -180,7 +191,7 @@ async function startOne(
   try {
     holdMessage(draft, message.text, message.attachments)
     const harness = deps.harnessOf(draft)
-    const model = offeredModel(draft, deps.models)
+    const model = await orStop(offeredModel(draft, deps))
     await orStop(Promise.resolve(optionChanges(id, harness)))
 
     const start = place ?? (await orStop(startNewChat(draft)))
@@ -205,7 +216,7 @@ async function startOne(
     if (start?.worktree) await orStop(setUpWorktree(id, start.worktree))
 
     const options: ChatStreamOptions = {
-      ...choicesForSend(draft, model),
+      ...choicesForSend(draft, model, deps.keepsOptions(draft)),
       ...(await orStop(readMessage(message, id, folder, model, notices))),
       ...(harness ? { harness } : {}),
       sessionId: id,
@@ -229,12 +240,12 @@ async function startOne(
 }
 
 /** Never another model without a word: the person picked this one. */
-function offeredModel(
+async function offeredModel(
   draft: Conversation,
-  models: readonly ModelOption[],
-): ModelOption {
+  { modelOf }: BackgroundDeps,
+): Promise<ModelOption> {
   if (!draft.model) throw new Error('select a model before sending')
-  const model = models.find((option) => option.id === draft.model)
+  const model = await modelOf(draft)
   if (!model)
     throw new Error("this model isn't available any more. Pick another one")
   return model
@@ -262,13 +273,24 @@ async function permit(
 function choicesForSend(
   draft: Conversation,
   model: ModelOption,
+  agentKeepsOptions: boolean,
 ): ChatStreamOptions {
   const first = { turnEstablished: false, willQueue: false }
   const prompt = draft.systemPrompt ?? DEFAULT_SYSTEM_PROMPT_STATE
   // A profile brings its own prompt and skills; the harness refuses both.
   const agent = draft.agentProfile?.id ?? agentIdForSend(prompt, first)
+  const thinkingLevel = draft.thinkingLevel ?? DEFAULT_THINKING_LEVEL
+  const modelOptions = agentKeepsOptions
+    ? undefined
+    : turnModelOptions(model, {
+        modelOptions: draft.modelOptions,
+        thinkingLevel,
+        speed: draft.speed ?? DEFAULT_SPEED,
+        agentProfile: draft.agentProfile,
+      })
   return {
-    thinkingLevel: draft.thinkingLevel,
+    thinkingLevel: turnEffort(model, thinkingLevel),
+    ...(modelOptions ? { modelOptions } : {}),
     ...(speedOptionsFor(model).length > 0
       ? { speed: effectiveSpeed(model, draft.speed) }
       : {}),
