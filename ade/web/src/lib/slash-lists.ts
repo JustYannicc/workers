@@ -6,6 +6,7 @@ import {
   fetchHarnessCommands,
   fetchSkillEntries,
   mergeSlashEntries,
+  parseOwnCommand,
   SKILL_PREFIX,
   SLASH_COMMANDS,
   type SlashCommand,
@@ -50,6 +51,8 @@ const NOTHING: SlashList<never> = {
 const SKILLS = 'skills'
 const WORKERS = 'workers'
 const NO_COMMANDS: readonly SlashCommand[] = []
+/** The page's command that sends its words as a message of this chat. */
+const GOAL = '/goal'
 /** By source: `skills`, or a harness's id behind `harness:`. */
 const lists = new Map<string, SlashList<SlashCommand | WorkerCommand>>()
 const listeners = new Set<() => void>()
@@ -132,7 +135,7 @@ function takenNames(
   if (!agent) return null
   const names = [...page, ...SLASH_COMMANDS, ...agent].map((e) => e.command)
   // An agent that has one of its own, as Claude Code does, need not list it.
-  return new Set([...names, '/goal'])
+  return new Set([...names, GOAL])
 }
 
 function readCommands(agent: string | null): Promise<unknown> {
@@ -140,6 +143,39 @@ function readCommands(agent: string | null): Promise<unknown> {
     refresh(WORKERS, fetchWorkerCommands),
     agent && refresh(`harness:${agent}`, () => fetchHarnessCommands(agent)),
   ])
+}
+
+/** The worker command `text` leads with, by the lists as they are. */
+function listedWorkerCommand(
+  text: string,
+  harness: string | undefined,
+  page: readonly SlashCommand[],
+): { found: FoundWorkerCommand | null; taken: TakenNames } {
+  const agent = agentOf(harness)
+  const taken = takenNames(
+    page,
+    agent ? listOf(`harness:${agent}`).entries : [],
+  )
+  const all = listOf<WorkerCommand>(WORKERS).entries ?? []
+  return { found: findWorkerCommand(text, all, taken), taken }
+}
+
+/**
+ * Whether `text` is a command whose words never go to this chat's agent, so
+ * nothing can go along with them: the page's own, a worker's, `/compact`.
+ */
+export function isNoMessage(
+  text: string,
+  harness: string | undefined,
+  page: readonly SlashCommand[],
+): boolean {
+  const word = leadingCommand(text)?.word
+  if (!word || word === GOAL || word.startsWith(SKILL_PREFIX)) return false
+  return (
+    word === COMPACT_COMMAND ||
+    parseOwnCommand(text, page) !== null ||
+    listedWorkerCommand(text, harness, page).found !== null
+  )
 }
 
 /**
@@ -154,24 +190,16 @@ export async function findListedWorkerCommand(
 ): Promise<FoundWorkerCommand | null> {
   const word = leadingCommand(text)?.word
   if (!word || word.startsWith(SKILL_PREFIX)) return null
-  const agent = agentOf(harness)
-  const taken = () =>
-    takenNames(page, agent ? listOf(`harness:${agent}`).entries : [])
-  const find = () =>
-    findWorkerCommand(
-      text,
-      listOf<WorkerCommand>(WORKERS).entries ?? [],
-      taken(),
-    )
-  const known = find()
-  if (known || taken()?.has(word)) return known
+  const look = () => listedWorkerCommand(text, harness, page)
+  const known = look()
+  if (known.found || known.taken?.has(word)) return known.found
   let timer: ReturnType<typeof setTimeout> | undefined
   const tooLong = new Promise((resolve) => {
     timer = setTimeout(resolve, LOOK_MS)
   })
-  await Promise.race([readCommands(agent), tooLong])
+  await Promise.race([readCommands(agentOf(harness)), tooLong])
   clearTimeout(timer)
-  return find()
+  return look().found
 }
 
 export interface SlashEntries {

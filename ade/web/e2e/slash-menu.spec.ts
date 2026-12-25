@@ -62,7 +62,7 @@ test('lists, finds, and carries out what the page does itself', async ({
   await page.keyboard.type('mod')
   await page.keyboard.press('Enter')
   await expect(
-    page.locator('button[aria-label^="model"][aria-expanded="true"]'),
+    page.locator('[data-model-picker-content]').first(),
   ).toBeVisible()
   await expect(input).toHaveText('Fix it')
   await picture('4-model')
@@ -83,6 +83,50 @@ test('lists, finds, and carries out what the page does itself', async ({
   await expect(input).toHaveText('')
   await picture('5-side')
 
+  // The picker opens on the name behind the command.
+  await input.click()
+  await page.keyboard.type('/model zzz')
+  await page.keyboard.press('Enter')
+  await expect(
+    page.locator('[data-model-picker-content] input').first(),
+  ).toHaveValue('zzz')
+  await expect(input).toHaveText('')
+  await picture('6-model-search')
+  await page.keyboard.press('Escape')
+
+  // A goal stands above the composer, in the copy the harness keeps of it.
+  const goal = {
+    id: 'goal_1a',
+    session_id: conversation,
+    objective: 'The export keeps every receipt, and all of its tests pass',
+    status: 'active',
+    turn: 4,
+    max_turns: 25,
+    started_at: Date.now() - 12 * 60_000,
+    checks: 3,
+    cost_usd: 0.012,
+    last_check: { met: false, reason: 'Two tests still fail.', at: 1 },
+  }
+  const setGoal = (over: object) =>
+    stack.invoke('session::patch-meta', {
+      session_id: conversation,
+      set: { goal: { ...goal, ...over } },
+    })
+  const line = page.locator('[data-goal]')
+  await setGoal({})
+  await expect(line).toContainText('turn 4 of 25')
+  await line.getByRole('button', { name: /turn 4/ }).click()
+  await expect(page.getByText('Last check: Two tests')).toBeVisible()
+  await picture('7-goal')
+  await page.keyboard.press('Escape')
+  await setGoal({
+    status: 'met',
+    message: 'The model says the goal is met: 41 passed, 0 failed.',
+    last_check: { met: true, reason: '41 passed, 0 failed.', at: 2 },
+  })
+  await expect(line).toContainText('The model says the goal is met')
+  await picture('8-goal-met')
+
   // On a phone the menu hangs above the composer, inside the screen.
   await page.getByRole('button', { name: 'Back to context' }).click()
   await page.setViewportSize({ width: 390, height: 844 })
@@ -93,5 +137,13 @@ test('lists, finds, and carries out what the page does itself', async ({
   const box = await menu(page).boundingBox()
   expect(box?.x).toBeGreaterThanOrEqual(0)
   expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(390)
-  await picture('6-phone')
+  await picture('9-phone')
+  await page.keyboard.press('Escape')
+  await setGoal({ status: 'paused', why: 'budget', message: 'It is used up.' })
+  await expect(
+    line.getByRole('button', { name: 'Resume the goal' }),
+  ).toBeVisible()
+  const end = await line.boundingBox()
+  expect((end?.x ?? 0) + (end?.width ?? 999)).toBeLessThanOrEqual(390)
+  await picture('10-phone-goal')
 })

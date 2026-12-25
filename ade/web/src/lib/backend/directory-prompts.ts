@@ -42,6 +42,10 @@ export interface SkillEntry {
     kit?: string | null
     worker?: string | null
   } | null
+  /** Words in a message that ask for it, and who chose them. Absent when it
+   *  has none, and on older Directory workers. */
+  phrases?: string[]
+  phrases_by?: 'person' | 'skill'
 }
 
 export interface SkillBody {

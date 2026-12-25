@@ -393,7 +393,7 @@ function useSlashItems(
         />
       ),
       disabled: Boolean(entry.disabled),
-      pick: act ? () => run(act) : `${entry.command} `,
+      pick: act ? () => run(() => act('')) : `${entry.command} `,
     }
   })
   const none = items.length === 0
