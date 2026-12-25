@@ -13,9 +13,9 @@
  *   wherever the focus is (a question card's answers).
  * - `aria-keyshortcuts`: the same, only with the focus in it.
  * - `data-private-entry`: a card that asks for a secret; nothing from in it goes
- *   to a composer. While the pane shows its field, nothing typed or pasted
- *   beside it does either: whoever missed the field would find the secret in a
- *   draft, which is saved.
+ *   to a composer. While the pane shows its field, or any for a password,
+ *   nothing typed or pasted beside it does either: whoever missed the field
+ *   would find the secret in a draft, which is saved.
  */
 import { composersByUse, requestComposerFocus } from '@/lib/composer-insert'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
@@ -42,6 +42,7 @@ const TAKES_KEYS = [
   ].map((role) => `[role="${role}"]`),
 ].join()
 const PRIVATE = '[data-private-entry]'
+const SECRETS = `${PRIVATE} :is(${FIELDS}), input[type="password"]`
 // Closed ones can stay in the page; only those open or closing count.
 const LAYERS =
   '[aria-modal="true"], :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]):is([data-open], [data-ending-style])'
@@ -95,7 +96,7 @@ export function composerFor(
   const pane =
     paneRootOf(event.target) ??
     (lastPane?.isConnected && isShown(lastPane) ? lastPane : null)
-  const asked = (pane ?? document).querySelectorAll(`${PRIVATE} :is(${FIELDS})`)
+  const asked = (pane ?? document).querySelectorAll(SECRETS)
   if ([...asked].some(isShown)) return null
   for (const id of composersByUse()) {
     const field = document.querySelector<HTMLElement>(

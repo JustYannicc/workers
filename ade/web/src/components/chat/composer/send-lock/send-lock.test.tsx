@@ -288,13 +288,28 @@ describe.each([
       await finger('pointermove', moved)
       await act(async () => vi.advanceTimersByTime(ms))
       await finger('pointerup')
-      await act(async () => target().click())
+      // A locked button is disabled: the browser tells nobody of the click.
+      if ((target() as HTMLButtonElement).disabled) return
+      // A finger's click counts as one; a key's or a screen reader's has none.
+      await act(async () =>
+        target().dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          }),
+        ),
+      )
     }
     await rest(LONG_PRESS_MS)
     expect(latch()).toBe('closed')
     await rest(LONG_PRESS_MS)
     expect(latch()).toBe('open')
     expect(onSubmit).not.toHaveBeenCalled()
+    // The next click is a key's or a screen reader's.
+    await rest(LONG_PRESS_MS)
+    await act(async () => shackle().click())
+    expect(latch()).toBe('open')
     // One that slid is no lock, but it was no tap either.
     await rest(LONG_PRESS_MS, 40)
     expect(latch()).toBe('open')
