@@ -38,6 +38,7 @@ vi.mock('@/components/projects/project-dialog-request', () => ({
 vi.mock('@/lib/panel-context', () => ({ requestPanelOpen: vi.fn() }))
 
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
+import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { resetRunningServersForTests } from '@/lib/running-servers'
@@ -158,6 +159,7 @@ afterEach(async () => {
   document.body.innerHTML = ''
   seedChatProjectsForTests(null)
   seedScriptRunsForTests([])
+  seedChatSettingsForTests(null)
   setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
 })
@@ -197,12 +199,21 @@ it('offers the others behind the arrow; the one run last comes first', async () 
 })
 
 it('opens the project to add the first script', async () => {
+  seedChatSettingsForTests({
+    descriptions: { agent_writes: true },
+    worktrees: { new_chats: false },
+  } as Parameters<typeof seedChatSettingsForTests>[0])
   await render({ list: [] })
   await click('Add a script')
   expect(engine.dialog).toHaveBeenCalledWith({
     mode: 'edit',
     projectId: 'prj',
   })
+})
+
+it('offers no first script where the harness keeps none', async () => {
+  await render({ list: [] })
+  expect(view.textContent).not.toContain('Add a script')
 })
 
 it('shows a command nobody allowed, and runs it only after a yes', async () => {

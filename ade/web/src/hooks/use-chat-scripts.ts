@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useScriptRuns } from '@/hooks/use-script-runs'
 import type { ChatProject } from '@/lib/backend/projects'
 import {
@@ -28,7 +29,10 @@ export interface ChatScripts {
   run: (script: ProjectScript) => void
 }
 
-/** The scripts of a chat's project; null without a folder or a project. */
+/**
+ * The scripts of a chat's project; null without a folder or a project, and
+ * where there are none and none can be added.
+ */
 export function useChatScripts(
   conversation: Pick<Conversation, 'id' | 'projectId' | 'workingDir'>,
   /** Off, nothing is read for it. */
@@ -36,12 +40,15 @@ export function useChatScripts(
 ): ChatScripts | null {
   const dir = conversation.workingDir
   const { projects } = useChatProjects(enabled && Boolean(dir))
+  // A harness without this setting keeps no scripts: its project dialog has none.
+  const { worktrees } = useChatSettings(enabled && Boolean(dir))
   const runs = useScriptRuns(conversation.id)
   const project = projectOfChat(conversation, projects)
   const readLast = () => (project ? lastScriptOf(project.id) : undefined)
   const last = useSyncExternalStore(subscribeLastScript, readLast, readLast)
   if (!enabled || !dir || !project) return null
   const scripts = parseProjectScripts(project.scripts)
+  if (scripts.length === 0 && !worktrees) return null
   return {
     project,
     scripts,
