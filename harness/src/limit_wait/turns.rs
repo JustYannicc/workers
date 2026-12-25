@@ -39,6 +39,7 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
         Ok(wait.cloned().map(|mut wait| {
             wait.shown.trying = Some(by);
             wait.shown.last_tried_at_ms = Some(now);
+            wait.asked_meanwhile = false;
             wait
         }))
     })
@@ -72,6 +73,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             how: how(record.status, stopped, record.failure.as_ref(), false),
         },
         record.created_at,
+        record.updated_at,
     )
     .await;
     // A stop that came while the turn was ending found neither a turn to
@@ -126,6 +128,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             how,
         },
         record.started_at,
+        record.ended_at.unwrap_or_else(AgentMessage::now_ms),
     )
     .await;
 }
@@ -206,8 +209,9 @@ async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> bool {
     })
 }
 
-/// `since`: when the turn started.
-async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
+/// `since` and `until`: when the turn started and ended, which can be long ago
+/// for one that ended as the harness went down.
+async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
     let session_id = ended.session_id.clone();
     if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
         return;
@@ -215,7 +219,7 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
     let now = AgentMessage::now_ms();
     let passing = matches!(ended.how, How::Unreached | How::Unclear);
     let known = deps.limit_waits.has(&session_id);
-    let long = known && now - since >= decide::WORKED_MS;
+    let long = known && until - since >= decide::WORKED_MS;
     let met_again = matches!(ended.how, How::Limit(_)) && long;
     if (passing || met_again) && wrote(deps, &ended, since).await {
         if passing {

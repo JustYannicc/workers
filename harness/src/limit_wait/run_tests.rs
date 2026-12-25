@@ -6,7 +6,7 @@ use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
-use crate::limit_wait::turn_ended;
+use crate::limit_wait::{CarryOnRequest, carry_on, turn_ended};
 use serde_json::json;
 
 /// One round of the loop that has held nothing back so far.
@@ -219,6 +219,19 @@ async fn a_try_that_wrote_something_and_broke_is_not_run_again() {
     }
 }
 
+/// The turn that runs has done `minutes` of work.
+async fn works_for(stack: &Stack, minutes: i64, wrote: bool) -> String {
+    let running = stack.record("s1").await;
+    let mut long = running.clone();
+    long.started_at -= minutes * 60_000;
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&long)).await;
+    assert!(swapped.unwrap());
+    if wrote {
+        reply(stack, &running.turn_id);
+    }
+    running.turn_id
+}
+
 // Prevents: a chat that works for days from limit to limit given up on as if
 // every one of them had been a refused try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -228,20 +241,69 @@ async fn work_between_two_limits_starts_the_count_over() {
         hit(&stack).await;
         came(&stack, "s1", 0).await;
         round(&stack).await;
-        let running = stack.record("s1").await;
-        let mut long = running.clone();
-        long.started_at -= minutes * 60_000;
-        let swapped = swap_record(&stack.deps, Some(&running), Some(&long)).await;
-        assert!(swapped.unwrap());
-        if wrote {
-            reply(&stack, &running.turn_id);
-        }
+        let turn = works_for(&stack, minutes, wrote).await;
         let resets = AgentMessage::now_ms() + HOUR;
-        end(&stack, "s1", &running.turn_id, at_limit(resets)).await;
+        end(&stack, "s1", &turn, at_limit(resets)).await;
         let wait = stored(&stack, "s1").await.unwrap();
         assert_eq!(wait.shown.state, WaitState::Waiting);
         assert_eq!(wait.refused, refused, "{minutes} minutes, wrote: {wrote}");
     }
+}
+
+// Prevents: "Carry on" pressed while the chat works lost at the limit it then
+// meets, and one that goes on for every limit after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_during_the_work_counts_for_one_limit() {
+    let stack = agent().await;
+    set_carry_on(&stack.deps, false).await;
+    let failed = hit(&stack).await;
+    let again = RetryRequest {
+        session_id: "s1".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry(&stack.deps, again).await.unwrap();
+    let press = CarryOnRequest {
+        session_id: "s1".into(),
+        turn_id: failed,
+    };
+    carry_on(&stack.deps, press).await.unwrap();
+    let turn = works_for(&stack, 16, true).await;
+    let resets = AgentMessage::now_ms() + HOUR;
+    end(&stack, "s1", &turn, at_limit(resets)).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    let turn = works_for(&stack, 16, true).await;
+    end(&stack, "s1", &turn, at_limit(resets)).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+}
+
+// Prevents: the time a harness was down taken for work, and the wait the person
+// asked for lost with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_ended_before_the_harness_went_down_did_not_go_on_working() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    let running = stack.record("s1").await;
+    reply(&stack, &running.turn_id);
+    let mut ended = running.clone();
+    ended.status = TurnStatus::Failed;
+    ended.failure = Some(limit_failure(None));
+    // A minute's work, twenty minutes ago.
+    ended.started_at -= 21 * 60_000;
+    ended.ended_at = Some(ended.started_at + 60_000);
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&ended)).await;
+    assert!(swapped.unwrap());
+    came(&stack, "s1", 0).await;
+
+    round(&stack).await;
+
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(wait.shown.turn_id, ended.turn_id);
+    assert_eq!(wait.refused, 1);
 }
 
 // Prevents: a chat that starts on an account the person only just picked, for

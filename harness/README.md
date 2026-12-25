@@ -1991,7 +1991,9 @@ none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
 2) and then gives up; a new time named meanwhile counts instead, up to 20
 refusals in a row. A turn that wrote something and ran 15 minutes or more
 before it met the limit is no refusal: that limit is a new one, and the setting
-decides again whether the chat waits for it. A person's own try
+decides again whether the chat waits for it, unless the person asked for that
+while the turn ran (`carry-on`). Their `dont-wait` or `harness::stop` holds until
+an answer gets through or they ask again. A person's own try
 (`harness::retry`, a message) starts at once and uses up none of these:
 refused, a waiting chat waits on, and one that did not wait does not start to.
 A turn the harness started that wrote nothing and failed for a passing reason
@@ -2018,7 +2020,9 @@ written before `harness::on-turn-completed` and a moment after the turn's
 record: a poller that finds a new `llm.usage_limit` without it reads once more.
 
 A sub-agent waits like any chat. Its parent is not told of a failure while it
-waits, and hears once: the result, or the failure when it no longer waits.
+waits, and hears once: the result, or the failure when it no longer waits. A
+report still expires after six hours: when the wait outlasts that, the parent
+hears that none came.
 
 `carry-on` is refused with `limit_changed` when `turn_id` is not the wait's (or
 there is none), `limit_is_back` when `resets_at_ms` has passed or is unknown,
