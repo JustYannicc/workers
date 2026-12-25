@@ -85,6 +85,8 @@ export type ProblemCode =
   | 'timeout'
   | 'unsupported'
   | 'invalid'
+  | 'head_moved'
+  | 'base_moved'
 
 export interface Problem {
   code: ProblemCode
@@ -175,6 +177,16 @@ export interface Need {
   name: string
   required: boolean
   values?: string[] | null
+  /** `text` when missing. The last three are filled from `items::choices`. */
+  of?:
+    | 'text'
+    | 'boolean'
+    | 'line'
+    | 'line_comments'
+    | 'people'
+    | 'labels'
+    | 'milestone'
+    | null
 }
 
 /** What this account can do now. What isn't listed can't be done. */
@@ -190,14 +202,29 @@ export interface ItemAction {
   needs?: Need[] | null
 }
 
-/** The lines a thread is about. */
+/**
+ * The lines a thread is about, and what a new comment on a line sends back as
+ * it is: an added line has `new_line`, a removed one `old_line`, an unchanged
+ * one both. `start_…` is the first of several lines, on the same side.
+ */
 export interface OnLines {
   path: string
+  old_path?: string | null
   old_line?: number | null
   new_line?: number | null
-  start_line?: number | null
+  start_old_line?: number | null
+  start_new_line?: number | null
+  /** Its lines are gone; the numbers are those it was written on. */
   outdated?: boolean | null
+  /** Both as the answer of `items::files` had them. */
   head_sha: string
+  version?: string | null
+}
+
+/** One comment on a line; a review sends several. */
+export interface LineComment {
+  on: OnLines
+  body: string
 }
 
 export interface TalkReply {
@@ -283,8 +310,11 @@ export interface ChangedFile {
   additions: number
   deletions: number
   patch?: string | null
-  /** Why there is no patch: `none`, `too_big`. */
-  no_patch?: string | null
+  /**
+   * `none`: the service gives none, for a picture, a file only moved or a
+   * changed mode. `too_big`: it is asked for by its `path`.
+   */
+  no_patch?: 'none' | 'too_big' | null
   viewed?: boolean | null
   /** It was ticked, and changed afterwards. */
   changed_since?: boolean | null
@@ -292,17 +322,81 @@ export interface ChangedFile {
   can?: ItemAction[] | null
 }
 
+export interface FilesRequest {
+  id: string
+  /** The head the page shows. Fails with `head_moved` or `base_moved`. */
+  head_sha?: string
+  /** Only what this commit changes: without ticks, threads and comments. */
+  commit?: string
+  after?: string
+  path?: string
+  patches?: boolean
+  fresh?: boolean
+}
+
 export interface FilesAnswer {
   head_sha: string
+  /** Which diff of this head it is, where a service has several. */
+  version?: string | null
   files: ChangedFile[]
   total: number
   next?: string | null
+  /** All of them in the first part, none in later ones. */
   threads: Talk[]
-  more?: number | null
+  /** How many threads are neither here nor counted. */
+  more_threads?: number | null
   problems: Problem[]
   read_at: string
   late?: Late | null
   refresh_after_ms: number
+}
+
+/** One side of a file; `old` is where the branch left its base. */
+export interface FileRequest {
+  id: string
+  /** Always the name it has now. */
+  path: string
+  head_sha: string
+  side?: 'new' | 'old'
+}
+
+export interface FileAnswer {
+  /** `missing` on the side where it doesn't exist. */
+  kind:
+    | 'text'
+    | 'missing'
+    | 'binary'
+    | 'folder'
+    | 'other_encoding'
+    | 'too_big'
+    | 'lfs'
+    | 'link'
+    | 'submodule'
+  text?: string | null
+  size?: number | null
+  executable?: boolean | null
+}
+
+export interface ChoicesRequest {
+  kind: ItemKind
+  field: 'author' | 'assignee' | 'reviewer' | 'label' | 'milestone'
+  /** For the filter menu, ten at most. */
+  places?: string[]
+  /** What can be set on this item. */
+  id?: string
+  search?: string
+}
+
+export interface ChoicesAnswer {
+  /** `id` is what a filter or a field takes, `name` what a person reads. */
+  choices: {
+    id: string
+    name: string
+    avatar_url?: string | null
+    color?: string | null
+  }[]
+  more?: boolean | null
+  problems: Problem[]
 }
 
 export interface ItemsChanged {

@@ -37,6 +37,8 @@ const CODES: readonly ProblemCode[] = [
   'timeout',
   'unsupported',
   'invalid',
+  'head_moved',
+  'base_moved',
 ]
 
 /** A failed call in the words of an answer's `problems`. */
