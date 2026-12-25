@@ -276,6 +276,8 @@ const JUMP_FLASH_MS = 1200
 /** How long after a jump to the latest message the tail is pinned by direct
  *  writes while the rows it landed on mount and measure. */
 const JUMP_LANDING_MS = 600
+/** The same after a picture arrived, until it is drawn at its size. */
+const PICTURE_LANDING_MS = 100
 
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
@@ -1433,6 +1435,15 @@ export function MessageList({
     ],
   )
 
+  // A picture takes its size: the tail is written, not glided to, so that the
+  // text below it doesn't go down and come back.
+  const handlePictureLoad = useCallback(() => {
+    landingUntilRef.current = Math.max(
+      landingUntilRef.current,
+      performance.now() + PICTURE_LANDING_MS,
+    )
+  }, [])
+
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
       if (event.deltaY < 0) pauseTailFollow()
@@ -1927,6 +1938,7 @@ export function MessageList({
           event.preventDefault()
           setZoomedImage(zoom)
         }}
+        onLoadCapture={handlePictureLoad}
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onTouchStart={handleTouchStart}
