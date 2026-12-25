@@ -68,11 +68,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   type HarnessCapabilities,
 } from '@/lib/harnesses'
-import {
-  bindingMatchesEvent,
-  formatBinding,
-  shortcutPlatform,
-} from '@/lib/keybindings/bindings'
+import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
@@ -84,7 +80,6 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
-import { DEFAULT_SPEED } from '@/types/chat'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
@@ -124,7 +119,6 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
-import { nextEffort, toggledFast } from './model-picker/lib/iii-models'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
@@ -132,8 +126,8 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { CYCLE_EFFORT_BINDING, TOGGLE_FAST_BINDING } from './speed'
 import { useFileDrop } from './use-file-drop'
+import { useModelChords } from './use-model-chords'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -1263,73 +1257,29 @@ export function Composer({
     [attachments],
   )
 
-  // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
-  // picker's effort column names the chord.
-  const selectedOption = modelOptions.find((option) => option.id === model)
-  const takesEffort = harnessControls.model && harnessControls.effort
-  const modelFixed = Boolean(
-    modelLocked || modelSwitching || lockedModel || modelLockedReason,
-  )
-  const cycleEffort = useCallback(() => {
-    if (!takesEffort || optionsDisabled || modelFixed) return
-    const next = nextEffort(selectedOption, thinkingLevel)
-    if (next) onThinkingLevelChange(next)
-  }, [
-    takesEffort,
-    optionsDisabled,
-    modelFixed,
-    selectedOption,
-    thinkingLevel,
-    onThinkingLevelChange,
-  ])
-
-  // Listened for on the shell, so the chord works from the editor and from
-  // any picker inside the card alike.
-  const cycleEffortRef = useRef(cycleEffort)
-  cycleEffortRef.current = cycleEffort
-  // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
-  // True when it did: only then does the chord claim the key.
-  const toggleFast = (): boolean => {
-    if (optionsDisabled || modelFixed) return false
-    const next = toggledFast(selectedOption, {
-      speed: speed ?? DEFAULT_SPEED,
+  useModelChords(
+    shell,
+    {
+      selected: model,
+      options: modelOptions,
+      thinkingLevel,
+      onThinkingLevelChange,
+      speed,
+      onSpeedChange,
       modelOptions: modelOptionChoices,
-    })
-    if (!next) return false
-    const change = 'speed' in next ? onSpeedChange : onModelOptionsChange
-    if (!change) return false
-    if ('speed' in next) onSpeedChange?.(next.speed)
-    else onModelOptionsChange?.(next.modelOptions)
-    return true
-  }
-  const toggleFastRef = useRef(toggleFast)
-  toggleFastRef.current = toggleFast
-  // Both chords reach the whole chat pane, not just the editor: pressed with
-  // the transcript focused (a click in the message area focuses the pane) they
-  // still apply. In a split each pane answers only for itself; a composer
-  // outside a workspace pane (an aside) keeps to its own card. The model menu
-  // renders outside the pane and answers ⌘⇧E itself (ModelPicker).
-  useEffect(() => {
-    const node = shell.current
-    if (!node) return
-    const scope =
-      node.closest<HTMLElement>(
-        '[data-pane-tab-id], [data-workspace-pane-id]',
-      ) ?? node
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.target instanceof Node) || !scope.contains(event.target))
-        return
-      if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
-        if (toggleFastRef.current()) event.preventDefault()
-        return
-      }
-      if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
-      event.preventDefault()
-      cycleEffortRef.current()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [])
+      onModelOptionsChange,
+    },
+    {
+      enabled: !(
+        optionsDisabled ||
+        modelLocked ||
+        modelSwitching ||
+        lockedModel ||
+        modelLockedReason
+      ),
+      effort: harnessControls.model && harnessControls.effort,
+    },
+  )
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
