@@ -166,20 +166,24 @@ impl SessionStore for BridgeStore {
         .map(|_| ())
     }
 
-    /// The main keeps the log; an older one has none.
+    /// The main keeps the log; an older one has none. Any other failure is
+    /// `reset` too: `list` asks here on its way, and its rows don't need this.
     async fn changes(
         &self,
         since: Option<&str>,
         limit: usize,
     ) -> Result<ChangesResponse, StoreError> {
         let payload = json!({ "since": since, "limit": limit });
-        match self
-            .call_if_served(store_protocol::CHANGES, payload)
-            .await?
-        {
-            Some(answer) => Self::parse(store_protocol::CHANGES, answer),
-            None => Ok(ChangesResponse::cannot_tell()),
-        }
+        let answer = self.call_if_served(store_protocol::CHANGES, payload).await;
+        Ok(answer
+            .and_then(|answer| match answer {
+                Some(answer) => Self::parse(store_protocol::CHANGES, answer),
+                None => Ok(ChangesResponse::cannot_tell()),
+            })
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the main could not say what changed");
+                ChangesResponse::cannot_tell()
+            }))
     }
 
     async fn list_metas(&self) -> Result<Vec<SessionMeta>, StoreError> {
@@ -539,6 +543,29 @@ mod tests {
             };
             Ok(reply)
         }
+    }
+
+    /// A main that refuses this one function must not cost a client its list.
+    #[tokio::test]
+    async fn a_refused_changes_call_says_reset() {
+        struct Refuses;
+        #[async_trait]
+        impl Remote for Refuses {
+            async fn call(&self, _: CallRequest) -> Result<Value, iii_sdk::errors::Error> {
+                Err(iii_sdk::errors::Error::Remote {
+                    code: "forbidden".into(),
+                    message: "not allowed".into(),
+                    stacktrace: None,
+                })
+            }
+        }
+        let bridge = BridgeStore {
+            remote: Arc::new(Refuses),
+            timeout_ms: 1_000,
+        };
+        let answer = bridge.changes(None, 0).await.unwrap();
+        assert_eq!(answer, ChangesResponse::cannot_tell());
+        assert!(bridge.list_metas().await.is_err());
     }
 
     /// The main numbers the changes, whichever instance made them. An older
