@@ -195,7 +195,7 @@ impl State {
             all,
         });
         if is_phone || phone_away {
-            self.to_phone(open, now);
+            self.tell_phone(open, now);
         }
     }
 
@@ -247,7 +247,7 @@ impl State {
         if notice.phoned || !self.rules.takes(notice.notice.kind) {
             return;
         }
-        self.to_phone(open, now);
+        self.tell_phone(open, now);
         if !is_a_way {
             return self.show_everywhere(open, actions);
         }

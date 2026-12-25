@@ -272,7 +272,7 @@ impl State {
                 .is_none_or(|line| line.failed)
     }
 
-    pub(super) fn to_phone(&mut self, open: usize, now: i64) {
+    pub(super) fn tell_phone(&mut self, open: usize, now: i64) {
         let open = &mut self.open[open];
         open.phoned = true;
         open.phone_at = None;
