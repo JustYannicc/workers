@@ -168,6 +168,79 @@ describe('presence', () => {
     expect(last()?.shows.system).toBe(false)
   })
 
+  it('N10: one that got no answer is said again, as things are by then', async () => {
+    const window = await used('chat-a')
+    harness.failing = 1
+    window.show('chat-b')
+    await wait(300)
+    expect(last()?.chats).toEqual(['chat-a'])
+    await wait(2_000)
+    expect(last()?.chats).toEqual(['chat-b'])
+  })
+
+  it('N28: "Off" gets through from an idle console, however often it fails first', async () => {
+    new FakeWindow()
+    await wait(600_000)
+    harness.failing = 4
+    updateNoticeSettings({ mode: 'off' })
+    await wait(60_000)
+    expect(last()?.shows.sound).toBe(false)
+  })
+
+  it('N10: the retries grow apart, and end with an answer', async () => {
+    await used('chat-a')
+    harness.failing = 1_000
+    updateNoticeSettings({ onlyNeedsYou: true })
+    await wait(600_000)
+    const tries = 1_000 - harness.failing
+    expect(tries).toBeGreaterThan(5)
+    expect(tries).toBeLessThan(30)
+    harness.failing = 0
+    await wait(60_000)
+    const before = count()
+    await wait(600_000)
+    expect(count()).toBe(before)
+  })
+
+  it('N10: its answer was lost, and another window is in front by then: that one says it', async () => {
+    const one = await used('chat-a')
+    const two = new FakeWindow()
+    two.chats = ['chat-a']
+    await wait(1_000)
+    harness.lostAfterMs = 1_000
+    one.show('chat-c')
+    await wait(300)
+    expect(last()?.chats).toEqual(['chat-c'])
+    // The same as was said before that, so nothing seems to have changed.
+    two.focus()
+    await wait(3_000)
+    expect(last()?.chats).toEqual(['chat-a'])
+  })
+
+  it('N10: the window that got no answer is no longer in front: the other one says it', async () => {
+    const one = await used('chat-a')
+    const two = await used('chat-b')
+    one.focus()
+    await wait(300)
+    harness.failing = 1
+    one.show('chat-c')
+    await wait(300)
+    two.focus()
+    await wait(3_000)
+    expect(last()?.chats).toEqual(['chat-b'])
+  })
+
+  it('N18: two windows without an answer do not set each other off', async () => {
+    harness.failing = 1_000
+    new FakeWindow()
+    new FakeWindow()
+    await wait(60_000)
+    expect(1_000 - harness.failing).toBeLessThan(20)
+    harness.failing = 0
+    await wait(60_000)
+    expect(count()).toBeGreaterThan(0)
+  })
+
   it('N18: without an answer at the start it asks again', async () => {
     harness.down = true
     await used()

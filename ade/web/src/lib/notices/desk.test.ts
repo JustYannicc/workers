@@ -257,7 +257,7 @@ describe('replaced, taken back, repeated', () => {
     expect(window.toasts()).toHaveLength(1)
   })
 
-  it('N18: the same event twice: one toast, one sound, one "shown"', async () => {
+  it('N18: the same event twice: one toast, one sound', async () => {
     const window = await inFront()
     const asked = notice()
     show(asked)
@@ -268,7 +268,7 @@ describe('replaced, taken back, repeated', () => {
     expect(window.toasts()).toEqual([asked])
     expect(window.toasts()).toEqual([asked])
     expect(sounds(window)).toHaveLength(1)
-    expect(harness.shown).toHaveLength(1)
+    expect(new Set(harness.shown)).toEqual(new Set([`n-a:${asked.revision}`]))
   })
 
   it('N18: closed by the person, the same event does not bring it back', async () => {
@@ -354,8 +354,8 @@ describe('choices and permission', () => {
     await behind()
     show(notice())
     await wait(5_000)
-    // Neither of them counts it as said.
-    expect(FakeNotification.tried).toBe(2)
+    // One refusal is the browser's answer, and it counts as said nowhere.
+    expect(FakeNotification.tried).toBe(1)
     expect(harness.shown).toEqual([])
   })
 })

@@ -35,6 +35,7 @@ export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   'iii-completion-bell-enabled',
   'iii-notices-device',
   'iii-notices-system',
+  'iii-notices-refused',
   'iii-notices-only-needs-you',
   'iii-notices-names',
   'iii-new-chat-mode',

@@ -4,9 +4,10 @@
  * threadNotifications.ts at 72387102edd). Copyright (c) 2026 T3 Tools Inc.,
  * MIT: see ade/NOTICE.
  *
- * Changed for iii: a browser only, so no badge; every notice has a tag of its
- * own (the window that closes the older one may not be the one that shows the
- * newer); what needs the person stays until it is settled.
+ * Changed for iii: a browser only, so no badge; news has a tag of its own (the
+ * window that closes the older one may not be the one that shows the newer),
+ * and only new words for the same news take its place; what needs the person
+ * stays until it is settled.
  */
 
 import type { Notice } from './harness'
@@ -16,8 +17,7 @@ const TAG_HASH_PRIME = 0x100000001b3n
 const TAG_HASH_MASK = 0xffffffffffffffffn
 
 /** Windows drops notices with a long tag. */
-function noticeTag({ id, revision }: Notice): string {
-  const key = `${id}:${revision}`
+function noticeTag(key: string): string {
   let hash = TAG_HASH_OFFSET_BASIS
   for (let index = 0; index < key.length; index += 1) {
     hash ^= BigInt(key.charCodeAt(index))
@@ -26,30 +26,36 @@ function noticeTag({ id, revision }: Notice): string {
   return hash.toString(16).padStart(16, '0')
 }
 
+interface Up {
+  notice: Notice
+  /** The news it is about: other words for it make no second banner. */
+  key: string
+  body: string | undefined
+  notification: Notification
+}
+
 export class SystemNotices {
-  private readonly up = new Map<
-    string,
-    { notice: Notice; notification: Notification }
-  >()
+  private readonly up = new Map<string, Up>()
 
   /** `false` where the browser won't. */
   show(
-    notice: Notice,
+    { notice, key, body }: Omit<Up, 'notification'>,
     title: string,
-    body: string | undefined,
     on: { shown: () => void; click: () => void },
   ): boolean {
-    this.close(notice.id)
+    const old = this.up.get(notice.id)
+    if (old?.key === key) this.up.delete(notice.id)
+    else this.close(notice.id)
     try {
       const windows = /win/i.test(navigator.platform)
       const notification = new Notification(title, {
         ...(body ? { body } : {}),
-        tag: noticeTag(notice),
+        tag: noticeTag(key),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: notice.kind !== 'done' || windows,
       })
-      this.up.set(notice.id, { notice, notification })
+      this.up.set(notice.id, { notice, key, body, notification })
       notification.addEventListener('show', on.shown)
       notification.addEventListener('close', () => {
         if (this.up.get(notice.id)?.notification === notification)
@@ -61,6 +67,7 @@ export class SystemNotices {
       })
       return true
     } catch {
+      old?.notification.close()
       // Some browsers expose Notification but reject desktop presentation.
       return false
     }
@@ -68,6 +75,13 @@ export class SystemNotices {
 
   isUp(id: string): boolean {
     return this.up.has(id)
+  }
+
+  /** Those that say in which chat it is. */
+  named(): Notice[] {
+    return [...this.up.values()]
+      .filter(({ body }) => body)
+      .map(({ notice }) => notice)
   }
 
   close(id: string): void {

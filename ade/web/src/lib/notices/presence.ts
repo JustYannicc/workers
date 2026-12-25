@@ -6,13 +6,7 @@
 
 import { isFunctionNotFound } from '@/lib/errors'
 import type { BrowserWindows, WindowMessage } from './browser-windows'
-import {
-  HarnessStarting,
-  type Notice,
-  type NoticesHarness,
-  type Presence,
-  type Shows,
-} from './harness'
+import type { Notice, NoticesHarness, Presence, Shows } from './harness'
 
 /** Without a key, a click or a touch for so long nobody is there. */
 export const IN_USE_MS = 60_000
@@ -22,6 +16,7 @@ export const SPARE_BEAT_MS = 45_000
 /** From one window to the next the focus is nowhere for a moment. */
 const SETTLE_MS = 200
 const RETRY_MS = 2_000
+const RETRY_AT_MOST_MS = 60_000
 const USED_KEY = 'iii-notices-used-at'
 /** How exactly the windows of a browser share when it was used. */
 const USED_STEP_MS = 2_000
@@ -41,7 +36,12 @@ export interface PresenceEnv {
 
 export class PresenceBeat {
   private usedAt = 0
+  /** What the harness knows for sure. */
   private said = ''
+  /** What it is being told, and by which try. */
+  private saying: string | null = null
+  private tries = 0
+  private failures = 0
   private first = true
   private lost = false
   private over = true
@@ -95,8 +95,8 @@ export class PresenceBeat {
     window.clearTimeout(this.settle)
     this.settle = window.setTimeout(() => {
       // Every window asks once, for itself; after that one asks for all.
-      if (this.first || (windows.speaks && this.now() !== this.said))
-        this.send()
+      const known = this.saying ?? this.said
+      if (this.first || (windows.speaks && this.now() !== known)) this.send()
       this.watchForIdle()
     }, SETTLE_MS)
   }
@@ -112,7 +112,9 @@ export class PresenceBeat {
   heard(message: WindowMessage): void {
     if (message.type !== 'beat') return
     this.said = message.said
-    this.waitForBeat()
+    // One without its own first answer keeps to its own pauses.
+    if (this.said !== '') this.waitForBeat()
+    else if (!this.first) this.changed()
   }
 
   /** The last window of this browser goes. */
@@ -124,7 +126,7 @@ export class PresenceBeat {
   }
 
   /** The harness may know nothing of this browser, and this one missed some. */
-  private again(): void {
+  again(): void {
     this.first = true
     this.changed()
   }
@@ -179,25 +181,45 @@ export class PresenceBeat {
     if (this.over) return
     const { window, windows, harness, mark, answered } = this.env
     const asked = mark()
-    this.said = this.now()
-    windows.say({ type: 'beat', said: this.said })
+    const saying = this.now()
+    this.saying = saying
+    this.tries += 1
+    const { tries } = this
+    const isLast = () => !this.over && tries === this.tries
     this.waitForBeat()
     this.watchForIdle()
     window.clearTimeout(this.retry)
     harness.present(this.presence()).then(
       (open) => {
+        if (isLast()) {
+          this.saying = null
+          this.failures = 0
+          this.know(saying)
+        }
         if (this.over) return
         const { first } = this
         this.first = false
         answered(open, asked, first)
       },
       (error: unknown) => {
-        if (this.over || isFunctionNotFound(error)) return
-        // Later it only misses one beat.
-        if (!this.first && !(error instanceof HarnessStarting)) return
-        this.retry = window.setTimeout(() => this.send(), RETRY_MS)
+        if (!isLast()) return
+        this.saying = null
+        // It may have heard it, or not.
+        this.know('')
+        if (isFunctionNotFound(error)) return
+        const pause = Math.min(RETRY_MS * 2 ** this.failures, RETRY_AT_MOST_MS)
+        this.failures += 1
+        this.retry = window.setTimeout(() => {
+          // Another window speaks by now, and has heard that it is to.
+          if (this.first || windows.speaks) this.send()
+        }, pause)
       },
     )
+  }
+
+  private know(said: string): void {
+    this.said = said
+    this.env.windows.say({ type: 'beat', said })
   }
 
   private waitForBeat(): void {

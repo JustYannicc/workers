@@ -6,7 +6,7 @@ import type { ChatWindows } from '@/lib/chat-windows'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { getIiiClient } from '@/lib/iii-client'
 import { type Notice, noticesHarness } from '@/lib/notices/harness'
-import { useNoticeSettings } from '@/lib/notices/settings'
+import { getNoticeSettings, useNoticeSettings } from '@/lib/notices/settings'
 import { type Notices, pageNotices, startNotices } from '@/lib/notices/start'
 import { noticeName } from '@/lib/notices/words'
 import { getSession } from '@/lib/sessions/api'
@@ -42,8 +42,8 @@ function NoticesOfThisWindow({
   const { showNames } = useNoticeSettings()
   const [notices, setNotices] = useState<Notices | null>(null)
 
-  const name = (notice: Notice) =>
-    noticeName(notice, showNames, conversationRecords ?? conversations)
+  const listed = conversationRecords ?? conversations
+  const name = (notice: Notice) => noticeName(notice, showNames, listed)
 
   const openChat = (notice: Notice) => {
     if (covered) uncover()
@@ -56,7 +56,7 @@ function NoticesOfThisWindow({
       windows.open(id)
       return
     }
-    if ((conversationRecords ?? conversations).some((c) => c.id === id)) {
+    if (listed.some((c) => c.id === id)) {
       openConversation(id)
       return
     }
@@ -70,9 +70,9 @@ function NoticesOfThisWindow({
     )
   }
 
-  const latest = useRef({ name, openChat, covered })
+  const latest = useRef({ listed, openChat, covered })
   useEffect(() => {
-    latest.current = { name, openChat, covered }
+    latest.current = { listed, openChat, covered }
   })
 
   useEffect(() => {
@@ -86,7 +86,13 @@ function NoticesOfThisWindow({
           window,
           harness: noticesHarness(client),
           host: {
-            name: (notice) => latest.current.name(notice),
+            // The choice as it is now: it is asked before this draws again.
+            name: (notice) =>
+              noticeName(
+                notice,
+                getNoticeSettings().showNames,
+                latest.current.listed,
+              ),
             openChat: (notice) => latest.current.openChat(notice),
           },
           covered: () => latest.current.covered,

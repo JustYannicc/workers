@@ -107,8 +107,12 @@ export function updateNoticeSettings(patch: Partial<NoticeSettings>): void {
     write(ONLY_NEEDS_YOU_KEY, String(onlyNeedsYou))
   if (showNames !== undefined) write(NAMES_KEY, String(showNames))
   if (mode !== undefined) {
-    write(SYSTEM_KEY, String(hasDesktopNotifications(mode)))
+    const system = hasDesktopNotifications(mode)
+    // Two keys, and another window may read between them: what is turned on
+    // goes first, or it would read "Off" there.
+    if (system) write(SYSTEM_KEY, 'true')
     saveCompletionBellEnabled(hasNotificationSound(mode))
+    if (!system) write(SYSTEM_KEY, 'false')
   }
   for (const listener of listeners) listener()
 }

@@ -15,11 +15,13 @@ import {
   type NoticesHarness,
   type Presence,
 } from '@/lib/notices/harness'
+import { resetNoticePermissionForTests } from './permission'
 import {
   noticeDeviceId,
   resetNoticeSettingsForTests,
   updateNoticeSettings,
 } from './settings'
+import type { ShownNotice } from './shown-notice'
 import { type Notices, startNotices } from './start'
 
 type Connection = Parameters<Parameters<NoticesHarness['onConnection']>[0]>[0]
@@ -74,6 +76,8 @@ export class FakeNotification extends EventTarget {
   static up: FakeNotification[] = []
   static made = 0
   static tried = 0
+  /** The person saw one come up; taking the place of another is not that. */
+  static banners = 0
   /** Some browsers have the name and refuse the thing. */
   static broken = false
 
@@ -85,6 +89,10 @@ export class FakeNotification extends EventTarget {
     FakeNotification.tried += 1
     if (FakeNotification.broken) throw new TypeError('Illegal constructor')
     FakeNotification.made += 1
+    const { tag } = options
+    const old = FakeNotification.up.find((other) => other.options.tag === tag)
+    if (tag && old) old.close()
+    else FakeNotification.banners += 1
     FakeNotification.up.push(this)
     queueMicrotask(() => this.dispatchEvent(new Event('show')))
   }
@@ -107,6 +115,10 @@ export const harness = {
   shown: [] as string[],
   open: [] as Notice[],
   down: false,
+  /** So many of the next `present` get no answer. */
+  failing: 0,
+  /** The next one is heard, and its answer is lost: known after so long. */
+  lostAfterMs: 0,
   /** It answers, but has not read its notices yet. */
   starting: false,
 }
@@ -117,6 +129,7 @@ export class FakeWindow extends EventTarget {
   private leaving = false
   /** Clicked in at least once, so that it can be heard. */
   audible = true
+  private stack: string[] = []
   private channel: FakeChannel | undefined
   chats: string[] = []
   covered = false
@@ -148,8 +161,18 @@ export class FakeWindow extends EventTarget {
       present: async (presence) => {
         if (harness.down || (this.closed && !this.leaving))
           throw new Error('not connected')
+        if (harness.failing > 0) {
+          harness.failing -= 1
+          throw new Error('timed out')
+        }
         if (harness.starting) throw new HarnessStarting()
         harness.presents.push(presence)
+        if (harness.lostAfterMs > 0) {
+          const ms = harness.lostAfterMs
+          harness.lostAfterMs = 0
+          await new Promise((resolve) => setTimeout(resolve, ms))
+          throw new Error('timed out')
+        }
         return harness.open
       },
       shown: async (_device, { id, revision }) => {
@@ -214,11 +237,27 @@ export class FakeWindow extends EventTarget {
     this.chats = chats
     this.notices.look()
   }
-  /** What the toasts say, once React has drawn them. */
+  /**
+   * What the toasts say, once React has drawn them. They lie on one another,
+   * the last one that came in front, and only that one can be read.
+   */
   toasts(): Notice[] {
-    const list = this.notices.desk.toasts()
-    for (const notice of list) this.notices.desk.drawn(notice)
-    return [...list]
+    const { desk } = this.notices
+    const up = desk.toasts()
+    const keys = up.map(({ key }) => key)
+    this.stack = [
+      ...this.stack.filter((key) => keys.includes(key)),
+      ...keys.filter((key) => !this.stack.includes(key)),
+    ]
+    for (const { key, notice } of up)
+      desk.readable(notice, key === this.stack.at(-1))
+    return up.map(({ notice }) => notice)
+  }
+  /** The one that can be read. */
+  front(): Notice | undefined {
+    this.toasts()
+    const isFront = ({ key }: ShownNotice) => key === this.stack.at(-1)
+    return this.notices.desk.toasts().find(isFront)?.notice
   }
   close() {
     this.focused = false
@@ -296,21 +335,29 @@ export function openBrowser() {
     'window',
     Object.assign(new EventTarget(), { isSecureContext: true }),
   )
-  vi.stubGlobal('navigator', { locks: locks(), platform: 'MacIntel' })
+  vi.stubGlobal('navigator', {
+    locks: locks(),
+    platform: 'MacIntel',
+    userAgent: 'test',
+  })
   vi.stubGlobal('Notification', FakeNotification)
   FakeNotification.permission = 'granted'
   FakeNotification.up = []
   FakeNotification.made = 0
   FakeNotification.tried = 0
+  FakeNotification.banners = 0
   FakeNotification.broken = false
   Object.assign(harness, {
     presents: [],
     shown: [],
     open: [],
     down: false,
+    failing: 0,
+    lostAfterMs: 0,
     starting: false,
   })
   resetNoticeSettingsForTests()
+  resetNoticePermissionForTests()
   __resetCompletionBellForTests()
 }
 
