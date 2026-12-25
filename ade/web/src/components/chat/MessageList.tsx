@@ -1653,7 +1653,10 @@ export function MessageList({
     }),
     [],
   )
-  const cardOutOfView = offscreenQuestions.count > 0
+  // One further down, the way this button goes. One above has its own notice at
+  // the composer, and the end stays one click away.
+  const cardOutOfView =
+    offscreenQuestions.count > 0 && offscreenQuestions.direction === 'down'
   useEffect(() => {
     onQuestionsOffscreen?.(offscreenQuestions, questionJumps)
   }, [offscreenQuestions, onQuestionsOffscreen, questionJumps])

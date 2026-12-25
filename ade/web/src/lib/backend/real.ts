@@ -797,25 +797,27 @@ function realOnQueuedMessage(
  */
 async function realWaitingList(sessionId: string): Promise<WaitingList> {
   const client = await getIiiClient()
+  const askedAt = Date.now()
   const answer = await client.call(
     'harness::waiting::list',
     { session_id: sessionId },
     { timeoutMs: 15_000 },
   )
-  return parseWaitingList(answer, Date.now())
+  return parseWaitingList(answer, askedAt)
 }
 
 async function realStopWaiting(
   sessionId: string,
   id: string,
   asked: boolean,
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.call(
+  const answer = await client.call<{ stopped?: boolean } | null>(
     'harness::waiting::stop',
     { session_id: sessionId, id, asked },
     { timeoutMs: 30_000 },
   )
+  return answer?.stopped === true
 }
 
 /** The same shape as `realOnObserversChanged`: read again when the connection

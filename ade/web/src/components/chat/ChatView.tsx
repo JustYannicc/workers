@@ -1143,12 +1143,6 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
-  // What the running turn started is its own work, and the turn shows it.
-  const turnStartedMs = useMemo(() => {
-    if (!streamingIndicator) return null
-    const asked = conversation.messages.filter((m) => m.role === 'user').at(-1)
-    return asked?.createdAt ?? 0
-  }, [streamingIndicator, conversation.messages])
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -5048,7 +5042,7 @@ export function ChatView({
                                 conversationId={conversation.id}
                                 waiting={waiting}
                                 limit={limitWait}
-                                turnStartedMs={turnStartedMs}
+                                running={streamingIndicator}
                                 readOnly={readOnly}
                                 onOpenSession={
                                   conversationsCtx?.openConversationInPanel
@@ -5060,7 +5054,7 @@ export function ChatView({
                           nowSummary={waitingSummary(
                             waiting,
                             conversation.id,
-                            turnStartedMs,
+                            streamingIndicator,
                           )}
                           header={
                             side && shownMessages.length === 0

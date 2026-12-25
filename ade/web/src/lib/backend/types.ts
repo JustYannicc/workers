@@ -507,8 +507,9 @@ export interface ChatBackend {
   /** Rings when that may have changed. Returns a cleanup. */
   onWaitingChanged?(sessionId: string, onEvent: () => void): () => void
   /** Stops one entry (`harness::waiting::stop`). `asked`: the person was asked
-   *  first, where the entry wants that. */
-  stopWaiting?(sessionId: string, id: string, asked: boolean): Promise<void>
+   *  first, where the entry wants that. Resolves to whether there was anything
+   *  to stop. */
+  stopWaiting?(sessionId: string, id: string, asked: boolean): Promise<boolean>
   /**
    * Observe `harness::on-observers-changed` for a session: called when the
    * observer set or a fire count changes (an observe, a dispose from any

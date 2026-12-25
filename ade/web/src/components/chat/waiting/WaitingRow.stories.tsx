@@ -77,7 +77,7 @@ function AtTheEnd({
               stop: async () => {},
             }}
             limit={null}
-            turnStartedMs={null}
+            running={false}
             readOnly={false}
             onOpenSession={() => {}}
             {...more}

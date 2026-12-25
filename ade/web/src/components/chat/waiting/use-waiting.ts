@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChatBackend } from '@/lib/backend/types'
 import {
-  endsUnheard,
+  readAgainIn,
   type WaitingEntry,
   type WaitingList,
 } from './waiting-list'
 
-/** How often a list is read again whose end nothing rings for. */
-const LOOK_AGAIN_MS = 5_000
+/** How long a reading that failed waits for the next one. */
+const TRY_AGAIN_MS = 5_000
+/** The longest a timer can wait. */
+const LONGEST_MS = 2 ** 31 - 1
 /** A Stop that changed nothing by then can be pressed again. */
 const STOP_PENDING_MS = 10_000
 
@@ -15,16 +17,16 @@ export interface Waiting {
   list: WaitingList | null
   /** The entries a Stop is out for. */
   stopping: ReadonlySet<string>
-  /** Why the last Stop did nothing. */
-  stopError: string | null
+  /** Why the last Stop did nothing, and what it was meant for. */
+  stopError: { id: string; why: string } | null
   stop: (entries: readonly WaitingEntry[], asked?: boolean) => Promise<void>
 }
 
 /** The same but for the clock: nothing to draw again. */
 const isSame = (a: WaitingList, b: WaitingList) =>
   Math.abs(a.skewMs - b.skewMs) < 1_000 &&
-  JSON.stringify([a.entries, a.unknown]) ===
-    JSON.stringify([b.entries, b.unknown])
+  JSON.stringify([a.entries, a.unknown, a.turnStartedMs]) ===
+    JSON.stringify([b.entries, b.unknown, b.turnStartedMs])
 
 const NONE: ReadonlySet<string> = new Set()
 const reasonOf = (error: unknown) =>
@@ -52,7 +54,7 @@ export function useWaiting({
     null,
   )
   const [stopping, setStopping] = useState(NONE)
-  const [stopError, setStopError] = useState<string | null>(null)
+  const [stopError, setStopError] = useState<Waiting['stopError']>(null)
   const readAgain = useRef<() => void>(() => {})
 
   useEffect(() => {
@@ -66,12 +68,15 @@ export function useWaiting({
     let reading = false
     let rung = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const lookAgainLater = () => {
-      timer = setTimeout(() => {
-        // A tab nobody sees asks nobody; it reads when it is seen again.
-        if (document.hidden) lookAgainLater()
-        else void read()
-      }, LOOK_AGAIN_MS)
+    const lookAgainIn = (ms: number) => {
+      timer = setTimeout(
+        () => {
+          // A tab nobody sees asks nobody; it reads when it is seen again.
+          if (document.hidden) lookAgainIn(TRY_AGAIN_MS)
+          else void read()
+        },
+        Math.min(ms, LONGEST_MS),
+      )
     }
     const read = async () => {
       if (reading) {
@@ -96,9 +101,16 @@ export function useWaiting({
           const still = [...now].filter((id) => there.has(id))
           return still.length === now.size ? now : new Set(still)
         })
+        // What it was about has ended after all.
+        setStopError((now) => (now && there.has(now.id) ? now : null))
       }
       if (rung) void read()
-      else if (!list || list.entries.some(endsUnheard)) lookAgainLater()
+      else {
+        const next = list
+          ? readAgainIn(list, Date.now() + list.skewMs)
+          : TRY_AGAIN_MS
+        if (next !== null) lookAgainIn(next)
+      }
     }
     readAgain.current = () => void read()
     void read()
@@ -121,16 +133,24 @@ export function useWaiting({
           (now) => new Set([...now].filter((id) => !gone.includes(id))),
         )
       const failed: { id: string; why: string }[] = []
+      const ended: string[] = []
       await Promise.all(
         ids.map((id) =>
-          stopWaiting(conversationId, id, asked).catch((error: unknown) => {
-            failed.push({ id, why: reasonOf(error) })
-          }),
+          stopWaiting(conversationId, id, asked).then(
+            (stopped) => {
+              if (!stopped) ended.push(id)
+            },
+            (error: unknown) => {
+              failed.push({ id, why: reasonOf(error) })
+            },
+          ),
         ),
       )
+      // Nothing was left to stop: the next reading takes it out.
+      if (ended.length > 0) giveBack(ended)
       if (failed.length > 0) {
         giveBack(failed.map(({ id }) => id))
-        setStopError(failed[0].why)
+        setStopError(failed[0])
       }
       readAgain.current()
       setTimeout(() => giveBack(ids), STOP_PENDING_MS)

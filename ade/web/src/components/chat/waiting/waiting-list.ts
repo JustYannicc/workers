@@ -23,6 +23,8 @@ export interface WaitingEntry {
   canStop: boolean
   /** Something iii did not start ends with it: ask before stopping it. */
   askFirst: boolean
+  /** Why its last Stop failed, where its worker says so afterwards. */
+  stopError?: string
 }
 
 export interface WaitingList {
@@ -31,6 +33,8 @@ export interface WaitingList {
   unknown: string[]
   /** The harness's clock minus this tab's. */
   skewMs: number
+  /** When the turn that runs now began, on the harness's clock. */
+  turnStartedMs?: number
 }
 
 const text = (value: unknown): string | undefined =>
@@ -39,8 +43,9 @@ const time = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const STATES: readonly unknown[] = ['waiting', 'running', 'needs_you', 'stuck']
 
-/** The harness's answer, read at `readAtMs`. A row that is none is left out. */
-export function parseWaitingList(raw: unknown, readAtMs: number): WaitingList {
+/** The harness's answer, asked for at `askedAtMs`: it looks at its clock first
+ *  and may take seconds to ask the others. A row that is none is left out. */
+export function parseWaitingList(raw: unknown, askedAtMs: number): WaitingList {
   const answer = (raw ?? {}) as Record<string, unknown>
   const items = Array.isArray(answer.items) ? answer.items : []
   const entries = items.flatMap((item): WaitingEntry[] => {
@@ -58,6 +63,7 @@ export function parseWaitingList(raw: unknown, readAtMs: number): WaitingList {
         sessionId: text(row.session_id),
         canStop: row.can_stop === true,
         askFirst: row.ask_first === true,
+        stopError: text(row.stop_error),
       },
     ]
   })
@@ -66,7 +72,8 @@ export function parseWaitingList(raw: unknown, readAtMs: number): WaitingList {
   return {
     entries,
     unknown: unknown.filter((part): part is string => typeof part === 'string'),
-    skewMs: now === undefined ? 0 : now - readAtMs,
+    skewMs: now === undefined ? 0 : now - askedAtMs,
+    turnStartedMs: time(answer.turn_started_ms),
   }
 }
 
@@ -75,6 +82,21 @@ export function parseWaitingList(raw: unknown, readAtMs: number): WaitingList {
 export function endsUnheard(entry: WaitingEntry): boolean {
   if (entry.kind === 'subagent') return !entry.canStop
   return ['command', 'server', 'monitor'].includes(entry.kind)
+}
+
+/** The harness calls it stuck this long after its time. */
+const OVERDUE_MS = 60_000
+
+/** When to read the list again although nothing rings, in ms from `now` (the
+ *  harness's clock); null when a ring says all. */
+export function readAgainIn(list: WaitingList, now: number): number | null {
+  if (list.entries.some(endsUnheard)) return 5_000
+  const due = list.entries.flatMap(({ untilMs, state }) =>
+    untilMs && state !== 'stuck' ? untilMs + OVERDUE_MS + 1_000 - now : [],
+  )
+  // Whoever could not answer may be back.
+  if (list.unknown.length > 0) due.push(30_000)
+  return due.length > 0 ? Math.max(1_000, Math.min(...due)) : null
 }
 
 /** What a turn started itself is its own work, which the turn shows. */
@@ -198,7 +220,8 @@ export function uncheckedWords(unknown: readonly string[]): string | null {
   return parts.length > 0 ? `Couldn't check ${parts.join(' and ')}` : null
 }
 
-/** The sub-agents that need the person. The chat's own cards stand in it. */
+/** The sub-agents that need the person, each once, with what it asked first.
+ *  The chat's own cards stand in it. */
 export function needingYou(
   entries: readonly WaitingEntry[],
   conversationId: string,
@@ -206,5 +229,10 @@ export function needingYou(
   const asks = entries.filter((entry) => entry.state === 'needs_you')
   // The chat asks itself: that comes first, and the card is there.
   if (asks.some((entry) => entry.sessionId === conversationId)) return []
-  return asks.filter((entry) => entry.sessionId !== undefined)
+  const seen = new Set<string>()
+  return asks.filter(({ sessionId }) => {
+    if (sessionId === undefined || seen.has(sessionId)) return false
+    seen.add(sessionId)
+    return true
+  })
 }

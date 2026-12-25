@@ -13,7 +13,7 @@ let list: WaitingList
 let ring = () => {}
 const waitingList = vi.fn(async (_id: string) => list)
 const stopWaiting = vi.fn(
-  async (_id: string, _entry: string, _asked: boolean) => {},
+  async (_id: string, _entry: string, _asked: boolean) => true,
 )
 const onOpenSession = vi.fn()
 const onWaitingChanged = (_id: string, listener: () => void) => {
@@ -47,7 +47,7 @@ function Chat(more: Partial<WaitingRowProps>) {
       conversationId="s1"
       waiting={waiting}
       limit={null}
-      turnStartedMs={null}
+      running={false}
       readOnly={false}
       onOpenSession={onOpenSession}
       {...more}
@@ -82,7 +82,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   has()
   waitingList.mockReset().mockImplementation(async () => list)
-  stopWaiting.mockReset().mockResolvedValue(undefined)
+  stopWaiting.mockReset().mockResolvedValue(true)
   onOpenSession.mockReset()
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -199,7 +199,8 @@ it("while a turn runs only older work shows, and its Stop is the turn's", async 
     entry({ sinceMs: now - 9_000 }),
     entry({ id: 'command:b2', sinceMs: now, title: 'this turn' }),
   )
-  await show({ turnStartedMs: now - 5_000 })
+  list.turnStartedMs = now - 5_000
+  await show({ running: true })
   expect(lines()).toHaveLength(1)
   expect(lines()[0]).toContain('Waiting · Run the tests')
   expect(button('Stop')?.disabled).toBe(true)
@@ -221,6 +222,64 @@ it('a sub-agent that asks comes first, and opens in one click', async () => {
   expect(lines()).toHaveLength(2)
   await click('Open question')
   expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('c1')
+})
+
+it('a server alone can be opened up and stopped', async () => {
+  has(entry({ kind: 'server', state: 'running', title: 'vite' }))
+  await show()
+  expect(button('Stop')).toBeUndefined()
+  // jsdom knows no styles: the class is what would hide it.
+  expect(button('Details')?.className).not.toContain('hidden')
+  await click('Details')
+  await click('Stop vite')
+  expect(stopWaiting).toHaveBeenCalledOnce()
+})
+
+it('a Stop that failed is forgotten with what it was for', async () => {
+  has(entry(), entry({ id: 'command:b2', title: 'Build' }))
+  stopWaiting.mockImplementation(async (_id, id) => {
+    if (id === 'command:b1') throw new Error('no such job')
+    return true
+  })
+  await show()
+  await click('Stop')
+  expect(lines()[0]).toContain("Couldn't stop: no such job")
+  has(entry({ id: 'command:b2', title: 'Build' }))
+  await pass(5_000)
+  expect(lines()[0]).toContain('Waiting · Build')
+  expect(lines()[0]).not.toContain("Couldn't stop")
+})
+
+it('says why, when a worker only finds out later', async () => {
+  has(entry({ stopError: 'no process of it was found' }))
+  await show()
+  expect(lines()[0]).toContain("Couldn't stop: no process of it was found")
+})
+
+it('looks again when somebody could not answer, and when a timer is overdue', async () => {
+  list = { entries: [], unknown: ['commands'], skewMs: 0 }
+  await show()
+  list = { entries: [], unknown: [], skewMs: 0 }
+  await pass(30_000)
+  expect(host.textContent).toBe('')
+  const timer = entry({ kind: 'timer', untilMs: Date.now() + 60_000 })
+  has(timer)
+  await act(async () => ring())
+  await pass()
+  expect(lines()[0]).toContain('Waiting until')
+  has({ ...timer, state: 'stuck' })
+  await pass(122_000)
+  expect(lines()[0]).toContain('Stuck')
+})
+
+it('names each sub-agent that asks once, and each opens', async () => {
+  const asks = (id: string, sessionId: string) =>
+    entry({ id, sessionId, kind: 'approval', state: 'needs_you', title: id })
+  has(asks('a', 'c1'), asks('b', 'c1'), asks('c', 'c2'))
+  await show()
+  expect(lines()[0]).toContain('2 sub-agents need you a, c')
+  await click('c')
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('c2')
 })
 
 it('who may only read sees it without Stop', async () => {

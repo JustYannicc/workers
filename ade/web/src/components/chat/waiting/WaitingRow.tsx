@@ -62,11 +62,11 @@ function EntryIcon({ entry }: { entry: WaitingEntry }) {
   return <Icon aria-hidden className="size-4 shrink-0" />
 }
 
-/** Whether the line says all that Details would. */
+/** Whether the line says all that Details would, and stops what it could. */
 const repeats = (entries: readonly WaitingEntry[]) =>
   entries.length === 1 &&
-  !entries[0].sessionId &&
-  !['command', 'monitor'].includes(entries[0].kind)
+  !entries[0].askFirst &&
+  ['timer', 'observer'].includes(entries[0].kind)
 
 function DetailsTrigger({ hidden }: { hidden: boolean }) {
   const { open, setOpen, panelId } = useThreadNowDisclosure()
@@ -114,8 +114,15 @@ function Details({
         const words = (
           <>
             <EntryIcon entry={entry} />
-            <span dir="auto" className="min-w-0 truncate">
+            {/* In full: this is where a title the line cuts off is read. */}
+            <span dir="auto" className="wrap-anywhere min-w-0">
               {name}
+              {entry.stopError ? (
+                <span className="text-alert">
+                  {' '}
+                  Couldn't stop: {entry.stopError}
+                </span>
+              ) : null}
             </span>
           </>
         )
@@ -177,9 +184,8 @@ export interface WaitingRowProps {
   waiting: Waiting
   /** The chat stands at its usage limit. */
   limit: LimitWaitEntry | null
-  /** When the running turn began; null while none runs. What it started is its
-   *  own to show, and Stop belongs to it. */
-  turnStartedMs: number | null
+  /** A turn runs. What it started is its own to show, and Stop belongs to it. */
+  running: boolean
   readOnly: boolean
   onOpenSession?: (sessionId: string) => void
   /** Another harness's commands and their output, where its worker keeps it. */
@@ -195,7 +201,7 @@ export function WaitingRow({
   conversationId,
   waiting,
   limit,
-  turnStartedMs,
+  running,
   readOnly,
   onOpenSession,
   background = null,
@@ -203,8 +209,7 @@ export function WaitingRow({
   const [asking, setAsking] = useState<WaitingEntry | null>(null)
   const { items } = useBackgroundSnapshot(background)
   const { list, stopping, stopError, stop } = waiting
-  const all = list?.entries ?? []
-  const entries = turnStartedMs === null ? all : beforeTurn(all, turnStartedMs)
+  const entries = shownEntries(waiting, running)
   const skewMs = list?.skewMs ?? 0
 
   const asks = needingYou(entries, conversationId)
@@ -235,7 +240,28 @@ export function WaitingRow({
                 ? 'A sub-agent asks you'
                 : 'A sub-agent needs you'
             : `${asks.length} sub-agents need you`,
-        description: asks.map((entry) => entry.title ?? '').join(', '),
+        // By the sub-agent's name where the list has it, else by its question.
+        description: asks.map((entry, index) => {
+          const agent = entries.find(
+            (other) =>
+              other.kind === 'subagent' && other.sessionId === entry.sessionId,
+          )
+          const several = asks.length > 1
+          const name = (several ? agent?.title : undefined) ?? entry.title
+          if (!name) return null
+          return (
+            <Fragment key={entry.id}>
+              {index > 0 ? ', ' : null}
+              {several && onOpenSession ? (
+                <InlineButton tone="muted" onClick={open(entry)}>
+                  {name}
+                </InlineButton>
+              ) : (
+                name
+              )}
+            </Fragment>
+          )
+        }),
         actions: onOpenSession ? (
           <InlineButton onClick={open(first)}>
             {first.kind === 'approval'
@@ -279,9 +305,11 @@ export function WaitingRow({
     )
     const isStopping =
       stoppable.length > 0 && stoppable.every(({ id }) => stopping.has(id))
+    const stopFailed =
+      stopError?.why ?? work.find((entry) => entry.stopError)?.stopError
     const notes = [
       line.detail,
-      stopError ? `Couldn't stop: ${stopError}` : undefined,
+      stopFailed ? `Couldn't stop: ${stopFailed}` : undefined,
       unchecked ?? undefined,
     ].filter((note) => note !== undefined)
     lines.push({
@@ -305,7 +333,7 @@ export function WaitingRow({
           <DetailsTrigger hidden={repeats(work)} />
           {readOnly || stoppable.length === 0 ? null : (
             <InlineButton
-              disabled={turnStartedMs !== null || isStopping}
+              disabled={running || isStopping}
               onClick={() => void stop(stoppable)}
             >
               {isStopping ? 'Stopping…' : 'Stop'}
@@ -367,17 +395,24 @@ function lineIcon(
   )
 }
 
+/** The list, without what the running turn started itself. */
+function shownEntries({ list }: Waiting, running: boolean): WaitingEntry[] {
+  if (!list) return []
+  return running && list.turnStartedMs !== undefined
+    ? beforeTurn(list.entries, list.turnStartedMs)
+    : list.entries
+}
+
 /** What the button that jumps to the end says while the row is out of sight. */
 export function waitingSummary(
   waiting: Waiting,
   conversationId: string,
-  turnStartedMs: number | null,
+  running: boolean,
 ): string | null {
-  const all = waiting.list?.entries ?? []
-  if (needingYou(all, conversationId).length > 0) return 'Waits for you'
-  const work = turnStartedMs === null ? all : beforeTurn(all, turnStartedMs)
+  const entries = shownEntries(waiting, running)
+  if (needingYou(entries, conversationId).length > 0) return 'Waits for you'
   const line = workLine(
-    work.filter((entry) => entry.state !== 'needs_you'),
+    entries.filter((entry) => entry.state !== 'needs_you'),
     Date.now(),
   )
   if (line?.state !== 'waiting') return null
