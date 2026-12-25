@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { StatusChangedEvent } from '@/lib/sessions/types'
 import {
   __resetCompletionBellForTests,
+  playBellIfReady,
   ringForCompletionEvent,
   shouldRingCompletionBell,
 } from './completion-bell'
@@ -361,5 +362,29 @@ describe('ringForCompletionEvent cross-tab claims', () => {
 
     expect(results).toEqual([false, true])
     expect(audio.stats).toEqual({ resumes: 2, tones: 2 })
+  })
+})
+
+describe('playBellIfReady', () => {
+  it('gives up in a window nobody has clicked in, and does not ring later', async () => {
+    vi.useFakeTimers()
+    let resumed = () => {}
+    const createOscillator = vi.fn()
+    class Silent {
+      state = 'suspended'
+      createOscillator = createOscillator
+      resume = () =>
+        new Promise<void>((resolve) => {
+          resumed = resolve
+        })
+    }
+    vi.stubGlobal('window', { AudioContext: Silent })
+    const rang = playBellIfReady('completed')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(await rang).toBe(false)
+    resumed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(createOscillator).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 })
