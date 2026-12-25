@@ -1504,14 +1504,27 @@ without a title (`writing/bad_answer`) settles the opening words as the title.
 The cost goes into the conversation's daily usage row
 ([Usage over a window](#usage-over-a-window)) when `writing` reports it.
 
-Known limitation: `session::patch-meta` takes no precondition, so a rename
-that lands between the harness's last read and its write (one RPC) is
-overwritten, with `title_manual` still set. An older
+While a title is being written, `metadata.title_writing_at_ms` says since when,
+so that every client can show it. A client ignores a mark older than two
+minutes: the harness stopped meanwhile. A rename at any moment wins, because
+the title is written only over the one it was made for
+(`session::patch-meta { expected_title }`; a session-manager without it writes
+all the same, so the harness reads the title again right before). An older
 client's rename, which doesn't set `title_manual`, is kept too: the harness
 notes the provisional title at the first message (`title_left`), and a different
 one is a person's. A conversation from before this version can hold a real title
 under the client's mark, a heading or a typed name. It keeps it, unless the
 title is still how the first message begins.
+
+`harness::regenerate-title { session_id }` writes the title again on request,
+from the whole conversation: every request of the person as far as 8,000
+characters allow, then the latest replies. It replaces any title, a typed one
+too. Answers `{ status }`: `renamed`, `unchanged` (the title still fits) or
+`superseded` (somebody renamed the conversation meanwhile). It fails with
+the code `no_title`, `no_messages`, `title_running`, `not_found` or
+`unavailable`, each with a sentence for the person. The call can take 100 seconds.
+A project can have its own rules for titles: both calls send
+`scope: ["project:<id>"]`.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
@@ -2436,7 +2449,8 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (another agent's background processes, H26),
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
-`harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
+`harness::turn::report`, `harness::ask::open`, `harness::agent-named`,
+`harness::regenerate-title`, `harness::ask::relay`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,

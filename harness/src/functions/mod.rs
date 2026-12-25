@@ -46,6 +46,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::titles::regenerate;
 
 pub const SEND_ID: &str = "harness::send";
 pub const SEND_DESC: &str = "Entry point: ensure the session, persist the incoming message, and kick off a turn; returns \
@@ -808,6 +809,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        regenerate::ID,
+        regenerate::DESC,
+        |d, r| async move { regenerate::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::handoff::RENDER_ID,
         crate::handoff::RENDER_DESC,
         |d, r| async move { crate::handoff::render(&d, r).await },
@@ -988,6 +996,7 @@ mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::regenerate-title",
             "harness::ask::relay",
             "harness::needs-you::list",
             "harness::handoff::render",

@@ -603,6 +603,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
+        || function_id == crate::titles::regenerate::ID
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
@@ -3270,6 +3271,7 @@ pub(crate) mod tests {
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
+        crate::titles::regenerate::ID,
         // Only the worker an answer went to reports its relay; the Needs-you
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,

@@ -230,6 +230,9 @@ pub struct MetaPatch {
     pub description: Option<String>,
     pub set: serde_json::Map<String, Value>,
     pub unset: Vec<String>,
+    /// Write only while the title is still this one. An older session-manager
+    /// ignores it and writes all the same.
+    pub expected_title: Option<String>,
     /// Bump the session's `updated_at` (the default). `false` for writes that
     /// are not activity and must not re-order lists sorted by it: project
     /// membership (chat-projects D50). A session-manager without
@@ -244,6 +247,7 @@ impl Default for MetaPatch {
             description: None,
             set: serde_json::Map::new(),
             unset: Vec::new(),
+            expected_title: None,
             touch: true,
         }
     }
@@ -284,6 +288,9 @@ impl MetaPatch {
         }
         if !self.unset.is_empty() {
             payload["unset"] = json!(self.unset);
+        }
+        if let Some(title) = &self.expected_title {
+            payload["expected_title"] = json!(title);
         }
         if !self.touch {
             payload["touch"] = json!(false);
