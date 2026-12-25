@@ -63,9 +63,11 @@ const MERGED: u64 = 3;
 const DRAFT: u64 = 4;
 
 /// Of a list of items: nothing but what the worker itself has given out is
-/// taken here, and anything else stops before gh. `src/items/search.rs` and
-/// `src/items/read.rs` have the tests.
-const CHOSEN: [&str; 6] = ["sources", "cursor", "view", "filters", "id", "account"];
+/// taken here, and anything else stops before gh. `src/items/search.rs`,
+/// `src/items/address.rs` and `src/items/changes_tests.rs` have the tests.
+const CHOSEN: [&str; 7] = [
+    "sources", "cursor", "view", "filters", "id", "account", "after",
+];
 
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
@@ -608,6 +610,11 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             own.retain(|name, _| !CHOSEN.contains(&name.as_str()));
             if id == "github::items::read" {
                 own.insert("id".into(), json!("issue:ghe.example/acme/shop#1"));
+            }
+            if ["github::items::files", "github::items::file"].contains(&id) {
+                own.insert("id".into(), json!("pull_request:ghe.example/acme/shop#1"));
+                // That server's commits change nothing.
+                own.remove("commit");
             }
             if own.contains_key("places") {
                 own.insert("places".into(), json!(["acme/shop"]));

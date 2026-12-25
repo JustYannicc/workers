@@ -612,7 +612,7 @@ class Graph:
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
             mergeQueueEntry={'position': i['queue']} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
-            mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED', viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
+            mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED', viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
             viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),
             files=[{'path': p, 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
         return node
@@ -665,6 +665,8 @@ class Graph:
     def ends(self, repo, expression):
         if ':' in expression:
             return demo_work.folder(self, repo, expression.split(':', 1)[1])
+        if expression == demo_work.LEFT:
+            return {'__typename': 'Commit', 'oid': expression, '__call__': True, 'file': lambda path: demo_work.entry_at(self, repo, path, 'left')}
         found = self.branches(repo)
         at = expression if expression in found.values() else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
         return at and {'__typename': 'Commit', 'oid': at, '__call__': True, 'file': lambda path: demo_work.entry_at(self, repo, path)}
@@ -1139,7 +1141,7 @@ def rest(state, graph, now, args, stdin):
     if what == 'files':
         size, page = (int(re.search(rf'[?&]{key}=(\d+)', plain[0])[1]) for key in ('per_page', 'page'))
         print(json.dumps([{'filename': p, 'status': s, 'additions': sum(x.startswith('+') for x in d.split('\n')), 'deletions': sum(x.startswith('-') for x in d.split('\n')),
-                           'patch': d, 'sha': item['sha']} for p, s, d in item['files'][(page - 1) * size:page * size]]))
+                           'patch': d, 'sha': item['sha'], **({'previous_filename': item['was'][p]} if p in item.get('was', {}) else {})} for p, s, d in item['files'][(page - 1) * size:page * size]]))
         if page == item.get('pushed_after'):
             # Somebody pushes while the rest is still being read.
             item['sha'] = 'eeeeeee'

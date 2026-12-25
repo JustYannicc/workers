@@ -119,7 +119,7 @@ pub(super) struct Room<'a> {
 
 impl Room<'_> {
     /// Nothing is offered in an archived repository.
-    fn offers(&self, all: Vec<Action>) -> Option<Vec<Action>> {
+    pub(super) fn offers(&self, all: Vec<Action>) -> Option<Vec<Action>> {
         (!self.archived && !all.is_empty()).then_some(all)
     }
 }
@@ -212,7 +212,7 @@ fn on(t: &Thread, room: &Room) -> On {
     }
 }
 
-fn thread(t: &Thread, room: &Room) -> Option<Talk> {
+pub(super) fn thread(t: &Thread, room: &Room) -> Option<Talk> {
     let (first, answers) = t.comments.split_first()?;
     Some(Talk {
         id: format!("thread:{}", t.comment_id),

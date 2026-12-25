@@ -6,6 +6,7 @@
 //! is asked once. What only keeps a page up to date stops at the last tenth of
 //! the login's hourly points and gives its last answer ([`crate::reads::limit`]).
 
+mod address;
 #[cfg(all(test, unix))]
 mod again_tests;
 mod ask;
@@ -13,6 +14,9 @@ pub mod can;
 #[cfg(all(test, unix))]
 mod can_tests;
 mod change;
+pub mod changes;
+#[cfg(all(test, unix))]
+mod changes_tests;
 pub mod format;
 pub mod list;
 mod looks;
@@ -39,6 +43,7 @@ pub mod sources;
 pub mod talk;
 #[cfg(all(test, unix))]
 mod tests;
+pub mod whole_file;
 
 use iii_sdk::IIIClient;
 
@@ -85,6 +90,20 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         read::READ_DESC,
         |c, r| async move { read::read(&c, &r).await },
     );
+    register(
+        iii,
+        cell,
+        changes::FILES_ID,
+        changes::FILES_DESC,
+        |c, r| async move { changes::changes(&c, &r).await },
+    );
+    register(
+        iii,
+        cell,
+        whole_file::FILE_ID,
+        whole_file::FILE_DESC,
+        |c, r| async move { whole_file::whole_file(&c, &r).await },
+    );
 }
 
 /// The wire surface, in registration order.
@@ -96,6 +115,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<search::ListRequest, list::ListResponse>(list::LIST_ID, list::LIST_DESC),
         spec::<read::ReadRequest, read::ReadResponse>(read::READ_ID, read::READ_DESC),
+        spec::<changes::ChangesRequest, changes::ChangesResponse>(
+            changes::FILES_ID,
+            changes::FILES_DESC,
+        ),
+        spec::<whole_file::WholeFileRequest, crate::reads::code::FileResponse>(
+            whole_file::FILE_ID,
+            whole_file::FILE_DESC,
+        ),
     ]
 }
 

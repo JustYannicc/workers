@@ -147,9 +147,15 @@ WRITES = {
 }
 
 
-def file_at(graph, repo, path):
+# Where every branch left main. What the files were then is `left` of the state, as `code` is what they are.
+LEFT = 'ba5e' + '0' * 36
+# main right before something was merged, as `1111…` is main now.
+BEFORE_MERGE = '2' * 40
+
+
+def file_at(graph, repo, path, at='code'):
     """What lies at a path: `code` of the state has it by repository."""
-    return graph.s.get('code', {}).get(repo, {}).get(path)
+    return graph.s.get(at, {}).get(repo, {}).get(path)
 
 
 # Where GitHub's GraphQL ends a text.
@@ -172,9 +178,9 @@ def blob(given):
             'text': text and text[:CUT], 'isTruncated': text is not None and len(text.encode()) > CUT}
 
 
-def entry_at(graph, repo, path):
-    """What a commit has at a path: here every commit has the same files."""
-    found = file_at(graph, repo, path)
+def entry_at(graph, repo, path, at='code'):
+    """What a commit has at a path: here every commit but LEFT has the same files."""
+    found = file_at(graph, repo, path, at)
     entry = {'__typename': 'TreeEntry', 'type': 'blob', 'mode': 0o100644, 'submodule': None, 'object': None}
     if found is None:
         return {**entry, 'type': 'tree', 'mode': 0o040000, 'object': {'__typename': 'Tree'}} if folder(graph, repo, path) else None
@@ -276,8 +282,15 @@ def rest(graph, now, comment, path, method, stdin):
     parts = path.split('/')
     if parts[:2] == ['repos', 'acme'] and parts[3:4] == ['commits'] and len(parts) == 5:
         return commit(graph, parts[4], parse_qs(query))
+    if parts[:2] == ['repos', 'acme'] and parts[3:4] == ['compare']:
+        # Only the first page has the files, and with `short` in the state only that one the merge base.
+        page = int(parse_qs(query).get('page', ['1'])[0])
+        base, head = parts[4].split('...')
+        merged = base != BEFORE_MERGE and any(i['state'] == 'MERGED' and oid(i['sha']) == head for i in graph.s['items'] if i['kind'] == 'pr')
+        began = {'merge_base_commit': {'sha': head if merged else LEFT}}
+        return {'commits': [], **({} if page > 1 and graph.s.get('short') else began), **({'files': []} if page == 1 else {})}
     if parts[:2] == ['repos', 'acme'] and parts[3:5] == ['git', 'blobs']:
-        for given in graph.s.get('code', {}).get(parts[2], {}).values():
+        for given in [f for at in ('code', 'left') for f in graph.s.get(at, {}).get(parts[2], {}).values()]:
             if blob(given)['oid'] == parts[5]:
                 all_of_it = raw(given)
                 return {'sha': parts[5], 'size': len(all_of_it), 'encoding': 'base64', 'content': base64.encodebytes(all_of_it).decode()}

@@ -18,7 +18,7 @@ pub struct Action {
     /// `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`,
     /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
     /// `milestone`, `react`, `revert` or `rerun`; and with something in the
-    /// conversation also `resolve` and `delete`.
+    /// conversation also `resolve` and `delete`, and with a file `view_file`.
     pub action: String,
     /// This worker's function for it.
     pub function_id: String,

@@ -1,7 +1,7 @@
 # Give a page its pull requests, issues or tickets
 
 A page that lists pull requests or issues should not know GitHub, GitLab or
-Jira. A worker that reads such a service offers four functions under
+Jira. A worker that reads such a service offers these functions under
 `<worker>::items`, with the same names and fields everywhere. A page finds them
 by name with `engine::functions::list`, and a new service needs no new page.
 `github` is the first.
@@ -11,6 +11,8 @@ by name with `engine::functions::list`, and a new service needs no new page.
 | `<worker>::items::sources` | Which accounts there are, and what a list of one can be asked for |
 | `<worker>::items::list` | A page of items over any number of places |
 | `<worker>::items::read` | One item whole, with what can be done to it |
+| `<worker>::items::files` | What a pull request changes, file by file, with the threads on the code |
+| `<worker>::items::file` | One whole file of a pull request, before or after the change |
 | `<worker>::items::on-change` | A private event: these items changed, read them again |
 
 A field that the service does not have is left out. Never fill one with a guess,
@@ -137,6 +139,45 @@ that failed is not the reason when nobody read whether it is a required one.
 
 The writes stay functions of their own, because approvals go by the name of a
 function.
+
+## The files of a pull request
+
+`files` takes `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }`, for
+a pull request only.
+
+Answer: `{ head_sha, version?, files, total?, next?, threads, more_threads?, problems, read_at, late?, refresh_after_ms }`
+
+A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, viewed?, changed_since?, open_threads?, can? }`.
+`status` is `added`, `removed`, `modified`, `renamed`, `copied` or `changed`.
+
+- `head_sha` in the question is the commit on the screen. When it is no longer
+  the newest one, the call fails with `head_moved`. `after` holds the commit and
+  the branch it goes into, and fails with `head_moved` or `base_moved`. The page
+  then reads the item, and begins again.
+- `threads` have the shape they have in `talk`, with the same `can`. The first
+  part has all of them, also on files that are no longer changed, and later
+  parts have none.
+- `path` gives one file with its patch and its threads, wherever it is in the
+  list. `patches: true` gives every patch, as far as they fit.
+- `no_patch` says why one that was asked for is missing: `none` when the
+  service gives none, `too_big` when it did not fit and is asked for by `path`.
+- `commit` gives what that one commit changes: no `viewed`, no `threads`, and
+  nobody comments on its lines.
+- `can` of a file has `view_file` where the service has such a mark.
+- `total` is missing while the service does not say it. A list that the service
+  ends before all files came says so in `problems`.
+
+`file` takes `{ id, path, head_sha, side? }` and answers
+`{ kind, text?, size?, executable?, lfs?, submodule? }`. `kind` is `text`,
+`binary`, `folder`, `other_encoding`, `too_big`, `lfs`, `link`, `submodule`, or
+`missing` for a side on which there is none.
+
+- `side` is `new` when omitted. `old` is the file at the commit where the branch
+  left the other one, since that is what a diff compares with: the other branch
+  as it is now has changes that nobody made here.
+- `path` is always the name it has now. The worker knows the one it had.
+- Outside the changed parts both sides are the same, so `new` is enough to open
+  the lines around a change.
 
 ## A change
 

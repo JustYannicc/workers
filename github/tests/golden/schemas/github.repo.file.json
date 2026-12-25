@@ -79,6 +79,13 @@
               "submodule"
             ],
             "type": "string"
+          },
+          {
+            "description": "There is none on that side of the change. Only github::items::file says it.",
+            "enum": [
+              "missing"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -123,7 +130,7 @@
         "type": "object"
       }
     },
-    "description": "`github::repo::file` response.",
+    "description": "A file, or what else lies there.",
     "properties": {
       "executable": {
         "description": "True for a file that can be run.",

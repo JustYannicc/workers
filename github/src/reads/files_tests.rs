@@ -96,25 +96,3 @@ fn another_commit_or_another_base_is_another_list() {
         assert_eq!(code, wants);
     }
 }
-
-#[test]
-fn the_log_is_the_end_of_each_failed_step() {
-    let log = "e2e phone\tRun tests\t\u{feff}2026-12-18T16:00:00.1234567Z ##[group]Run pnpm e2e\n\
-        e2e phone\tRun tests\t2026-12-18T16:00:01.0000000Z ##[endgroup]\n\
-        e2e phone\tRun tests\t2026-12-18T16:00:02.0000000Z \u{1b}[31mstock: 504\u{1b}[0m\n\
-        e2e phone\tRun tests\t2026-12-18T16:00:03.0000000Z ##[error]Process completed with exit code 1.\n\
-        Build\tUNKNOWN STEP\t2026-12-18T16:00:04.0000000Z boom\n\
-        no tabs here\n";
-    let steps = assess_log(log, 2);
-    assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].errors, ["Process completed with exit code 1."]);
-    assert_eq!(
-        steps[0].lines,
-        ["stock: 504", "Process completed with exit code 1."]
-    );
-    assert_eq!(steps[0].left_out, 1);
-    assert_eq!(
-        (steps[1].job.as_str(), steps[1].step.as_deref()),
-        ("Build", None)
-    );
-}

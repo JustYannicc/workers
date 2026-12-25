@@ -1,5 +1,6 @@
 //! `github::repo::file`: a file as it is at a commit; and
-//! `github::commit::files`: what one commit changes.
+//! `github::commit::files`: what one commit changes. A page reads both through
+//! `github::items`.
 //!
 //! Neither is kept: a commit never changes, a screen asks for it once, and a
 //! file can be a megabyte.
@@ -29,8 +30,8 @@ pub const COMMIT_DESC: &str = "Read-only. What one commit changes, file by file 
 /// A longer file has no text here.
 const FILE_BYTES: u64 = 1_000_000;
 /// GitHub lists 3,000 files of a commit.
-const LAST_PAGE: u64 = 30;
-const PAGE: usize = 100;
+pub(crate) const LAST_PAGE: u64 = 30;
+pub(crate) const PAGE: usize = 100;
 
 /// Modes of git's, as GitHub's GraphQL writes them: 100755, 120000, 160000.
 const EXECUTABLE: u64 = 0o100_755;
@@ -67,9 +68,12 @@ pub enum FileKind {
     /// Another repository, at the commit that `submodule` names.
     Submodule,
     Folder,
+    /// There is none on that side of the change. Only github::items::file says
+    /// it.
+    Missing,
 }
 
-/// `github::repo::file` response.
+/// A file, or what else lies there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FileResponse {
     pub kind: FileKind,
@@ -195,40 +199,51 @@ async fn bytes(cfg: &Config, repo: &Repo, oid: &str, size: Option<u64>) -> Resul
         .ok_or_else(|| failure("github_error", "GitHub did not give all of the file"))
 }
 
-fn commit_of(sha: &str) -> Result<String, Error> {
+pub(crate) fn commit_of(sha: &str) -> Result<String, Error> {
     Ok(whole_commit("commit", Some(sha))?.unwrap_or_default())
 }
 
 pub(crate) async fn file(cfg: &Config, r: &FileRequest) -> Result<FileResponse, Error> {
     let repo = Repo::from(&r.repo);
     let commit = commit_of(&r.commit)?;
-    if !is_path(&r.path) {
+    let found = file_at(cfg, &repo, &commit, &r.path).await?;
+    found.ok_or_else(|| {
+        let why = format!("{} has no such path at {commit}", repo.full());
+        failure("not_found", why)
+    })
+}
+
+/// The file at `path` in that commit, or nothing when there is none.
+pub(crate) async fn file_at(
+    cfg: &Config,
+    repo: &Repo,
+    commit: &str,
+    path: &str,
+) -> Result<Option<FileResponse>, Error> {
+    if !is_path(path) {
         let why = "path is one from the root of the repository, like src/main.rs";
         return Err(failure("invalid_path", why));
     }
-    let vars = json!({ "owner": repo.owner, "name": repo.name, "commit": commit, "path": r.path });
-    let found = ask(cfg, &repo, FILE_QUERY, vars).await?;
+    let vars = json!({ "owner": repo.owner, "name": repo.name, "commit": commit, "path": path });
+    let found = ask(cfg, repo, FILE_QUERY, vars).await?;
     let object = &found["repository"]["object"];
-    let missing = |what: &str| {
-        let why = format!("{} has no {what} {commit}", repo.full());
-        Err(failure("not_found", why))
-    };
     if object["__typename"] != "Commit" {
-        return missing("commit");
+        let why = format!("{} has no commit {commit}", repo.full());
+        return Err(failure("not_found", why));
     }
     let entry = &object["file"];
     if !entry.is_object() {
-        return missing("such path at");
+        return Ok(None);
     }
     let mut found = assess(entry)?;
     if matches!(found.kind, FileKind::Text | FileKind::Link) && found.text.is_none() {
         let oid = text(&entry["object"]["oid"]);
-        match String::from_utf8(bytes(cfg, &repo, &oid, found.size).await?) {
+        match String::from_utf8(bytes(cfg, repo, &oid, found.size).await?) {
             Ok(text) => found.text = Some(text),
             Err(_) => found.kind = FileKind::OtherEncoding,
         }
     }
-    Ok(found)
+    Ok(Some(found))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -340,15 +355,25 @@ pub(crate) async fn commit_files(
         let why = format!("page is 1 to {LAST_PAGE}: GitHub lists 3,000 files of a commit");
         return Err(failure("invalid_page", why));
     }
-    let path = repo.path(&format!("commits/{commit}?per_page={PAGE}&page={page}"));
-    let said = rest(cfg, repo.host.as_deref(), &path).await?;
     let path = r.path.as_deref().filter(|path| !path.is_empty());
-    let found = assess_commit(&said, page, path);
+    let found = commit_page(cfg, &repo, (&commit, page), path).await?;
     if let (Some(path), true) = (path, found.files.is_empty()) {
         let why = format!("{path} is not on page {page} of what the commit changes");
         return Err(failure("not_found", why));
     }
     Ok(found)
+}
+
+/// A page of what a commit changes, or of it only `path`.
+pub(crate) async fn commit_page(
+    cfg: &Config,
+    repo: &Repo,
+    (commit, page): (&str, u64),
+    path: Option<&str>,
+) -> Result<CommitFilesResponse, Error> {
+    let of = repo.path(&format!("commits/{commit}?per_page={PAGE}&page={page}"));
+    let said = rest(cfg, repo.host.as_deref(), &of).await?;
+    Ok(assess_commit(&said, page, path))
 }
 
 #[cfg(test)]

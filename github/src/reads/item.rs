@@ -886,7 +886,7 @@ pub(crate) static KEPT: LazyLock<Kept<Whole>> = LazyLock::new(Kept::new);
 
 /// A page that has one open asks again after a quarter of an hour at most. One
 /// that was read before that is opened anew.
-const OPEN: Duration = Duration::from_secs(16 * 60);
+pub(crate) const OPEN: Duration = Duration::from_secs(16 * 60);
 
 /// `keeps_up`: for a page that has it open, how old the answer may be. Opening
 /// it is something a person does, and asking again is not: that leaves the last

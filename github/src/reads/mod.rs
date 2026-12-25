@@ -9,12 +9,14 @@
 pub mod artifacts;
 pub mod code;
 pub mod facts;
+pub mod failed_log;
 pub mod files;
 pub mod gh;
 pub mod item;
 pub(crate) mod kept;
 pub(crate) mod limit;
 pub mod media;
+pub(crate) mod merge_base;
 pub mod overview;
 mod part;
 pub mod pending;
@@ -131,9 +133,9 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
     register(
         iii,
         cell,
-        files::FAILED_LOG_ID,
-        files::FAILED_LOG_DESC,
-        |c, r| async move { files::failed_log(&c, &r).await },
+        failed_log::FAILED_LOG_ID,
+        failed_log::FAILED_LOG_DESC,
+        |c, r| async move { failed_log::failed_log(&c, &r).await },
     );
     register(
         iii,
@@ -184,9 +186,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<item::ItemRequest, item::ItemResponse>(item::ITEM_ID, item::ITEM_DESC),
         spec::<files::FilesRequest, files::FilesResponse>(files::FILES_ID, files::FILES_DESC),
-        spec::<files::FailedLogRequest, files::FailedLogResponse>(
-            files::FAILED_LOG_ID,
-            files::FAILED_LOG_DESC,
+        spec::<failed_log::FailedLogRequest, failed_log::FailedLogResponse>(
+            failed_log::FAILED_LOG_ID,
+            failed_log::FAILED_LOG_DESC,
         ),
         spec::<artifacts::ArtifactsRequest, artifacts::ArtifactsResponse>(
             artifacts::ARTIFACTS_ID,
@@ -427,8 +429,14 @@ pub(crate) mod demo {
             add(files::FILES_ID, r, whole(serde_json::to_value(got)));
         }
         let r = json!({ "repo": "acme/shop", "run_id": 482001 });
-        let got = files::failed_log(cfg, &asked(r.clone())).await.unwrap();
-        add(files::FAILED_LOG_ID, r, whole(serde_json::to_value(got)));
+        let got = failed_log::failed_log(cfg, &asked(r.clone()))
+            .await
+            .unwrap();
+        add(
+            failed_log::FAILED_LOG_ID,
+            r,
+            whole(serde_json::to_value(got)),
+        );
         let r = json!({ "number": 482, "repo": "acme/shop" });
         let got = artifacts::artifacts(cfg, &asked(r.clone())).await.unwrap();
         add(artifacts::ARTIFACTS_ID, r, whole(serde_json::to_value(got)));
