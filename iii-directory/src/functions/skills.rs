@@ -44,6 +44,7 @@ use crate::config::{SharedConfig, SkillsConfig};
 use crate::fs_source::{self, FsSkill, SkillFrontmatter};
 use crate::functions::error::{NextAction, SuggestEntry, invalid_input_message, not_found_message};
 use crate::kits::origin::{AgentSource, SourceKind};
+use crate::phrases::{self, PhrasesBy};
 
 /// Soft-cap on a single skill body (matches the historic state-backed
 /// limit the registry enforced).
@@ -139,6 +140,13 @@ pub(crate) struct SkillEntry {
     /// with `include_description: false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source: Option<AgentSource>,
+    /// Words in a person's message that ask for this skill. Left out when it
+    /// has none, and with `include_description: false`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) phrases: Vec<String>,
+    /// Who chose the phrases. Left out with them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) phrases_by: Option<PhrasesBy>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -590,13 +598,18 @@ fn register_list_skills(
                 let mut out = list_skills_filtered(entries, &input);
                 for row in &mut out {
                     row.source = sources.remove(&row.on_disk_id);
+                    let in_file = std::mem::take(&mut row.phrases);
+                    if input.include_description != Some(false) {
+                        (row.phrases, row.phrases_by) =
+                            phrases::of_skill(&row.id, in_file, &cfg.skill_phrases);
+                    }
                 }
                 Ok::<_, Error>(ListSkillsOutput { skills: out })
             }
         })
         .description(
             "List skills, one row per skill (id, title, type, function_id, \
-             description, bytes, modified_at, source). Filters: `search` (substring on \
+             description, bytes, modified_at, source, phrases). Filters: `search` (substring on \
              id/title/description), `prefix` (worker namespace), `type`; \
              `include_description: false` for lighter rows. Pass a row's \
              `function_id`, not its `id`, to agent_call.",
@@ -1544,7 +1557,7 @@ pub(crate) fn skill_entry_from_fs(
     // to the same display id. Filtering already ran against the raw on-disk
     // id (see list_skills_filtered), so stripping here is display-only.
     let display = display_id(&fs.id, siblings);
-    let (title, kind, function_id, disable_model_invocation, description) =
+    let (title, kind, function_id, disable_model_invocation, description, phrases) =
         match fs_source::read_skill_with_frontmatter(&fs.abs_path) {
             Ok((fm, body)) => {
                 let title = resolve_title(&fm, &body, &display);
@@ -1567,9 +1580,10 @@ pub(crate) fn skill_entry_from_fs(
                     function_id,
                     disable_model_invocation,
                     description,
+                    fm.triggers,
                 )
             }
-            Err(_) => (display.clone(), None, None, false, String::new()),
+            Err(_) => (display.clone(), None, None, false, String::new(), vec![]),
         };
     SkillEntry {
         id: display,
@@ -1582,6 +1596,8 @@ pub(crate) fn skill_entry_from_fs(
         bytes,
         modified_at,
         source: None,
+        phrases,
+        phrases_by: None,
     }
 }
 
@@ -1981,7 +1997,7 @@ First paragraph.
         let path = tmp.path().join("foo.md");
         std::fs::write(
             &path,
-            "---\ntitle: Real title\ntype: how-to\n---\n# Body H1\n\nFirst paragraph.\n",
+            "---\ntitle: Real title\ntype: how-to\ntriggers: [babysit]\n---\n# Body H1\n\nFirst paragraph.\n",
         )
         .unwrap();
         let fs = FsSkill {
@@ -1992,6 +2008,7 @@ First paragraph.
         assert_eq!(entry.title, "Real title");
         assert_eq!(entry.kind.as_deref(), Some("how-to"));
         assert_eq!(entry.description, "First paragraph.");
+        assert_eq!(entry.phrases, ["babysit"]);
     }
 
     #[test]
@@ -2669,6 +2686,8 @@ First paragraph.
             bytes: 0,
             modified_at: String::new(),
             source: None,
+            phrases: vec![],
+            phrases_by: None,
         }
     }
 
@@ -2908,6 +2927,8 @@ First paragraph.
             bytes: 10,
             modified_at: String::new(),
             source: None,
+            phrases: vec![],
+            phrases_by: None,
         }];
         let body = render_index_markdown(&entries);
         assert!(

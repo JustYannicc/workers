@@ -163,6 +163,7 @@ function_search_judge_min_relevance: 0.5      # finite 0..1 inclusive; noul floo
 function_search_judge_side_lane_min_relevance: 0.3 # finite 0..1 inclusive; noul floor for the skills and observers sections
 function_search_judge_question: choice       # choice (default: one question per capability) | noul (one yes/no per shortlisted document) | tournament (whole catalog: compact rounds, then a final choice; no Hybrid shortlist)
 function_search_judge_choice_min_probability: 0.1 # finite 0..1 inclusive; with choice, the floor for all but the best document
+skill_phrases: {}                            # your own phrases per skill id, e.g. babysit-pr: [babysit, keep an eye on]; [] = none. See "Phrases"
 ```
 
 The writable `skills_folder` and `agents_folder` roots are created when needed.
@@ -367,7 +368,8 @@ A few rules:
   classifier), `function_id:` (canonical bus function id surfaced by `list`
   and `get`), `description:` (preferred `list` teaser), and
   `disable-model-invocation:` (boolean, default `false`, surfaced as
-  `disable_model_invocation` by both responses). The body H1 and first
+  `disable_model_invocation` by both responses), and `triggers:` (a list of
+  phrases, see [Phrases](#phrases)). The body H1 and first
   paragraph are the title and list-description fallbacks, respectively.
   Disabled skills remain visible to ordinary directory clients; model
   index consumers decide whether to filter them. Any other YAML keys are ignored.
@@ -478,6 +480,38 @@ id, and the auto-rendered tree-shaped index that previous releases
 served at `iii://directory/skills` is gone. Consumers that want a
 tree-shaped picker iterate `list` rows themselves and indent by
 `id.matches('/').count()`.
+
+### Phrases
+
+A skill can be asked for in plain words: "babysit this PR" instead of picking
+it from a menu. Its file lists the phrases, under the key OpenHands uses:
+
+```yaml
+---
+name: babysit-pr
+description: Follow a pull request until it is merged
+triggers:
+  - babysit
+  - keep an eye on
+---
+```
+
+A phrase has 3 to 60 characters, and a skill at most 20 of them; anything else
+in the list is left out, and the skill still loads. Your own list in the setting
+`skill_phrases`, by the skill's id, replaces the file's, also for a skill you
+didn't write; `[]` means none:
+
+```yaml
+skill_phrases:
+  babysit-pr: [watch, keep an eye on]
+```
+
+`directory::skills::list` answers `phrases`, and `phrases_by`: `person` when they
+come from the setting, `skill` when from the file. Nothing here reads messages.
+A client finds the phrases while you write and shows them before you send. It
+should start a skill by itself only for phrases you chose: `phrases_by: "person"`,
+or a skill of your own folder (`source.kind: "global"`). A phrase of anybody
+else's skill is an offer.
 
 ## Kits
 
@@ -889,7 +923,7 @@ other adapter.
 | `directory::skills::download` | Download directory content. Flexible alias accepting either source set: `{repo, skill, branch?}` (defaults `branch=main`) or `{worker, version?\|tag?}` (defaults `tag=latest`). Prefer the two explicit forms below so the source is unambiguous. |
 | `directory::skills::download_from_repo` | Repo-only form: `{repo, skill, branch?}`. Copies one skill folder out of a GitHub repo; paths under `prompts/` and `agents/` are ignored. |
 | `directory::skills::download_from_registry` | Registry-only form: `{worker, version?\|tag?}`. Installs a published worker's bundle from `api.workers.iii.dev`, routing exact `agents/<id>.md` entries to `agents_folder`. |
-| `directory::skills::list` | Enriched listing of every fs-backed skill: `{ id, title, type, function_id, disable_model_invocation, description, bytes, modified_at, source }` per row. `source` says where the skill comes from, as on `directory::agents::list`: `{ kind: "kit", kit, version }`, `{ kind: "worker", worker, version }`, `local` (this project, `.agents/skills` in it included) or `global` (the person's `~/.agents/skills`); lighter rows (`include_description: false`) leave it out. `title` prefers the YAML frontmatter `title:` over the body H1, `type` is lifted from frontmatter `type:` (`null` when absent), `function_id` identifies the documented bus function when present, and `description` is the frontmatter description or first body paragraph — so consumers can render a picker without a follow-up `get` per row. |
+| `directory::skills::list` | Enriched listing of every fs-backed skill: `{ id, title, type, function_id, disable_model_invocation, description, bytes, modified_at, source, phrases, phrases_by }` per row. `source` says where the skill comes from, as on `directory::agents::list`: `{ kind: "kit", kit, version }`, `{ kind: "worker", worker, version }`, `local` (this project, `.agents/skills` in it included) or `global` (the person's `~/.agents/skills`); lighter rows (`include_description: false`) leave it out. `title` prefers the YAML frontmatter `title:` over the body H1, `type` is lifted from frontmatter `type:` (`null` when absent), `function_id` identifies the documented bus function when present, and `description` is the frontmatter description or first body paragraph — so consumers can render a picker without a follow-up `get` per row. |
 | `directory::skills::get` | Fetch one skill by id. Returns `{ id, title, type, function_id, disable_model_invocation, path, body, modified_at }`. It shares the list row's identity, classification, function, and invocation metadata, but returns the raw markdown `body` and absolute on-disk `path` instead of the teaser and byte count; there is no `description` field. The path's parent directory is the skill's base directory, where payload like `scripts/` and `reference/` lives, and is meaningful only to callers on this worker's machine. Accepts a bare id or the same id prefixed with `iii://`. Pass `raw: true` to additionally get the FULL on-disk file (frontmatter included) as `raw` — the round-trip form `update` takes. |
 | `directory::skills::update` | Overwrite one EXISTING skill file with new full-file content: `{ id, content }` where `content` is the edited `raw` from `get { raw: true }`. Validated against the read invariants (size cap, non-empty body after frontmatter); atomic write; fans out `directory::skills::on-change` with `op: "update"`. Never creates files (use `create`). Refuses read-only system-installed skills under `agents_skills_folder` (`D116`). |
 | `directory::skills::create` | Create a NEW skill file at `<skills_folder>/<id>.md` from full-file content: `{ id, content }`. Frontmatter is optional (same rules as `update`: size cap, non-empty body). Refuses an `id` that already resolves in the visible set — including the `<id>` → `<id>/index` overview alias and system-installed agents skills — or a target path that already exists on disk (`D114`); an `id` in a namespace reserved by a system-installed agents skill (`D115`); and, while `filter_unregistered` is on, an `id` the visibility filter would immediately hide (`D115`). Atomic write; fans out `directory::skills::on-change` with `op: "create"`. Returns the same shape as `update`. |
