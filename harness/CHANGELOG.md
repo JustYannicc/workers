@@ -22,8 +22,8 @@
   characters that a client may show under it. The entry carries it while the
   question is open, the result details for good.
 - **The question card is a record where the composer takes the answer.** A console that answers
-  questions in its composer says so (`host.chat.answersQuestions`); the card then shows what was
-  asked and what was chosen. Permission requests and every other card still
+  questions in its composer says so (`host.chat.answersQuestions`); the card then shows what is
+  asked, and with the answer the options and what was chosen. Permission requests and every other card still
   take the answer themselves, as they all do on an older console and in a read-only transcript.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an

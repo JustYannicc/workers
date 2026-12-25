@@ -1732,6 +1732,7 @@ export function Composer({
       onFocusCapture={() => markComposerUsed(composerId)}
       data-composer-streaming={isStreaming ? 'true' : undefined}
       data-composer-compact={compactRow ? 'true' : undefined}
+      data-composer-answering={answering || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}

@@ -23,23 +23,23 @@ import {
   useSyncExternalStore,
 } from 'react'
 import {
-  askCardState,
-  DETAIL_FOLD_CHARS,
-  detailLines,
   type AskEntry,
-  mayDismiss,
-  readAskEntry,
-  recommendedSelection,
-  structuredAnswers,
   type AskOutcome,
   type AskQuestionView,
   type AskSelection,
   type AskView,
+  askCardState,
+  DETAIL_FOLD_CHARS,
+  detailLines,
   formatAnswer,
+  mayDismiss,
   parseAsk,
+  readAskEntry,
+  recommendedSelection,
   type SendPhase,
   settlementsOf,
   splitQuestion,
+  structuredAnswers,
   watchAskSession,
 } from '../lib/ask'
 
@@ -149,7 +149,11 @@ function QuestionTitle({
               {question.header}
             </span>
           ) : null}
-          {kind ? <span className="harness-ui-ask-kind" data-alone={total > 1 ? undefined : ''}>{kind}</span> : null}
+          {kind ? (
+            <span className="harness-ui-ask-kind" data-alone={total > 1 ? undefined : ''}>
+              {kind}
+            </span>
+          ) : null}
         </span>
       ) : null}
       <span className="harness-ui-ask-question">{lead}</span>
@@ -397,11 +401,14 @@ function QuestionSummary({
   index,
   total,
   selection,
+  brief = false,
 }: {
   question: AskQuestionView
   index: number
   total: number
   selection?: AskSelection
+  /** Its options stand elsewhere on the screen. */
+  brief?: boolean
 }) {
   const headingId = useId()
   const skipped = selection?.skipped === true
@@ -413,38 +420,40 @@ function QuestionSummary({
       </div>
       <QuestionDetail question={question} />
       {skipped ? <p className="harness-ui-ask-note">Skipped: the agent decides this one.</p> : null}
-      <ul className="harness-ui-ask-summary">
-        {question.options.map((option) => {
-          // On a single-select, Other text replaces the pick.
-          const counts = !skipped && (question.multiSelect || !other)
-          const chosen = counts && (selection?.picked.includes(option.label) ?? false)
-          return (
-            <li key={option.label} className="harness-ui-ask-summary-row" data-chosen={chosen || undefined}>
-              <span className="harness-ui-ask-mark">{chosen ? <Check size={16} aria-hidden /> : null}</span>
+      {brief ? null : (
+        <ul className="harness-ui-ask-summary">
+          {question.options.map((option) => {
+            // On a single-select, Other text replaces the pick.
+            const counts = !skipped && (question.multiSelect || !other)
+            const chosen = counts && (selection?.picked.includes(option.label) ?? false)
+            return (
+              <li key={option.label} className="harness-ui-ask-summary-row" data-chosen={chosen || undefined}>
+                <span className="harness-ui-ask-mark">{chosen ? <Check size={16} aria-hidden /> : null}</span>
+                <span className="harness-ui-ask-summary-text">
+                  <span>
+                    {chosen ? <span className="harness-ui-ask-sr">Chosen: </span> : null}
+                    <OptionLabel label={option.label} recommended={option.recommended} />
+                  </span>
+                  {option.description ? <span className="harness-ui-ask-desc">{option.description}</span> : null}
+                </span>
+              </li>
+            )
+          })}
+          {other ? (
+            <li className="harness-ui-ask-summary-row" data-chosen>
+              <span className="harness-ui-ask-mark">
+                <Check size={16} aria-hidden />
+              </span>
               <span className="harness-ui-ask-summary-text">
                 <span>
-                  {chosen ? <span className="harness-ui-ask-sr">Chosen: </span> : null}
-                  <OptionLabel label={option.label} recommended={option.recommended} />
+                  <span className="harness-ui-ask-sr">Chosen: </span>
+                  {question.options.length === 0 ? other : `Something else: ${other}`}
                 </span>
-                {option.description ? <span className="harness-ui-ask-desc">{option.description}</span> : null}
               </span>
             </li>
-          )
-        })}
-        {other ? (
-          <li className="harness-ui-ask-summary-row" data-chosen>
-            <span className="harness-ui-ask-mark">
-              <Check size={16} aria-hidden />
-            </span>
-            <span className="harness-ui-ask-summary-text">
-              <span>
-                <span className="harness-ui-ask-sr">Chosen: </span>
-                {question.options.length === 0 ? other : `Something else: ${other}`}
-              </span>
-            </span>
-          </li>
-        ) : null}
-      </ul>
+          ) : null}
+        </ul>
+      )}
     </div>
   )
 }
@@ -481,12 +490,11 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // (security, publish, external cost, data) are worth a word above the question.
   const kind = about?.class && about.class !== 'scope' ? about.class.replaceAll('_', ' ') : undefined
   const text = formatAnswer(view, selections)
-  const answeredSelections =
-    entry?.answers?.map((answer) => ({
-      picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
-      other: answer.other,
-      skipped: answer.skipped,
-    }))
+  const answeredSelections = entry?.answers?.map((answer) => ({
+    picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
+    other: answer.other,
+    skipped: answer.skipped,
+  }))
 
   // While the card is open, every change to its session re-reads it: a
   // settlement written anywhere (another tab answered) closes the card. One
@@ -547,8 +555,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // A click whose reply was lost may still have counted: the entry then holds
   // what was sent. A question cleared without telling the agent holds no text.
   const delivered = entry?.answer_text
-  const counted =
-    state === sent?.outcome && (state === 'dismissed' ? Boolean(delivered) : delivered === sent.text)
+  const counted = state === sent?.outcome && (state === 'dismissed' ? Boolean(delivered) : delivered === sent.text)
   const cameTooLate = phase === 'failed' && settled && !counted
   const canSkip = view.questions.length > 1 || !allowDismiss
   let note: string
@@ -603,6 +610,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               index={index}
               total={view.questions.length}
               selection={state === 'answered' ? answeredSelections?.[index] : undefined}
+              brief={inComposer && !settled}
             />
           )}
         </Fragment>

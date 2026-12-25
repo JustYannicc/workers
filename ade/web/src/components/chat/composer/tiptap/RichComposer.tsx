@@ -433,6 +433,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer="rich"
       data-composer-streaming={send.streaming || undefined}
       data-composer-compact={oneRow || undefined}
+      data-composer-answering={answering || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
