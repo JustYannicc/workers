@@ -877,6 +877,8 @@ export function ChatContextPanel({
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
   const rereadPrs = () => setPrTick((tick) => tick + 1)
+  /** How each row stood when a merge was last asked about. */
+  const mergeAskedOn = useRef(new Map<string, PullRequestRow['merge']>())
   const { write: writeTask, notice: taskNotice } = usePullRequestTasks({
     withGh,
     onAskAgent,
@@ -889,6 +891,7 @@ export function ChatContextPanel({
     setPrError(null)
     try {
       const asks = action === 'merge-when-ready' || action === 'merge'
+      if (asks) mergeAskedOn.current.set(pullRequestKey(pr), pr.merge)
       const error = asks
         ? await askToMerge(gh, pr, action === 'merge')
         : await runPullRequestAction(gh, pr, action)
@@ -921,7 +924,12 @@ export function ChatContextPanel({
     (asked, subject) => {
       const key = pullRequestKey(asked)
       const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
-      return whyNoLonger(row, subject, row && builtOn(row, listedPrs))
+      return whyNoLonger(
+        row,
+        subject,
+        mergeAskedOn.current.get(key),
+        row && builtOn(row, listedPrs),
+      )
     },
   )
   const writePrTask = async (

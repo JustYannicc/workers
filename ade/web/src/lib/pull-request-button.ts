@@ -90,18 +90,26 @@ export function changedSince(asked: AskedMerge, now: AskedMerge) {
   return now.base === asked.base ? null : otherBase(asked.base, now.base)
 }
 
-/** The same for a question about `asked`, as the row is by now. */
+/**
+ * The same for a question about `asked`, as the row is by now. The question
+ * reads anew, so a row that still names what it named at the click (`before`)
+ * is the older of the two, not the newer.
+ */
 export function whyNoLonger(
   pr: PullRequestRow | undefined,
   asked: AskedMerge,
+  before?: AskedMerge,
   onTopOf?: number,
 ): string | null {
   if (!pr?.merge) return null
   if (pr.checksRead === false)
     return "GitHub doesn't answer now, so nobody knows how it stands."
   if (pr.state !== 'open') return `It is ${pr.state} now.`
+  const { merge } = pr
+  const unread = merge.head === before?.head && merge.base === before.base
   return (
-    changedSince(asked, pr.merge) ?? whyNoMerge(pr.merge, pr.checks, onTopOf)
+    (unread ? null : changedSince(asked, merge)) ??
+    whyNoMerge(merge, pr.checks, onTopOf)
   )
 }
 

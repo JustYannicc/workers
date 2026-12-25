@@ -426,6 +426,20 @@ describe('Merge', () => {
     expect(question()?.textContent).toContain('Merge o/r#9?')
   })
 
+  it('asks about a commit the panel has not read yet', async () => {
+    await render()
+    Object.assign(github.pr, { headRefOid: 'badcafe123' })
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('commit badcafe')
+    expect(question()?.textContent).not.toContain('A newer commit')
+    expect(confirm()?.disabled).toBe(false)
+    // Once it reads something else again, the question is out of date.
+    Object.assign(github.pr, { headRefOid: 'feedbee456' })
+    await reread()
+    expect(question()?.textContent).toContain('A newer commit, feedbee')
+    expect(confirm()?.disabled).toBe(true)
+  })
+
   it('does not merge a commit pushed since, and says so', async () => {
     await render()
     await press('Merge #9')
