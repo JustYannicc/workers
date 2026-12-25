@@ -224,6 +224,13 @@ export function outcomeOf({
       text: 'It goes into another branch now, so nothing was done. Look at it, then decide again.',
       problem,
     }
+  if (problem.code === 'half_done' && words.length > 0)
+    return {
+      became: 'unsure',
+      text: `Only a part of it was done: ${problem.message} Whether your comment is there isn't known. Look before you send it again.`,
+      problem,
+      note: 'unknown',
+    }
   if (problem.code === 'half_done')
     return {
       became: 'refused',
