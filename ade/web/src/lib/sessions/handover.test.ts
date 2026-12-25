@@ -146,6 +146,14 @@ describe('readEarlierPart', () => {
     })
   })
 
+  it('asks for the whole chat when no entry is named', async () => {
+    call.mockResolvedValue({ text: 'Person: hi', messages: 1, calls: 0 })
+    expect((await readEarlierPart('s-1'))?.cut?.messages).toBe(1)
+    expect(call).toHaveBeenCalledWith('harness::handoff::render', {
+      session_id: 's-1',
+    })
+  })
+
   it('answers null when nothing comes before it', async () => {
     call.mockResolvedValue(null)
     expect(await readEarlierPart('s-1', 'e_1f')).toBeNull()

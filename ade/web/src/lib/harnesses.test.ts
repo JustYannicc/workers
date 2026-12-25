@@ -106,6 +106,15 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(catalog.harnesses[4].description).toBe('')
   })
 
+  it('takes a switch to count with the next message only when the harness says so', () => {
+    const read = (switch_when?: unknown) =>
+      parseHarnessCatalog({ ...LIST, switch_when }).switchesWithNextMessage
+    expect(read(['next_message'])).toBe(true)
+    expect(read(['now', 'next_message'])).toBe(true)
+    for (const older of [undefined, [], ['now'], 'next_message', null])
+      expect(read(older)).toBeUndefined()
+  })
+
   it('reads the two switch flags, false when absent, and never for iii', () => {
     const catalog = parseHarnessCatalog({
       harnesses: [

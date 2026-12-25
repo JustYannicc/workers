@@ -82,6 +82,9 @@ export interface HarnessCatalog {
   /** The harness a new conversation starts on. */
   default: string
   harnesses: HarnessEntry[]
+  /** The harness takes a switch that counts with the chat's next message. An
+   *  older one would move the chat at once. */
+  switchesWithNextMessage?: true
 }
 
 export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
@@ -193,7 +196,14 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
     }
   }
   if (harnesses.length === 0) return BUILT_IN_CATALOG
-  return { default: text(body.default) ?? DEFAULT_HARNESS_ID, harnesses }
+  return {
+    default: text(body.default) ?? DEFAULT_HARNESS_ID,
+    harnesses,
+    ...(Array.isArray(body.switch_when) &&
+    body.switch_when.includes('next_message')
+      ? { switchesWithNextMessage: true as const }
+      : {}),
+  }
 }
 
 /** The harness a session runs on: its own, else the agent that made it, else iii (D6). */

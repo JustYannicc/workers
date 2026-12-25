@@ -197,7 +197,139 @@ describe('harness::switch', () => {
   })
 })
 
+describe('harness::switch that counts with the next message', () => {
+  const call = vi.fn()
+  beforeEach(() => {
+    call.mockReset()
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  })
+  const pending = { harness: 'claude-code', name: 'Claude Code', picked_at: 1 }
+
+  it('sends all of the pick, and answers what the chat has now', async () => {
+    call.mockResolvedValue({
+      from: 'codex',
+      to: 'claude-code',
+      pending,
+      earlier: { messages: 42, calls: 7, left_out: 0 },
+    })
+    expect(
+      await realBackend.pickHarness?.('s-1', 'claude-code', {
+        model: 'claude-code::opus',
+        thinkingLevel: 'high',
+        speed: 'fast',
+        modelOptions: [{ id: 'thinking', value: true }],
+        anyway: true,
+      }),
+    ).toEqual({ status: 'picked', pending, messages: 42 })
+    expect(call).toHaveBeenCalledWith(
+      'harness::switch',
+      {
+        session_id: 's-1',
+        harness: 'claude-code',
+        when: 'next_message',
+        model: 'claude-code::opus',
+        thinking_level: 'high',
+        speed: 'fast',
+        model_options: [{ id: 'thinking', value: true }],
+        anyway: true,
+      },
+      { timeoutMs: 60_000 },
+    )
+  })
+
+  it('names no default, and takes a pick back by naming the chat’s own harness', async () => {
+    call.mockResolvedValue({ from: 'codex', to: 'claude-code', pending })
+    expect(
+      await realBackend.pickHarness?.('s-1', 'claude-code', {
+        model: null,
+        thinkingLevel: 'default',
+        speed: 'standard',
+      }),
+    ).toEqual({ status: 'picked', pending })
+    call.mockResolvedValue({ from: 'codex', to: 'codex' })
+    expect(await realBackend.pickHarness?.('s-1', 'codex')).toEqual({
+      status: 'picked',
+      pending: null,
+    })
+    expect(call.mock.calls.map(([, payload]) => payload)).toEqual([
+      { session_id: 's-1', harness: 'claude-code', when: 'next_message' },
+      { session_id: 's-1', harness: 'codex', when: 'next_message' },
+    ])
+  })
+
+  it('hands back a refusal as the plain switch does', async () => {
+    call.mockRejectedValueOnce({
+      code: 'invocation_failed',
+      message: `handler error: ${JSON.stringify({
+        code: 'unknown_model',
+        message: 'Claude Code has no model "opus" any more.',
+        session_id: 's-1',
+        to: 'claude-code',
+      })}`,
+    })
+    expect(await realBackend.pickHarness?.('s-1', 'claude-code')).toEqual({
+      status: 'refused',
+      code: 'unknown_model',
+      message: 'Claude Code has no model "opus" any more.',
+    })
+  })
+})
+
 describe('harness::send refusal', () => {
+  async function refusedSend(body: Record<string, unknown>) {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: async (id: string) => {
+        if (id !== 'harness::send') return {}
+        throw {
+          code: 'invocation_failed',
+          message: `handler error: ${JSON.stringify(body)}`,
+        }
+      },
+      browserId: 'b',
+      on: () => () => {},
+      observe: () => () => {},
+    } as never)
+    for await (const event of realBackend.stream('hi', 'a::b' as never, {
+      sessionId: 's-1',
+      messageId: 'm-1',
+      harness: 'codex',
+      approvalGateAvailable: false,
+    }))
+      return event
+  }
+
+  it('says why a chat was not handed over, in the harness’s words', async () => {
+    const message = 'Codex is still finishing its last turn.'
+    expect(
+      await refusedSend({
+        code: 'switch_refused',
+        message,
+        reason: 'agent_busy',
+      }),
+    ).toMatchObject({
+      kind: 'stop-reason',
+      handoverRefusal: {
+        code: 'switch_refused',
+        reason: 'agent_busy',
+        message,
+      },
+    })
+    expect(
+      await refusedSend({
+        code: 'harness_mismatch',
+        message: 'x',
+        harness: 'codex',
+        pending: 'claude-code',
+      }),
+    ).toMatchObject({ handoverRefusal: { pending: 'claude-code' } })
+  })
+
+  it('leaves every other failure of a send as it was', async () => {
+    expect(
+      await refusedSend({ code: 'harness/state', message: 'x' }),
+    ).not.toHaveProperty('handoverRefusal')
+  })
+
   it('keeps a refused send’s code on the stop reason', async () => {
     const call = vi.fn(async (id: string) => {
       if (id === 'harness::send')

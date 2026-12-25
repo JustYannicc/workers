@@ -1,7 +1,12 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
+import type {
+  HandoverChoice,
+  StoredPick,
+} from '@/lib/sessions/pending-handover'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { HarnessRefusal } from './harness-refusal'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -109,8 +114,11 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
-      /** The code `harness::send` was refused with (`harness_mismatch`). */
+      /** The code `harness::send` was refused with. */
       code?: string
+      /** The send was to hand the chat over, or named an agent the chat is not
+       *  with, and the harness wrote nothing. */
+      handoverRefusal?: HarnessRefusal
     }
   | {
       /**
@@ -296,16 +304,18 @@ export type CompactResult =
 
 export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
+  | ({ status: 'refused' } & HarnessRefusal)
+
+export type HarnessPickResult =
   | {
-      status: 'refused'
-      code: string | null
-      message: string
-      /** Why, as the harness names it (`not_switchable`, `turn_running` …). */
-      reason?: string
-      /** The old agent's worker isn't there and nothing was touched: the same
-       *  switch with `anyway` moves the chat without it. */
-      workerGone?: true
+      status: 'picked'
+      /** As the chat's metadata has it now; null when the pick was taken back. */
+      pending: StoredPick | null
+      /** How many messages of the chat would go along; absent when the harness
+       *  did not count them. */
+      messages?: number
     }
+  | ({ status: 'refused' } & HarnessRefusal)
 
 /**
  * Preview of a message parked in the harness's server-side queue while a step
@@ -587,4 +597,14 @@ export interface ChatBackend {
     harness: string,
     options?: { anyway?: boolean },
   ): Promise<HarnessSwitchResult>
+  /**
+   * `harness::switch` that counts with the chat's next message: until then the
+   * chat stays where it is. Naming the harness that has it takes a pick back.
+   * Only for a harness that says it can (`switchesWithNextMessage`).
+   */
+  pickHarness?(
+    sessionId: string,
+    harness: string,
+    choice?: HandoverChoice,
+  ): Promise<HarnessPickResult>
 }

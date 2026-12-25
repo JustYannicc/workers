@@ -121,6 +121,12 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import {
+  modelOptionsFromMetadata,
+  PENDING_HANDOVER_KEY,
+  type StoredPick,
+  speedFromMetadata,
+} from '@/lib/sessions/pending-handover'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -1054,29 +1060,6 @@ export function patchSessionMetadata(
   return next
 }
 
-/** A session's speed from its metadata (`speed`); absent = standard. */
-export function speedFromMetadata(
-  md: Readonly<Record<string, unknown>>,
-): SpeedLevel {
-  return typeof md.speed === 'string' && md.speed.trim().length > 0
-    ? md.speed.trim()
-    : DEFAULT_SPEED
-}
-
-/** What was chosen for the model beside effort and speed; absent = nothing. */
-export function modelOptionsFromMetadata(
-  md: Readonly<Record<string, unknown>>,
-): ProviderOptionSelection[] | undefined {
-  if (!Array.isArray(md.model_options)) return undefined
-  return md.model_options.flatMap((row): ProviderOptionSelection[] => {
-    const { id, value } = (row ?? {}) as Record<string, unknown>
-    return typeof id === 'string' &&
-      (typeof value === 'string' || typeof value === 'boolean')
-      ? [{ id, value }]
-      : []
-  })
-}
-
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
@@ -1965,6 +1948,17 @@ export interface ConversationsApi {
    * nothing.
    */
   setHarness: (id: string, harness: string, model?: ModelId | null) => void
+  /**
+   * The agent picked for the chat's next message, as the harness answered it;
+   * null = none. The harness has stored it: nothing is written. `askedAt` is
+   * the chat's `serverMetadataUpdatedAt` when the harness was asked: an event
+   * that came since is newer than the answer, and counts.
+   */
+  setPendingHandover: (
+    id: string,
+    pick: StoredPick | null,
+    askedAt: number | undefined,
+  ) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -4432,6 +4426,25 @@ export function useConversations(
     [patchConversation],
   )
 
+  const setPendingHandover = useCallback(
+    (id: string, pick: StoredPick | null, askedAt: number | undefined) => {
+      const edit = (c: Conversation): Conversation =>
+        c.serverMetadataUpdatedAt !== askedAt
+          ? c
+          : {
+              ...c,
+              sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+                [PENDING_HANDOVER_KEY]: pick ?? undefined,
+              }),
+            }
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
+      )
+      patchConversation(id, edit)
+    },
+    [patchConversation],
+  )
+
   const setSkills = useCallback(
     (id: string, skills: string[] | undefined) => {
       const normalized = skills?.length ? skills : undefined
@@ -5063,6 +5076,7 @@ export function useConversations(
     setAgentProfile,
     setSkills,
     setHarness,
+    setPendingHandover,
     setWorkingDir,
     prefillWorkingDir,
     chooseNoProject,

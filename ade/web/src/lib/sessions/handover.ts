@@ -152,17 +152,18 @@ export interface EarlierPart {
 
 /**
  * The earlier part as text, rendered again now: another size limit since the
- * move gives another cut. Null when nothing comes before the entry.
+ * move gives another cut. Without an entry it is the whole chat, as a handover
+ * would take it along now. Null when nothing comes before the entry.
  */
 export async function readEarlierPart(
   sessionId: string,
-  beforeEntryId: string,
+  beforeEntryId?: string,
 ): Promise<EarlierPart | null> {
   const client = await getIiiClient()
   const answer = fields(
     await client.call(HANDOFF_RENDER_FN, {
       session_id: sessionId,
-      before_entry_id: beforeEntryId,
+      ...(beforeEntryId ? { before_entry_id: beforeEntryId } : {}),
     }),
   )
   if (typeof answer.text !== 'string' || !answer.text) return null
