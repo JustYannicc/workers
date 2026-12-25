@@ -42,6 +42,8 @@ interface FlipMenuProps<T extends MenuOption> {
   selectOptionAndCleanUp: (option: T) => void
   setHighlightedIndex: (index: number) => void
   getOptionKey: (option: T) => string
+  /** Listed in quiet ink and not to be picked; the row says why. */
+  isDisabled?: (option: T) => boolean
   /** Inner row content (glyph + labels); the row shell is shared. */
   renderOption: (option: T) => ReactNode
   /**
@@ -88,6 +90,7 @@ export function FlipMenu<T extends MenuOption>({
   selectOptionAndCleanUp,
   setHighlightedIndex,
   getOptionKey,
+  isDisabled,
   renderOption,
   getOptionSection,
 }: FlipMenuProps<T>) {
@@ -196,8 +199,11 @@ export function FlipMenu<T extends MenuOption>({
               {header}
               <div
                 role="option"
+                // The id Lexical names in the editor's aria-activedescendant.
+                id={`typeahead-item-${i}`}
                 tabIndex={-1}
                 aria-selected={active}
+                aria-disabled={isDisabled?.(opt) || undefined}
                 ref={(el) => opt.setRefElement(el)}
                 onMouseEnter={() => setHighlightedIndex(i)}
                 onMouseDown={(e) => {
@@ -208,6 +214,7 @@ export function FlipMenu<T extends MenuOption>({
                   'mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
                   rowSize === 'md' ? 'h-control-md' : 'h-7',
                   active ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                  isDisabled?.(opt) && 'cursor-default opacity-60',
                 )}
               >
                 {renderOption(opt)}
@@ -217,7 +224,10 @@ export function FlipMenu<T extends MenuOption>({
         })}
       </div>
       {footer ? (
-        <div className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint">
+        <div
+          role="status"
+          className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint"
+        >
           {footer}
         </div>
       ) : null}

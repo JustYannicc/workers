@@ -23,7 +23,7 @@ vi.mock('@/lib/backend/directory-prompts', async (original) => ({
 }))
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
-  getIiiClient: async () => ({}),
+  getIiiClient: async () => ({ call: async () => ({}) }),
 }))
 const stored = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/attachments/prompt-clipboard', async (original) => ({
@@ -313,6 +313,61 @@ it('expands a skill whose list arrives after it was typed', async () => {
   expect(await expandSlashInvocations(text, new Set(['late-one']))).toEqual([
     expect.objectContaining({ status: 'attached' }),
   ])
+})
+
+const PAGE = [
+  { command: '/tidy', description: 'Tidy up', run: vi.fn() },
+  { command: '/later', description: 'Later', disabled: 'Not in this chat.' },
+  { command: '/model', description: 'Pick one', anywhere: true, run: vi.fn() },
+]
+
+it("runs the chat's own command at once, and only its letters go", async () => {
+  await render({ slashCommands: PAGE })
+  await type('/ti')
+  expect(rows()).toEqual(['/tidyTidy up'])
+  await press('Enter')
+  expect(PAGE[0].run).toHaveBeenCalledOnce()
+  expect(editor().getText()).toBe('')
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('lists what cannot run now with its reason, and does not pick it', async () => {
+  await render({ slashCommands: PAGE })
+  await type('/later')
+  expect(rows()).toEqual(['/laterNot in this chat.'])
+  await press('Enter')
+  expect(editor().getText()).toBe('/later')
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('offers behind other words only what does something there', async () => {
+  // The list from the test before is old by now, so it is read again.
+  const later = Date.now() + 60_000
+  vi.spyOn(Date, 'now').mockReturnValue(later)
+  skills.mockResolvedValue([{ id: 'tidy-code', title: 'Tidy code' }])
+  await render({ slashCommands: PAGE })
+  await type('first')
+  await press('Enter', { shiftKey: true })
+  await type('/')
+  const names = rows().join(' ')
+  expect(names).toContain('/model')
+  expect(names).toContain('tidy-code')
+  expect(names).not.toMatch(/tidyTidy|compact|later/)
+  vi.mocked(Date.now).mockRestore()
+})
+
+it('says when no command matches, and Enter sends it as text', async () => {
+  await render({ slashCommands: PAGE })
+  await type('/nothing-like-it')
+  expect(rows()).toEqual([])
+  expect(document.querySelector('[data-composer-menu]')?.textContent).toContain(
+    'It goes out as text.',
+  )
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    text: '/nothing-like-it',
+    attachments: [],
+  })
 })
 
 it('closes the menu with the draft it belonged to', async () => {

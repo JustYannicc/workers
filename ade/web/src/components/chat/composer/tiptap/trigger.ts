@@ -13,6 +13,8 @@ export interface ComposerTrigger {
   query: string
   from: number
   to: number
+  /** Nothing but blanks stands before it: a `/` can be a command. */
+  leads: boolean
 }
 
 export function findTrigger(
@@ -29,6 +31,11 @@ export function findTrigger(
     undefined,
     '\uFFFC',
   )
+  const leads =
+    $from.depth === 1 &&
+    $from.parent.type.name === 'paragraph' &&
+    /^\s*\S*$/.test(line) &&
+    state.doc.textBetween(0, $from.before(), '\n', '\uFFFC').trim() === ''
   const found = (
     kind: ComposerTrigger['kind'],
     match: ReturnType<typeof atTriggerFn>,
@@ -38,6 +45,7 @@ export function findTrigger(
       query: match.matchingString,
       from: $from.pos - match.replaceableString.length,
       to: $from.pos,
+      leads,
     }
   return (
     found(

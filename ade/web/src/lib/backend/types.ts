@@ -256,6 +256,8 @@ export interface ChatStreamOptions {
    * different value with `side_chat_locked`.
    */
   sideChatLocked?: boolean
+  /** The message starts a fresh session: the agent sees nothing before it. */
+  freshSession?: boolean
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
