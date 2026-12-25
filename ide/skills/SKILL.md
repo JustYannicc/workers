@@ -125,7 +125,8 @@ agents, pair with the `skills` worker.
 - `shell::servers::list`: the programs that listen on a port and were started
   from a chat (port, address, name, folder, `session_id`, `can_stop`, and in
   `also_ends` the ports of those that end with it); `all: true` adds the
-  others. `url` is a guess: nothing has asked the port. A server
+  others, and one of another user may have a port and no name. `url` is a guess:
+  nothing has asked the port. A server
   without `session_id` is another chat's or nobody's. Look here before you start
   a second dev server.
 - `shell::servers::stop-own`: stop one that was started in your own chat, by its

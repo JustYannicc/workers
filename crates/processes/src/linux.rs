@@ -1,7 +1,7 @@
 //! Linux listening sockets: LISTEN rows of `/proc/net/tcp{,6}` give socket
 //! inodes, and `/proc/<pid>/fd/*` links (`socket:[<inode>]`) give their
-//! owners. Only this user's processes have readable fd tables, which is
-//! exactly the set worth showing.
+//! owners. Only this user's processes have readable fd tables; of the others
+//! there is the port and nothing else.
 //!
 //! Reading every fd link of every process is the expensive part, so owners
 //! are cached by inode and the fd walk only runs when a LISTEN inode has no
@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::{AddressFamily, ProcTable, SocketListener, parse_proc_net_tcp};
+use super::{AddressFamily, ForeignPort, ProcTable, SocketListener, parse_proc_net_tcp};
 
 fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -106,7 +106,7 @@ pub fn group_members(group: u32) -> Vec<u32> {
 pub fn listeners(
     table: &ProcTable,
     owners: &mut HashMap<u64, u32>,
-) -> Result<Vec<SocketListener>, String> {
+) -> Result<(Vec<SocketListener>, Vec<ForeignPort>), String> {
     let uid = current_uid();
     let mut rows = Vec::new();
     for (path, family) in [
@@ -121,7 +121,15 @@ pub fn listeners(
             Err(error) => return Err(format!("cannot read {path}: {error}")),
         }
     }
-    rows.retain(|row| uid == 0 || row.uid == uid);
+    let (rows, foreign): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|row| uid == 0 || row.uid == uid);
+    let foreign = foreign
+        .into_iter()
+        .map(|row| ForeignPort {
+            port: row.port,
+            address: row.address,
+        })
+        .collect();
 
     let live: HashSet<u64> = rows.iter().map(|row| row.inode).collect();
     owners.retain(|inode, pid| live.contains(inode) && table.get(*pid).is_some());
@@ -156,7 +164,7 @@ pub fn listeners(
         (a.port, a.family as u8, &a.address).cmp(&(b.port, b.family as u8, &b.address))
     });
     out.dedup();
-    Ok(out)
+    Ok((out, foreign))
 }
 
 #[cfg(test)]
@@ -170,15 +178,16 @@ mod tests {
         let mut scanner = super::super::Scanner::new();
         let table = scanner.processes();
         let mut owners = HashMap::new();
-        let found = listeners(&table, &mut owners).unwrap();
+        let (found, foreign) = listeners(&table, &mut owners).unwrap();
         let mine = found
             .iter()
             .find(|listener| listener.port == port)
             .expect("the test's own listener is reported");
         assert_eq!(mine.pid, std::process::id());
         assert_eq!(mine.address, "127.0.0.1");
+        assert!(foreign.iter().all(|other| other.port != port));
         // A second scan reuses the cached owners.
-        let again = listeners(&table, &mut owners).unwrap();
+        let (again, _) = listeners(&table, &mut owners).unwrap();
         assert!(again.iter().any(|listener| listener.port == port));
     }
 

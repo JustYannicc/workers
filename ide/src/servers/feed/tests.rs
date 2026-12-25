@@ -8,7 +8,7 @@ fn server(id: &str, port: u16, session: Option<&str>) -> Server {
         port,
         host: "127.0.0.1".to_string(),
         url: format!("http://localhost:{port}"),
-        name: "vite".to_string(),
+        name: Some("vite".to_string()),
         folder: None,
         started_at_ms: None,
         session_id: session.map(str::to_string),

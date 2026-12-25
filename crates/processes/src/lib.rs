@@ -15,12 +15,14 @@ mod groups;
 mod iii;
 #[cfg(target_os = "linux")]
 mod linux;
+mod localhost;
 #[cfg(target_os = "macos")]
 mod macos;
 mod parse;
 
 pub use groups::{group_key, group_members, leads_terminal, process_group, session};
 pub use iii::{daemon_namespace, engine_namespace, is_engine};
+pub use localhost::localhost_key;
 pub use parse::{NetEntry, parse_lsof, parse_proc_net_tcp, procargs2_env};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +148,13 @@ pub struct SocketListener {
     pub pid: u32,
 }
 
+/// A TCP socket in LISTEN state of another user, whose program can't be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignPort {
+    pub port: u16,
+    pub address: String,
+}
+
 /// The two environment variables that tie a process to iii.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IiiEnv {
@@ -155,6 +164,7 @@ pub struct IiiEnv {
 
 pub struct Scanner {
     system: System,
+    foreign: Vec<ForeignPort>,
     #[cfg(target_os = "linux")]
     inode_owners: HashMap<u64, u32>,
 }
@@ -169,6 +179,7 @@ impl Scanner {
     pub fn new() -> Self {
         Self {
             system: System::new(),
+            foreign: Vec::new(),
             #[cfg(target_os = "linux")]
             inode_owners: HashMap::new(),
         }
@@ -246,10 +257,19 @@ impl Scanner {
         out
     }
 
+    /// The ports of other users' programs, as the last [`Scanner::listeners`]
+    /// found them. Empty for root, who gets every program from there, and on
+    /// macOS, which doesn't tell.
+    pub fn foreign_ports(&self) -> &[ForeignPort] {
+        &self.foreign
+    }
+
     /// TCP listening sockets with their owning pid. Blocking.
     #[cfg(target_os = "linux")]
     pub fn listeners(&mut self, table: &ProcTable) -> Result<Vec<SocketListener>, String> {
-        linux::listeners(table, &mut self.inode_owners)
+        let (listeners, foreign) = linux::listeners(table, &mut self.inode_owners)?;
+        self.foreign = foreign;
+        Ok(listeners)
     }
 
     #[cfg(target_os = "macos")]

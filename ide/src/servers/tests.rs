@@ -654,7 +654,7 @@ fn the_answer_on_the_wire() {
         port: 5173,
         host: "127.0.0.1".into(),
         url: "http://localhost:5173".into(),
-        name: "vite".into(),
+        name: Some("vite".into()),
         folder: None,
         started_at_ms: None,
         session_id: None,

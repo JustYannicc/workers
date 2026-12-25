@@ -26,7 +26,7 @@ use iii_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-use super::{ListRequest, ON_CHANGED_FN, Server, Servers, ServersAnswer};
+use super::{ListRequest, ON_CHANGED_FN, Server, Servers, ServersAnswer, localhost};
 use crate::jobs::now_ms;
 
 const READ_EVERY: Duration = Duration::from_secs(3);
@@ -158,6 +158,7 @@ impl Shown {
                 .collect(),
             supported: self.supported,
             read_at_ms: self.read_at_ms,
+            localhost: localhost(),
         }
     }
 }
@@ -309,7 +310,7 @@ pub(super) fn register(iii: &IIIClient, servers: Servers) {
         RegisterFunction::new(|answer: ServersAnswer| Ok::<_, Error>(answer))
             .description(
                 "Called when the running servers change; observers receive what \
-                 shell::servers::list answers, { servers, supported, read_at_ms }, once when \
+                 shell::servers::list answers, { servers, supported, read_at_ms, localhost }, once when \
                  they are added and again after each change. No server's session_id and job_id \
                  are in it, for any observer: call shell::servers::list for them. Observe with \
                  args { all: true } for the servers started from no chat too. The machine is read \

@@ -77,7 +77,9 @@ pub struct Server {
     /// Where it may answer: a guess, nothing has asked it.
     pub url: String,
     /// The program, or the script an interpreter runs. Never its arguments.
-    pub name: String,
+    /// Absent when the system only tells that another user has the port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Its working folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -124,6 +126,15 @@ pub struct ServersAnswer {
     /// When this was read. Two answers sent close together can arrive the other
     /// way round; the later one counts.
     pub read_at_ms: u64,
+    /// Names the `localhost` these ports are on: a worker with another one
+    /// doesn't reach them there. Absent where it can't be read. See
+    /// `iii_processes::localhost_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub localhost: Option<String>,
+}
+
+fn localhost() -> Option<String> {
+    iii_processes::localhost_key().map(str::to_string)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -209,6 +220,7 @@ impl Servers {
             Ok::<_, String>(rows::found(
                 &table,
                 &listeners,
+                scanner.foreign_ports(),
                 &roots,
                 &Live::new(&scanner),
             ))
@@ -268,6 +280,7 @@ impl Servers {
             servers,
             supported,
             read_at_ms: jobs::now_ms(),
+            localhost: localhost(),
         }
     }
 }
@@ -309,7 +322,8 @@ pub fn register(iii: &IIIClient, servers: Servers) {
                  address, name, folder, the chat (session_id), who started it (from), and \
                  whether it can be stopped on its own (can_stop, why_not), and the ports of \
                  the others that end with it (also_ends). With { all: true } \
-                 also those started from no chat. Read only; no request is sent to any port, so \
+                 also those started from no chat; one of another user may have a port and no name. \
+                 Read only; no request is sent to any port, so \
                  `url` is a guess. supported: false means ports can't be read on this machine.",
             ),
         );

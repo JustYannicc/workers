@@ -16,6 +16,7 @@ struct Made {
     terminals: HashSet<u32>,
     others: HashSet<u32>,
     listeners: Vec<SocketListener>,
+    foreign: Vec<ForeignPort>,
     roots: Roots,
 }
 
@@ -115,7 +116,7 @@ impl Made {
 
     fn servers(&self) -> Vec<Server> {
         let table = ProcTable::from_procs(self.procs.clone());
-        found(&table, &self.listeners, &self.roots, self)
+        found(&table, &self.listeners, &self.foreign, &self.roots, self)
             .into_iter()
             .map(|found| found.server)
             .collect()
@@ -248,10 +249,6 @@ fn iiis_own_parts_and_a_driven_browser_are_never_shown() {
     made.procs.last_mut().unwrap().argv =
         vec!["chrome".into(), "--remote-debugging-port=9222".into()];
     made.listens(64, "127.0.0.1", 9222);
-    // Another user's.
-    made.runs(65, 1, 65, "postgres", Some(started_from("chat")));
-    made.others.insert(65);
-    made.listens(65, "127.0.0.1", 5432);
     assert!(made.servers().is_empty(), "{:?}", made.servers());
 }
 
@@ -363,6 +360,65 @@ fn a_program_on_one_port_is_one_server_and_two_are_two() {
     assert_ne!(servers[0].id, servers[1].id);
 }
 
+/// gunicorn's workers and node's cluster all listen on the port their parent
+/// opened, and macOS names every one of them.
+#[test]
+fn a_server_and_its_helpers_on_its_port_are_one() {
+    let mut made = Made::new();
+    made.runs(300, 1, 300, "gunicorn", Some(started_from("chat")));
+    made.listens(300, "127.0.0.1", 8000);
+    // The second one's own parent has no port, and the third left the group.
+    for (pid, ppid, group) in [(301, 300, 300), (302, 299, 300), (303, 300, 303)] {
+        made.runs(pid, ppid, group, "gunicorn", Some(started_from("chat")));
+        made.listens(pid, "127.0.0.1", 8000);
+    }
+    made.runs(299, 300, 300, "sh", Some(started_from("chat")));
+    made.listens(301, "0.0.0.0", 8000);
+    made.listens(301, "127.0.0.1", 9000);
+    let servers = made.servers();
+    let rows: Vec<_> = servers
+        .iter()
+        .map(|it| (it.id.as_str(), it.host.as_str(), it.also_ends.as_slice()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("300-3000-8000", "0.0.0.0", [9000].as_slice()),
+            ("301-3010-9000", "127.0.0.1", [8000].as_slice()),
+        ]
+    );
+}
+
+/// Root can read whose it is, anybody else only that the port is taken.
+#[test]
+fn another_users_server_is_shown_and_cant_be_stopped() {
+    let mut made = Made::new();
+    made.runs(65, 1, 65, "postgres", Some(Env::default()));
+    made.others.insert(65);
+    made.listens(65, "127.0.0.1", 5432);
+    for (port, address) in [(8080, "127.0.0.1"), (22, "0.0.0.0"), (8080, "::")] {
+        let address = address.to_string();
+        made.foreign.push(ForeignPort { port, address });
+    }
+    let servers = made.servers();
+    let rows: Vec<_> = servers
+        .iter()
+        .map(|it| (it.port, it.host.as_str(), it.name.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (22, "0.0.0.0", None),
+            (5432, "127.0.0.1", Some("postgres")),
+            (8080, "::", None)
+        ]
+    );
+    for server in &servers {
+        assert!(!server.can_stop && !server.ask_first);
+        assert_eq!(server.why_not.as_deref(), Some(OF_ANOTHER_USER));
+    }
+}
+
 #[test]
 fn servers_of_one_group_say_that_they_end_together() {
     let mut made = Made::new();
@@ -372,7 +428,7 @@ fn servers_of_one_group_say_that_they_end_together() {
         (302, 302, started_from("chat")),
         (303, 303, started_from("chat")),
         (304, 303, Env::default()),
-        // Never listed, so not counted either.
+        // Another user's: root would end it with the others.
         (305, 302, started_from("chat")),
     ] {
         made.runs(pid, 1, group, "node", Some(env));
@@ -392,10 +448,11 @@ fn servers_of_one_group_say_that_they_end_together() {
         [
             (300, vec![301, 24678], false),
             (301, vec![300, 24678], false),
-            (302, vec![], false),
+            (302, vec![305], false),
             // A stop would end one that iii didn't start.
             (303, vec![304], true),
             (304, vec![303], true),
+            (305, vec![], false),
             (24678, vec![300, 301], false),
             (24678, vec![300, 301], false),
         ]

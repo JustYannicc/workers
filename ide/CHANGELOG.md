@@ -9,7 +9,8 @@
   were started, also when the command that started them has ended;
   `shell::servers::on-changed` brings it live, without naming any chat. No
   request is sent to any port, no argument is shown, and nothing is read while
-  nobody asks or observes.
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
   `shell::servers::stop {id, asked?}` is the person's click and ends one server
   with what it started, never its agent, terminal or iii (`also_ends` has the
   ports of others that end with it);
