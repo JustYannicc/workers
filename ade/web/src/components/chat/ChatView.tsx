@@ -1132,7 +1132,7 @@ export function ChatView({
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const handleOpenFileMention = useCallback(
     (ref: FileMentionRef) => {
-      if (!workingDirEnabled || ref.path.endsWith('/')) return
+      if (!workingDirEnabled) return
       setFileOpenError(null)
       try {
         openChatFile(ref, workingDirRef.current)
