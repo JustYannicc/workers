@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 
 // Taken over from T3 Code (apps/web/src/components/chat/ThreadNow.tsx, MIT,
@@ -54,10 +55,9 @@ export function InlineButton({
   disabled = false,
   onClick,
   ...props
-}: ComponentProps<'button'> & { tone?: 'default' | 'muted' }) {
+}: ComponentProps<typeof Pressable> & { tone?: 'default' | 'muted' }) {
   return (
-    <button
-      type="button"
+    <Pressable
       data-slot="inline-button"
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
