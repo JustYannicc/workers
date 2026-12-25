@@ -636,7 +636,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     <PermissionModePicker
                       value={permissions.mode}
                       onChange={permissions.onChange}
-                      disabled={locked || permissions.loading}
+                      disabled={locked}
+                      loading={permissions.loading}
                     />
                   </Fold>
                 ) : null}
