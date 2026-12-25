@@ -11,12 +11,12 @@
   it an answer with files is refused and the card stays open.
 - **A question can leave the agent working.** `harness::ask` takes
   `keep_working: true`: the turn goes on, and the answer joins it or starts a
-  new one. The entry and the result details carry it. A turn that finishes with
-  a question still open now reads `awaiting answer`. A chat message closes the
-  card of an agent that kept working only when it fits no other open card as
-  well; otherwise all stay open. Withdrawing the last
-  open question clears `awaiting answer`. What the model reads about an ask now says, for
-  each mode, whether its turn ends. The entry keeps when its answer was given
+  new one. The entry and the result details carry it. A chat message with a line
+  for each question of such a card closes only the open card it fits best; when
+  two fit alike, all stay open. A turn that finishes with a question still open
+  now reads `awaiting answer`, and withdrawing the last open question clears
+  that. What the model reads about an ask now says, for each mode, whether its
+  turn ends. The entry keeps when its answer was given
   (`answered_at`), so a Stop pressed after it still holds when the delivery is
   late, for an hour and until the harness restarts.
 - **An option of a question can carry a preview.** `harness::ask` and

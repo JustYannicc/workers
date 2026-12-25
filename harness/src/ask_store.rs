@@ -2350,18 +2350,25 @@ async fn heal_session(
         Err(error) => return (settled, failed.or(Some(error))),
     };
     // The message a card was answered with keeps its header lines, so it is held
-    // against the closed cards too, all but the dismissed. By no time stamp: a
-    // message's own can be a client's, or that of an edit.
-    let told: Vec<&Entry> = cards
-        .iter()
-        .filter(|card| {
-            card.outcome != Some(Outcome::Dismissed)
-                && !records.iter().any(|r| {
+    // against the closed cards too. By no time stamp: a message's own can be a
+    // client's, or that of an edit. Only a dismissed card, which no message
+    // answered, has to have been open then: one that fitted two cards alike
+    // stays without an answer when one of them is dismissed afterwards.
+    let told_at = |sent_at: i64| -> Vec<&Entry> {
+        cards
+            .iter()
+            .filter(|card| {
+                let dismissed = records.iter().find(|r| {
                     r.question_id == card.question_id
                         && r.outcome == crate::ask_settlement::AskOutcome::Dismissed
-                })
-        })
-        .collect();
+                });
+                match dismissed {
+                    Some(record) => card.asked_at < sent_at && record.settled_at >= sent_at,
+                    None => card.outcome != Some(Outcome::Dismissed) || was_open(card, sent_at),
+                }
+            })
+            .collect()
+    };
     let mut seen = std::collections::HashMap::new();
     for card in &left {
         let anchor = crate::ids::function_result_entry_id(&card.turn_id, &card.question_id);
@@ -2374,7 +2381,7 @@ async fn heal_session(
             let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
-            if !message_answers(&told, card, &text) {
+            if !message_answers(&told_at(sent_at), card, &text) {
                 continue;
             }
             // Only a message from before stamps can go unstamped.
