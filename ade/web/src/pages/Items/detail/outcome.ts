@@ -72,7 +72,8 @@ export function showsIt(
     }
     case 'resolve': {
       const thread = after.talk.find(({ id }) => id === about)
-      return thread ? thread.resolved === input.resolved : null
+      // Missing means false.
+      return thread ? !!thread.resolved === !!input.resolved : null
     }
     case 'delete':
       // An older one may only have left the newest part.
