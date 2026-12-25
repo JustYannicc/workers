@@ -41,6 +41,11 @@ import {
   type SystemPromptAddon,
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
+import {
+  createDraftHandover,
+  type DraftHandover,
+  saveDraft,
+} from '@/hooks/lib/draft-handover'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
@@ -61,6 +66,7 @@ import {
 } from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { chatSendsSettled } from '@/lib/chat-sends'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
@@ -97,7 +103,6 @@ import {
   isMissingFunctionError,
   listSessions,
   patchSessionMeta,
-  setSessionDraft,
   setSessionMeta,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
@@ -241,6 +246,8 @@ export interface PendingDraft {
 export interface SavedDraft {
   text: string
   attachmentIds?: string[]
+  /** Only read from the session: nothing was written here. */
+  read?: true
 }
 
 /**
@@ -1849,7 +1856,7 @@ export function withoutUnsentMessage(
   }
 }
 
-export interface ConversationsApi {
+export interface ConversationsApi extends DraftHandover {
   /** The sidebar's conversations (an archived conversation's sessions left
    * out, chat-archive §7). */
   conversations: Conversation[]
@@ -2578,6 +2585,19 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
+  /** Saves sent since, not confirmed: the session may hold any of them. */
+  const sentDraftsRef = useRef(new Map<string, SavedDraft[]>())
+  /** Each draft as it was when the first word or file was changed here. */
+  const readDraftsRef = useRef(new Map<string, SavedDraft>())
+  const noteReadDraft = useCallback((id: string) => {
+    if (readDraftsRef.current.has(id)) return
+    const conv = conversationsRef.current.find((c) => c.id === id)
+    if (!conv) return
+    readDraftsRef.current.set(id, {
+      text: conv.draftText ?? '',
+      attachmentIds: draftAttachmentIds(conv.draftAttachments ?? []),
+    })
+  }, [])
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -4229,6 +4249,8 @@ export function useConversations(
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
+        sentDraftsRef.current.delete(deletedId)
+        readDraftsRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
@@ -4771,21 +4793,18 @@ export function useConversations(
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
         if (draftSaveIsRedundant(saved, pending)) return
-        await setSessionDraft(
+        await saveDraft(
+          {
+            lastSaved: lastSavedDraftRef.current,
+            sent: sentDraftsRef.current,
+          },
           pending.id,
-          pending.text || null,
-          pending.attachmentIds,
+          pending,
         )
-        lastSavedDraftRef.current.set(pending.id, {
-          text: pending.text,
-          // A text-only save leaves the server's list as it was.
-          attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
-        })
       })
       .catch((err) => {
-        // It may have landed all the same: nobody knows what is saved now, so
-        // the next save goes, whatever it carries.
-        lastSavedDraftRef.current.delete(pending.id)
+        // It may have landed all the same: nobody knows what is saved now
+        // (`saveDraft`), so the next save goes, whatever it carries.
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4826,6 +4845,7 @@ export function useConversations(
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
+      noteReadDraft(id)
       draftTextsRef.current.set(id, text)
       const conv = conversationsRef.current.find((c) => c.id === id)
       // Local drafts have no session yet; their text lives in the ref map so
@@ -4839,7 +4859,7 @@ export function useConversations(
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, noteReadDraft, queueDraftSave],
   )
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -4924,6 +4944,9 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
+      const touched =
+        draftTextsRef.current.has(id) || draftAttachmentsRef.current.has(id)
+      noteReadDraft(id)
       const next = draftAttachmentsRef.current.set(id, attachments)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
@@ -4936,8 +4959,18 @@ export function useConversations(
       // Local drafts have no session to store into; their chips wait in the
       // ref map and are uploaded by the first send, as before.
       if (!conv || conv.draft) return
-      // Hydration only put bytes behind chips the server already lists.
-      if (change.reason === 'hydrate') return
+      // Hydration only put bytes behind chips the server already lists: the
+      // draft is as saved as it was when the page read it.
+      if (change.reason === 'hydrate') {
+        if (!touched && !lastSavedDraftRef.current.has(id)) {
+          lastSavedDraftRef.current.set(id, {
+            text: conv.draftText ?? '',
+            attachmentIds: draftAttachmentIds(conv.draftAttachments ?? []),
+            read: true,
+          })
+        }
+        return
+      }
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
@@ -4945,7 +4978,13 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      noteReadDraft,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+    ],
   )
 
   const getDraftAttachments = useCallback(
@@ -4957,6 +4996,29 @@ export function useConversations(
       return conversationsRef.current.find((c) => c.id === id)?.draftAttachments
     },
     [],
+  )
+
+  const draftHandover = useMemo(
+    () =>
+      createDraftHandover({
+        shared: serverEnabled === true,
+        conversation: (id) => conversationsRef.current.find((c) => c.id === id),
+        patch: patchConversation,
+        texts: draftTextsRef.current,
+        attachments: draftAttachmentsRef.current,
+        lastSaved: lastSavedDraftRef.current,
+        sent: sentDraftsRef.current,
+        read: readDraftsRef.current,
+        sendsSettled: chatSendsSettled,
+        uploads: draftUploadChainRef.current,
+        saves: draftSaveChainRef.current,
+        flush: flushDraft,
+        cancel: (id) => {
+          if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
+        },
+        isSaved: draftSaveIsRedundant,
+      }),
+    [serverEnabled, patchConversation, flushDraft],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
@@ -5017,6 +5079,7 @@ export function useConversations(
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,
+    ...draftHandover,
   }
 }
 

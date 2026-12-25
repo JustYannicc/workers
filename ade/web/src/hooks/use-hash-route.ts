@@ -283,7 +283,7 @@ export function hashForStandalone(route: StandaloneRoute): string {
 
 /**
  * `#/chat/<session id>`: one chat in a browser window of its own
- * (`lib/chat-window-identity.ts`). The id is encoded, whatever is in it; `#/chat`
+ * (`lib/chat-windows.ts`). The id is encoded, whatever is in it; `#/chat`
  * alone names no chat.
  */
 export function chatWindowFromHash(hash: string): string | null {

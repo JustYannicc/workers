@@ -9,8 +9,8 @@ import { chatWindowFromHash, shellForHash } from '@/hooks/use-hash-route'
 
 const NAME_PREFIX = 'iii-chat-'
 
-/** The browser window name of a chat's own window. */
-function chatWindowName(sessionId: string): string {
+/** The browser window name of a chat's own window, which `window.open` finds it by. */
+export function chatWindowName(sessionId: string): string {
   return `${NAME_PREFIX}${sessionId}`
 }
 

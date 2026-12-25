@@ -18,6 +18,7 @@ import type {
   GetAttachmentResponse,
   PutAttachmentResponse,
 } from '@/lib/attachments/store'
+import { DRAFT_CALL_MS } from '@/lib/chat-window-times'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type {
@@ -143,7 +144,7 @@ export async function getSession(
   const resp = await client.call<{ meta: SessionMeta } | null>(
     'session::get',
     { session_id: sessionId },
-    { timeoutMs: 10_000 },
+    { timeoutMs: DRAFT_CALL_MS },
   )
   return resp?.meta ?? null
 }
@@ -222,11 +223,16 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.call<SetDraftResponse>('session::set-draft', {
-    session_id: sessionId,
-    ...(draft ? { draft } : {}),
-    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
-  })
+  return client.call<SetDraftResponse>(
+    'session::set-draft',
+    {
+      session_id: sessionId,
+      ...(draft ? { draft } : {}),
+      ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    },
+    // A chat that moves to another window waits for this one.
+    { timeoutMs: DRAFT_CALL_MS },
+  )
 }
 
 export async function deleteSession(

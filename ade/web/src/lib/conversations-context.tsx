@@ -28,7 +28,6 @@ import {
   isHarnessAvailable,
   useHarnessStatus,
 } from '@/hooks/use-harness-status'
-import { hashForChatWindow } from '@/hooks/use-hash-route'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
@@ -49,11 +48,9 @@ import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
 import { chatWindowSession } from '@/lib/chat-window-identity'
-import {
-  becomeWindow,
-  type ChatWindowTarget,
-  takeTargetAfterReload,
-} from '@/lib/chat-window-target'
+import type { ChatWindowTarget } from '@/lib/chat-window-target'
+import type { ChatWindows } from '@/lib/chat-windows'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { composerModelFor } from '@/lib/composer-model'
 import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
@@ -162,7 +159,9 @@ interface ConversationsProviderProps {
   onConversationRequested?: (sessionId: string) => void
   /** Called when chat UI requests a dedicated, session-pinned panel. */
   onConversationPanelRequested?: (sessionId: string) => void
-  /** This page was a chat's window and went on as the main one, for this. */
+  /** The chats in windows of their own (`lib/chat-windows.ts`). */
+  chatWindows?: ChatWindows
+  /** Another window sent something other than a chat to show here. */
   onShowTarget?: (target: Exclude<ChatWindowTarget, { kind: 'chat' }>) => void
 }
 
@@ -177,6 +176,7 @@ export function ConversationsProvider({
   injectableUiRuntime,
   onConversationRequested,
   onConversationPanelRequested,
+  chatWindows,
   onShowTarget,
 }: ConversationsProviderProps) {
   const harnessStatus = useHarnessStatus(backend.id === 'real')
@@ -337,7 +337,7 @@ export function ConversationsProvider({
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
   conversationPanelRequestedRef.current = onConversationPanelRequested
-  /** Chats started in this page: they have no address before a message. */
+  /** Chats started in this page: no other window has them before a message. */
   const startedHereRef = useRef(new Set<string>())
   const openConversationInPanel = useCallback((sessionId: string) => {
     const id = sessionId.trim()
@@ -359,12 +359,12 @@ export function ConversationsProvider({
         const id = sessionId.trim()
         if (!id) return
         // A chat's own window shows that chat, and one started from it beside
-        // it. Any other takes the window over, at its own address.
+        // it. Any other opens elsewhere.
         const own = chatWindowSession()
         if (own !== null) {
           if (id === own || startedHereRef.current.has(id))
             openConversationInPanel(id)
-          else becomeWindow(hashForChatWindow(id))
+          else void chatWindows?.goTo({ kind: 'chat', id })
           return
         }
         selectConversationRef.current(id)
@@ -459,14 +459,6 @@ export function ConversationsProvider({
       conversationAdapterRef.current?.selectConversation(sessionId),
     openInPanel: openConversationInPanel,
   })
-  const showTargetRef = useRef(onShowTarget)
-  showTargetRef.current = onShowTarget
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the page boots.
-  useEffect(() => {
-    const next = chatWindowSession() === null ? takeTargetAfterReload() : null
-    if (next?.kind === 'chat') openConversation(next.id)
-    else if (next) showTargetRef.current?.(next)
-  }, [])
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
 
@@ -493,7 +485,17 @@ export function ConversationsProvider({
 
   return (
     <ConversationsContext.Provider value={value}>
-      {children}
+      {chatWindows ? (
+        <ChatWindowsProvider
+          windows={chatWindows}
+          store={value}
+          onShow={onShowTarget}
+        >
+          {children}
+        </ChatWindowsProvider>
+      ) : (
+        children
+      )}
     </ConversationsContext.Provider>
   )
 }
