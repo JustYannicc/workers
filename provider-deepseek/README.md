@@ -91,7 +91,8 @@ models listing is always read from that endpoint's `/models` sibling.
   **Off** is the one knob the ladder cannot express: pass
   `provider_options: { deepseek: { thinking: "disabled" } }` on the send and
   the request carries `thinking: {type: disabled}` with no `reasoning_effort`
-  (a `thinking_level` on the same send is reported as ignored). It is never
+  (a `thinking_level` on the same send is reported as ignored). A
+  `reasoning_effort` of `none` there does the same. It is never
   synthesised — an off-by-default would blank the console's thinking pane —
   and any value other than `enabled`/`disabled` fails the turn instead of
   silently running at full effort. A level of the model's own

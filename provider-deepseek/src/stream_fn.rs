@@ -20,6 +20,7 @@ use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
+use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
 
 pub fn make_stream(
@@ -166,14 +167,12 @@ async fn run_stream_call(
             return;
         }
     };
-    if native == Some("disabled") && input.thinking_level.is_some() {
+    let level = input.thinking_level;
+    if native == Some("disabled") && level.is_some_and(|level| level != ThinkingLevel::Off) {
         // Report-and-continue: off was asked for explicitly, so off wins.
-        warnings
-            .push("thinking_level ignored: provider_options.thinking is \"disabled\"".to_string());
+        warnings.push("thinking_level ignored: provider_options turn thinking off".to_string());
     }
     let options = input.provider_options.as_ref();
-    // `none` as the effort is the switch here, whether a row lists it or not.
-    let native = native.or_else(|| effort::is_off(options).then_some("disabled"));
     let ReasoningParams {
         thinking,
         reasoning_effort,
