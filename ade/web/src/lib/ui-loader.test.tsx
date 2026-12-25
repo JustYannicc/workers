@@ -16,9 +16,11 @@ import {
   onComposerInsert,
   registerComposer,
 } from './composer-insert'
+import { engineReturned } from './engine-return'
 import type { IiiClient } from './iii-client'
 import {
   getPanelContext,
+  requestPanelOpen,
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
@@ -814,6 +816,42 @@ describe('injectable UI script updates', () => {
     expect(warn).not.toHaveBeenCalled()
 
     harness.stop()
+  })
+
+  it('sets a script up anew after a break, without loading it again', async () => {
+    const teardown = vi.fn()
+    let visit = 0
+    const importModule = vi.fn(async () => ({
+      default(host: Parameters<SetupFn>[0]) {
+        const label = `visit ${++visit}`
+        host.configForms.register('llm-router', () => <p>{label}</p>)
+        return () => teardown(label)
+      },
+    }))
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 1'))
+
+    // A blink leaves the page and what was typed into it alone.
+    engineReturned(true)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(renderCurrentForm()).toContain('visit 1')
+
+    // What a page was opened with it has done: "start dictation", "new tab".
+    requestPanelOpen({ pageId: 'voice', context: { dictate: true } })
+    engineReturned()
+    expect(getPanelContext('voice')).toBeUndefined()
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 2'))
+    expect(importModule).toHaveBeenCalledOnce()
+    expect(teardown).toHaveBeenCalledExactlyOnceWith('visit 1')
+
+    harness.stop()
+    engineReturned()
+    await Promise.resolve()
+    expect(visit).toBe(2)
   })
 
   it('retains the last good form when a replacement fails', async () => {

@@ -24,13 +24,18 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
+import { onEngineReturned } from '@/lib/engine-return'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
-import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import {
+  forgetPanelContexts,
+  requestPanelOpen,
+  requestScreenOpen,
+} from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -89,6 +94,8 @@ interface LoadedScript {
   kind: 'script'
   path: string
   hash: string
+  /** The script's own, to run again after a break in the connection. */
+  setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
@@ -714,22 +721,34 @@ export function startUiLoader(
   }
 
   async function applyScript(path: string, hash: string) {
+    let setup: SetupFn
+    try {
+      const mod = await importModule(await assetHref(path, hash))
+      if (typeof mod.default !== 'function') {
+        throw new Error('no default setup() export')
+      }
+      setup = mod.default
+    } catch (err) {
+      console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return
+    }
+    await setUp(path, hash, setup)
+  }
+
+  async function setUp(path: string, hash: string, setup: SetupFn) {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
       kind: 'script',
       path,
       hash,
+      setup,
       cleanups,
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(await assetHref(path, hash))
-      if (typeof mod.default !== 'function') {
-        throw new Error('no default setup() export')
-      }
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
-      const teardown = await mod.default(host)
+      const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
@@ -881,6 +900,24 @@ export function startUiLoader(
     })
   })
 
+  // What the workers' pages, chips and overlays know may be old after a
+  // break. Set up anew they read it again, as they do after a reload, and none
+  // of them has to notice the break itself.
+  const offReturned = onEngineReturned((briefly) => {
+    // Set up anew a page loses what was typed into it and not saved, and a
+    // dictation ends: too much for a blink of the connection.
+    if (briefly) return
+    forgetPanelContexts()
+    enqueue(async () => {
+      for (const entry of [...loaded.values()]) {
+        if (!active) return
+        if (entry.kind === 'script' && loaded.get(entry.path) === entry) {
+          await setUp(entry.path, entry.hash, entry.setup)
+        }
+      }
+    })
+  })
+
   // One event at a time, in the order the ADE's asset queue sends them: a
   // `sync` applied after a newer `set` would dispose that asset.
   const offObserver = client.observe(
@@ -915,6 +952,7 @@ export function startUiLoader(
 
   return () => {
     active = false
+    offReturned()
     offObserver()
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)
