@@ -36,6 +36,7 @@ import {
   takeArriving,
   upsertSavedEngine,
 } from './engines'
+import { engineSwitcherOn } from './engine-switcher'
 
 export const ENGINE_CHECK_TIMEOUT_MS = 8_000
 /** How long "Connected" shows before the page reloads onto the engine. */
@@ -417,6 +418,7 @@ export async function switchEngine(
   target: EngineChoice,
   { start = false, removing }: { start?: boolean; removing?: string } = {},
 ): Promise<void> {
+  if (!engineSwitcherOn()) return
   if (
     state.phase === 'checking' ||
     state.phase === 'starting' ||
