@@ -8,7 +8,7 @@ import {
   SettingsSection,
   Switch,
 } from '@iii-dev/console-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { type PhraseRow, phraseRows, phrasesIn, type SkillRow, savedPhrases, withPhrases } from './phrases-model'
 
 /**
@@ -91,6 +91,9 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
   const [draft, setDraft] = useState<string | null>(null)
   useEffect(() => setDraft(null), [written])
   const off = row.own?.length === 0
+  // Switched off and on again, the person's phrases are back.
+  const last = useRef(row.own)
+  if (row.own?.length !== 0) last.current = row.own
   const commit = () => {
     if (draft === null) return
     const phrases = phrasesIn(draft)
@@ -107,7 +110,13 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
       }
       description={
         <span id={`${id}-description`}>
-          {off ? 'Never starts by a phrase.' : row.own ? 'Your phrases.' : 'From the skill’s file.'}
+          {off
+            ? 'Never starts by a phrase.'
+            : row.own
+              ? 'Your phrases.'
+              : row.inFile.length > 0
+                ? 'From the skill’s file.'
+                : 'No phrases yet.'}
         </span>
       }
       control={
@@ -119,7 +128,7 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
             className="dir-ui-config-control"
             value={draft ?? written}
             disabled={off}
-            placeholder={row.inFile.join(', ') || 'babysit, keep an eye on'}
+            placeholder={row.inFile.join(', ') || 'e.g. babysit, keep an eye on'}
             autoComplete="off"
             aria-describedby={`${id}-description`}
             onChange={setDraft}
@@ -131,7 +140,7 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
           <Switch
             checked={!off}
             aria-label={`Phrases for ${row.title}`}
-            onChange={(event) => onSave(event.currentTarget.checked ? null : [])}
+            onChange={(event) => onSave(event.currentTarget.checked ? last.current : [])}
           />
         </span>
       }

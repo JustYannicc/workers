@@ -91,7 +91,7 @@ vi.mock('@iii-dev/console-ui', () => ({
       {children}
     </section>
   ),
-  Switch: ({ onChange: _onChange, ...props }: { onChange?: unknown }) => <input type="checkbox" {...props} readOnly />,
+  Switch: (props: InputHTMLAttributes<HTMLInputElement>) => <input type="checkbox" {...props} />,
 }))
 
 function renderConfiguration(
@@ -331,6 +331,18 @@ describe('DirectoryConfigForm numeric editing', () => {
     await act(async () => input.blur())
     expect(form.saved).toHaveBeenLastCalledWith({ registry_search: false, skill_phrases: { other: [] } })
     expect(form.input('dir-cfg-skill-phrases-other').disabled).toBe(true)
+  })
+
+  // Prevents: a look at "off" costs the person the phrases they wrote.
+  it('gives the phrases back when a skill is switched off and on again', async () => {
+    const saved = { skill_phrases: { mine: ['watch', 'keep an eye on'] } }
+    const form = await mountConfiguration(saved)
+    const flip = () =>
+      act(async () => container.querySelector<HTMLInputElement>('[aria-label="Phrases for mine"]')?.click())
+    await flip()
+    expect(form.saved).toHaveBeenLastCalledWith({ skill_phrases: { mine: [] } })
+    await flip()
+    expect(form.saved).toHaveBeenLastCalledWith(saved)
   })
 
   it('discards pending input when the host replaces the configured value', async () => {

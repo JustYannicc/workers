@@ -15,6 +15,7 @@ use serde_yaml_ng::Value;
 /// A shorter one would light up all the time.
 const MIN_CHARS: usize = 3;
 const MAX_CHARS: usize = 60;
+const MAX_WORDS: usize = 8;
 /// Phrases of one skill that count.
 const MAX_PHRASES: usize = 20;
 
@@ -57,7 +58,8 @@ pub fn in_file<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>
     })))
 }
 
-/// The phrases of a sensible length, on one line, each once.
+/// The phrases of a sensible length, on one line, each once. A client asks a
+/// little more of them, such as whole words.
 fn usable(listed: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     listed
@@ -66,7 +68,11 @@ fn usable(listed: impl Iterator<Item = String>) -> Vec<String> {
             let chars = phrase.chars().count();
             // Two signs can be a whole word in Chinese or Japanese.
             let min = if phrase.is_ascii() { MIN_CHARS } else { 2 };
-            (min..=MAX_CHARS).contains(&chars) && phrase.chars().any(char::is_alphanumeric)
+            // "c++" or "@me" would light up every bare "c" and "me".
+            let is_words = !phrase.starts_with(|c: char| c.is_ascii_punctuation())
+                && !phrase.ends_with(|c: char| c.is_ascii_punctuation())
+                && phrase.chars().any(char::is_alphanumeric);
+            is_words && (min..=MAX_CHARS).contains(&chars) && phrase.split(' ').count() <= MAX_WORDS
         })
         .filter(|phrase| seen.insert(phrase.to_lowercase()))
         .take(MAX_PHRASES)
@@ -92,6 +98,9 @@ mod tests {
         let mixed =
             "title: Babysit\ntriggers: [7, ~, {webhook: true}, [x], ab, '…', '見る', watch]";
         assert_eq!(read(mixed), ["見る", "watch"]);
+        let signs =
+            "title: Babysit\ntriggers: [c++, '@me', /goal, .net, follow-up, a b c d e f g h i]";
+        assert_eq!(read(signs), ["follow-up"]);
         for none in [
             "",
             "triggers:",

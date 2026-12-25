@@ -496,7 +496,8 @@ triggers:
 ---
 ```
 
-A phrase has 3 to 60 characters, and a skill at most 20 of them; anything else
+A phrase has 3 to 60 characters and at most 8 words, starts and ends with a
+letter or digit, and a skill has at most 20 of them; anything else
 in the list is left out, and the skill still loads. Your own list in the setting
 `skill_phrases`, by the skill's id, replaces the file's, also for a skill you
 didn't write; `[]` means none:
