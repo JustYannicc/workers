@@ -9,6 +9,7 @@ import {
   StateGlyph,
 } from '../list/presentation'
 import type { ItemAnswer, TiedItem } from '../types'
+import { isQueued } from './allowed-actions'
 import { useItemActions } from './item-actions'
 import { MetaRow, None, Section } from './Section'
 import { webUrl } from './ServiceLink'
@@ -16,7 +17,8 @@ import { MilestonePicker, SetPicker } from './SetPicker'
 import { verdictOf } from './talk-order'
 
 /** Whether it can go in, never `conflict` while that is being worked out. */
-export function mergeWords({ item }: ItemAnswer): string | null {
+export function mergeWords(answer: ItemAnswer): string | null {
+  const { item } = answer
   const { category } = item.state
   if (!item.merge || (category !== 'open' && category !== 'draft')) return null
   switch (item.merge.state) {
@@ -25,7 +27,7 @@ export function mergeWords({ item }: ItemAnswer): string | null {
     case 'conflict':
       return `Conflicts with ${item.branch?.base ?? 'its base'}`
     case 'waiting':
-      return 'Waits to be merged'
+      return isQueued(answer) ? 'Waits its turn' : 'Waits for its checks'
     case 'blocked':
       return "Can't be merged yet"
     case 'unknown':
