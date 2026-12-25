@@ -453,6 +453,42 @@ fn mesh_rules_preserve_local_shell_and_coder_decisions() {
     ));
 }
 
+/// Looking at what is left to publish is free. Publishing asks the person, and
+/// on another machine it is denied like the rest of that machine's console.
+#[test]
+fn publishing_a_checkout_asks_and_looking_does_not() {
+    let permissions = repository_permissions();
+    for id in ["shell::scm::next", "shell::scm::publish-status"] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Allow { .. }
+            ),
+            "{id} should be allowed"
+        );
+    }
+    assert!(matches!(
+        permissions.check("shell::scm::publish", &json!({}), PermissionMode::Manual),
+        Decision::NeedsApproval
+    ));
+    for id in [
+        "shell::scm::commit-message",
+        "shell::scm::commit-message-config",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+    assert!(matches!(
+        gate(&permissions, "laptop", "shell::scm::publish"),
+        Decision::Deny { .. }
+    ));
+}
+
 #[test]
 fn configuration_list_is_allowed() {
     assert!(matches!(

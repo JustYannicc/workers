@@ -158,7 +158,13 @@ rules:
   # through router::complete, outside the harness loop's accounting (the same
   # reason router::complete itself is denied above), and both functions are
   # console plumbing the page calls on the person's behalf.
-  - '!shell::scm::*'
+  - '!shell::scm::commit-message'
+  - '!shell::scm::commit-message-config'
+  # What is left to commit, push and open here, and how far that is: reads.
+  # `shell::scm::publish` does it and is in no rule on purpose, so the person is
+  # asked and sees the folder, the branch and the address it goes to.
+  - shell::scm::next
+  - shell::scm::publish-status
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
