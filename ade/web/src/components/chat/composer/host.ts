@@ -315,6 +315,8 @@ export interface ComposerOptionsHost {
     shown: boolean
     mode: PermissionMode
     loading: boolean
+    /** Why this console may not change the mode, when it may not. */
+    lockedReason?: string | null
     /**
      * What holds in a chat the mode does not decide, shown in its place:
      * Claude Code's own mode, or that nothing asks.
