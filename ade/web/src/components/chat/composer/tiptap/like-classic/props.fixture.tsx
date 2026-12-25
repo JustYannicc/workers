@@ -3,7 +3,7 @@ import type { Composer } from '../../../Composer'
 import type { ComposerHost } from '../../host'
 import { RichComposer } from '../RichComposer'
 
-type Props = ComponentProps<typeof Composer>
+type Props = ComponentProps<typeof Composer> & Pick<ComposerHost, 'sent'>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
@@ -99,6 +99,7 @@ export function RichComposerFromProps({
           onAbandon: props.onAbandonQueued ?? nothing,
         }
       : undefined,
+    sent: props.sent,
     onBrowseQueued: props.onBrowseChange ?? nothing,
     editQueuedRequest: props.editQueuedRequest,
     options: {

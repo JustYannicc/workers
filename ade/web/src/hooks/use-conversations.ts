@@ -88,6 +88,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { settleStashedIn } from '@/lib/prompt-stash'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -4866,6 +4867,16 @@ export function useConversations(
           // A text-only save leaves the server's list as it was.
           attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
         })
+        const now = lastSavedDraftRef.current.get(pending.id)
+        const files = draftAttachmentsRef.current.get(pending.id) ?? []
+        const whole =
+          now?.text === (draftTextsRef.current.get(pending.id) ?? '') &&
+          files.every(
+            ({ attachmentId }) =>
+              attachmentId && now.attachmentIds?.includes(attachmentId),
+          )
+        // Only now does the stash let go of a prompt that is back here.
+        if (whole) settleStashedIn(pending.id)
       })
       .catch((err) => {
         // Written or not, nobody knows: the next save is not needless.
@@ -4949,6 +4960,8 @@ export function useConversations(
         saveNewChatDraft(text)
         saveDraftText(id, text)
         newChatDraftOwnerRef.current = id
+        // The files of a new chat are kept nowhere until it is sent.
+        if (!draftAttachmentsRef.current.get(id)?.length) settleStashedIn(id)
       }
       if (!serverEnabled) return
       if (!conv || conv.draft) return

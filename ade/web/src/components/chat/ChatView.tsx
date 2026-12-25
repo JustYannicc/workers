@@ -97,6 +97,7 @@ import {
 } from '@/lib/backend/claude-accounts'
 import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
 import {
+  ATTACHMENTS_ONLY,
   getTurnStatus,
   type HarnessImageBlock,
   predictedUserEntryId,
@@ -342,7 +343,12 @@ import { ChatCites } from './cites/ChatCites'
 import { citeLabel } from './cites/CiteChip'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import type {
+  ComposerHost,
+  ComposerSentHost,
+  ComposerSubmitPayload,
+} from './composer/host'
+import { sentPrompts } from './composer/tiptap/prompt-history'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { basename } from './FolderBrowser'
@@ -586,7 +592,7 @@ function waitingText(
 ): string {
   const [cite] = (attachments ?? []).flatMap((file) => citeOf(file) ?? [])
   const quote = cite && `“${citeLabel(cite)}”`
-  if (text.trim() === '') return quote ?? '(attachments only)'
+  if (text.trim() === '') return quote ?? ATTACHMENTS_ONLY
   return quote ? `${text} ${quote}` : text
 }
 
@@ -3746,36 +3752,32 @@ export function ChatView({
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
-          await backend.queueMessage(
-            outgoing.text || '(attachments only)',
-            model,
-            {
-              sessionId,
-              messageId,
-              thinkingLevel: sendThinkingLevel,
-              speed: sendSpeed,
-              modelOptions: turnOptions,
-              systemPrompt,
-              skills,
-              ...(agentId ? { agent: agentId } : {}),
-              ...(harnessSendRef.current.harness
-                ? { harness: harnessSendRef.current.harness }
-                : {}),
-              workingDir: workingDirForSend,
-              approvalGateAvailable: approvalEnabled,
-              ...(sideLocked ? { sideChatLocked: true } : {}),
-              ...(fresh.taken ? { freshSession: true } : {}),
-              ...(attachedBlocks && attachedBlocks.length > 0
-                ? { attachedBlocks }
-                : {}),
-              ...(attachedImages && attachedImages.length > 0
-                ? { attachedImages }
-                : {}),
-              ...(attachedFiles && attachedFiles.length > 0
-                ? { attachedFiles }
-                : {}),
-            },
-          )
+          await backend.queueMessage(outgoing.text || ATTACHMENTS_ONLY, model, {
+            sessionId,
+            messageId,
+            thinkingLevel: sendThinkingLevel,
+            speed: sendSpeed,
+            modelOptions: turnOptions,
+            systemPrompt,
+            skills,
+            ...(agentId ? { agent: agentId } : {}),
+            ...(harnessSendRef.current.harness
+              ? { harness: harnessSendRef.current.harness }
+              : {}),
+            workingDir: workingDirForSend,
+            approvalGateAvailable: approvalEnabled,
+            ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(fresh.taken ? { freshSession: true } : {}),
+            ...(attachedBlocks && attachedBlocks.length > 0
+              ? { attachedBlocks }
+              : {}),
+            ...(attachedImages && attachedImages.length > 0
+              ? { attachedImages }
+              : {}),
+            ...(attachedFiles && attachedFiles.length > 0
+              ? { attachedFiles }
+              : {}),
+          })
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3821,7 +3823,7 @@ export function ChatView({
 
       try {
         for await (const event of backend.stream(
-          outgoing.text || '(attachments only)',
+          outgoing.text || ATTACHMENTS_ONLY,
           model,
           {
             signal: controller.signal,
@@ -5572,6 +5574,17 @@ export function ChatView({
       queuedStrip.length === 0,
   )
 
+  const loadOlder = conversationsCtx?.loadOlderMessages
+  const hasOlder = conversation.history?.hasMore === true
+  const sentHost: ComposerSentHost = {
+    prompts: () => sentPrompts(messagesRef.current, imported),
+    waits: queuedStrip.length > 0,
+    loadEarlier:
+      loadOlder && hasOlder ? () => void loadOlder(conversation.id) : undefined,
+    loadingEarlier: conversation.history?.loadingOlder === true,
+    earlierFailed: conversation.history?.error !== undefined,
+  }
+
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
     chat: {
@@ -5700,6 +5713,7 @@ export function ChatView({
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },
+    sent: side ? undefined : sentHost,
     queue: backend.removeQueued
       ? {
           messages: queuedForEdit,
