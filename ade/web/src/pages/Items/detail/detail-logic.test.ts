@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ItemAnswer } from '../types'
-import { menuGroups, primaryOf } from './allowed-actions'
+import type { Item, ItemAnswer } from '../types'
+import { menuGroups, primaryOf, waitLabel } from './allowed-actions'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { joinTalk, putBefore } from './earlier-talk'
 import { missingWords, noticesOf } from './notice-words'
@@ -51,20 +51,24 @@ describe('the main button', () => {
       action: { action: 'ready' },
     })
     expect(primary({})).toMatchObject({ kind: 'waits' })
-    expect(primary({}, [act('leave_queue')])).toEqual({
-      kind: 'waits',
-      label: 'In the merge queue',
-    })
-    // Also for somebody who can't turn it off.
-    const auto = { state: 'blocked' as const, auto: { method: 'squash' } }
-    expect(primary({ merge: auto }, [merge])).toEqual({
-      kind: 'waits',
-      label: 'Auto-merge (squash and merge) is on',
-    })
+    const waits = (merge: Item['merge'], can: ItemAnswer['can'] = []) =>
+      waitLabel(answerWith({ can }, { merge }))
+    expect(waits(null, [act('leave_queue')])).toBe('In the merge queue')
     const queue = { position: 2, state: 'queued' }
+    expect(waits({ state: 'waiting', queue })).toBe('Queued (#2, waiting)')
+    // Also for somebody who can't turn it off, and beside a conflict.
+    const auto = { method: 'squash' }
+    for (const state of ['blocked', 'conflict'] as const)
+      expect(waits({ state, auto })).toBe('Auto-merge (squash and merge) is on')
+    expect(primary({ merge: { state: 'blocked', auto } }, [merge])).toEqual({
+      kind: 'waits',
+    })
+    // `waiting` is also for its checks, and that is no queue.
+    const checks = { state: 'waiting' as const, name: 'blocked' }
+    expect(waits(checks)).toBeNull()
     expect(
-      primary({ merge: { state: 'waiting', queue } }, [merge]),
-    ).toMatchObject({ label: 'Queued (#2, waiting)' })
+      primary({ merge: checks }, [merge, act('auto_merge', METHOD)]),
+    ).toMatchObject({ does: 'turn-on-auto-merge' })
     // Grey with the reason where nothing else can be done about it.
     expect(primary({}, [merge])).toMatchObject({ kind: 'merge', does: 'merge' })
     expect(primary({}, [])).toBeNull()
@@ -88,6 +92,11 @@ describe('the main button', () => {
     expect(does(check('passed'), blocked)).toMatchObject(auto)
     expect(does(check('passed'), ready)).toMatchObject({ does: 'merge' })
     expect(does({ can: [merge] }, blocked)).toMatchObject({ does: 'merge' })
+    // An optional check is red: auto-merge would merge it at once.
+    const optional = { id: 'x', name: 'x', state: 'failed' as const }
+    expect(does({ can, checks: [optional] }, ready)).toMatchObject({
+      does: 'merge',
+    })
   })
 
   it('leaves out of the menu what has a place of its own', () => {
@@ -377,6 +386,13 @@ describe('what became of a write', () => {
     // It was ready by then, so it went in at once.
     expect(ended('auto_merge', after.merged).text).toBe('It is merged.')
     expect(ended('merge', after.queued, lost).became).toBe('done')
+    expect(ended('auto_merge', after.open).text).toContain('doesn’t show here')
+    // Its checks run: not merged, and in no queue.
+    const runs = answerWith(
+      { can: [merge] },
+      { merge: { state: 'waiting', name: 'blocked' } },
+    )
+    expect(ended('merge', runs, lost).became).toBe('unsure')
     expect(ended('merge', after.open, lost).became).toBe('unsure')
     expect(ended('auto_merge', after.open, lost).became).toBe('unsure')
     const no = { code: 'invalid', message: 'gh exited 1' }

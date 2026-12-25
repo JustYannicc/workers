@@ -95,14 +95,16 @@ const mergesLater = (answer: ItemAnswer) =>
 
 /** A merge can end in three ways, and the service says "done" to each. */
 function doneWords(action: ItemAction, after: ItemAnswer | null): string {
-  const { done } = wordsOf(action)
-  if (action.action !== 'merge' && action.action !== 'auto_merge') return done
+  if (action.action !== 'merge' && action.action !== 'auto_merge')
+    return wordsOf(action).done
   if (after?.item.state.category === 'merged') return 'It is merged.'
   if (after && isQueued(after)) return 'It is in the merge queue.'
   if (after && mergesLater(after)) return 'Auto-merge is on.'
-  return action.action === 'merge'
-    ? 'The service took the merge. It doesn’t show as merged here yet.'
-    : done
+  return `The service took it. ${
+    action.action === 'merge'
+      ? 'It doesn’t show as merged here yet.'
+      : 'That auto-merge is on doesn’t show here yet.'
+  }`
 }
 
 const REFUSED: Record<string, Parameters<typeof refusal>[0]> = {

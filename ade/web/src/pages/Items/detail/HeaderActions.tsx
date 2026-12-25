@@ -22,16 +22,18 @@ import {
 } from '@/components/shadcn/dropdown-menu'
 import { IconButton } from '@/components/ui/IconButton'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { autoMergeWaits } from '@/lib/merge-button'
+import { autoMergeWaits, QUEUE_WAITS } from '@/lib/merge-button'
 import { cn } from '@/lib/utils'
 import { Hint } from '../list/hint'
 import { stateLook } from '../list/presentation'
 import type { ItemAction } from '../types'
 import {
   findAction,
+  isQueued,
   menuGroups,
   opensDialog,
   primaryOf,
+  waitLabel,
   wordsOf,
 } from './allowed-actions'
 import { ChatActions } from './chat/ChatActions'
@@ -40,6 +42,26 @@ import { useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { MainMergeButton, MergeMenu, type Method, useMethod } from './merging'
 import { ServiceLink, webUrl } from './ServiceLink'
+
+/** Also beside a conflict or a draft: once that is gone, it goes in. */
+function WaitsBadge() {
+  const { answer } = useItemActions()
+  const { category } = answer.item.state
+  const label = waitLabel(answer)
+  if (!label || (category !== 'open' && category !== 'draft')) return null
+  return (
+    <Hint
+      label={
+        isQueued(answer) ? QUEUE_WAITS : autoMergeWaits(answer.item.provider)
+      }
+    >
+      <Badge variant="secondary">
+        <GitMerge aria-hidden />
+        {label}
+      </Badge>
+    </Hint>
+  )
+}
 
 function PrimaryAction({ method }: { method: Method }) {
   const { answer, service, busy, start } = useItemActions()
@@ -56,15 +78,8 @@ function PrimaryAction({ method }: { method: Method }) {
       </Badge>
     )
   }
-  if (primary.kind === 'waits')
-    return (
-      <Hint label={autoMergeWaits(answer.item.provider)}>
-        <Badge variant="secondary">
-          <GitMerge aria-hidden />
-          {primary.label}
-        </Badge>
-      </Hint>
-    )
+  // Said beside it (`WaitsBadge`).
+  if (primary.kind === 'waits') return null
   if (primary.kind === 'conflicts')
     return (
       <ServiceLink
@@ -90,12 +105,15 @@ function PrimaryAction({ method }: { method: Method }) {
   const button = (
     <Button
       size="xs"
+      variant={why ? 'secondary' : 'default'}
       aria-disabled={why ? true : undefined}
       aria-description={why}
       disabled={!!busy}
       onClick={why ? undefined : () => start(action)}
     >
-      {busy === action ? 'Working…' : wordsOf(action).label}
+      <span className={why ? 'opacity-50' : undefined}>
+        {busy === action ? 'Working…' : wordsOf(action).label}
+      </span>
     </Button>
   )
   return why ? <Hint label={why}>{button}</Hint> : button
@@ -137,8 +155,8 @@ function ApproveAction({ onFinishReview }: { onFinishReview: () => void }) {
       disabled={!!busy}
       onClick={why ? undefined : () => ask({ action: approve, filled: {} })}
     >
-      <Check aria-hidden />
-      Approve
+      <Check aria-hidden className={why ? 'opacity-50' : undefined} />
+      <span className={why ? 'opacity-50' : undefined}>Approve</span>
     </Button>
   )
   return why ? <Hint label={why}>{button}</Hint> : button
@@ -180,7 +198,7 @@ function ActionsMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <IconButton label="More" size="xs">
+          <IconButton label="More" size="xs" data-item-more="">
             <Ellipsis />
           </IconButton>
         }
@@ -258,6 +276,7 @@ export function HeaderActions({
         />
       </span>
       <ApproveAction onFinishReview={onFinishReview} />
+      <WaitsBadge />
       <PrimaryAction method={method} />
       <ChatActions />
       <ActionsMenu method={method} onRefresh={onRefresh} />

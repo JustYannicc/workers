@@ -133,8 +133,8 @@ export type Primary =
   | { kind: 'state' }
   | { kind: 'action'; action: ItemAction }
   | { kind: 'conflicts' }
-  /** By itself, and where that stands. */
-  | { kind: 'waits'; label: string }
+  /** It goes in by itself (`waitLabel`). */
+  | { kind: 'waits' }
   | { kind: 'merge'; does: 'merge' | 'turn-on-auto-merge'; action: ItemAction }
 
 const CHECKS = {
@@ -148,8 +148,9 @@ const CHECKS = {
 export const methodsOf = (action: ItemAction | undefined): string[] =>
   action?.needs?.find(({ field }) => field === 'method')?.values ?? []
 
+/** `waiting` alone is also said of one whose checks still run. */
 export const isQueued = ({ item, can }: ItemAnswer) =>
-  item.merge?.state === 'waiting' ||
+  item.merge?.name === 'queued' ||
   !!item.merge?.queue ||
   !!findAction(can, 'leave_queue')
 
@@ -165,12 +166,23 @@ export function mergeFacts(answer: ItemAnswer): MergeFacts {
     conflicts: item.merge?.state === 'conflict',
     checks: checks?.length ? CHECKS[summarizeChecks(checks).tone] : null,
     autoMerge: isOn ? true : auto ? false : undefined,
-    misses: item.merge?.state === 'blocked',
+    misses: item.merge?.state === 'blocked' || item.merge?.state === 'waiting',
     methods: methodsOf(has('merge') ?? auto),
     canMerge: !!has('merge'),
     canMarkReady: !!has('ready'),
-    canTurnOnAutoMerge: !!auto && !auto.blocked,
+    // An optional check can be red on one that is ready: nothing to wait for.
+    canTurnOnAutoMerge:
+      !!auto && !auto.blocked && item.merge?.state !== 'ready',
   }
+}
+
+/** What is said while it goes in by itself; `null` when it doesn't. */
+export function waitLabel(answer: ItemAnswer): string | null {
+  const { queue, auto } = answer.item.merge ?? {}
+  if (isQueued(answer)) return queueLabel(queue?.position, queue?.state)
+  return mergeFacts(answer).autoMerge
+    ? `${autoMergeLabel(auto?.method)} is on`
+    : null
 }
 
 /** The one button that counts, in T3's order (`lib/merge-button.ts`). */
@@ -184,12 +196,7 @@ export function primaryOf(answer: ItemAnswer): Primary | null {
     case 'resolve':
       return { kind: 'conflicts' }
     case 'auto-merge-is-on':
-      return {
-        kind: 'waits',
-        label: isQueued(answer)
-          ? queueLabel(item.merge?.queue?.position, item.merge?.queue?.state)
-          : `${autoMergeLabel(item.merge?.auto?.method)} is on`,
-      }
+      return { kind: 'waits' }
     case 'ready': {
       const action = findAction(can, 'ready')
       return action ? { kind: 'action', action } : null

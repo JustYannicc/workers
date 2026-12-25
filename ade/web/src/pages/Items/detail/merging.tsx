@@ -77,7 +77,12 @@ export function MainMergeButton({
       why={action.blocked?.why}
       busy={!!busy}
       sending={busy?.action === action.action}
-      onConfirm={() => void run(action, { method })}
+      onConfirm={async () => {
+        await run(action, { method })
+        // Merged, the button is gone, and the focus with it.
+        if (document.activeElement === document.body)
+          document.querySelector<HTMLElement>('[data-item-more]')?.focus()
+      }}
     />
   )
 }
@@ -97,16 +102,24 @@ export function MergeMenu({
   const inQueue = isQueued(answer)
   const now = inQueue ? undefined : findAction(can, 'merge')
   const later = findAction(can, 'auto_merge')
+  // A draft, or one with conflicts, goes in no way.
+  const canGoIn =
+    item.state.category === 'open' && item.merge?.state !== 'conflict'
   const off = findAction(can, inQueue ? 'leave_queue' : 'stop_auto_merge')
   const isMain = (does: string) =>
     primary?.kind === 'merge' && primary.does === does
   const twice = [
     // While it waits, or could: the way around that.
-    ...(now && (primary?.kind === 'waits' || isMain('turn-on-auto-merge'))
+    ...(canGoIn &&
+    now &&
+    (primary?.kind === 'waits' || isMain('turn-on-auto-merge'))
       ? [{ action: now, label: 'Merge now', does: 'merge' as const }]
       : []),
     // With nothing missing the service would merge at once: that is "Merge".
-    ...(later && !isMain('turn-on-auto-merge') && item.merge?.state !== 'ready'
+    ...(canGoIn &&
+    later &&
+    !isMain('turn-on-auto-merge') &&
+    item.merge?.state !== 'ready'
       ? [
           {
             action: later,
@@ -116,7 +129,7 @@ export function MergeMenu({
         ]
       : []),
   ]
-  const hasMethods = !!now && all.length > 1
+  const hasMethods = canGoIn && !!now && all.length > 1
   if (twice.length === 0 && !off && !hasMethods) return null
   return (
     <>
