@@ -234,6 +234,23 @@ fn inside(folder: &Path, path: &Path) -> bool {
     kept(&real) && kept(&name) && !shared(&real)
 }
 
+/// Whether a change of `path` is one a person expects of a chat in `folder`:
+/// `inside`, and not of what tells an agent there what to do.
+pub(crate) fn is_ordinary(folder: &Path, path: &Path) -> bool {
+    let Some(folder) = resolved(folder) else {
+        return false;
+    };
+    let steers = |name: Component| {
+        let name = name.as_os_str();
+        name.eq_ignore_ascii_case(".codex") || name.eq_ignore_ascii_case(".agents")
+    };
+    let kept = |at: &PathBuf| {
+        let below = at.strip_prefix(&folder);
+        below.is_ok_and(|below| !below.components().any(steers))
+    };
+    inside(&folder, path) && [resolved(path), named_at(path)].iter().flatten().all(kept)
+}
+
 /// Where the last name of `path` is: `path` resolved, but for a link at its
 /// end, which is not followed.
 fn named_at(path: &Path) -> Option<PathBuf> {

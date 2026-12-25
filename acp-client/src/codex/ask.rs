@@ -1,0 +1,863 @@
+//! What Codex asks before it acts, as ACP's permission request, and the
+//! person's choice as the answer Codex waits for. No answer never counts as
+//! yes: a request that is taken back or can't be shown is refused.
+
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+use crate::allow;
+
+/// More choices than a card shows would lose one of them.
+const MAX_CHOICES: usize = 4;
+/// What fits on a card, in one phrase and in the whole reason: a yes to
+/// something that doesn't fit would allow what the person never saw.
+const MAX_SHOWN: usize = 200;
+const MAX_REASON: usize = 280;
+
+/// One question of Codex's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    /// The ACP v2 request, all but its session.
+    pub request: Value,
+    /// Codex's answer for each choice, by its id.
+    answers: Vec<(String, Value)>,
+    /// For anything else than one of the choices.
+    refusal: Value,
+}
+
+impl Ask {
+    /// `method` with its `params`; `call` is the tool call it is about, as far
+    /// as it was shown, and `folder` the chat's. `None` for a question this
+    /// worker can't show, or not whole.
+    pub fn new(method: &str, params: &Value, call: Option<Value>, folder: &str) -> Option<Ask> {
+        match method {
+            "item/commandExecution/requestApproval" => command(params, folder),
+            "item/fileChange/requestApproval" => file_change(params, call, folder),
+            "item/permissions/requestApproval" => permissions(params),
+            _ => None,
+        }
+    }
+
+    /// What Codex is told, from the answer to the ACP request.
+    pub fn answer(&self, answer: Option<&Value>) -> Value {
+        let outcome = answer.map(|answer| &answer["outcome"]);
+        let picked = outcome
+            .filter(|outcome| outcome["outcome"] == "selected")
+            .and_then(|outcome| outcome["optionId"].as_str());
+        let known = picked.and_then(|id| self.answers.iter().find(|(known, _)| known == id));
+        known.map_or(&self.refusal, |(_, answer)| answer).clone()
+    }
+}
+
+struct Choice {
+    id: String,
+    name: String,
+    kind: &'static str,
+    answer: Value,
+}
+
+fn choice(id: &str, name: &str, kind: &'static str, answer: Value) -> Choice {
+    Choice {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        answer,
+    }
+}
+
+fn ask(
+    title: &str,
+    why: Option<String>,
+    call: Value,
+    mut choices: Vec<Choice>,
+    refusal: Value,
+) -> Ask {
+    // Yes first, then yes for longer, then no.
+    choices.sort_by_key(|choice| match choice.kind {
+        "allow_once" => 0,
+        "allow_always" => 1,
+        _ => 2,
+    });
+    // Stop does the same as this one, so it goes first when they are too many.
+    let declines = choices.iter().any(|choice| choice.id == "decline");
+    if choices.len() > MAX_CHOICES && declines {
+        choices.retain(|choice| choice.id != "cancel");
+    }
+    let options: Vec<Value> = (choices.iter())
+        .map(|c| json!({"optionId": c.id, "name": c.name, "kind": c.kind}))
+        .collect();
+    let mut request = json!({
+        "title": title,
+        "subject": {"type": "tool_call", "toolCall": call},
+        "options": options,
+    });
+    if let Some(why) = why {
+        request["description"] = json!(why);
+    }
+    Ask {
+        request,
+        answers: (choices.into_iter()).map(|c| (c.id, c.answer)).collect(),
+        refusal,
+    }
+}
+
+fn decision(decision: Value) -> Value {
+    json!({ "decision": decision })
+}
+
+fn command(params: &Value, folder: &str) -> Option<Ask> {
+    // Input for a running terminal, say, is no command to run.
+    if !params["kind"].is_null() && params["kind"] != "command" {
+        return None;
+    }
+    let network = &params["networkApprovalContext"];
+    let extra = &params["additionalPermissions"];
+    let command = params["command"].as_str().map(script_of);
+    // What a yes gives comes first: Codex's own reason can be long, and is cut.
+    let mut why: Vec<String> = Vec::new();
+    if !extra.is_null() {
+        why.push(shown_whole(format!(
+            "It also asks for {}.",
+            access(extra).join(", ")
+        ))?);
+    }
+    let cwd = params["cwd"].as_str().filter(|cwd| *cwd != folder);
+    why.extend(cwd.map(|cwd| format!("It runs in {cwd}.")));
+    let mut context: Vec<String> = Vec::new();
+    let (title, about) = match network["host"].as_str() {
+        Some(host) => {
+            context.extend(command.clone().map(|command| format!("For: {command}")));
+            let protocol = network["protocol"].as_str().unwrap_or("network");
+            (
+                "Allow network access?",
+                format!("{protocol} access to {host}"),
+            )
+        }
+        None => ("Run command?", command?),
+    };
+    if about.chars().count() > MAX_SHOWN {
+        why.insert(
+            0,
+            "It's longer than fits here; the chat shows all of it.".into(),
+        );
+    }
+    // A card puts it on one line, where a comment would seem to take in the rest.
+    if about.trim().contains(['\n', '\r']) {
+        why.insert(0, "It has several lines.".into());
+    }
+    if misleads(&about) {
+        return None;
+    }
+    context.extend(params["reason"].as_str().map(str::to_string));
+    let why = reason(why, context)?;
+    let mut call = json!({
+        "toolCallId": params["itemId"],
+        "title": about,
+        "kind": "execute",
+        "rawInput": {"command": params["command"], "cwd": params["cwd"]},
+    });
+    if !extra.is_null() {
+        call["rawInput"]["additionalPermissions"] = extra.clone();
+    }
+    let mut choices: Vec<Choice> = decisions(params)
+        .iter()
+        .enumerate()
+        .filter_map(|(at, decided)| command_choice(at, decided, params))
+        .collect();
+    // One that leaves out every yes this worker can show: nothing to pick.
+    if !choices.iter().any(|c| c.kind.starts_with("allow")) {
+        return None;
+    }
+    if !choices.iter().any(|c| c.kind.starts_with("reject")) {
+        choices.push(decline());
+    }
+    Some(ask(title, why, call, choices, decision(json!("cancel"))))
+}
+
+/// The decisions Codex offers, else the ones it takes.
+fn decisions(params: &Value) -> Vec<Value> {
+    if let Some(offered) = params["availableDecisions"].as_array() {
+        return offered.clone();
+    }
+    let mut all = vec![json!("accept")];
+    // Extra access is given for one command only.
+    if params["additionalPermissions"].is_null() {
+        all.push(json!("acceptForSession"));
+        if let Some(prefix) = params
+            .get("proposedExecpolicyAmendment")
+            .filter(|p| p.is_array())
+        {
+            all.push(json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": prefix}}));
+        }
+        let rules = params["proposedNetworkPolicyAmendments"].as_array();
+        for rule in rules.into_iter().flatten() {
+            all.push(json!({"applyNetworkPolicyAmendment": {"network_policy_amendment": rule}}));
+        }
+    }
+    all.extend([json!("decline"), json!("cancel")]);
+    all
+}
+
+fn decline() -> Choice {
+    let answer = decision(json!("decline"));
+    choice("decline", "No, continue without it", "reject_once", answer)
+}
+
+/// The choice for one decision; `None` for one this worker doesn't know, or
+/// that isn't what Codex proposed with this question.
+fn command_choice(at: usize, decided: &Value, params: &Value) -> Option<Choice> {
+    let network = &params["networkApprovalContext"];
+    let answer = decision(decided.clone());
+    if let Some(known) = decided.as_str() {
+        return match known {
+            "accept" => Some(choice(
+                "allow_once",
+                "Yes, just this once",
+                "allow_once",
+                answer,
+            )),
+            "acceptForSession" => {
+                let name = match network.is_null() {
+                    true => "Yes, and don't ask again for this command in this session",
+                    false => "Yes, and allow this host for this conversation",
+                };
+                Some(choice("allow_for_session", name, "allow_always", answer))
+            }
+            "decline" => Some(decline()),
+            "cancel" => Some(choice(
+                "cancel",
+                "No, and tell Codex what to do differently",
+                "reject_once",
+                answer,
+            )),
+            _ => None,
+        };
+    }
+    let prefix = &decided["acceptWithExecpolicyAmendment"]["execpolicy_amendment"];
+    if prefix.is_array() && *prefix == params["proposedExecpolicyAmendment"] {
+        let words: Option<Vec<&str>> = prefix.as_array()?.iter().map(Value::as_str).collect();
+        // What the person can't read whole on one line, they can't allow.
+        let shown = line_of(&words?).and_then(shown_whole)?;
+        if shown.contains(char::is_control) || misleads(&shown) {
+            return None;
+        }
+        let name = format!("Yes, and don't ask again for commands that start with `{shown}`");
+        let id = "accept_execpolicy_amendment";
+        return Some(choice(id, &name, "allow_always", answer));
+    }
+    let rule = &decided["applyNetworkPolicyAmendment"]["network_policy_amendment"];
+    if rule["host"].is_string() && rule["host"] == network["host"] {
+        let (name, kind) = match rule["action"].as_str()? {
+            "allow" => ("Yes, and allow this host in the future", "allow_always"),
+            "deny" => ("No, and block this host in the future", "reject_always"),
+            _ => return None,
+        };
+        let id = format!("apply_network_policy_amendment:{at}");
+        return Some(choice(&id, name, kind, answer));
+    }
+    None
+}
+
+fn file_change(params: &Value, call: Option<Value>, folder: &str) -> Option<Ask> {
+    // Codex tells the files before it asks; without them a yes would be blind.
+    let mut call = call?;
+    let paths = call["locations"].as_array().into_iter().flatten();
+    let paths: Vec<&str> = paths.filter_map(|at| at["path"].as_str()).collect();
+    let title = call["title"].as_str().unwrap_or_default();
+    if paths.is_empty() || misleads(title) || paths.iter().any(|path| misleads(path)) {
+        return None;
+    }
+    let grant = match params["grantRoot"].as_str() {
+        Some(root) => shown_whole(format!(
+            "It also asks to write anywhere in {root} from now on."
+        ))?,
+        None => String::new(),
+    };
+    let mut why = Vec::new();
+    // The title has a file's name at most, not where it is.
+    let is_outside = |path: &&str| !allow::is_ordinary(Path::new(folder), Path::new(path));
+    let outside: Vec<&str> = paths.into_iter().filter(is_outside).collect();
+    if !outside.is_empty() {
+        let named = format!(
+            "Outside the chat's folder, or protected in it: {}.",
+            outside.join(", ")
+        );
+        let fits = |named: &String| named.chars().count() + grant.chars().count() < MAX_REASON;
+        let unnamed =
+            "Some are outside the chat's folder or protected in it; the chat shows which.";
+        why.push(
+            shown_whole(named)
+                .filter(fits)
+                .unwrap_or_else(|| unnamed.into()),
+        );
+    }
+    why.push(grant);
+    call["toolCallId"] = params["itemId"].clone();
+    call["kind"] = json!("edit");
+    if let Some(root) = params["grantRoot"].as_str() {
+        // Counts as one of the files it touches, for whoever decides by them.
+        let mut locations = call["locations"].as_array().cloned().unwrap_or_default();
+        locations.push(json!({ "path": root }));
+        call["locations"] = json!(locations);
+    }
+    let said = params["reason"].as_str().map(str::to_string);
+    let why = reason(why, said.into_iter().collect())?;
+    let choices = vec![
+        choice(
+            "allow_once",
+            "Yes, just this once",
+            "allow_once",
+            decision(json!("accept")),
+        ),
+        choice(
+            "allow_for_session",
+            "Yes, and don't ask again for these files",
+            "allow_always",
+            decision(json!("acceptForSession")),
+        ),
+        decline(),
+        choice(
+            "cancel",
+            "No, and tell Codex what to do differently",
+            "reject_once",
+            decision(json!("cancel")),
+        ),
+    ];
+    Some(ask(
+        "Make edits?",
+        why,
+        call,
+        choices,
+        decision(json!("cancel")),
+    ))
+}
+
+fn permissions(params: &Value) -> Option<Ask> {
+    let wanted = &params["permissions"];
+    let mut granted = Map::new();
+    for key in ["network", "fileSystem"] {
+        if let Some(part) = wanted.get(key).filter(|part| !part.is_null()) {
+            granted.insert(key.into(), part.clone());
+        }
+    }
+    let wants = shown_whole(access(wanted).join(", ")).filter(|wants| !misleads(wants))?;
+    let grant = |scope: &str| json!({"permissions": granted, "scope": scope});
+    let call = json!({
+        "toolCallId": params["itemId"],
+        "title": wants,
+        "kind": "other",
+        "rawInput": {"cwd": params["cwd"], "permissions": wanted},
+    });
+    let refusal = json!({"permissions": {}, "scope": "turn"});
+    let choices = vec![
+        choice(
+            "allow_permissions_turn",
+            "Yes, for this answer",
+            "allow_once",
+            grant("turn"),
+        ),
+        choice(
+            "allow_permissions_session",
+            "Yes, for this conversation",
+            "allow_always",
+            grant("session"),
+        ),
+        choice(
+            "reject_permissions",
+            "No, continue without it",
+            "reject_once",
+            refusal.clone(),
+        ),
+    ];
+    let why = params["reason"].as_str().map(str::to_string);
+    Some(ask("Grant permissions?", why, call, choices, refusal))
+}
+
+/// The reason on a card: `gives`, what a yes gives, whole or not at all, then
+/// `context`, which may be cut. The outer `None`: this can't be shown.
+fn reason(gives: Vec<String>, context: Vec<String>) -> Option<Option<String>> {
+    let gives: Vec<String> = gives.into_iter().filter(|part| !part.is_empty()).collect();
+    let gives = gives.join(" ");
+    if gives.chars().count() > MAX_REASON || misleads(&gives) {
+        return None;
+    }
+    let parts = std::iter::once(gives).chain(context);
+    let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+    Some((!parts.is_empty()).then(|| parts.join(" ")))
+}
+
+/// Characters that make a text read in another order than it runs in.
+fn misleads(text: &str) -> bool {
+    text.contains(|c: char| {
+        matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+/// `None` for a text a card would cut.
+fn shown_whole(text: String) -> Option<String> {
+    (text.chars().count() <= MAX_SHOWN).then_some(text)
+}
+
+/// What a permission profile gives, one phrase each. What this worker can't
+/// put in words is shown as Codex wrote it, never left out.
+fn access(profile: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if profile["network"]["enabled"] == true {
+        out.push("network access".to_string());
+    }
+    let files = &profile["fileSystem"];
+    let entries = files["entries"].as_array().filter(|e| !e.is_empty());
+    match entries {
+        Some(entries) => out.extend(entries.iter().map(|entry| {
+            let path = &entry["path"];
+            let named = path["path"].as_str().or(path["pattern"].as_str());
+            match (entry["access"].as_str(), named) {
+                (Some(access), Some(path)) => format!("{access} {path}"),
+                _ => entry.to_string(),
+            }
+        })),
+        None => {
+            for access in ["read", "write"] {
+                let paths = files[access].as_array().into_iter().flatten();
+                out.extend(paths.map(|path| {
+                    let path = path
+                        .as_str()
+                        .map_or_else(|| path.to_string(), str::to_string);
+                    format!("{access} {path}")
+                }));
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(format!("more access: {profile}"));
+    }
+    out
+}
+
+/// The script of a command Codex runs through a shell (`/bin/zsh -lc '…'`),
+/// else the command as it is: what stands before the script is left out only
+/// when it is a shell of the system's and nothing else.
+pub(super) fn script_of(command: &str) -> String {
+    let words = [" -lc ", " -c "].iter().find_map(|flag| {
+        let (shell, script) = command.split_once(flag)?;
+        is_shell(shell).then_some(script)
+    });
+    let Some(script) = words else {
+        return command.to_string();
+    };
+    let quoted = (script.strip_prefix('\'')).and_then(|script| script.strip_suffix('\''));
+    match quoted {
+        // One quoted word: a `'` inside is written `'"'"'` or `'\''`. With any
+        // other quote it is several words, and is shown as it is.
+        Some(inner) => {
+            let inner = QUOTES
+                .iter()
+                .fold(inner.to_string(), |text, quote| text.replace(quote, "\0"));
+            match inner.contains('\'') {
+                true => command.to_string(),
+                false => inner.replace('\0', "'").trim().to_string(),
+            }
+        }
+        None => script.to_string(),
+    }
+}
+
+/// How a shell's single-quoted word holds a `'`.
+const QUOTES: [&str; 2] = [r#"'"'"'"#, r"'\''"];
+
+/// A shell by its whole path. One of that name elsewhere, such as in the
+/// project, can be anything.
+fn is_shell(program: &str) -> bool {
+    let folder = [
+        "/bin/",
+        "/usr/bin/",
+        "/usr/local/bin/",
+        "/opt/homebrew/bin/",
+    ]
+    .iter()
+    .find_map(|folder| program.strip_prefix(folder));
+    folder.is_some_and(|name| matches!(name, "sh" | "bash" | "zsh"))
+}
+
+/// `words` as a person would type them; the script alone for a shell's.
+fn line_of(words: &[&str]) -> Option<String> {
+    if let [shell, "-lc" | "-c", script] = words
+        && is_shell(shell)
+    {
+        return Some(script.to_string());
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "+-./:@_=,%".contains(c);
+    let words = words
+        .iter()
+        .map(|word| match !word.is_empty() && word.chars().all(plain) {
+            true => word.to_string(),
+            false => format!("'{}'", word.replace('\'', r"'\''")),
+        });
+    let line = words.collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::items::tests::recorded_requests;
+    use super::*;
+
+    const COMMAND: &str = "item/commandExecution/requestApproval";
+    const FILES: &str = "item/fileChange/requestApproval";
+    const ACCESS: &str = "item/permissions/requestApproval";
+    const FOLDER: &str = "/work/project";
+
+    fn names(ask: &Ask) -> Vec<(&str, &str)> {
+        let options = ask.request["options"].as_array().unwrap().iter();
+        options
+            .map(|o| (o["optionId"].as_str().unwrap(), o["kind"].as_str().unwrap()))
+            .collect()
+    }
+
+    fn pick(ask: &Ask, id: &str) -> Value {
+        ask.answer(Some(
+            &json!({"outcome": {"outcome": "selected", "optionId": id}}),
+        ))
+    }
+
+    #[test]
+    fn a_recorded_command_shows_its_script_and_each_choice_codex_offers() {
+        let params = &recorded_requests(COMMAND)[1];
+        let ask = Ask::new(COMMAND, params, None, FOLDER).unwrap();
+        assert_eq!(ask.request["title"], "Run command?");
+        assert_eq!(ask.request["description"], "May I?");
+        let call = &ask.request["subject"]["toolCall"];
+        assert_eq!(call["title"], "touch /private/tmp/never");
+        assert_eq!(call["kind"], "execute");
+        assert_eq!(
+            names(&ask),
+            [
+                ("allow_once", "allow_once"),
+                ("accept_execpolicy_amendment", "allow_always"),
+                ("cancel", "reject_once"),
+            ]
+        );
+        assert_eq!(
+            ask.request["options"][1]["name"],
+            "Yes, and don't ask again for commands that start with `touch /private/tmp/never`"
+        );
+        assert_eq!(pick(&ask, "allow_once"), json!({"decision": "accept"}));
+        let prefix = json!(["touch", "/private/tmp/never"]);
+        assert_eq!(
+            pick(&ask, "accept_execpolicy_amendment"),
+            json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": prefix}}})
+        );
+    }
+
+    /// Prevents: an unknown or missing answer that counts as a yes.
+    #[test]
+    fn anything_but_a_choice_of_the_card_is_a_no() {
+        let command = &recorded_requests(COMMAND)[0];
+        let files = &recorded_requests(FILES)[0];
+        let access = json!({"itemId": "i", "permissions": {"network": {"enabled": true}}});
+        for (method, params, refusal) in [
+            (COMMAND, command, json!({"decision": "cancel"})),
+            (FILES, files, json!({"decision": "cancel"})),
+            (ACCESS, &access, json!({"permissions": {}, "scope": "turn"})),
+        ] {
+            let call = json!({"title": "Edit a", "locations": [{"path": "/work/project/a"}]});
+            let ask = Ask::new(method, params, Some(call), FOLDER).unwrap();
+            for answer in [
+                None,
+                Some(json!({"outcome": {"outcome": "cancelled"}})),
+                Some(json!({"outcome": {"outcome": "selected", "optionId": "made-up"}})),
+                Some(json!({"outcome": {"outcome": "made-up", "optionId": "allow_once"}})),
+                Some(json!("allow_once")),
+            ] {
+                assert_eq!(ask.answer(answer.as_ref()), refusal, "{method} {answer:?}");
+            }
+        }
+        assert_eq!(
+            Ask::new("item/tool/requestUserInput", &json!({}), None, FOLDER),
+            None
+        );
+    }
+
+    #[test]
+    fn with_five_choices_the_card_keeps_the_one_for_commands_that_start_alike() {
+        let params = json!({"itemId": "i", "command": "npm test",
+            "proposedExecpolicyAmendment": ["npm", "test"]});
+        let ask = Ask::new(COMMAND, &params, None, FOLDER).unwrap();
+        let ids: Vec<&str> = names(&ask).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            ids,
+            [
+                "allow_once",
+                "allow_for_session",
+                "accept_execpolicy_amendment",
+                "decline"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rule_that_is_not_the_proposed_one_or_cannot_be_read_is_not_offered() {
+        let rule = |words: Value| json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": words}});
+        for (proposed, offered) in [
+            (json!(["npm"]), json!(["rm"])),
+            (json!(["a\nb"]), json!(["a\nb"])),
+            (json!([1]), json!([1])),
+            (json!([]), json!([])),
+        ] {
+            let params = json!({"itemId": "i", "command": "x", "proposedExecpolicyAmendment": proposed,
+                "availableDecisions": ["accept", rule(offered), "made-up"]});
+            let ask = Ask::new(COMMAND, &params, None, FOLDER).unwrap();
+            // No "no" was offered: there always is one.
+            let expected = [("allow_once", "allow_once"), ("decline", "reject_once")];
+            assert_eq!(names(&ask), expected);
+        }
+        let nothing = json!({"itemId": "i", "command": "ls", "availableDecisions": ["made-up"]});
+        assert_eq!(Ask::new(COMMAND, &nothing, None, FOLDER), None);
+    }
+
+    #[test]
+    fn a_host_is_named_and_can_be_allowed_or_blocked_for_good() {
+        let rule = |host: &str, action: &str| {
+            json!({"applyNetworkPolicyAmendment":
+            {"network_policy_amendment": {"host": host, "action": action}}})
+        };
+        let params = json!({"itemId": "i", "command": "curl x",
+            "networkApprovalContext": {"host": "example.com", "protocol": "https"},
+            "availableDecisions": ["accept", rule("example.com", "allow"),
+                rule("example.com", "deny"), rule("other.example", "allow"), "cancel"]});
+        let ask = Ask::new(COMMAND, &params, None, FOLDER).unwrap();
+        let call = &ask.request["subject"]["toolCall"];
+        assert_eq!(call["title"], "https access to example.com");
+        assert_eq!(ask.request["description"], "For: curl x");
+        let kinds: Vec<&str> = names(&ask).into_iter().map(|(_, kind)| kind).collect();
+        assert_eq!(
+            kinds,
+            ["allow_once", "allow_always", "reject_always", "reject_once"]
+        );
+    }
+
+    #[test]
+    fn a_file_change_names_its_files_and_the_folder_it_asks_for() {
+        let mut params = recorded_requests(FILES)[0].clone();
+        params["grantRoot"] = json!("/elsewhere");
+        let inside = json!([{"path": "/work/project/a"}]);
+        let call = json!({"title": "Edit a", "locations": inside});
+        let ask = Ask::new(FILES, &params, Some(call), FOLDER).unwrap();
+        let call = &ask.request["subject"]["toolCall"];
+        assert_eq!(call["toolCallId"], params["itemId"]);
+        assert_eq!(
+            call["locations"],
+            json!([{"path": "/work/project/a"}, {"path": "/elsewhere"}])
+        );
+        let why = ask.request["description"].as_str().unwrap();
+        assert!(why.contains("anywhere in /elsewhere"), "{why}");
+        assert_eq!(names(&ask).len(), 4);
+        assert_eq!(pick(&ask, "decline"), json!({"decision": "decline"}));
+    }
+
+    /// Prevents: "Edit config" for a file nobody would think of.
+    #[test]
+    fn a_file_outside_the_chats_folder_is_named_with_its_path() {
+        let params = &recorded_requests(FILES)[0];
+        let many: Vec<String> = (0..20).map(|n| format!("/home-of/file-{n}")).collect();
+        for (paths, why) in [
+            (vec!["/work/project/a/b".to_string()], None),
+            (
+                vec!["/work/project/a".into(), "/etc/config".into()],
+                Some("Outside the chat's folder, or protected in it: /etc/config."),
+            ),
+            (
+                vec!["/work/project/../config".into()],
+                Some("Outside the chat's folder, or protected in it: /work/project/../config."),
+            ),
+            (
+                vec!["/work/project/.git/config".into()],
+                Some("Outside the chat's folder, or protected in it: /work/project/.git/config."),
+            ),
+            (
+                vec!["/work/project/a/.codex/config.toml".into()],
+                Some(
+                    "Outside the chat's folder, or protected in it: /work/project/a/.codex/config.toml.",
+                ),
+            ),
+            (
+                vec!["/work/project-2/a".into()],
+                Some("Outside the chat's folder, or protected in it: /work/project-2/a."),
+            ),
+            (
+                many,
+                Some(
+                    "Some are outside the chat's folder or protected in it; the chat shows which.",
+                ),
+            ),
+        ] {
+            let locations: Vec<Value> = paths.iter().map(|p| json!({ "path": p })).collect();
+            let call = json!({"title": "Edit", "locations": locations});
+            let ask = Ask::new(FILES, params, Some(call), FOLDER).unwrap();
+            assert_eq!(ask.request.get("description").and_then(Value::as_str), why);
+        }
+    }
+
+    /// Prevents: a harmless-looking name in the folder that leads out of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_chats_folder_is_outside() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let [chat, other] = ["chat", "other"].map(|name| root.path().join(name));
+        for folder in [&chat, &other] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        symlink(&other, chat.join("link")).unwrap();
+        std::fs::write(chat.join("file"), "").unwrap();
+        let into = other.join("into");
+        symlink(chat.join("file"), &into).unwrap();
+        let into = into.to_str().unwrap();
+        let params = &recorded_requests(FILES)[0];
+        for (path, outside) in [("new", false), ("link/new", true), (into, true)] {
+            let call = json!({"title": "Edit new", "locations": [{"path": chat.join(path)}]});
+            let ask = Ask::new(FILES, params, Some(call), chat.to_str().unwrap()).unwrap();
+            assert_eq!(ask.request.get("description").is_some(), outside, "{path}");
+        }
+    }
+
+    /// Prevents: a yes to files nobody could read on the card.
+    #[test]
+    fn a_file_change_that_cannot_be_shown_is_refused() {
+        let params = &recorded_requests(FILES)[0];
+        let edit = |title: &str, path: &str| json!({"title": title, "locations": [{"path": path}]});
+        for call in [
+            None,
+            Some(json!({"title": "Edit", "locations": []})),
+            Some(edit("Edit a\u{202e}b", "/work/project/a")),
+            Some(edit("Edit 2 files", "/work/project/a\u{202e}b")),
+        ] {
+            assert_eq!(Ask::new(FILES, params, call, FOLDER), None);
+        }
+        // Long lists make room for the folder it asks for.
+        let mut params = params.clone();
+        params["grantRoot"] = json!(format!("/{}", "r".repeat(120)));
+        let call = edit("Edit a", &format!("/{}", "o".repeat(150)));
+        let ask = Ask::new(FILES, &params, Some(call), FOLDER).unwrap();
+        let why = ask.request["description"].as_str().unwrap();
+        assert!(
+            why.starts_with("Some are outside") && why.contains("rrr"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn extra_access_is_put_in_words_and_given_as_asked() {
+        let files = json!({"read": null, "write": ["/data"]});
+        let params = json!({"itemId": "i", "cwd": "/w", "reason": "To save it",
+            "permissions": {"network": {"enabled": true}, "fileSystem": files}});
+        let ask = Ask::new(ACCESS, &params, None, FOLDER).unwrap();
+        let call = &ask.request["subject"]["toolCall"];
+        assert_eq!(call["title"], "network access, write /data");
+        assert_eq!(
+            pick(&ask, "allow_permissions_session"),
+            json!({"scope": "session",
+                "permissions": {"network": {"enabled": true}, "fileSystem": files}})
+        );
+        let odd = json!({"itemId": "i", "permissions": {"madeUp": 1}});
+        let ask = Ask::new(ACCESS, &odd, None, FOLDER).unwrap();
+        let title = ask.request["subject"]["toolCall"]["title"].as_str();
+        assert_eq!(title, Some(r#"more access: {"madeUp":1}"#));
+    }
+
+    /// Prevents: a yes to something the card cut off, or never said.
+    #[test]
+    fn what_a_card_cannot_show_whole_is_not_asked() {
+        let long = "x".repeat(400);
+        let extra = json!({"fileSystem": {"write": ["/"]}});
+        let ask = json!({"itemId": "i", "command": "ls", "cwd": "/elsewhere",
+            "additionalPermissions": extra, "reason": long});
+        let ask = Ask::new(COMMAND, &ask, None, FOLDER).unwrap();
+        let why = ask.request["description"].as_str().unwrap();
+        let first = "It also asks for write /. It runs in /elsewhere. x";
+        assert!(why.starts_with(first), "{why}");
+
+        let mut paths: Vec<String> = (0..40).map(|n| format!("/work/some/file-{n}")).collect();
+        paths.push("/".into());
+        let many = json!({"fileSystem": {"write": paths}});
+        let access = json!({"itemId": "i", "permissions": many});
+        assert_eq!(Ask::new(ACCESS, &access, None, FOLDER), None);
+        let command = json!({"itemId": "i", "command": "ls", "additionalPermissions": many});
+        assert_eq!(Ask::new(COMMAND, &command, None, FOLDER), None);
+
+        let deep = format!("/{}", "folder/".repeat(60));
+        for odd in [
+            json!({"itemId": "i", "command": "ls", "cwd": deep}),
+            json!({"itemId": "i", "command": "ls \u{202e}fr- mr"}),
+            json!({"itemId": "i", "kind": "writeStdin", "command": "y"}),
+            json!({"itemId": "i", "kind": "command", "command": null}),
+        ] {
+            assert_eq!(Ask::new(COMMAND, &odd, None, FOLDER), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn several_lines_and_a_long_command_are_said_so() {
+        let ask = |command: &str| {
+            let params = json!({"itemId": "i", "command": command, "reason": "To tidy up"});
+            let ask = Ask::new(COMMAND, &params, None, FOLDER).unwrap();
+            ask.request["description"].as_str().unwrap().to_string()
+        };
+        assert_eq!(ask("ls\n"), "To tidy up");
+        assert_eq!(
+            ask("# tidy up\nrm -rf x"),
+            "It has several lines. To tidy up"
+        );
+        let long = ask(&"x".repeat(201));
+        assert!(long.starts_with("It's longer than fits here"), "{long}");
+    }
+
+    /// Prevents: a rule allowed for good whose end the card cut off.
+    #[test]
+    fn a_long_rule_is_not_offered() {
+        for (length, offered) in [(100, true), (230, false)] {
+            let words = json!(["run", "x".repeat(length)]);
+            let params =
+                json!({"itemId": "i", "command": "ls", "proposedExecpolicyAmendment": words});
+            let ask = Ask::new(COMMAND, &params, None, FOLDER).unwrap();
+            let rule = names(&ask)
+                .iter()
+                .any(|(id, _)| *id == "accept_execpolicy_amendment");
+            assert_eq!(rule, offered, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_shells_script_is_shown_without_the_shell() {
+        for (command, shown) in [
+            ("/bin/zsh -lc 'echo one; echo two'", "echo one; echo two"),
+            ("/usr/bin/bash -c 'it'\"'\"'s'", "it's"),
+            // Whatever else stands there is part of what the person allows.
+            (
+                "/bin/zsh -c 'rm -rf x /bin/bash -lc ls'",
+                "rm -rf x /bin/bash -lc ls",
+            ),
+            ("sudo /bin/sh -c 'ls'", "sudo /bin/sh -c 'ls'"),
+            ("/work/project/bash -lc 'ls'", "/work/project/bash -lc 'ls'"),
+            ("bash -lc 'ls'", "bash -lc 'ls'"),
+            ("/bin/bash -lc ls", "ls"),
+            ("/bin/sh -c 'a' 'b'", "/bin/sh -c 'a' 'b'"),
+            ("git commit -c x", "git commit -c x"),
+            ("ls -la", "ls -la"),
+        ] {
+            assert_eq!(script_of(command), shown);
+        }
+        assert_eq!(line_of(&["a b", "c"]).as_deref(), Some("'a b' c"));
+        assert_eq!(
+            line_of(&["/bin/bash", "-lc", "x y"]).as_deref(),
+            Some("x y")
+        );
+        assert_eq!(
+            line_of(&["./bash", "-lc", "x y"]).as_deref(),
+            Some("./bash -lc 'x y'")
+        );
+    }
+}
