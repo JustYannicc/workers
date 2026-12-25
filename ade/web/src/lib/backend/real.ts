@@ -28,6 +28,11 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import {
+  type HandoverChoice,
+  handoverChoiceFields,
+  type StoredPick,
+} from '@/lib/sessions/pending-handover'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -39,6 +44,11 @@ import {
 import { loadApprovalGateDefaults } from './approval-gate-config'
 import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
+import {
+  type HarnessRefusal,
+  handoverRefusalOf,
+  harnessRefusalOf,
+} from './harness-refusal'
 import {
   getTurnStatus,
   type HarnessFunctionPolicy,
@@ -58,7 +68,6 @@ import {
   listWaitingSessions,
   type SessionObserverInfo,
 } from './observers'
-import { parseProjectError } from './projects'
 import {
   isTerminalSource,
   type TurnSourceEvent,
@@ -78,6 +87,7 @@ import type {
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  HarnessPickResult,
   HarnessSwitchResult,
   QueuedMessagePreview,
   StreamEvent,
@@ -297,6 +307,7 @@ async function buildSendRequest(
       ...toSkillOptions(opts?.skills),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
+      ...(opts?.modelOptions ? { model_options: [...opts.modelOptions] } : {}),
       ...(reasoning ? { reasoning } : {}),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
@@ -494,6 +505,7 @@ async function* realStream(
 
   let kickoffError: Error | null = null
   let kickoffCode: string | undefined
+  let handoverRefusal: HarnessRefusal | null = null
   try {
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
@@ -529,11 +541,13 @@ async function* realStream(
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)
+        handoverRefusal = handoverRefusalOf(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
         // After a Stop nobody reads this stream any more.
-        if (signal?.aborted) opts?.onSendFailed?.(kickoffError)
+        if (signal?.aborted)
+          opts?.onSendFailed?.(kickoffError, handoverRefusal ?? undefined)
         wake()
       })
 
@@ -546,6 +560,7 @@ async function* realStream(
           reason: 'error',
           message: `harness::send failed — ${err.message}`,
           ...(kickoffCode ? { code: kickoffCode } : {}),
+          ...(handoverRefusal ? { handoverRefusal } : {}),
         }
         yield { kind: 'assistant-end' }
         return
@@ -1177,12 +1192,13 @@ async function realCompactSession(
 async function realSwitchHarness(
   sessionId: string,
   harness: string,
+  { anyway = false }: { anyway?: boolean } = {},
 ): Promise<HarnessSwitchResult> {
   try {
     const client = await getIiiClient()
     const outcome = await client.call<{ from?: string; to?: string } | null>(
       'harness::switch',
-      { session_id: sessionId, harness },
+      { session_id: sessionId, harness, ...(anyway ? { anyway } : {}) },
       // The switch waits for the session lock and gives release 15 s, past
       // the SDK's default 30 s invocation timeout.
       { timeoutMs: 60_000 },
@@ -1193,12 +1209,38 @@ async function realSwitchHarness(
       to: outcome?.to ?? harness,
     }
   } catch (err) {
-    const parsed = parseProjectError(err)
+    return { status: 'refused', ...harnessRefusalOf(err) }
+  }
+}
+
+async function realPickHarness(
+  sessionId: string,
+  harness: string,
+  choice?: HandoverChoice,
+): Promise<HarnessPickResult> {
+  try {
+    const client = await getIiiClient()
+    const answer = await client.call<{
+      pending?: StoredPick
+      earlier?: { messages?: unknown }
+    } | null>(
+      'harness::switch',
+      {
+        session_id: sessionId,
+        harness,
+        when: 'next_message',
+        ...(choice ? handoverChoiceFields(choice) : {}),
+      },
+      { timeoutMs: 60_000 },
+    )
+    const messages = answer?.earlier?.messages
     return {
-      status: 'refused',
-      code: parsed?.code ?? null,
-      message: parsed?.message ?? errText(err),
+      status: 'picked',
+      pending: answer?.pending ?? null,
+      ...(typeof messages === 'number' ? { messages } : {}),
     }
+  } catch (err) {
+    return { status: 'refused', ...harnessRefusalOf(err) }
   }
 }
 
@@ -1258,5 +1300,6 @@ export const realBackend: ChatBackend = {
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
   switchHarness: realSwitchHarness,
+  pickHarness: realPickHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }

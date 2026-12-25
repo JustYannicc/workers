@@ -4,6 +4,16 @@
 
 ### Changed
 
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
+  their models beside them, and the effort, speed and other options of the current model next to
+  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
+  switch of harness does to the chat before you click, and why something can't be changed. The
+  separate harness button is gone.
+- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
+  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +30,32 @@
 
 ### Added
 
+- **A handover to another agent says how it stands.** The chat's line reads "Handing over" until the
+  new agent has read the earlier messages, then "Handed over", or "Handover failed" with the reason
+  and who has the chat. It names both agents with their model, and the account where there are
+  several. It opens to how many messages and calls the new agent got, what was left out for size,
+  what stayed behind, and the text itself on demand. A handover from before, and an unfinished one
+  in a copied chat, reads "Switched from … to …" as until now. The line is T3 Code's.
+- **A chat of iii's own agent can go on in another one.** The harness pick offers the move wherever the
+  harness worker allows it, and says before it what stays with iii. The new agent doesn't get iii's
+  model or profile. When the old agent's worker isn't running, the console says what would be lost
+  and offers "Hand over anyway"; when a chat can never go there, it offers a new chat in that agent
+  and the same folder, which takes the half-written words and attached files along. An agent is
+  shown by its name, not its id, also on its replies and when the list lacks it. It needs a
+  `harness` worker that hands iii's chats over; with an older one the pick is as before.
+- **A handover counts with your next message.** Picking a model of another agent in a running chat
+  only picks it. A line at the end of the chat says "Handover pending", with both agents and their
+  models, how many messages go to whom, and what ends or stays behind. The question before the move
+  is gone. Until you send, a model of the chat's own agent or "Stay with …" on the line takes the
+  pick back, and the picker changes its model and effort. Every window shows the same pick, also
+  after a reload, and a message sent before the page can show it stays in the composer, for you to
+  send again. An agent profile that fixes the model of an iii chat no longer keeps the chat from
+  going to another agent. When the chat can't be handed over after all, your message is back in the
+  composer with its files, and the console says why. It needs a `harness` worker that can wait for
+  the next message; with an older one the console asks first and moves the chat at once, as before.
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -38,7 +74,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -87,11 +123,6 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after

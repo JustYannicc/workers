@@ -35,6 +35,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
+import type { ProviderOptionSelection } from '@/components/chat/model-picker/lib/types'
 import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -79,6 +80,7 @@ import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  profileInUse,
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
@@ -119,6 +121,12 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import {
+  modelOptionsFromMetadata,
+  PENDING_HANDOVER_KEY,
+  type StoredPick,
+  speedFromMetadata,
+} from '@/lib/sessions/pending-handover'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -1052,15 +1060,6 @@ export function patchSessionMetadata(
   return next
 }
 
-/** A session's speed from its metadata (`speed`); absent = standard. */
-export function speedFromMetadata(
-  md: Readonly<Record<string, unknown>>,
-): SpeedLevel {
-  return typeof md.speed === 'string' && md.speed.trim().length > 0
-    ? md.speed.trim()
-    : DEFAULT_SPEED
-}
-
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
@@ -1068,6 +1067,7 @@ export function metadataFor(
     | 'model'
     | 'thinkingLevel'
     | 'speed'
+    | 'modelOptions'
     | 'titleManual'
     | 'workingDir'
     | 'memoryBank'
@@ -1102,6 +1102,7 @@ export function metadataFor(
     model: _model,
     thinking_level: _thinkingLevel,
     speed: _speed,
+    model_options: _modelOptions,
     // `mode` (ask | agent) is gone; drop it from sessions written before.
     mode: _legacyMode,
     title_manual: _titleManual,
@@ -1120,6 +1121,7 @@ export function metadataFor(
       ? { thinking_level: c.thinkingLevel }
       : {}),
     ...(c.speed && c.speed !== DEFAULT_SPEED ? { speed: c.speed } : {}),
+    ...(c.modelOptions ? { model_options: c.modelOptions } : {}),
     ...(c.titleManual ? { title_manual: true } : {}),
     ...(c.workingDir ? { fs_scope: { root: c.workingDir } } : {}),
     ...(c.memoryBank ? { memory_bank: c.memoryBank } : {}),
@@ -1134,6 +1136,7 @@ export const CONSOLE_METADATA_KEYS = [
   'model',
   'thinking_level',
   'speed',
+  'model_options',
   'title_manual',
   'fs_scope',
   'memory_bank',
@@ -1284,6 +1287,7 @@ function conversationFromMeta(
   const md = meta.metadata ?? {}
   const { systemPrompt, agentProfile, skills, legacySkillMigration } =
     decodeSessionSelections(md, started && !migrationPending)
+  const profile = profileInUse(sessionHarnessId(meta), agentProfile)
   return {
     id: meta.session_id,
     title: meta.title || meta.session_id,
@@ -1293,12 +1297,13 @@ function conversationFromMeta(
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? null),
+        : (profile?.model ?? null),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
-        : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+        : (profile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
+    modelOptions: modelOptionsFromMetadata(md),
     workingDir:
       typeof md.fs_scope === 'object' &&
       md.fs_scope !== null &&
@@ -1394,6 +1399,8 @@ export function applyConversationMetadataEvent(
       md,
       conversation.started === true && !conversation.legacySkillMigration,
     )
+  const harness = moved ? event.harness : conversation.harness
+  const profile = profileInUse(harness, agentProfile)
   const movedTo = movedWorkingDir(conversation.workingDir, md)
   const next: Conversation = {
     ...conversation,
@@ -1401,16 +1408,17 @@ export function applyConversationMetadataEvent(
     title: event.title || conversation.title,
     titleManual: md.title_manual === true || conversation.titleManual,
     ...conversationProjectFields(event.description, md),
-    harness: moved ? event.harness : conversation.harness,
+    harness,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? (moved ? null : conversation.model)),
+        : (profile?.model ?? (moved ? null : conversation.model)),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
-        : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+        : (profile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
+    modelOptions: modelOptionsFromMetadata(md),
     memoryBank:
       typeof md.memory_bank === 'string' && md.memory_bank.length > 0
         ? md.memory_bank
@@ -1531,6 +1539,8 @@ export function applyCatalogModelFallback(
       gone. A draft on it keeps it (the picker marks it unavailable) instead
       of hopping to another provider and back. */
   missingNow: ReadonlySet<string> = EMPTY_MODEL_SET,
+  /** The effort that goes with `draftModel`; null leaves a draft its own. */
+  draftLevel: ThinkingLevel | null = null,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
@@ -1547,7 +1557,13 @@ export function applyCatalogModelFallback(
     ) {
       if (c.model === draftModel) return c
       changed = true
-      return { ...c, model: draftModel }
+      return {
+        ...c,
+        model: draftModel,
+        ...(draftLevel === null || c.agentProfile?.reasoningEffort
+          ? {}
+          : { thinkingLevel: draftLevel }),
+      }
     }
     if (c.model && validModels.has(c.model)) {
       if (
@@ -1688,6 +1704,7 @@ export function mergeConversationMeta(
       model: existing.model,
       thinkingLevel: existing.thinkingLevel,
       speed: existing.speed,
+      modelOptions: existing.modelOptions,
       workingDir: existing.workingDir,
       memoryBank: existing.memoryBank,
       systemPrompt: existing.systemPrompt,
@@ -1897,6 +1914,12 @@ export interface ConversationsApi {
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist this session's inference speed and remember it for new chats. */
   setSpeed: (id: string, speed: SpeedLevel) => void
+  /** Persist what this session chose for its model beside effort and speed;
+   *  `undefined` as if nothing ever was. */
+  setModelOptions: (
+    id: string,
+    options: ProviderOptionSelection[] | undefined,
+  ) => void
   /** Point this chat at a named memory bank (null = worker default). */
   setMemoryBank: (id: string, memoryBank: string | null) => void
   /**
@@ -1925,6 +1948,17 @@ export interface ConversationsApi {
    * nothing.
    */
   setHarness: (id: string, harness: string, model?: ModelId | null) => void
+  /**
+   * The agent picked for the chat's next message, as the harness answered it;
+   * null = none. The harness has stored it: nothing is written. `askedAt` is
+   * the chat's `serverMetadataUpdatedAt` when the harness was asked: an event
+   * that came since is newer than the answer, and counts.
+   */
+  setPendingHandover: (
+    id: string,
+    pick: StoredPick | null,
+    askedAt: number | undefined,
+  ) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -2300,6 +2334,10 @@ let tailReaderUnavailable = false
 // socket stays connected. The SDK's 30s default leaves the chat loading until
 // then; use a shorter deadline for these interactive, read-only requests.
 const HYDRATION_READ_TIMEOUT_MS = 5_000
+
+/** The models of a catalogue signature; null while there is none. */
+const offeredNow = (catalogSig: string): ReadonlySet<string> | null =>
+  catalogSig ? new Set(catalogSig.split('\u0001')) : null
 
 /**
  * The model a new chat starts on: the person's last pick while the catalog
@@ -3767,8 +3805,15 @@ export function useConversations(
     // pick so drafts still on it follow the provider default when it arrives.
     const interim = interimModelRef.current
     interimModelRef.current = preferred ? null : fallback
-    const last = loadLastModel()
-    const draftModel = last && valid.has(last) ? last : fallback
+    // Only a stored pick, not the favorite that stands in before there is one.
+    const last = loadLastModel(EMPTY_MODEL_SET)
+    const start = loadLastModel(valid)
+    const draftModel = start && valid.has(start) ? start : fallback
+    // Before any chat was started that is a favorite, which has an effort.
+    const draftLevel =
+      last === null
+        ? (loadLastThinkingLevel(valid) ?? DEFAULT_THINKING_LEVEL)
+        : null
     for (const key of keys) offeredModelsRef.current.add(key)
     // Only the person's own pick waits out its provider's restart (picking
     // saves it as the last model); a draft the page seated on a fallback
@@ -3785,6 +3830,7 @@ export function useConversations(
         interim,
         draftModel,
         missingNow,
+        draftLevel,
       )
     })
     // The person's last model is kept even when this read lacks it (a
@@ -3840,14 +3886,15 @@ export function useConversations(
         requestComposerFocus()
         return pending.id
       }
+      const offered = offeredNow(catalogSig)
       const next = emptyConversation(
         startingModel(
-          loadLastModel(),
-          catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+          loadLastModel(offered),
+          offered,
           preferredModel,
           firstCatalogKey,
         ),
-        loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+        loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
         draft,
         loadLastSpeed() ?? DEFAULT_SPEED,
       )
@@ -3861,15 +3908,16 @@ export function useConversations(
   const restoreDraft = useCallback(
     (id: string, draft: { text: string; title?: string }) => {
       if (conversationsRef.current.some((c) => c.id === id)) return
+      const offered = offeredNow(catalogSig)
       const restored: Conversation = {
         ...emptyConversation(
           startingModel(
-            loadLastModel(),
-            catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+            loadLastModel(offered),
+            offered,
             preferredModel,
             firstCatalogKey,
           ),
-          loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+          loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
           // What this browser typed in it since beats the text it was opened with.
           { ...draft, text: loadDraftText(id) ?? draft.text },
           loadLastSpeed() ?? DEFAULT_SPEED,
@@ -4267,6 +4315,12 @@ export function useConversations(
     [editMeta],
   )
 
+  const setModelOptions = useCallback(
+    (id: string, modelOptions: ProviderOptionSelection[] | undefined) =>
+      editMeta(id, (c) => applyConversationMetadataPatch(c, { modelOptions })),
+    [editMeta],
+  )
+
   const setMemoryBank = useCallback(
     (id: string, memoryBank: string | null) =>
       editMeta(id, (c) => applyConversationMetadataPatch(c, { memoryBank })),
@@ -4337,7 +4391,16 @@ export function useConversations(
           // Same harness, other model: a draft moving onto the harness's own
           // starting model, which is not the person's pick and is not saved as one.
           return c.harness !== harness || c.model !== (model ?? null)
-            ? { ...c, harness, model: model ?? null }
+            ? {
+                ...c,
+                harness,
+                model: model ?? null,
+                // Another agent may have options of the same name.
+                modelOptions:
+                  conversationHarnessId(c) === harness
+                    ? c.modelOptions
+                    : undefined,
+              }
             : c
         }
         if (conversationHarnessId(c) !== harness) {
@@ -4347,6 +4410,7 @@ export function useConversations(
             model: model ?? null,
             thinkingLevel: DEFAULT_THINKING_LEVEL,
             speed: DEFAULT_SPEED,
+            modelOptions: undefined,
           }
         }
         return !c.model && model ? { ...c, model } : c
@@ -4354,6 +4418,25 @@ export function useConversations(
       // The switch cleared model, thinking_level and speed on the session; the
       // mirror moves now so a write in the same tick cannot send the old
       // agent's choice back.
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
+      )
+      patchConversation(id, edit)
+    },
+    [patchConversation],
+  )
+
+  const setPendingHandover = useCallback(
+    (id: string, pick: StoredPick | null, askedAt: number | undefined) => {
+      const edit = (c: Conversation): Conversation =>
+        c.serverMetadataUpdatedAt !== askedAt
+          ? c
+          : {
+              ...c,
+              sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+                [PENDING_HANDOVER_KEY]: pick ?? undefined,
+              }),
+            }
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )
@@ -4986,12 +5069,14 @@ export function useConversations(
     setModel,
     setThinkingLevel,
     setSpeed,
+    setModelOptions,
     setMemoryBank,
     setSessionMetadata,
     setSystemPrompt,
     setAgentProfile,
     setSkills,
     setHarness,
+    setPendingHandover,
     setWorkingDir,
     prefillWorkingDir,
     chooseNoProject,

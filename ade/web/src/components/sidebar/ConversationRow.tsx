@@ -47,6 +47,7 @@ import {
   DEFAULT_HARNESS_ID,
   type HarnessEntry,
   harnessEntry,
+  profileInUse,
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { shortAge } from '@/lib/short-age'
@@ -189,7 +190,7 @@ export function ConversationRow({
   const glyphTitle = [
     activityLabel,
     harnessMark ? `${harnessMark.name} runs this chat` : null,
-    conversation.agentProfile?.name,
+    profileInUse(conversation.harness, conversation.agentProfile)?.name,
   ]
     .filter(Boolean)
     .join(' · ')
