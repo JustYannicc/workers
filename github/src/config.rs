@@ -35,9 +35,9 @@ pub struct Config {
     /// `GH_HOST` of the worker's environment). gh sends its enterprise token
     /// (`GH_ENTERPRISE_TOKEN`) to every host listed here.
     pub allowed_hosts: Vec<String>,
-    /// Where `github::pr::create` and `github::pr::merge` leave the decision to a
-    /// person. Only in force when the worker was started with
-    /// `--repository-rules`.
+    /// Where every write that otherwise runs by itself leaves the decision to a
+    /// person, and where nothing is opened, edited or merged. Only in force when the
+    /// worker was started with `--repository-rules`.
     pub repository_rules: RepositoryRules,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,
@@ -49,17 +49,19 @@ pub struct Config {
 }
 
 /// Repositories as `owner/name`, or `owner/*` for all of an owner's. While one
-/// of the lists is missing, or an entry of `ask` is not known at GitHub, a person
-/// is asked everywhere; while one of `refuse` is not, nothing is opened. An empty
-/// list is `[]`, and no default sets one. Read anew for every pull request.
+/// of `ask` and `refuse` is missing, or an entry of `ask` is not known at GitHub, a
+/// person is asked everywhere; while one of `refuse` is not, nothing is opened,
+/// edited or merged. An empty list is `[]`, and no default sets one. Read anew for
+/// every call.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct RepositoryRules {
-    /// Where a person is asked before a pull request is opened:
-    /// `github::pr::create` refuses, `github::pr::create-any` opens it.
+    /// Where a person is asked before anything is written: `github::pr::create`,
+    /// `github::issue::comment` and every other such function refuses, and the one
+    /// with `-any` in its name does it.
     pub ask: Option<Vec<String>>,
-    /// Where none is opened at all, and no issue either, such as projects that
-    /// take no work by AI. Nothing is merged there either.
+    /// Where no pull request and no issue is opened, edited or merged at all, such as
+    /// projects that take no work by AI. For any other write it counts like `ask`.
     pub refuse: Option<Vec<String>>,
     /// Where a bot lands what is merged: `github::pr::merge` puts it into the
     /// bot's queue there.

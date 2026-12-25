@@ -239,8 +239,8 @@ gh_executable: ""            # path to gh; empty = `gh` on PATH
 token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; empty = ambient `gh auth login`
 allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
 repository_rules:            # with --repository-rules only, see below
-  ask: []                    # where a person is asked before a pull request is opened
-  refuse: []                 # where none is opened at all, and no issue
+  ask: []                    # where a person is asked before anything is written
+  refuse: []                 # where no pull request and no issue is opened, edited or merged at all
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -313,10 +313,13 @@ show this line yet: there the person reads the arguments, a long one cut. When
 the repository has another name by now, it is refused too and says which, so that
 the person reads the right one.
 
-An entry is `owner/name`, or `owner/*` for everything of an owner. Put a
-repository on `ask` when a pull request alone starts something there, such as
-jobs on machines of your own. `refuse` is for projects that take no work by AI:
-asking there would only invite a yes by mistake.
+An entry is `owner/name`, or `owner/*` for everything of an owner. Both lists hold
+for merging and for the other writes below too. Put a repository on `ask` where
+nothing should be written without you: where a pull request, or a commit to the
+branch of one, starts jobs on machines of your own, where a run that is cancelled
+leaves a deployment half done, or where the rules for your agents are kept.
+`refuse` is for projects that take no work by AI: asking there would only invite a
+yes by mistake.
 
 GitHub says which repository a name means, and its ids are compared. A person is
 asked everywhere while a list is missing or can't be read, while GitHub has
@@ -499,6 +502,17 @@ repositories, and not elsewhere, is two functions too. The one that keeps its
 name looks first and refuses with `ask_first` before anything is written;
 `…-any` takes the same, does it anywhere, and is the one to ask a person about.
 
+**The lists come first.** In a repository on `ask` each function of this table asks,
+whatever else is true, and `…-any` does not look at `ask`. As above that is so
+everywhere while a list is missing or can't be read, or GitHub has another name for
+an entry: without `ask: []` and `refuse: []` nothing here runs by itself. What
+counts is the repository that is written to, also for a pull request that the
+account opened elsewhere. On `refuse` `github::issue::create`, `github::pr::edit`,
+`github::issue::edit` and the `-any` of each write nothing (`takes_none`), and
+nothing either while an entry of it says nothing (`rules_unreadable`). For the other
+functions `refuse` counts like `ask`: a person can still have one answer a question
+there.
+
 | Function | Runs without a question |
 |---|---|
 | `github::branch::create` | in the account's own repositories. From a commit id only when that commit is in the history of the default branch: GitHub also finds those of a stranger's fork |
@@ -507,8 +521,7 @@ name looks first and refuses with `ask_first` before anything is written;
 | `github::pr::label`, `github::issue::label` | in its own |
 | `github::pr::disable-auto-merge`, `github::run::cancel` | in its own |
 | `github::run::rerun` | in its own, for a run of the event `pull_request` with code of the same repository, while every pull request with that commit is open, in the same repository and into its default branch. When one was merged or closed, the run may have been a release |
-| `github::issue::create` | in its own private ones that are no fork. `refuse` holds for both functions (`takes_none`) |
-| `github::issue::edit`, `close`, `reopen`, `comment`, `github::pr::comment`, `reply`, `review` | in its own private ones that are no fork, that nobody else has access to and that nobody is invited to. `github::issue::edit` takes no labels |
+| `github::issue::create`, `edit`, `close`, `reopen`, `comment`, `github::pr::comment`, `reply`, `review` | in its own private ones that are no fork, that nobody else has access to and that nobody is invited to. `github::issue::edit` takes no labels |
 
 Whatever the repository, these ask too:
 

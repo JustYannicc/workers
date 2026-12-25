@@ -309,10 +309,11 @@ it('without the rules both go as before, with no question', async () => {
   ])
 })
 
-it('where iii opens and merges nothing, that is said to a person', async () => {
-  const words = 'acme/shop is on the list of repositories where iii opens and merges nothing. Do it on GitHub yourself.'
+it('where iii opens, edits and merges nothing, that is said to a person', async () => {
+  const words =
+    'acme/shop is on the list of repositories where iii opens, edits and merges nothing. Do it on GitHub yourself.'
   const unread =
-    'Whether acme/shop is on the list of repositories where iii opens and merges nothing could not be read. Try again later, or do it on GitHub yourself.'
+    'Whether acme/shop is on the list of repositories where iii opens, edits and merges nothing could not be read. Try again later, or do it on GitHub yourself.'
   for (const [code, said] of [
     ['takes_none', words],
     ['rules_unreadable', unread],

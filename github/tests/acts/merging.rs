@@ -848,12 +848,17 @@ async fn a_list_that_changes_while_a_merge_waits_counts() {
     std::fs::write(&slow, "1.5").unwrap();
     let after = async |ms: u64| tokio::time::sleep(tokio::time::Duration::from_millis(ms)).await;
     let title = on_shop(json!({ "number": 482, "title": "Other" }), json!({}));
-    let (edited, merged, ()) = tokio::join!(
+    let other = on_shop(json!({ "number": 477, "title": "Other" }), json!({}));
+    let (edited, merged, waited, ()) = tokio::join!(
         // Two runs of gh at least.
         day.engine.ask("github::pr::edit", title),
         async {
             after(100).await;
             day.engine.ask(OPEN, call(json!({}))).await
+        },
+        async {
+            after(200).await;
+            day.engine.ask("github::pr::edit", other).await
         },
         async {
             after(2_200).await;
@@ -863,9 +868,13 @@ async fn a_list_that_changes_while_a_merge_waits_counts() {
         }
     );
     assert!(edited.is_ok(), "{edited:?}");
-    let said = merged.unwrap_err();
-    assert_eq!(said["code"], "ask_first", "{said}");
+    for ended in [merged, waited] {
+        let said = ended.unwrap_err();
+        assert_eq!(said["code"], "ask_first", "{said}");
+        assert!(said.to_string().contains("repository_rules.ask"), "{said}");
+    }
     assert_eq!(the(&mut read(&day.state()), 482)["state"], "OPEN");
+    assert_ne!(the(&mut read(&day.state()), 477)["title"], "Other");
 }
 
 /// A merge closes what the text names when it lands: so no edit puts it there
@@ -1415,7 +1424,10 @@ async fn nothing_else_tells_the_bot_by_the_way() {
         let any = format!("{id}-any");
         assert!(said.contains("ask_first") && said.contains(&any), "{said}");
         assert!(
-            said.contains("bot") && !wrote,
+            ["bot", "a list of repository_rules is missing"]
+                .iter()
+                .any(|why| said.contains(why))
+                && !wrote,
             "{id} {more}: {said}, {wrote}"
         );
     };
@@ -1502,10 +1514,6 @@ async fn nothing_else_tells_the_bot_by_the_way() {
         asks(label, json!({ "add_labels": ["bug"] })).await;
         asks(edit, json!({ "base": "mira/477" })).await;
         asks(edit, json!({ "body": "Other" })).await;
-        // Nothing lands an issue, whatever the lists say.
-        let issue = on_shop(json!({ "number": 478, "title": "Other" }), json!({}));
-        day.runs_it(&start, |_| {}, "github::issue::edit", &issue)
-            .await;
         for (id, more) in &signs {
             let (said, may_start) = line(id, more.clone()).await;
             assert!(

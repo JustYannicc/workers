@@ -13,6 +13,8 @@
 //! | GitHub does not say which one it is | refuses, `ask_first` | refuses, `github_error` |
 //! | an entry of `refuse` may be it | refuses, `rules_unreadable` | the same |
 //!
+//! The other writes go by the same two lists: see [`Lists`].
+//!
 //! GitHub says which repository a name means, and its ids are compared:
 //! capitals and a name from before a move change nothing. A list that is
 //! missing or can't be read, or an entry that has another name by now or, on
@@ -105,12 +107,9 @@ enum Place {
     Unsure(String),
 }
 
-/// One question for the repository of the call (`r0`) and for each entry (`r1`…).
-fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
-    let mut takes = vec!["$o0: String!, $n0: String!".to_string()];
-    let mut asks =
-        vec!["r0: repository(owner: $o0, name: $n0) { id nameWithOwner owner { id } }".to_string()];
-    let mut vars = Map::from_iter([("o0".into(), json!(owner)), ("n0".into(), json!(name))]);
+/// What a question takes, what it asks and the values: for each entry, as `r1`…
+fn about(entries: &[Entry]) -> (Vec<String>, Vec<String>, Map<String, Value>) {
+    let (mut takes, mut asks, mut vars) = (Vec::new(), Vec::new(), Map::new());
     for (n, entry) in (1..).zip(entries) {
         let (owner, name) = match entry {
             Entry::Repo(owner, name) => (owner, Some(name)),
@@ -131,6 +130,18 @@ fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
             ));
         }
     }
+    (takes, asks, vars)
+}
+
+/// One question for the repository of the call (`r0`) and for each entry.
+fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
+    let (mut takes, mut asks, mut vars) = about(entries);
+    takes.insert(0, "$o0: String!, $n0: String!".into());
+    asks.insert(
+        0,
+        "r0: repository(owner: $o0, name: $n0) { id nameWithOwner owner { id } }".into(),
+    );
+    vars.extend([("o0".into(), json!(owner)), ("n0".into(), json!(name))]);
     let query = format!(
         "query({}) {{\n  {}\n}}",
         takes.join(", "),
@@ -296,28 +307,83 @@ fn stopped(place: Place, written: &str, nothing: &str) -> Error {
         Place::Closed(full) | Place::Open(full) | Place::Ask(full, _) => failure(
             "takes_none",
             format!(
-                "{nothing} {full} is on the list of projects this worker opens nothing in, such as those that take no work by AI. Give the change to your person instead."
+                "{nothing} {full} is on the list of projects where this worker opens, edits and merges nothing, such as those that take no work by AI. Give the change to your person instead."
             ),
         ),
     }
 }
 
-/// `refuse` for what is no pull request: `ask` is about those alone. Answers
-/// why a person is asked, when nobody can tell whether it is on the list.
-pub(crate) async fn refuse(
-    iii: &IIIClient,
-    cfg: &Config,
-    to: &repo::Repo,
-    asked: bool,
-) -> Result<Option<String>, Error> {
-    let rules = RepositoryRules {
-        ask: Some(Vec::new()),
-        ..lists(iii, to.as_str(), asked, NOTHING).await?
-    };
-    match look(cfg, &rules, to).await? {
-        Place::Ask(why, _) => Ok(Some(why)),
-        Place::Open(_) => Ok(None),
-        place => Err(stopped(place, to.as_str(), NOTHING)),
+/// The lists as they count for one of the other writes. They are asked about in
+/// the one question that it has for GitHub anyway.
+pub(crate) struct Lists {
+    refuse: Vec<Entry>,
+    ask: Vec<Entry>,
+    complete: bool,
+    /// Nothing is written on `refuse`, whatever a person said. For any other write
+    /// it counts like `ask`.
+    refuses: bool,
+}
+
+impl Lists {
+    /// None when no list has a say: a person was asked (`asked`), and `refuse` does
+    /// not hold for it.
+    pub(crate) async fn of(
+        iii: &IIIClient,
+        to: &repo::Repo,
+        refuses: bool,
+        asked: bool,
+        nothing: &str,
+    ) -> Result<Option<Self>, Error> {
+        if asked && !refuses {
+            return Ok(None);
+        }
+        Ok(Some(Self::new(
+            lists(iii, to.as_str(), asked, nothing).await?,
+            refuses,
+            asked,
+        )))
+    }
+
+    pub(crate) fn new(rules: RepositoryRules, refuses: bool, asked: bool) -> Self {
+        let RepositoryRules { ask, refuse, .. } = rules;
+        // What `ask` is for has happened.
+        let ask = if asked { Some(Vec::new()) } else { ask };
+        Self {
+            complete: ask.is_some() && refuse.is_some(),
+            refuse: entries(&refuse),
+            ask: entries(&ask),
+            refuses,
+        }
+    }
+
+    /// For [`Self::judge`]: what a question that has the repository as `r0`, with
+    /// its owner, takes and asks beside that, and the values.
+    pub(crate) fn question(&self) -> (Vec<String>, Vec<String>, Map<String, Value>) {
+        let all: Vec<Entry> = self.refuse.iter().chain(&self.ask).cloned().collect();
+        about(&all)
+    }
+
+    /// Why a person is asked: none where nothing is in the way. An error where
+    /// nothing is written at all.
+    pub(crate) fn judge(
+        &self,
+        data: &Value,
+        to: &repo::Repo,
+        nothing: &str,
+    ) -> Result<Option<String>, Error> {
+        let (host, owner, name) = to.parts();
+        let written = format!("{owner}/{name}");
+        let mut place = judge(data, &written, &self.refuse, &self.ask, self.complete);
+        if host.is_some() {
+            place = elsewhere(place, &self.refuse, data);
+        }
+        match place {
+            Place::Open(_) => Ok(None),
+            Place::Ask(why, _) => Ok(Some(why)),
+            place if self.refuses => Err(stopped(place, to.as_str(), nothing)),
+            Place::Closed(_) => Ok(Some("it is on repository_rules.refuse".into())),
+            Place::Unsure(why) => Ok(Some(why)),
+        }
     }
 }
 

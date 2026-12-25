@@ -67,7 +67,7 @@ fn needs(lets: Lets) -> Needs<'static> {
 #[test]
 fn what_each_row_needs() {
     use Lets::*;
-    let all = [Own, OwnPull, OwnPullRun, OwnPrivate, OnlyMe];
+    let all = [Own, OwnPull, OwnPullRun, OnlyMe];
     for lets in all {
         assert_eq!(judge(lets, &needs(lets), &seen()), None, "{lets:?}");
         let mut part = seen();
@@ -95,17 +95,17 @@ fn what_each_row_needs() {
         ),
         ("/r0/isPrivate", json!(false), &[Own, OwnPull, OwnPullRun]),
         ("/r0/isPrivate", Value::Null, &[Own, OwnPull, OwnPullRun]),
-        ("/r0/collaborators", Value::Null, &all[..4]),
-        ("/r0/collaborators/totalCount", json!(2), &all[..4]),
-        ("/r0/collaborators/nodes", json!([]), &all[..4]),
-        ("/r0/collaborators/nodes/0/id", json!("V"), &all[..4]),
+        ("/r0/collaborators", Value::Null, &all[..3]),
+        ("/r0/collaborators/totalCount", json!(2), &all[..3]),
+        ("/r0/collaborators/nodes", json!([]), &all[..3]),
+        ("/r0/collaborators/nodes/0/id", json!("V"), &all[..3]),
         ("/r0/nameWithOwner", json!("other/name"), &all),
         ("/r0/item/author", Value::Null, &all),
         ("/r0/isFork", json!(true), &[Own, OwnPull, OwnPullRun]),
         ("/r0/isFork", Value::Null, &[Own, OwnPull, OwnPullRun]),
         ("/r0/databaseId", Value::Null, &[]),
         ("/r0/databaseId", json!(6), &[]),
-        ("/r0/ran", Value::Null, &[Own, OwnPull, OwnPrivate, OnlyMe]),
+        ("/r0/ran", Value::Null, &[Own, OwnPull, OnlyMe]),
         // Auto-merge is on, or not said.
         ("/r0/item/autoMergeRequest", json!({}), &[]),
         ("/r0/branch/associatedPullRequests", Value::Null, &[]),
@@ -129,52 +129,48 @@ fn what_each_row_needs() {
         ("/r0/into/nodes/0/autoMergeRequest", json!({}), &[]),
         // The branch is not there: the write says so.
         ("/r0/branch", Value::Null, &all),
-        (
-            "/r0/commit",
-            Value::Null,
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
-        ),
+        ("/r0/commit", Value::Null, &[Own, OwnPull, OnlyMe]),
         (
             "/r0/ran/associatedPullRequests/nodes/0/autoMergeRequest",
             json!({}),
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         // What ran when it was merged or closed may be a release.
         (
             "/r0/ran/associatedPullRequests/nodes/0/state",
             json!("MERGED"),
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         (
             "/r0/ran/associatedPullRequests/nodes/0/state",
             json!("CLOSED"),
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         (
             "/r0/ran/associatedPullRequests/nodes/0/state",
             Value::Null,
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         (
             "/r0/ran/associatedPullRequests/nodes/0/baseRefName",
             json!("next"),
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         (
             "/r0/defaultBranchRef/name",
             Value::Null,
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         // The pull request of the original, for a commit of a fork.
         (
             "/r0/ran/associatedPullRequests/nodes/0/repository/id",
             json!("UP"),
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
         (
             "/r0/ran/associatedPullRequests",
             json!({ "totalCount": 0, "nodes": [] }),
-            &[Own, OwnPull, OwnPrivate, OnlyMe],
+            &[Own, OwnPull, OnlyMe],
         ),
     ] {
         let mut seen = seen();
@@ -189,9 +185,9 @@ fn what_each_row_needs() {
         }
     }
     for (invited, still) in [
-        (json!([{}]), &all[..4]),
-        (Value::Null, &all[..4]),
-        (json!({}), &all[..4]),
+        (json!([{}]), &all[..3]),
+        (Value::Null, &all[..3]),
+        (json!({}), &all[..3]),
     ] {
         let seen = Seen { invited, ..seen() };
         for lets in all {

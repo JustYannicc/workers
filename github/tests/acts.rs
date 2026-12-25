@@ -1118,7 +1118,10 @@ fn is_mine(state: &mut Value) {
 
 /// A day with the flag on, and the state that every try starts from.
 async fn a_day_of_rows() -> (Day, Value) {
-    let rules = json!({ "ask": ["acme/shop"], "refuse": ["acme/docs"] });
+    a_day_with(json!({ "ask": ["acme/billing"], "refuse": ["acme/docs"] })).await
+}
+
+async fn a_day_with(rules: Value) -> (Day, Value) {
     let config = json!({ "repository_rules": rules, "allowed_hosts": ["ghe.example.com"] });
     let day = Day::with(config, &RULES).await;
     day.item(482).await;
@@ -1208,11 +1211,8 @@ async fn row_by_row(part: usize) {
         if row.lets == Lets::OwnPull {
             parts.extend(["r0.item.author", "r0.item.autoMergeRequest"]);
         }
-        if matches!(row.lets, Lets::OnlyMe | Lets::OwnPrivate) {
-            parts.extend(["r0.isPrivate", "r0.isFork"]);
-        }
         if row.lets == Lets::OnlyMe {
-            parts.push("r0.collaborators");
+            parts.extend(["r0.isPrivate", "r0.isFork", "r0.collaborators"]);
         }
         parts.extend(["r0.head", "r0.head.tree", "r0.head.workflows"]);
         let is_of_pull = row.id.starts_with("github::pr::") && row.id != "github::pr::comment";
@@ -1253,7 +1253,7 @@ async fn row_by_row(part: usize) {
             s["run"] = json!({ "event": "push" });
         };
         match row.lets {
-            Lets::OwnPrivate | Lets::OnlyMe => day.asks(&start, public, row, &call).await,
+            Lets::OnlyMe => day.asks(&start, public, row, &call).await,
             _ => day.runs_it(&start, public, row.id, &call).await,
         }
         match row.lets {
@@ -1666,31 +1666,191 @@ async fn an_issue_that_moved_is_not_written_to_where_nobody_looked() {
     }
 }
 
-/// Projects that take no work by AI take no issue either.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_issue_goes_where_the_lists_let_it() {
-    let (day, start) = a_day_of_rows().await;
-    let row = TABLE
-        .iter()
-        .find(|row| row.id == "github::issue::create")
-        .unwrap();
-    let new = |repo: &str| json!({ "repo": repo, "title": "New", "body": "" });
-    let mine = |s: &mut Value| {
-        is_mine(s);
-        s["repos"]["docs"]["private"] = json!(true);
+/// A list comes before everything else that lets a write run: `ask` for each open
+/// one, `refuse` for both of those that open something or edit what is there.
+async fn rows_by_the_lists(part: usize) {
+    const REFUSED: [&str; 3] = [
+        "github::issue::create",
+        "github::pr::edit",
+        "github::issue::edit",
+    ];
+    let lists = |ask: Value, refuse: Value| json!({ "ask": ask, "refuse": refuse });
+    let none = || json!([]);
+    // The lists, what the open one says, and what the other one says where a yes
+    // changes nothing about it: that of a row on `refuse`.
+    let cases = [
+        (
+            lists(json!(["acme/shop"]), none()),
+            "repository_rules.ask",
+            None,
+        ),
+        (
+            lists(json!(["ACME/*"]), none()),
+            "repository_rules.ask",
+            None,
+        ),
+        // Under a name from before a move, and one that GitHub does not know.
+        (
+            lists(json!(["acme/old-shop"]), none()),
+            "acme/shop at GitHub now",
+            None,
+        ),
+        (lists(json!(["acme/gone"]), none()), "acme/gone", None),
+        (
+            lists(json!(["shop"]), none()),
+            "is neither owner/name nor owner/*",
+            None,
+        ),
+        (json!({ "refuse": [] }), "is missing or can't be read", None),
+        (json!({ "ask": [] }), "is missing or can't be read", None),
+        (
+            lists(none(), json!(["acme/shop"])),
+            "repository_rules.refuse",
+            Some("takes_none"),
+        ),
+        (
+            lists(none(), json!(["acme/*"])),
+            "repository_rules.refuse",
+            Some("takes_none"),
+        ),
+        (
+            lists(none(), json!(["acme/gone"])),
+            "acme/gone",
+            Some("rules_unreadable"),
+        ),
+        (
+            lists(none(), json!(["shop"])),
+            "is neither owner/name nor owner/*",
+            Some("rules_unreadable"),
+        ),
+    ];
+    let (rules, says, refusal) = cases.into_iter().nth(part).expect("a case");
+    let (day, start) = a_day_with(rules.clone()).await;
+    let start = {
+        let mut start = start;
+        // Opened by the account itself, which lets `github::pr::edit` run anywhere.
+        the(&mut start, 482)["author"] = json!("ana");
+        start
     };
-    for id in [row.id, row.any] {
-        let (ended, wrote) = day.tried(&start, mine, id, &new("Acme/docs")).await;
-        let said = ended.expect_err(id);
-        assert!(said.contains("takes_none") && !wrote, "{said}");
+    for row in &TABLE {
+        let mut start = start.clone();
+        if row.id == "github::pr::disable-auto-merge" {
+            the(&mut start, 482)["auto"] = json!("SQUASH");
+        }
+        let call = call_of(row, &mut start.clone());
+        let old = also(&call, json!({ "repo": "ACME/old-shop" }));
+        let refusal = refusal.filter(|_| REFUSED.contains(&row.id));
+        for call in [&call, &old] {
+            let (ended, wrote) = day.tried(&start, is_mine, row.id, call).await;
+            let said = ended.expect_err(row.id);
+            let wants = refusal.unwrap_or("ask_first");
+            assert!(said.contains(wants) && !wrote, "{} {rules}: {said}", row.id);
+            let is_told = refusal == Some("takes_none") || said.contains(says);
+            assert!(is_told, "{} {rules}: {said}", row.id);
+        }
+        // Somebody said yes to it.
+        let Some(refusal) = refusal else {
+            day.runs_it(&start, is_mine, row.any, &call).await;
+            continue;
+        };
+        let (ended, wrote) = day.tried(&start, is_mine, row.any, &call).await;
+        let said = ended.expect_err(row.any);
+        assert!(said.contains(refusal) && !wrote, "{}: {said}", row.any);
+        assert!(!said.contains("opens nothing"), "{said}");
     }
-    // `ask` is about pull requests alone.
-    day.runs_it(&start, mine, row.id, &new("acme/shop")).await;
-    // Nobody can tell what is on the list.
+}
+
+macro_rules! by_the_lists {
+    ($($name:ident $part:literal),*) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            rows_by_the_lists($part).await;
+        }
+    )*};
+}
+by_the_lists!(
+    a_list_comes_before_every_write_0 0, a_list_comes_before_every_write_1 1,
+    a_list_comes_before_every_write_2 2, a_list_comes_before_every_write_3 3,
+    a_list_comes_before_every_write_4 4, a_list_comes_before_every_write_5 5,
+    a_list_comes_before_every_write_6 6, a_list_comes_before_every_write_7 7,
+    a_list_comes_before_every_write_8 8, a_list_comes_before_every_write_9 9,
+    a_list_comes_before_every_write_10 10
+);
+
+/// They are read for every call, and with the look itself: no request more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lists_cost_no_request_and_have_to_be_there() {
+    let (day, start) = a_day_of_rows().await;
+    let asked = async |day: &Day, id: &str, call: &Value| {
+        day.change(|s| {
+            *s = start.clone();
+            is_mine(s);
+        });
+        let before = day.runs().len();
+        day.call(id, call.clone()).await;
+        let runs = day.runs();
+        let new = runs[before..].iter();
+        new.filter(|run| run[1] == "graphql").count()
+    };
+    let branch = on_shop(json!({ "branch": "fix/new" }), json!({}));
+    let made = asked(&day, "github::branch::create", &branch).await;
+    let issue = on_shop(json!({ "title": "New", "body": "" }), json!({}));
+    assert_eq!(asked(&day, "github::issue::create", &issue).await, 1);
+    let (empty, _) = a_day_with(json!({ "ask": [], "refuse": [] })).await;
+    assert_eq!(asked(&empty, "github::branch::create", &branch).await, made);
+    // Nobody can read them: the open ones ask, and a yes is enough where none of
+    // them has a say.
     *day.engine.configuration.lock().unwrap() = None;
-    day.asks(&start, mine, row, &new("acme/shop")).await;
-    let (ended, wrote) = day.tried(&start, mine, row.any, &new("acme/shop")).await;
-    assert!(ended.unwrap_err().contains("rules_unreadable") && !wrote);
+    for row in &TABLE {
+        let mut start = start.clone();
+        if row.id == "github::pr::disable-auto-merge" {
+            the(&mut start, 482)["auto"] = json!("SQUASH");
+        }
+        let call = call_of(row, &mut start.clone());
+        day.asks(&start, is_mine, row, &call).await;
+        let is_edit = row.id.ends_with("::edit") || row.id == "github::issue::create";
+        if !is_edit {
+            day.runs_it(&start, is_mine, row.any, &call).await;
+            continue;
+        }
+        let (ended, wrote) = day.tried(&start, is_mine, row.any, &call).await;
+        let said = ended.expect_err(row.any);
+        assert!(said.contains("rules_unreadable") && !wrote, "{said}");
+    }
+}
+
+/// An entry of `refuse` holds on every host, by its name there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_on_another_host_goes_by_refuse_too() {
+    let (day, start) = a_day_of_rows().await;
+    let new = |name: &str| json!({ "repo": format!("ghe.example.com/acme/{name}"), "title": "New", "body": "" });
+    let row = the_row("github::issue::create");
+    day.asks(&start, is_mine, row, &new("shop")).await;
+    for id in [row.id, row.any] {
+        let (ended, wrote) = day.tried(&start, is_mine, id, &new("docs")).await;
+        let said = ended.expect_err(id);
+        assert!(said.contains("takes_none") && !wrote, "{id}: {said}");
+    }
+}
+
+/// A watcher gets a notice of it, as of a comment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_sees_an_issue_is_told_of_a_new_one() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::issue::create");
+    let call = call_of(row, &mut start.clone());
+    let shared = |s: &mut Value| {
+        is_mine(s);
+        s["access"] = json!(["ana", "leo"]);
+    };
+    let invited = |s: &mut Value| {
+        is_mine(s);
+        s["invited"] = json!([{ "id": 1 }]);
+    };
+    day.runs_it(&start, is_mine, row.id, &call).await;
+    day.asks(&start, shared, row, &call).await;
+    day.asks(&start, invited, row, &call).await;
+    day.runs_it(&start, shared, row.any, &call).await;
 }
 
 /// What turns a check green, approves, or changes what it goes into can be the

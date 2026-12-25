@@ -73,7 +73,7 @@ async function send(fn: string, payload: JsonObject, repo: string): Promise<Answ
 }
 const whyNot = ({ code, message }: Problem, repo: string): string => {
   // The worker's words for these are for an agent, who has a person to go to.
-  const list = 'the list of repositories where iii opens and merges nothing'
+  const list = 'the list of repositories where iii opens, edits and merges nothing'
   if (code === 'takes_none') return `${repo} is on ${list}. Do it on GitHub yourself.`
   if (code === 'rules_unreadable')
     return `Whether ${repo} is on ${list} could not be read. Try again later, or do it on GitHub yourself.`

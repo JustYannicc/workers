@@ -7,6 +7,10 @@
 //! `ask_first` where its row does not let it run. `…-any` does the same thing
 //! anywhere, and is the one a person is asked about.
 //!
+//! The lists `ask` and `refuse` of `repository_rules` come before all that: on
+//! `ask` every open one refuses, and on `refuse` neither one of a pair opens an
+//! issue there or edits what is there.
+//!
 //! GitHub's ids are compared, never names. What it leaves out of an answer
 //! counts against the call: a mistake asks more often, never less.
 
@@ -27,9 +31,10 @@ use self::calls::{ForBot, Needs, Write};
 use self::memory::Key;
 use self::workflows::{Acts, Also, OF_COMMIT, OF_START};
 use super::line::{Heard, Held, Said};
+use super::rules::Lists;
 use super::strict::Strict;
 use super::{FunctionSpec, actions, attention, commits, issue, pr, rules, spec, writes};
-use crate::config::Config;
+use crate::config::{Config, RepositoryRules};
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::reads::gh::{failure, graphql, rest};
@@ -47,8 +52,6 @@ pub enum Lets {
     OwnPull,
     /// Its own, and an open pull request of its own branches started the run.
     OwnPullRun,
-    /// Its own and private.
-    OwnPrivate,
     /// Its own and private, and nobody else has access.
     OnlyMe,
 }
@@ -63,7 +66,6 @@ impl Lets {
             Self::OwnPullRun => {
                 "in repositories of the signed-in account, for a run that an open pull request started"
             }
-            Self::OwnPrivate => "in private repositories of the signed-in account",
             Self::OnlyMe => {
                 "in private repositories of the signed-in account that nobody else can see"
             }
@@ -116,7 +118,7 @@ pub const TABLE: [Row; 16] = [
     ),
     row!("github::run::cancel", Own, actions::RUN_CANCEL_DESC),
     row!("github::run::rerun", OwnPullRun, actions::RUN_RERUN_DESC),
-    row!("github::issue::create", OwnPrivate, issue::CREATE_DESC),
+    row!("github::issue::create", OnlyMe, issue::CREATE_DESC),
     row!(
         "github::issue::edit",
         OnlyMe,
@@ -129,6 +131,14 @@ pub const TABLE: [Row; 16] = [
     row!("github::pr::reply", OnlyMe, attention::REPLY_DESC),
     row!("github::pr::review", OnlyMe, pr::REVIEW_DESC),
 ];
+
+impl Row {
+    /// Whether it writes nothing on `refuse` either way: what opens something there,
+    /// or changes what somebody opened.
+    fn is_refused(&self) -> bool {
+        [issue::CREATE_ID, issue::EDIT_ID, pr::EDIT_ID].contains(&self.id)
+    }
+}
 
 fn row<W: Write>() -> &'static Row {
     static ROWS: [Row; 16] = TABLE;
@@ -161,13 +171,20 @@ macro_rules! each_write {
 // ---- the look ----
 
 const NOTHING: &str = "Nothing was written.";
+const ELSEWHERE: &str = "it is on a host of its own";
 /// What the line has to hold.
 const TOO_LONG: &str = "The repository and the names in the call have to fit into the line a person reads, and here they don't.";
 
 /// The one question before a write: for `-any` only which repository and which
 /// item that is, since a person decided the rest. `workflows`: also those, for a
 /// call that one may start with.
-fn question(lets: Option<Lets>, workflows: bool, needs: &Needs) -> String {
+/// `lists`: also what they have to be compared with.
+fn question(
+    lets: Option<Lets>,
+    workflows: bool,
+    needs: &Needs,
+    lists: Option<&(Vec<String>, Vec<String>)>,
+) -> String {
     let mut takes = String::from("$owner: String!, $name: String!");
     let mut asks = String::from("id databaseId nameWithOwner isPrivate isFork owner { id }");
     let mut ask = |more: &str| {
@@ -246,8 +263,13 @@ fn question(lets: Option<Lets>, workflows: bool, needs: &Needs) -> String {
     }}"
         ));
     }
+    let mut more = String::new();
+    if let Some((of_lists, entries)) = lists {
+        takes.extend(of_lists.iter().map(|one| format!(", {one}")));
+        more.extend(entries.iter().map(|one| format!("\n  {one}")));
+    }
     format!(
-        "query({takes}) {{\n  viewer {{ id }}\n  r0: repository(owner: $owner, name: $name) {{\n    {asks}\n  }}\n}}"
+        "query({takes}) {{\n  viewer {{ id }}\n  r0: repository(owner: $owner, name: $name) {{\n    {asks}\n  }}{more}\n}}"
     )
 }
 
@@ -283,7 +305,18 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
         again: true,
         ..needs(Some(Also::Run))
     };
-    let own = |lets, needs: &Needs| question(Some(lets), true, needs);
+    let own = |lets, needs: &Needs| question(Some(lets), true, needs, None);
+    let (takes, asks, _) = Lists::new(
+        RepositoryRules {
+            ask: Some(vec!["acme/*".into()]),
+            refuse: Some(vec!["acme/docs".into()]),
+            ..RepositoryRules::default()
+        },
+        false,
+        false,
+    )
+    .question();
+    let listed = (takes, asks);
     let mut all = merging::documents();
     all.extend([
         ("own", own(Lets::Own, &needs(None))),
@@ -292,10 +325,14 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
         ("own, a run", own(Lets::OwnPullRun, &again)),
         ("own, a pull request", own(Lets::OwnPull, &edit)),
         ("own, only me", own(Lets::OnlyMe, &item(None))),
-        ("own, asked", question(None, false, &item(None))),
+        ("own, asked", question(None, false, &item(None), None)),
+        (
+            "own, on the lists",
+            question(Some(Lets::Own), true, &needs(None), Some(&listed)),
+        ),
         (
             "own, described",
-            question(None, true, &item(Some(Also::Pull(None)))),
+            question(None, true, &item(Some(Also::Pull(None))), None),
         ),
     ]);
     all
@@ -318,6 +355,7 @@ async fn look(
     lets: Option<Lets>,
     workflows: bool,
     needs: &Needs<'_>,
+    lists: Option<&Lists>,
 ) -> Result<Seen, Error> {
     let (host, owner, name) = to.parts();
     let mut vars = Map::from_iter([("owner".into(), json!(owner)), ("name".into(), json!(name))]);
@@ -354,7 +392,12 @@ async fn look(
             vars.insert("commit".into(), json!(commit));
         }
     }
-    let question = question(lets, workflows, needs);
+    let lists = lists.map(|lists| {
+        let (takes, asks, values) = lists.question();
+        vars.extend(values);
+        (takes, asks)
+    });
+    let question = question(lets, workflows, needs, lists.as_ref());
     let found = graphql(cfg, host, &question, Value::Object(vars)).await?;
     Ok(Seen {
         whole: found.problems.is_empty() && found.missing.is_empty(),
@@ -391,11 +434,11 @@ fn judge(lets: Lets, needs: &Needs, seen: &Seen) -> Option<String> {
     if !seen.whole {
         return Some("GitHub kept a part of its answer back".into());
     }
-    if matches!(lets, Lets::OwnPrivate | Lets::OnlyMe) && there["isPrivate"] != true {
+    if lets == Lets::OnlyMe && there["isPrivate"] != true {
         return Some("GitHub does not call it private, so others may read it".into());
     }
     // Who has access to the original can have it to a private fork.
-    if matches!(lets, Lets::OwnPrivate | Lets::OnlyMe) && there["isFork"] != false {
+    if lets == Lets::OnlyMe && there["isFork"] != false {
         return Some("it is a fork, which others may read".into());
     }
     if lets == Lets::OnlyMe {
@@ -670,15 +713,10 @@ async fn write<W: Write>(
     if asked && says(&call).line(&Heard::default()).is_none() {
         return Err(failure("too_long", format!("{NOTHING} {TOO_LONG}")));
     }
-    if row.id == issue::CREATE_ID {
-        let why = rules::refuse(iii, cfg, &written, asked).await?;
-        if let Some(why) = why.filter(|_| !asked) {
-            return Err(ask_first(&why));
-        }
-    }
-    // The account is the one of the host gh itself uses.
-    if !asked && written.parts().0.is_some() {
-        return Err(ask_first("it is on a host of its own"));
+    // The account is the one of the host gh itself uses, and so are the lists.
+    let is_elsewhere = written.parts().0.is_some();
+    if !asked && is_elsewhere && !row.is_refused() {
+        return Err(ask_first(ELSEWHERE));
     }
 
     let account = match asked {
@@ -691,9 +729,26 @@ async fn write<W: Write>(
         pr::EDIT_ID | issue::EDIT_ID => Some(turn(cfg, NOTHING).await?),
         _ => None,
     };
+    // Not before it is its turn: they may change while it waits.
+    let lists = Lists::of(iii, &written, row.is_refused(), asked, NOTHING).await?;
     let began = Instant::now();
-    let lets = (!asked).then_some(row.lets);
-    let seen = look(cfg, &written, lets, !asked, &call.needs()).await?;
+    let lets = (!asked && !is_elsewhere).then_some(row.lets);
+    let seen = look(
+        cfg,
+        &written,
+        lets,
+        lets.is_some(),
+        &call.needs(),
+        lists.as_ref(),
+    )
+    .await?;
+    let listed = match &lists {
+        Some(lists) => lists.judge(&seen.data, &written, NOTHING)?,
+        None => None,
+    };
+    if !asked && is_elsewhere {
+        return Err(ask_first(listed.as_deref().unwrap_or(ELSEWHERE)));
+    }
     let there = &seen.data["r0"];
     let any = asked.then_some(row.any);
     let now = place(there, &written, call.needs().number, any, NOTHING)?;
@@ -712,7 +767,8 @@ async fn write<W: Write>(
     }
     if let Some(lets) = lets {
         let needs = call.needs();
-        let why = tells(&call).map(str::to_string);
+        // What a list says comes first: nothing else about the call matters then.
+        let why = listed.or_else(|| tells(&call).map(str::to_string));
         let mut why = why.or_else(|| judge(lets, &needs, &seen));
         if let (None, Some(told)) = (&why, needs.bot) {
             let to = now.as_ref().unwrap_or(&written);
@@ -803,14 +859,14 @@ async fn hear(
     }
     let title = async {
         needs.number?;
-        let seen = tokio::time::timeout_at(until, look(cfg, to, None, false, needs)).await;
+        let seen = tokio::time::timeout_at(until, look(cfg, to, None, false, needs, None)).await;
         seen.ok()?.ok()
     };
     let workflows = async {
         if !needs.acts.any() {
             return None;
         }
-        let seen = tokio::time::timeout_at(until, look(cfg, to, None, true, needs)).await;
+        let seen = tokio::time::timeout_at(until, look(cfg, to, None, true, needs, None)).await;
         seen.ok()?.ok()
     };
     let run = async {
@@ -892,8 +948,13 @@ fn open_desc(row: &Row) -> String {
         }
         _ => "",
     };
+    // What a yes would not change either.
+    let refused = match row.is_refused() {
+        true => " Projects that take no work by AI answer takes_none, and to both functions.",
+        false => "",
+    };
     format!(
-        "{} Runs {}{except}. Everywhere else, and when it names somebody with an @, assigns them, or may set off an auto-merge or a workflow, it refuses with ask_first and names {}, which asks a person.",
+        "{} Runs {}{except}. Everywhere else, in a repository on repository_rules.ask, and when it names somebody with an @, assigns them, or may set off an auto-merge or a workflow, it refuses with ask_first and names {}, which asks a person.{refused}",
         row.desc,
         row.lets.place(),
         row.any
