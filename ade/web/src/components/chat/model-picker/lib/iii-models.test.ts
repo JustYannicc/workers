@@ -116,6 +116,18 @@ describe('the levels', () => {
     ).toEqual(['Low', 'Very Low Key', 'High'])
   })
 
+  it('are walked by the keyboard without one that needs its note read', () => {
+    const option = read({
+      reasoning_efforts: [
+        { effort: 'low' },
+        { effort: 'ultra' },
+        { effort: 'persistent' },
+      ],
+    })
+    expect(nextEffort(option, 'ultra')).toBe('default')
+    expect(nextEffort(option, 'persistent')).toBe('default')
+  })
+
   it('are turned round where a provider lists the most first', () => {
     expect(
       levels('persistent', 'ultra', 'max', 'low').map(({ id }) => id),

@@ -3,6 +3,8 @@
  * the two fields every chat has (`thinkingLevel`, `speed`), and in
  * `modelOptions` for all a model lists beside them.
  */
+
+import { levelNote } from '@/lib/level-notes'
 import {
   DEFAULT_SPEED,
   type ModelId,
@@ -275,14 +277,17 @@ const levelsOf = (descriptors: ReadonlyArray<ProviderOptionDescriptor>) => {
     : []
 }
 
-/** What ⌘⇧/ goes to: the model's next level, round and round. */
+/**
+ * What ⌘⇧/ goes to: the model's next level, round and round. Not to one that
+ * comes with a note, which only the open picker shows.
+ */
 export function nextEffort(
   option: ModelOption | undefined,
   level: ThinkingLevel,
 ): ThinkingLevel | null {
   if (!option) return null
   const descriptors = optionDescriptorsOf(option)
-  const levels = levelsOf(descriptors)
+  const levels = levelsOf(descriptors).filter(({ id }) => !levelNote(id))
   if (levels.length < 2) return null
   const now = effortOn(descriptors, level)
   const at = levels.findIndex(({ id, isDefault }) =>
