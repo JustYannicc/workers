@@ -161,32 +161,18 @@ that landed while the listener was away is announced when it reconnects.
 
 ### Delivery semantics
 
-The dispatcher calls `email::on-new-mail` for each new message and iii
-delivers the call to every matching observer without waiting for their
-targets.
+The function's own description says what is announced and the key to dedupe
+on. For a target that means:
 
-- Mail that lands while the listener reconnects or the worker is down is
-  announced once it is back, oldest first.
-- One catch-up announces at most `limits.max_catch_up_messages`, the
-  newest; live mail is never capped. `0` turns the catch-up off: a message
-  then comes at most once, and mail that lands while the listener is away
-  is not announced.
-- Also passed over: mail that arrived while the listener was away when
-  the folder's `UIDVALIDITY` changed or the server reports none, a
-  message whose call fails, a message whose fetch ended three sessions
-  in a row, mail that arrived while `state` could not be read and no
-  mark was kept in memory, and mail that arrives while nothing observes.
-- A message can come twice: dedupe on
-  `(account, folder, uid_validity, uid)`, unique while the account reads
-  the same server and login.
-- The marks live in this worker's private `state` namespace; with a
-  `state` that has none, they are kept in memory only and a restart starts
-  from the newest message.
-- A target that panics, times out, or returns an error is logged by the
-  engine — the event is NOT redelivered. Write each event to a durable
-  store from your target before doing meaningful work if you cannot lose
-  it, and page `email::list` from a persisted `since_uid` cursor to fill
-  the gaps above.
+- The same message can come twice: check the key before doing anything that
+  must not happen twice, such as sending a reply.
+- An event is NOT redelivered when the target panics, times out or returns
+  an error (the engine logs it). If you cannot lose it, write it to a
+  durable store before doing meaningful work.
+- Some mail is never announced, for example what arrives while nothing
+  observes, or what goes past `limits.max_catch_up_messages` after an
+  outage. To fill such gaps, page `email::list` from a persisted `since_uid`
+  cursor.
 
 ## Errors
 
