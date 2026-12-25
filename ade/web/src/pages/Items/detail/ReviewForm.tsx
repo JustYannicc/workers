@@ -1,5 +1,4 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useQueryClient } from '@tanstack/react-query'
 import { type RefObject, useId, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -10,18 +9,11 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Textarea } from '@/components/shadcn/textarea'
-import { threadsKey } from '../api/queries'
-import type { FilesAnswer } from '../types'
 import { clearDraft, REVIEW, useDraft } from './drafts'
-import {
-  type DraftComment,
-  dropComments,
-  forDiff,
-  readDrafts,
-  useDrafts,
-} from './files/review-drafts'
+import type { DraftComment } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { reviewSteps, verdictsOf } from './review-steps'
+import { useSendReview } from './use-send-review'
 
 /** A review of the commit on the screen, with the comments on its lines. */
 export function ReviewForm({
@@ -31,20 +23,9 @@ export function ReviewForm({
   textarea: RefObject<HTMLTextAreaElement | null>
   onSent: () => void
 }) {
-  const { worker, answer, drafts, busy, run, ask } = useItemActions()
+  const { answer, drafts, busy } = useItemActions()
   const [text, setText] = useDraft(drafts, REVIEW)
-  const { comments: all } = useDrafts(drafts)
-  const queries = useQueryClient()
-  const head = answer.item.branch?.head_sha ?? ''
-  /** Those that can still go to their lines in the code as it is loaded. */
-  const placed = (waiting: readonly DraftComment[]) =>
-    forDiff(waiting, {
-      head_sha: head,
-      version: queries.getQueryData<FilesAnswer>(
-        threadsKey(worker, answer.item.id, head),
-      )?.version,
-    })
-  const { ready: comments, old } = placed(all)
+  const { ready: comments, old, send } = useSendReview()
   const verdicts = verdictsOf(answer.can)
   const [picked, setPicked] = useState(verdicts[0]?.id)
   const label = useId()
@@ -60,37 +41,11 @@ export function ReviewForm({
 
   const submit = async () => {
     if (!ready) return
-    const steps = reviewSteps(answer.can, verdict, words, comments)
-    for (const step of steps) {
-      const { action, extra, sent } = step
-      if (action.asks) {
-        ask({
-          action,
-          filled: extra,
-          onDone: () => {
-            dropComments(drafts, sent)
-            clearDraft(drafts, REVIEW, text)
-          },
-        })
-        return onSent()
-      }
-      const still = () => {
-        const { ready: waiting } = placed(readDrafts(drafts).comments)
-        const mine = waiting.filter(({ id }) => sent.includes(id))
-        if (mine.length === sent.length) return extra
-        const isEmpty =
-          mine.length === 0 &&
-          (step !== steps.at(-1) || (!words && verdict.id !== 'approve'))
-        if (isEmpty) return null
-        return reviewSteps(answer.can, verdict, words, mine)[0].extra
-      }
-      const { became } = await run(action, still, undefined, () => {
-        dropComments(drafts, sent)
-        if (step === steps.at(-1)) clearDraft(drafts, REVIEW, text)
-      })
-      if (became !== 'done') return
-    }
-    onSent()
+    const build = (mine: readonly DraftComment[]) =>
+      mine.length === 0 && !words && verdict.id !== 'approve'
+        ? []
+        : reviewSteps(answer.can, verdict, words, mine)
+    if (await send(build, () => clearDraft(drafts, REVIEW, text))) onSent()
   }
   const items = verdicts.map(({ id, name }) => ({ value: id, label: name }))
   return (
@@ -154,7 +109,16 @@ export function ReviewForm({
             </Select>
           </>
         ) : null}
-        <Button type="submit" size="sm" disabled={!ready}>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={!ready}
+          data-agent-confirm={
+            verdict.id === 'approve' || verdict.action.asks
+              ? `${verdict.name} ${answer.item.label} in ${answer.item.scope}`
+              : undefined
+          }
+        >
           {busy
             ? 'Sending…'
             : verdicts.length > 1

@@ -1,7 +1,6 @@
-import { gotNoAnswer, problemOf, runAction } from '../../api/calls'
-import type { ItemAction, LineComment } from '../../types'
+import { gotNoAnswer, problemOf } from '../../api/calls'
+import type { ItemAction } from '../../types'
 import { findAction } from '../allowed-actions'
-import type { DraftComment } from './review-drafts'
 
 /** The field that takes what the person wrote. */
 export function textField({ needs }: ItemAction): string {
@@ -31,37 +30,11 @@ export function wayToComment(can: readonly ItemAction[]): Way | null {
   return null
 }
 
-/**
- * Sends the comments and tells `sent` which ones arrived, as they do. Stops at
- * the first that fails: the rest stays where it is.
- */
-export async function sendComments(
-  { together, action, field }: Way,
-  comments: readonly DraftComment[],
-  extra: Record<string, unknown>,
-  sent: (ids: string[]) => void,
-): Promise<void> {
-  if (together) {
-    const all: LineComment[] = comments.map(({ on, body }) => ({ on, body }))
-    await runAction(action, { ...extra, [field]: all })
-    sent(comments.map(({ id }) => id))
-    return
-  }
-  for (const { id, on, body } of comments) {
-    await runAction(action, { [field]: on, [textField(action)]: body })
-    sent([id])
-  }
-}
-
 /** Said where a button is grey because another write is under way. */
 export const STILL_SENDING = 'Something is still being sent.'
 
-/** Nothing was sent, and the message says why. */
-export class NotSent extends Error {}
-
 /** What went wrong with a write. Without an answer nobody knows if it did. */
 export function failureOf(error: unknown): string {
-  if (error instanceof NotSent) return error.message
   const { code, message } = problemOf(error)
   if (gotNoAnswer(error))
     return `No clear answer came, so it may have arrived. Look before you send it again. (${message})`

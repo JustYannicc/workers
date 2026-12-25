@@ -76,6 +76,8 @@ vi.mock('@pierre/diffs/react', () => ({
 
 const { FilesTab } = await import('./FilesTab')
 const { ItemActionsProvider } = await import('../item-actions')
+const { News: AboveTheTabs } = await import('../Notices')
+const News = () => <AboveTheTabs onLoad={() => {}} />
 
 export const action = (
   name: string,
@@ -218,8 +220,12 @@ export async function show(answer: ItemAnswer, client = new QueryClient()) {
           latest={answer}
           service="Made-up"
           moved={null}
-          readAgain={async () => answer}
+          readAgain={async () => {
+            await client.invalidateQueries({ queryKey: ['items', 'threads'] })
+            return answer
+          }}
         >
+          <News />
           <FilesTab worker="made-up" answer={answer} visible />
         </ItemActionsProvider>
       </QueryClientProvider>,

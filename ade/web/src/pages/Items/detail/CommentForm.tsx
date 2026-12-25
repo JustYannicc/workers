@@ -6,6 +6,7 @@ import { ActionField } from './ActionField'
 import { findAction } from './allowed-actions'
 import { COMMENT, clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
+import { readDrafts } from './files/review-drafts'
 import { type Extra, useItemActions } from './item-actions'
 import { NOTE } from './outcome'
 
@@ -38,13 +39,16 @@ export function CommentForm({
     !why &&
     others.every((need) => !need.required || !!values[need.field])
 
+  /** Not sent or changed in another window since. */
+  const isStill = () => readDrafts(drafts).answers[COMMENT] === text
   const sent = () => {
     clearDraft(drafts, COMMENT, text)
     onSent?.()
   }
   const send = async () => {
     if (!ready) return
-    await run(comment, { ...values, [field]: text.trim() }, undefined, sent)
+    const extra = { ...values, [field]: text.trim() }
+    await run(comment, () => (isStill() ? extra : null), undefined, sent)
   }
   return (
     <form
@@ -88,6 +92,7 @@ export function CommentForm({
               ask({
                 action: turn,
                 filled: { [NOTE]: text.trim() },
+                still: () => (isStill() ? {} : null),
                 onDone: sent,
               })
             }

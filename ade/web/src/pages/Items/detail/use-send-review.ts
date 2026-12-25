@@ -1,0 +1,68 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { threadsKey } from '../api/queries'
+import type { FilesAnswer } from '../types'
+import {
+  type DraftComment,
+  dropComments,
+  forDiff,
+  readDrafts,
+  useDrafts,
+} from './files/review-drafts'
+import { useItemActions } from './item-actions'
+import type { Step } from './review-steps'
+
+/**
+ * Sends the comments on lines that wait, each of them once, wherever that is
+ * asked for: the form of a review and the bar below the code share it.
+ */
+export function useSendReview() {
+  const { worker, answer, drafts, run, ask } = useItemActions()
+  const { comments } = useDrafts(drafts)
+  const queries = useQueryClient()
+  const head = answer.item.branch?.head_sha ?? ''
+  /** Those that can still go to their lines in the code as it is loaded. */
+  const placed = (waiting: readonly DraftComment[]) =>
+    forDiff(waiting, {
+      head_sha: head,
+      version: queries.getQueryData<FilesAnswer>(
+        threadsKey(worker, answer.item.id, head),
+      )?.version,
+    })
+  const { ready, old } = placed(comments)
+
+  /** False when something went wrong; the rest then stays where it is. */
+  const send = async (
+    build: (comments: readonly DraftComment[]) => Step[],
+    /** Once all of it is there. */
+    onDone: () => void,
+  ): Promise<boolean> => {
+    const steps = build(ready)
+    for (const step of steps) {
+      let went = step.sent
+      // Read again when it is this window's turn: another one may have sent
+      // some of them, also while a question stood here.
+      const still = () => {
+        const mine = placed(readDrafts(drafts).comments).ready.filter(
+          ({ id }) => step.sent.includes(id),
+        )
+        went = mine.map(({ id }) => id)
+        if (mine.length === step.sent.length) return step.extra
+        const again = build(mine).find(({ action }) => action === step.action)
+        return again?.extra ?? null
+      }
+      const done = () => {
+        dropComments(drafts, went)
+        if (step === steps.at(-1)) onDone()
+      }
+      const { action, extra } = step
+      if (action.asks) {
+        ask({ action, filled: extra, still, onDone: done })
+        return true
+      }
+      const { became } = await run(action, still, undefined, done)
+      if (became !== 'done') return false
+    }
+    return true
+  }
+  return { ready, old, send }
+}

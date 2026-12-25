@@ -5,25 +5,13 @@ import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
 import { clearDraft, REVIEW, useDraft } from '../drafts'
-import { useWrites } from '../writes'
-import {
-  failureOf,
-  NotSent,
-  STILL_SENDING,
-  sendComments,
-  textField,
-  type Way,
-} from './actions'
-import { useCode } from './code-context'
+import { useItemActions } from '../item-actions'
+import { commentSteps } from '../review-steps'
+import { useSendReview } from '../use-send-review'
+import { STILL_SENDING, textField, type Way } from './actions'
 import { DraftCard, Writing } from './LineNotes'
 import { ReasonButton } from './ReasonButton'
-import {
-  type DraftComment,
-  dropComments,
-  forDiff,
-  readDrafts,
-  useDrafts,
-} from './review-drafts'
+import { readDrafts, useDrafts } from './review-drafts'
 
 const comments = (count: number) =>
   `${count} ${count === 1 ? 'comment' : 'comments'}`
@@ -40,61 +28,26 @@ export function ReviewBar({
   /** The comment being written has no line in this diff. */
   writingIsLost: boolean
 }) {
-  const { act, drafts: key, read } = useCode()
+  const { drafts: key, busy } = useItemActions()
   const { comments: waiting } = useDrafts(key)
-  const { ready, old } = forDiff(waiting, read)
+  const { ready, old, send } = useSendReview()
   const [open, setOpen] = useState(false)
-  // Said here, since the bar may have nothing left to show but this.
-  const [said, setSaid] = useState<{ failed: boolean; text: string } | null>(
-    null,
-  )
-  const [sending, setSending] = useState(false)
 
-  const send = async (way: Way, choice: Record<string, unknown>) => {
-    const { action, together } = way
-    let left: DraftComment[] = []
-    let arrived = 0
-    const work = async () => {
-      setSending(true)
-      // Afresh: another window may have sent some of them since.
-      const now = readDrafts(key)
-      left = forDiff(now.comments, read).ready.filter(({ id }) =>
-        ready.some((one) => one.id === id),
-      )
-      if (left.length === 0)
-        throw new NotSent(
-          'These were sent or discarded in another window. Nothing was sent.',
-        )
-      const summary = together ? (now.answers[REVIEW] ?? '') : ''
-      const words = summary.trim()
-      await sendComments(
-        way,
-        left,
-        { ...choice, ...(words ? { [textField(action)]: words } : {}) },
-        (ids) => {
-          arrived += ids.length
-          dropComments(key, ids)
-        },
-      )
-      clearDraft(key, REVIEW, summary)
+  const submit = async (way: Way, choice: Record<string, unknown>) => {
+    const summary = way.together ? (readDrafts(key).answers[REVIEW] ?? '') : ''
+    const words = summary.trim()
+    const along = {
+      ...choice,
+      ...(words ? { [textField(way.action)]: words } : {}),
     }
-    setSaid(null)
-    try {
-      if (!(await act(action, `Send ${comments(ready.length)}?`, work))) return
-      setSaid({ failed: false, text: `${comments(arrived)} sent.` })
-      setOpen(false)
-    } catch (error) {
-      const part =
-        arrived > 0
-          ? `${arrived} of ${left.length} were sent, the others are still here. `
-          : ''
-      setSaid({ failed: true, text: part + failureOf(error) })
-    } finally {
-      setSending(false)
-    }
+    const isSent = await send(
+      (mine) => commentSteps(way, mine, along),
+      () => clearDraft(key, REVIEW, summary),
+    )
+    if (isSent) setOpen(false)
   }
 
-  if (waiting.length === 0 && !writingIsLost && !said) return null
+  if (waiting.length === 0 && !writingIsLost) return null
   return (
     <section
       aria-label="Your review"
@@ -103,14 +56,6 @@ export function ReviewBar({
       <div className="flex min-h-10 flex-wrap items-center gap-2 px-3 py-1.5">
         {waiting.length > 0 ? (
           <span>{comments(waiting.length)} not sent</span>
-        ) : null}
-        {said ? (
-          <span
-            role={said.failed ? 'alert' : 'status'}
-            className={said.failed ? 'text-alert' : 'text-ink-faint'}
-          >
-            {said.text}
-          </span>
         ) : null}
         {waiting.length > 0 ? (
           <Button
@@ -145,8 +90,8 @@ export function ReviewBar({
             <SendForm
               way={way}
               count={ready.length}
-              sending={sending}
-              onSend={(choice) => void send(way, choice)}
+              sending={busy === way.action}
+              onSend={(choice) => void submit(way, choice)}
             />
           ) : null}
         </div>
@@ -166,9 +111,8 @@ function SendForm({
   sending: boolean
   onSend: (choice: Record<string, unknown>) => void
 }) {
-  const { drafts } = useCode()
+  const { drafts, busy } = useItemActions()
   const [text, setText] = useDraft(drafts, REVIEW)
-  const { busy } = useWrites(drafts)
   // Such as whether the review only comments or asks for changes.
   const choice = together
     ? action.needs?.find(({ values }) => values?.length)

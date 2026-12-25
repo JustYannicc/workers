@@ -2,16 +2,14 @@
 import { Circle, CircleCheck } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
-import { runAction } from '../../api/calls'
 import { Age, PersonLabel } from '../../list/presentation'
 import type { ItemAction, Talk, TalkReply } from '../../types'
 import { findAction } from '../allowed-actions'
 import { clearDraft, useDraft } from '../drafts'
+import { useItemActions } from '../item-actions'
 import { SaidText } from '../SaidText'
-import { useWrites } from '../writes'
-import { failureOf, NotSent, STILL_SENDING, textField } from './actions'
+import { STILL_SENDING, textField } from './actions'
 import { CommentForm } from './CommentForm'
-import { useCode } from './code-context'
 import { OpenThere } from './OpenThere'
 import { ReasonButton } from './ReasonButton'
 import { readDrafts } from './review-drafts'
@@ -21,38 +19,25 @@ export const CARD =
 
 /** One conversation: under its line, or in the list of those without one. */
 export function ThreadCard({ thread }: { thread: Talk }) {
-  const { act, drafts } = useCode()
+  const { drafts, busy, run, start } = useItemActions()
   const [written, setWritten] = useDraft(drafts, thread.id)
   const [open, setOpen] = useState(!thread.resolved)
   const [writing, setWriting] = useState(written !== '')
-  const waits = useWrites(drafts).busy ? STILL_SENDING : undefined
-  const [failed, setFailed] = useState<string | null>(null)
+  const waits = busy ? STILL_SENDING : undefined
   const reply = findAction(thread.can, 'comment')
   const resolve = findAction(thread.can, 'resolve')
   const said: TalkReply[] = [thread, ...(thread.replies ?? [])]
   const missing = thread.more ?? 0
   const count = said.length + missing
 
-  /** Whether it was done. A failure stays in sight, and so does the text. */
-  const doIt = async (...args: Parameters<typeof act>) => {
-    setFailed(null)
-    try {
-      return await act(...args)
-    } catch (error) {
-      setFailed(failureOf(error))
-      return false
-    }
-  }
-  const answer = async (action: ItemAction) => {
-    const done = await doIt(action, 'Post this answer?', async () => {
-      if (readDrafts(drafts).answers[thread.id] !== written)
-        throw new NotSent(
-          'This answer was sent or changed in another window. Nothing was sent.',
-        )
-      await runAction(action, { [textField(action)]: written.trim() })
+  const answer = (action: ItemAction) => {
+    const extra = { [textField(action)]: written.trim() }
+    const still = () =>
+      readDrafts(drafts).answers[thread.id] === written ? extra : null
+    return run(action, still, thread.id, () => {
       clearDraft(drafts, thread.id, written)
+      setWriting(false)
     })
-    if (done) setWriting(false)
   }
 
   return (
@@ -78,15 +63,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
             variant="ghost"
             className="ml-auto"
             why={resolve.blocked?.why ?? waits}
-            onClick={() =>
-              void doIt(
-                resolve,
-                thread.resolved
-                  ? 'Open this conversation again?'
-                  : 'Resolve this conversation?',
-                async () => void (await runAction(resolve)),
-              )
-            }
+            onClick={() => start(resolve, thread.id)}
           >
             {thread.resolved ? 'Open again' : 'Resolve'}
           </ReasonButton>
@@ -111,11 +88,6 @@ export function ThreadCard({ thread }: { thread: Talk }) {
           ) : null}
         </div>
       ) : null}
-      {failed ? (
-        <p role="alert" className="mt-2 text-xs text-alert">
-          {failed}
-        </p>
-      ) : null}
       {open && reply ? (
         <div className="mt-2">
           {writing ? (
@@ -126,7 +98,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
               onText={setWritten}
               why={reply.blocked?.why ?? waits}
               onCancel={() => setWriting(false)}
-              onSubmit={() => answer(reply)}
+              onSubmit={() => void answer(reply)}
             />
           ) : (
             <ReasonButton

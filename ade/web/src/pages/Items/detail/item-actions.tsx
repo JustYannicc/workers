@@ -13,6 +13,11 @@ export interface Question {
   action: ItemAction
   /** Filled in already, for example with a comment that was begun. */
   filled: Extra
+  /**
+   * What goes along from the drafts as they are when it is sent. `null` when
+   * another window has sent them while the question stood here.
+   */
+  still?: () => Extra | null
   about?: string
   onDone?: () => void
 }
@@ -76,15 +81,27 @@ export function ItemActionsProvider({
 
   const run: ItemActions['run'] = async (action, what = {}, about, onDone) => {
     const before = latest
+    const nothing = {
+      action,
+      extra: {},
+      about,
+      before,
+      failure: null,
+      said: null,
+    }
     let outcome: Outcome = {
       became: 'refused',
       text: 'Something else is still on its way, here or in another window. Nothing was sent.',
     }
-    await alone(key, action, async () => {
+    const begun = await alone(key, action, async () => {
       setLast(key, null)
       const extra = typeof what === 'function' ? what() : what
       if (extra === null) {
-        outcome = { became: 'done', text: 'It was sent from another window.' }
+        outcome = {
+          became: 'done',
+          text: 'It was sent or changed in another window. Nothing was sent from here.',
+        }
+        setLast(key, { ...nothing, outcome })
         return
       }
       let failure: unknown = null
@@ -100,6 +117,8 @@ export function ItemActionsProvider({
       setLast(key, { ...facts, outcome, onDone })
       if (isThere(outcome)) onDone?.()
     })
+    // Said like everything else: who pressed it has to know.
+    if (!begun) setLast(key, { ...nothing, outcome })
     return outcome
   }
 
