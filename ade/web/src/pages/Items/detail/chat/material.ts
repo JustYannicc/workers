@@ -1,17 +1,27 @@
 import type { Cite, DiffLine } from '@/lib/cites/cite'
 import { MAX_QUOTE_CHARS } from '@/lib/cites/cite'
-import type { ItemAnswer, OnLines, Talk, TalkReply } from '../../types'
+import type {
+  ItemAnswer,
+  ItemText,
+  OnLines,
+  Talk,
+  TalkReply,
+} from '../../types'
+import { adfText } from '../readable-markdown'
 import { webUrl } from '../ServiceLink'
 import { placeOf } from '../talk-order'
 
 /** The newest ones say where it stands; the agent can read the rest itself. */
 const MOST_SAID = 20
 const REST = '\n… The rest is at the address.'
+const EARLIER = 'Earlier comments are left out; they are at the address.\n\n'
 
-const cut = (text: string) =>
-  text.length > MAX_QUOTE_CHARS
-    ? text.slice(0, MAX_QUOTE_CHARS - REST.length) + REST
-    : text
+const cut = (text: string, most = MAX_QUOTE_CHARS) =>
+  text.length > most ? text.slice(0, most - REST.length) + REST : text
+
+/** What somebody wrote, as words also where the service has its own format. */
+const wordsOf = ({ markup, value }: ItemText) =>
+  (markup === 'adf' ? adfText(value) : value).trim()
 
 /** What it is and what it says of itself. */
 function described({ item, body, checks }: ItemAnswer): string {
@@ -25,33 +35,36 @@ function described({ item, body, checks }: ItemAnswer): string {
     branch && `${branch.head} into ${branch.base}, commit ${branch.head_sha}`,
     failed.length > 0 &&
       `Failed checks: ${failed.map(({ name }) => name).join(', ')}`,
-    `\n${body.value.trim() || 'It has no description.'}`,
+    `\n${wordsOf(body) || 'It has no description.'}`,
   ]
     .filter(Boolean)
     .join('\n')
 }
 
 /** What people said last, without what is hidden or settled. */
-function conversation(talk: readonly Talk[]): string {
+function conversation({ talk, earlier }: ItemAnswer): string {
   const said = talk.flatMap((entry) => {
     if (entry.hidden || entry.resolved) return []
     const place = entry.on ? ` on ${placeOf(entry.on)}` : ''
     return [entry, ...(entry.replies ?? [])].flatMap(
       ({ who, body, hidden }: Talk | TalkReply) =>
-        body?.value.trim() && !hidden
-          ? [`${who?.name ?? 'Somebody'}${place}:\n${body.value.trim()}`]
+        body && !hidden && wordsOf(body)
+          ? [`${who?.name ?? 'Somebody'}${place}:\n${wordsOf(body)}`]
           : [],
     )
   })
-  // From the newest back, as far as they fit whole.
+  // From the newest back, as far as they fit whole; of the newest at least
+  // the start.
+  let left = MAX_QUOTE_CHARS - EARLIER.length
   const kept: string[] = []
-  let left = MAX_QUOTE_CHARS
   for (const one of said.slice(-MOST_SAID).reverse()) {
-    if (one.length + 2 > left) break
-    left -= one.length + 2
-    kept.unshift(one)
+    const part = kept.length === 0 ? cut(one, left) : one
+    if (part.length + 2 > left && kept.length > 0) break
+    left -= part.length + 2
+    kept.unshift(part)
   }
-  return kept.join('\n\n')
+  const isAll = kept.length === said.length && !earlier
+  return `${isAll || kept.length === 0 ? '' : EARLIER}${kept.join('\n\n')}`
 }
 
 /**
@@ -60,14 +73,14 @@ function conversation(talk: readonly Talk[]): string {
  * and the person sees each one in the box and can take it out.
  */
 export function materialOf(answer: ItemAnswer): Cite[] {
-  const { item, talk } = answer
+  const { item } = answer
   const url = webUrl(item.url) ?? ''
   const quote = (text: string, what: string): Cite => ({
     version: 1,
     text: cut(text),
     source: { kind: 'page', url, title: `${item.label}, ${what}` },
   })
-  const said = conversation(talk)
+  const said = conversation(answer)
   return [
     quote(described(answer), 'description'),
     ...(said ? [quote(said, 'conversation')] : []),
@@ -105,11 +118,14 @@ export function linesOf(
   }
 }
 
+export const WATCH_DAYS = 7
+
 /** One line that can't end or change the sentence it stands in. */
 const oneLine = (text: string) => text.replace(/[\s\p{Cc}`]+/gu, '')
 
 /** The `babysit` skill watches by the worker's own events, and stops there. */
 export function watchText({ item }: ItemAnswer): string {
   const end = item.kind === 'issue' ? 'closed' : 'merged or closed'
-  return `Babysit ${oneLine(webUrl(item.url) ?? item.id)} until it is ${end}.`
+  // The skill takes a week when nobody names an end; here it can be changed.
+  return `Babysit ${oneLine(webUrl(item.url) ?? item.id)} until it is ${end}, for ${WATCH_DAYS} days at most.`
 }

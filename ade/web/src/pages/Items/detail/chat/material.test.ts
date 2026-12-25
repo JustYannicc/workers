@@ -50,14 +50,39 @@ it('cuts a long description and keeps the newest of a long conversation', () => 
   expect(about.text).toMatch(/The rest is at the address\.$/)
   expect(talk.text).toContain('newbbb')
   expect(talk.text).not.toContain('oldbbb')
+  expect(talk.text).toMatch(/^Earlier comments are left out/)
+})
+
+it('takes the start of a comment that is too long by itself', () => {
+  const [, talk] = materialOf(
+    answerWith({
+      talk: [said('bot', { body: text('b'.repeat(20_000)) })],
+    }),
+  )
+  expect(talk.text.length).toBeLessThanOrEqual(MAX_QUOTE_CHARS)
+  expect(talk.text).toMatch(
+    /^Mira Holt:\nbbb[\s\S]*The rest is at the address\.$/,
+  )
+})
+
+it('takes the words out of a format of the service’s own', () => {
+  const value = JSON.stringify({
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'It is late.' }] },
+    ],
+  })
+  const [about] = materialOf(answerWith({ body: { markup: 'adf', value } }))
+  expect(about.text).toContain('It is late.')
+  expect(about.text).not.toContain('"type"')
 })
 
 it('says how a watch ends', () => {
   expect(watchText(answerWith())).toBe(
-    'Babysit https://code.example/harbor/ferry/pull/12 until it is merged or closed.',
+    'Babysit https://code.example/harbor/ferry/pull/12 until it is merged or closed, for 7 days at most.',
   )
   const issue = answerWith({}, { kind: 'issue' })
-  expect(watchText(issue)).toMatch(/until it is closed\.$/)
+  expect(watchText(issue)).toMatch(/until it is closed, for/)
 })
 
 it('takes chosen lines along with what the person wrote about them', () => {

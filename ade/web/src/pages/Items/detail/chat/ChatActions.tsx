@@ -9,27 +9,45 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { IconButton } from '@/components/ui/IconButton'
+import { listSkills } from '@/lib/backend/directory-prompts'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
+import { getIiiClient } from '@/lib/iii-client'
 import { linkErrorText, linkedItems, linkItem } from '@/lib/linked-items'
+import type { ItemKind } from '../../types'
 import { useItemActions } from '../item-actions'
 import { webUrl } from '../ServiceLink'
-import { materialOf, watchText } from './material'
+import { materialOf, WATCH_DAYS, watchText } from './material'
 import { useOpenChat } from './use-open-chat'
 
 const LIVE = new Set(['open', 'draft'])
 
-/** Whether the item's worker can tell a chat about news of it. */
-function useCanWatch(worker: string): boolean {
+/** By the kind of an item, the functions that watch one, as workers name them. */
+const WATCHES: Record<ItemKind, RegExp> = {
+  pull_request: /::(?:pr|mr|pull-request|merge-request)::watch$/,
+  issue: /::issue::watch$/,
+}
+
+/**
+ * Whether watching can work here: the item's worker tells a chat about news of
+ * this kind, and the skill that takes them is installed.
+ */
+function useCanWatch(worker: string, kind: ItemKind): boolean {
   const { data } = useQuery({
-    queryKey: ['items', 'can-watch', worker],
-    queryFn: async () =>
-      (await fetchFunctionsCatalog()).some(
-        ({ id }) => id.startsWith(`${worker}::`) && id.endsWith('::watch'),
-      ),
+    queryKey: ['items', 'can-watch', worker, kind],
+    queryFn: async () => {
+      const functions = await fetchFunctionsCatalog()
+      const isTold = functions.some(
+        ({ id }) => id.startsWith(`${worker}::`) && WATCHES[kind].test(id),
+      )
+      if (!isTold) return false
+      const skills = await listSkills(await getIiiClient())
+      return skills.some(({ id }) => id.split('/').at(-1) === 'babysit')
+    },
     staleTime: 60_000,
+    retry: false,
   })
   return data === true
 }
@@ -51,7 +69,7 @@ export function ChatActions() {
   const chats = useConversationsCtxOptional()
   const open = useOpenChat()
   const { links } = useChatCapabilities()
-  const canWatch = useCanWatch(worker)
+  const canWatch = useCanWatch(worker, answer.item.kind)
   const [said, setSaid] = useState<string | null>(null)
   if (!chats) return null
   const { item } = answer
@@ -101,7 +119,7 @@ export function ChatActions() {
               <Eye aria-hidden />
               <Row
                 title="Watch this for me"
-                more={`A new chat is told what happens, until it is ${item.kind === 'issue' ? 'closed' : 'merged or closed'}. It starts when you send it.`}
+                more={`A new chat is told what happens, until it is ${item.kind === 'issue' ? 'closed' : 'merged or closed'}, for ${WATCH_DAYS} days at most. It starts when you send it.`}
               />
             </DropdownMenuItem>
           ) : null}

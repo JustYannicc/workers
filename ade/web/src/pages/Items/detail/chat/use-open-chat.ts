@@ -13,7 +13,10 @@ export function useOpenChat() {
   const chats = useConversationsCtxOptional()
   if (!chats) return null
   return (text: string, material: readonly Cite[]) => {
-    const id = chats.createNew({ text, title: `${item.label} ${item.title}` })
+    // Not the item's own title: others wrote that, and it would stand there as
+    // if the person had named the chat so.
+    const title = `${item.label} in ${item.scope}`
+    const id = chats.createNew({ text, title })
     if (material.length > 0)
       chats.setDraftAttachments(
         id,
