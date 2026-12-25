@@ -17,7 +17,7 @@ vi.mock('@iii-dev/console-ui', () => {
 
 import { trustView } from '../lib/trust'
 import { createAskRenderer } from '.'
-import { TrustDetails } from './TrustDetails'
+import { TrustDetails, TrustWarnings } from './TrustDetails'
 
 /** What Claude Code's worker sends for a project cloned just now. */
 const claude = {
@@ -84,6 +84,7 @@ it('shows nothing for another card, an older worker or parts it cannot read', ()
     { found: 'x', risk: { marks: [null, { tone: 'danger' }] }, found_more: -1 },
   ]) {
     expect(renderToStaticMarkup(<TrustDetails trust={trust} />)).toBe('')
+    expect(renderToStaticMarkup(<TrustWarnings trust={trust} />)).toBe('')
   }
 })
 
@@ -101,7 +102,14 @@ it('folds a long list, never a warning, and says how many are missing', async ()
   const marks = Array.from({ length: 6 }, (_, index) => ({ tone: 'caution', text: `mark ${index}` }))
   const host = document.createElement('div')
   const root = createRoot(host)
-  await act(async () => root.render(<TrustDetails trust={{ ...claude, found, risk: { marks } }} />))
+  await act(async () =>
+    root.render(
+      <>
+        <TrustDetails trust={{ ...claude, found, risk: { marks } }} />
+        <TrustWarnings trust={{ ...claude, found, risk: { marks } }} />
+      </>,
+    ),
+  )
   expect(host.textContent).toContain('mark 5')
   expect(host.textContent).not.toContain('hook-4')
   const button = host.querySelector('button')
@@ -112,7 +120,8 @@ it('folds a long list, never a warning, and says how many are missing', async ()
   await act(async () => root.unmount())
 })
 
-it('stands above the question, so a warning is read before the choice', async () => {
+// Prevents: a warning that has scrolled away above the choices of a tall card.
+it('says what comes with the folder before the question, and warns right above Send', async () => {
   const question = { header: 'Folder', question: 'Do you trust this folder?', options: [{ label: 'Trust folder' }] }
   const entry = { session_id: 's1', question_id: 'q1', state: 'open', trust: claude }
   const iii = {
@@ -134,6 +143,8 @@ it('stands above the question, so a warning is read before the choice', async ()
   await act(async () => root.render(createAskRenderer({ iii } as unknown as Host).tryRender?.(message)))
   const text = host.textContent ?? ''
   expect(text).toContain('New here: cloned from github.com/acme/shop within the hour.')
-  expect(text.indexOf('New here')).toBeLessThan(text.indexOf('Trust folder'))
+  expect(text.indexOf('Comes with it')).toBeLessThan(text.indexOf('Do you trust'))
+  expect(text.indexOf('Trust folder')).toBeLessThan(text.indexOf('New here'))
+  expect(text.indexOf('New here')).toBeLessThan(text.indexOf('Send'))
   await act(async () => root.unmount())
 })

@@ -1036,7 +1036,8 @@
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
-/* A folder trust question: its warnings, then what the folder brings. */
+/* A folder trust question: what comes with the folder, and above the buttons
+   its warnings. */
 [data-iii-ui="harness"] .harness-ui-ask-trust {
   display: flex;
   flex-direction: column;
@@ -1047,6 +1048,8 @@
 [data-iii-ui="harness"] :is(.harness-ui-ask-trust-marks, .harness-ui-ask-trust-found) {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 4px;
   margin: 0;
   padding: 0;

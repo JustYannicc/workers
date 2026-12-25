@@ -5,9 +5,9 @@
 ### Added
 
 - **A folder trust question shows what it is about.** The card
-  now starts with the worker's warnings (a project cloned within the hour, for
-  example) and lists the folder's files that change what the agent does, with
-  their hooks and MCP servers. Claude Code's worker sent both already; nothing
+  now lists the folder's files that change what the agent does, with their hooks
+  and MCP servers, and right above its buttons the worker's warnings (a project
+  cloned within the hour, for example). Claude Code's worker sent both already; nothing
   showed them. Where a worker says that trusting counts for more than the
   folder, the card says so too.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
