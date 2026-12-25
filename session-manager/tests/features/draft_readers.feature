@@ -158,6 +158,19 @@ Feature: a draft stays a draft until it is sent
       """
     Then the response field "label" is "unsent.txt"
 
+  Scenario: an agent can neither replace the draft nor let go of its files
+    When an agent calls "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "something else", "attachment_ids": [] }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft" is "half-typed thought"
+    And the response field "meta.draft_attachments" has length 2
+
   # The message holds the file before the composer has let go of it.
   Scenario: once sent, the file is an agent's to read
     Given I call "session::append" with:

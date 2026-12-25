@@ -268,8 +268,9 @@ one with the harness's `__harness_session` in its metadata or one through `fp`,
 not there for it: `session::list-attachments` and the `@attachment` search leave
 it out, and reading it by its id answers `null`. Apps, the CLI and other workers
 read all of it, the harness itself included. Once a message holds the file, an
-agent reads it like any other. A file that was uploaded and never parked is not
-known to be a draft and is listed.
+agent reads it like any other. An agent's own `session::set-draft` is refused.
+This is no wall against an agent with a shell. A file that was uploaded and
+never parked is not known to be a draft and is listed.
 
 A file attached to a chat is mentioned as `@attachment(id="a_…")`, its
 stored attachment id. `session::attachments::mention::search` lists only the
@@ -402,8 +403,8 @@ trip through the main — the same fire-and-forget, unordered delivery as on
 any instance.)
 
 The `session::store::*` functions are deployment plumbing served only
-by fs-mode instances — deny them to agents like every other mutating
-surface.
+by fs-mode instances. A call made for an agent is refused; deny them to
+agents in the permissions too, like every other mutating surface.
 
 ## Configuration
 

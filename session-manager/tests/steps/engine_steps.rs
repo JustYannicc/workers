@@ -24,21 +24,31 @@ async fn engine_reachable(_world: &mut SessionWorld) {
 #[given(regex = r#"^over the engine I call "([^"]+)" with:$"#)]
 #[when(regex = r#"^over the engine I call "([^"]+)" with:$"#)]
 async fn engine_call(world: &mut SessionWorld, function: String, step: &Step) {
+    call(world, function, step, Value::Null).await;
+}
+
+/// The same call with the mark the harness puts on an agent's.
+#[when(regex = r#"^over the engine an agent calls "([^"]+)" with:$"#)]
+async fn engine_call_by_an_agent(world: &mut SessionWorld, function: String, step: &Step) {
+    let mark = json!({ "__harness_session": "s-agent" });
+    call(world, function, step, mark).await;
+}
+
+/// With `null` metadata it is a call without any.
+async fn call(world: &mut SessionWorld, function: String, step: &Step, metadata: Value) {
     let Some(iii) = world.engine.clone() else {
         return;
     };
     let raw = world.substitute(step.docstring.as_deref().unwrap_or("{}"));
     let payload: Value = serde_json::from_str(raw.trim())
         .unwrap_or_else(|e| panic!("payload docstring must be valid JSON: {e}"));
-    match iii
-        .call(CallRequest {
-            function_id: function,
-            payload,
-            action: None,
-            timeout_ms: Some(10_000),
-        })
-        .await
-    {
+    let request = CallRequest {
+        function_id: function,
+        payload,
+        action: None,
+        timeout_ms: Some(10_000),
+    };
+    match iii.call(request.metadata(metadata)).await {
         Ok(v) => {
             world.last_response = Some(v);
             world.last_error = None;
@@ -91,6 +101,22 @@ async fn engine_response_field(world: &mut SessionWorld, path: String, raw: Stri
     assert_eq!(
         actual, &expected,
         "engine response field `{path}` is {actual}, expected {expected}"
+    );
+}
+
+#[then(regex = r#"^the engine response has no field "([^"]+)"$"#)]
+async fn engine_response_field_absent(world: &mut SessionWorld, path: String) {
+    if world.engine.is_none() {
+        return;
+    }
+    let response = world
+        .last_response
+        .as_ref()
+        .expect("no engine call was made");
+    let found = lookup_path(response, &path);
+    assert!(
+        found.is_none(),
+        "expected `{path}` to be absent, got {found:?}"
     );
 }
 

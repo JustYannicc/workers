@@ -74,7 +74,7 @@ impl Deps {
     pub async fn withheld(&self, session_id: &str) -> Result<HashSet<String>, SessionError> {
         match self.reader {
             Reader::Anybody => Ok(HashSet::new()),
-            Reader::Agent => self.service.unsent_attachments(session_id).await,
+            Reader::Agent => self.service.unsent_attachments(session_id, None).await,
         }
     }
 
@@ -93,10 +93,11 @@ impl Deps {
             .find_attachment_meta(attachment_id, session_hint)
             .await?;
         match found {
-            Some(meta) => Ok(self
-                .withheld(&meta.session_id)
+            Some(meta) => Ok(!self
+                .service
+                .unsent_attachments(&meta.session_id, Some(attachment_id))
                 .await?
-                .contains(attachment_id)),
+                .is_empty()),
             None => Ok(false),
         }
     }

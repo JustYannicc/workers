@@ -2125,11 +2125,12 @@ impl SessionService {
 
     /// The attachments parked with the draft that no message holds: attached
     /// in the composer and not sent. A sent file can be parked again, in an
-    /// edited message say, and stays part of the history. The transcript is
-    /// read only while something is parked.
+    /// edited message say, and stays part of the history. `only` asks for one
+    /// file. The transcript is read only while something asked for is parked.
     pub async fn unsent_attachments(
         &self,
         session_id: &str,
+        only: Option<&str>,
     ) -> Result<HashSet<String>, SessionError> {
         let parked = self
             .store
@@ -2137,8 +2138,11 @@ impl SessionService {
             .await?
             .and_then(|meta| meta.draft_attachments)
             .unwrap_or_default();
-        let mut unsent: HashSet<String> =
-            parked.into_iter().map(|meta| meta.attachment_id).collect();
+        let mut unsent: HashSet<String> = parked
+            .into_iter()
+            .map(|meta| meta.attachment_id)
+            .filter(|id| only.is_none_or(|only| id == only))
+            .collect();
         if unsent.is_empty() {
             return Ok(unsent);
         }
