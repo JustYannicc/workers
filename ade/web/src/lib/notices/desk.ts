@@ -30,6 +30,9 @@ import { noticeTitle } from './words'
 export const TOOK_MS = 1_000
 /** A window that goes may only reload: then it is back in front by then. */
 export const HEIR_MS = 2_000
+/** The harness is starting, or away for a moment. */
+const TELL_AGAIN_MS = 2_000
+const TELL_AT_MOST = 5
 /** Take-backs remembered at most, the oldest go first. */
 const MAX_REMEMBERED = 500
 
@@ -49,6 +52,10 @@ export interface DeskEnv {
   settings: () => NoticeSettings
   permission: () => NoticePermission
   inUse: () => boolean
+  /** The person is here, though they clicked outside the page. */
+  used: () => void
+  /** The person did something about a notice. */
+  touched: () => void
   once: (key: string, act: () => Promise<boolean>) => Promise<boolean>
   play: (kind: CompletionBellKind) => Promise<boolean>
 }
@@ -114,6 +121,10 @@ export class NoticeDesk {
       return
     }
     if (this.isOver(notice) || (had && revision < had.revision)) return
+    if (ring === undefined && show_on === undefined) {
+      if (had && had.revision < revision) this.update(notice)
+      return
+    }
     const rings = ring === this.env.deviceId
     if ((!rings && show_on !== 'all') || !this.wants(notice)) {
       // A newer one, for another device: the older is no longer true here.
@@ -130,25 +141,29 @@ export class NoticeDesk {
   }
 
   /**
-   * What is open by the harness's word, asked at `mark`. Something that waited
-   * and is not in it any more goes; "done" stays, since the harness may be
-   * through with it before the person is. Only the `first` answer adds
-   * something, without a sound: what came while this browser was away.
+   * What is open by the harness's word, asked at `mark`: what is not in it any
+   * more goes. Only the `first` answer adds something, without a sound: what
+   * waits on the person, and what this page had up before a reload. "Done" is
+   * open for a day, seen or not; one nobody could be told of rings by itself.
    */
   readonly reconcile = (open: Notice[], mark: number, first: boolean): void => {
-    const known = new Set(open.map(noticeKey))
-    for (const [id, { notice, at }] of [...this.entries])
-      if (notice.kind !== 'done' && at <= mark && !known.has(noticeKey(notice)))
-        this.drop(id)
+    const known = new Map(open.map((notice) => [notice.id, notice]))
+    for (const [id, { notice, at }] of [...this.entries]) {
+      if (at > mark) continue
+      const now = known.get(id)
+      if (!now) this.drop(id)
+      else if (now.revision > notice.revision) this.update(now)
+    }
     if (!first) return
     const { window, windows } = this.env
     const held = new Set(takeHeld(window).map(noticeKey))
     for (const notice of open) {
       if (this.isOver(notice) || !this.wants(notice)) continue
-      const had = this.entries.get(notice.id)
-      if (had && had.notice.revision >= notice.revision) continue
+      const wasUp = held.has(noticeKey(notice))
+      if (this.entries.has(notice.id) || (notice.kind === 'done' && !wasUp))
+        continue
       this.entries.set(notice.id, { notice, at: this.events })
-      if (held.has(noticeKey(notice))) void this.notify(notice, windows.id)
+      if (wasUp) void this.notify(notice, windows.id)
     }
     this.refresh()
   }
@@ -168,9 +183,11 @@ export class NoticeDesk {
     this.dismissed.add(notice)
     this.env.windows.say({ type: 'dismissed', ...noticeRef(notice) })
     this.drop(notice.id)
+    this.env.touched()
   }
 
   readonly open = (notice: Notice): void => {
+    this.env.used()
     this.dismiss(notice)
     this.env.host.openChat(notice)
   }
@@ -240,6 +257,19 @@ export class NoticeDesk {
 
   // ── Showing ──
 
+  /** It says something else now, where it is shown: no news, and no sound. */
+  private update(notice: Notice): void {
+    const { id } = notice
+    const { drawn, told } = this.entries.get(id) ?? {}
+    if (!this.wants(notice)) {
+      this.drop(id)
+      return
+    }
+    this.entries.set(id, { notice, at: this.events, drawn, told })
+    if (this.system.isUp(id)) this.raise(notice)
+    this.refresh()
+  }
+
   private async show(notice: Notice): Promise<void> {
     const { windows } = this.env
     const front = windows.front()
@@ -254,21 +284,26 @@ export class NoticeDesk {
 
   /** A system notice, by the first window that can, while none is in front. */
   private async notify(notice: Notice, after = ''): Promise<void> {
-    const { windows, once, host, window } = this.env
+    const { windows, once } = this.env
     const wanted = () =>
       windows.front() === null &&
       this.canNotify() &&
       this.entry(notice) !== undefined
     if (!wanted()) return
-    await once(`system:${noticeKey(notice)}:${after}`, async () => {
-      if (!wanted()) return false
-      return this.system.show(notice, noticeTitle(notice), host.name(notice), {
-        shown: () => this.tell(notice),
-        click: () => {
-          window.focus()
-          this.open(notice)
-        },
-      })
+    await once(
+      `system:${noticeKey(notice)}:${after}`,
+      async () => wanted() && this.raise(notice),
+    )
+  }
+
+  private raise(notice: Notice): boolean {
+    const { host, window } = this.env
+    return this.system.show(notice, noticeTitle(notice), host.name(notice), {
+      shown: () => this.tell(notice),
+      click: () => {
+        window.focus()
+        this.open(notice)
+      },
     })
   }
 
@@ -283,8 +318,13 @@ export class NoticeDesk {
     const rang = await once(`sound:${noticeKey(notice)}`, async () =>
       wanted() ? play(bad ? 'failed' : 'completed') : false,
     )
-    // With no window in front and no system notice, the sound was all of it.
-    if (rang && windows.front() === null && !this.canNotify()) this.tell(notice)
+    // The sound was all of it: no toast over the chat itself, and none seen
+    // behind another app. Unsaid, the next device would ring as well.
+    const onlySound =
+      windows.front() === null
+        ? !this.canNotify()
+        : isOnScreen(notice, windows.chatsInFront())
+    if (rang && onlySound) this.tell(notice)
   }
 
   /** Whether the window in front has it, or it is over by itself. */
@@ -346,10 +386,14 @@ export class NoticeDesk {
     const entry = this.entry(notice)
     if (!entry || entry.told) return
     entry.told = true
-    const { windows, harness, deviceId } = this.env
+    const { window, windows, harness, deviceId } = this.env
     if (windows.front() === windows.id)
       windows.say({ type: 'took', ...noticeRef(notice) })
-    harness.shown(deviceId, notice).catch(() => {})
+    const say = (again: number): Promise<void> =>
+      harness.shown(deviceId, notice).catch(() => {
+        if (again > 0) window.setTimeout(() => say(again - 1), TELL_AGAIN_MS)
+      })
+    void say(TELL_AT_MOST - 1)
   }
 }
 

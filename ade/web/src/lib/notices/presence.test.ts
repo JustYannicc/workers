@@ -5,7 +5,10 @@ import {
   FakeNotification,
   FakeWindow,
   harness,
+  harnessIsReady,
+  notice,
   openBrowser,
+  show,
   wait,
 } from './testing'
 
@@ -54,26 +57,56 @@ describe('presence', () => {
     await wait(60_500)
     // Between two beats, so it was told because it changed.
     expect(last()?.used_at_ms_ago).toBeGreaterThanOrEqual(60_000)
+    const before = count()
     await wait(3_600_000)
-    expect(last()?.used_at_ms_ago).toBeGreaterThan(3_600_000)
+    expect(count()).toBe(before)
   })
 
-  it('N12: behind another app it is not in use, however short ago', async () => {
+  it('N12: behind another app it says so at once: no chat is in front', async () => {
     const window = await used('chat-a')
     window.blur()
     await wait(300)
     expect(last()?.chats).toEqual([])
-    expect(last()?.used_at_ms_ago).toBeGreaterThanOrEqual(60_000)
   })
 
-  it('N12: open but unused, it is heard of again within 90 seconds, always', async () => {
-    new FakeWindow()
-    await wait(1_000)
-    for (let i = 0; i < 20; i += 1) {
-      const before = count()
-      await wait(60_000)
-      expect(count()).toBeGreaterThan(before)
+  it('N10: in use, it is heard of every half minute', async () => {
+    const window = await used('chat-a')
+    const before = count()
+    for (let i = 0; i < 10; i += 1) {
+      await wait(30_000)
+      window.touch()
     }
+    expect(count() - before).toBe(10)
+  })
+
+  it('N35: the harness started again: an idle console says that it is there too', async () => {
+    new FakeWindow()
+    await wait(600_000)
+    const before = count()
+    harnessIsReady()
+    await wait(300)
+    expect(count()).toBe(before + 1)
+  })
+
+  it('N18: while the harness is starting it asks again', async () => {
+    harness.starting = true
+    await used()
+    expect(count()).toBe(0)
+    harness.starting = false
+    await wait(2_000)
+    expect(count()).toBe(1)
+  })
+
+  it('N13: a notice the person closed is told at once, not with the next beat', async () => {
+    const window = await used()
+    const asked = notice()
+    show(asked)
+    window.toasts()
+    const before = count()
+    window.touch()
+    window.notices.desk.dismiss(asked)
+    await wait(300)
+    expect(count()).toBe(before + 1)
   })
 
   it('N14: three windows are one device with one beat', async () => {
@@ -82,8 +115,8 @@ describe('presence', () => {
     await used('chat-a')
     const before = count()
     await wait(300_000)
-    // Ten beats, and the one that says it is no longer in use.
-    expect(count() - before).toBeLessThanOrEqual(12)
+    // A beat, and the one that says it is no longer in use.
+    expect(count() - before).toBe(2)
     expect(new Set(harness.presents.map((p) => p.device_id)).size).toBe(1)
   })
 
@@ -115,9 +148,9 @@ describe('presence', () => {
     new FakeWindow()
     await wait(1_000)
     front.crash()
-    const before = count()
-    await wait(60_000)
-    expect(count()).toBeGreaterThan(before)
+    await wait(50_000)
+    // Nobody has that chat in front any more.
+    expect(last()?.chats).toEqual([])
   })
 
   it('N27: a permission or a choice that changes is told', async () => {

@@ -66,6 +66,10 @@ export class SystemNotices {
     }
   }
 
+  isUp(id: string): boolean {
+    return this.up.has(id)
+  }
+
   close(id: string): void {
     const entry = this.up.get(id)
     this.up.delete(id)

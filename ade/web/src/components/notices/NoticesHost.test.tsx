@@ -15,7 +15,8 @@ import { DONE_TOAST_MS } from './NoticeToasts'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
-  hear: (_event: unknown) => {},
+  /** The notices' first, then the harness's start. */
+  handlers: [] as ((event: unknown) => void)[],
   observed: [] as string[],
   openConversation: vi.fn(),
   getSession: vi.fn(),
@@ -27,9 +28,9 @@ vi.mock('@/lib/iii-client', () => ({
     browserId: 'tab',
     call: mocks.call,
     on: (_id: string, handler: (event: unknown) => void) => {
-      mocks.hear = handler
+      mocks.handlers.push(handler)
       return () => {
-        mocks.hear = () => {}
+        mocks.handlers = mocks.handlers.filter((other) => other !== handler)
       }
     },
     observe: (source: string) => {
@@ -100,7 +101,7 @@ const notice = (patch: Partial<Notice> = {}): Notice => {
   }
 }
 const send = (op: 'show' | 'take-back', sent: Notice) =>
-  mocks.hear({ op, notice: sent, ring: noticeDeviceId() })
+  mocks.handlers[0]({ op, notice: sent, ring: noticeDeviceId() })
 const show = (sent: Notice) =>
   act(async () => {
     send('show', sent)
@@ -130,6 +131,7 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.clearAllMocks()
   mocks.observed = []
+  mocks.handlers = []
   mocks.call.mockResolvedValue({ ok: true, open: [] })
   mocks.once.mockResolvedValue(true)
   place.mockReturnValue('here')
@@ -174,7 +176,10 @@ describe('NoticesHost', () => {
 
   it('N28: with notices the harness says who rings, until they are gone', async () => {
     await mount()
-    expect(mocks.observed).toEqual(['harness::notices::on-changed'])
+    expect(mocks.observed).toEqual([
+      'harness::notices::on-changed',
+      'harness::on-ready',
+    ])
     expect(await bell()).toBe(false)
     await act(async () => setChatCapabilitiesForTests({ notices: false }))
     expect(await bell()).toBe(true)
@@ -249,11 +254,24 @@ describe('NoticesHost', () => {
     expect(button('Open chat')).toBeUndefined()
   })
 
+  it('N18: "ok: false" is no answer: the bell stays until there is one', async () => {
+    mocks.call.mockResolvedValue({ ok: false, open: [notice()] })
+    await mount()
+    expect(await bell()).toBe(true)
+    expect(region()?.textContent ?? '').not.toContain('A chat needs you')
+    mocks.call.mockResolvedValue({ ok: true, open: [] })
+    await pass(3_000)
+    expect(await bell()).toBe(false)
+  })
+
   it('a beat every half minute draws nothing', async () => {
     await mount()
     const before = commits
     const asked = mocks.call.mock.calls.length
-    await pass(300_000)
+    for (let i = 0; i < 10; i += 1) {
+      window.dispatchEvent(new Event('pointerdown'))
+      await pass(30_000)
+    }
     expect(mocks.call.mock.calls.length).toBeGreaterThan(asked + 5)
     expect(commits).toBe(before)
   })

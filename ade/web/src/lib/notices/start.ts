@@ -64,6 +64,8 @@ export function startNotices(env: NoticesEnv): Notices {
     settings: getNoticeSettings,
     permission: getNoticePermission,
     inUse: () => presence.inUse(),
+    used: () => presence.used(),
+    touched: () => presence.touched(),
     once: oncePerBrowser,
     play: env.play,
   })
