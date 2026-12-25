@@ -195,6 +195,32 @@ export function useItemFiles(
 }
 
 /**
+ * The threads and ticks as they are now, without the patches: those can't
+ * change for one commit, and are far more to send. Starts with what the first
+ * part of the files had, and is read again after a write or an event.
+ */
+export function useItemThreads(
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+  first: FilesAnswer | undefined,
+  visible: boolean,
+) {
+  return useQuery({
+    queryKey: [ROOT, 'threads', worker, id, headSha],
+    queryFn: () =>
+      callWorker<FilesAnswer>(worker, 'files', {
+        id,
+        ...(headSha ? { head_sha: headSha } : {}),
+      }),
+    initialData: first,
+    enabled: visible && first !== undefined,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+  })
+}
+
+/**
  * Reads again what a worker says has changed. Only `items::on-change`, which
  * is for pages: a watch's own events would count as a chat being there.
  */
