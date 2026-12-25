@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use iii_sdk::{Call, CallAction, CallRequest, IIIClient};
 
 use super::ON_CHANGED_FN;
-use super::wire::{Doing, PublishStatus, State, Stop, StopCode};
+use super::wire::{Doing, PublishChanged, PublishStatus, State, Stop, StopCode};
 use crate::jobs::now_ms;
 
 const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
@@ -27,7 +27,7 @@ pub trait Listener: Send + Sync {
 #[async_trait]
 impl Listener for IIIClient {
     async fn changed(&self, status: &PublishStatus) {
-        let Ok(payload) = serde_json::to_value(status) else {
+        let Ok(payload) = serde_json::to_value(PublishChanged::from(status)) else {
             return;
         };
         let probe = Call {

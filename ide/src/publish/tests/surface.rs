@@ -43,6 +43,33 @@ async fn an_agent_is_known_by_what_the_harness_says() {
     }
 }
 
+/// An agent may observe it without asking.
+#[test]
+fn the_event_says_that_something_changed_and_not_what() {
+    let status = PublishStatus {
+        id: "pub_1".to_string(),
+        path: "/w/shop".to_string(),
+        branch: Some("fix/till".to_string()),
+        state: State::Stopped,
+        step: Doing::Check,
+        done: Vec::new(),
+        commit: None,
+        pushed: None,
+        open: None,
+        pull_request: None,
+        open_at: None,
+        stop: Some(Stop::new(StopCode::SensitiveFiles, "It holds .env")),
+        session_id: Some("chat-1".to_string()),
+        started_at_ms: 1,
+        ended_at_ms: Some(2),
+    };
+    let event = serde_json::to_value(PublishChanged::from(&status)).unwrap();
+    assert_eq!(
+        event,
+        json!({ "id": "pub_1", "path": "/w/shop", "state": "stopped", "step": "check" })
+    );
+}
+
 #[tokio::test]
 async fn an_agent_says_what_it_saw_and_cannot_say_yes_for_the_person() {
     let world = World::new();

@@ -379,7 +379,7 @@ every device sees how far it is.
 | `shell::scm::next { path }` | Says what is left to do, and what would stop it. Writes nothing. |
 | `shell::scm::publish { path, seen, … }` | Starts a run, answers `{ id }` at once and goes on by itself. |
 | `shell::scm::publish-status { id }` or `{ path }` | How far a run is, or how it ended. By `path` the checkout's last one, `null` when there was none. |
-| `shell::scm::on-publish-changed` | Observe it, with args `{ path? }`: called with the same answer each time a run gets further. |
+| `shell::scm::on-publish-changed` | Observe it, with args `{ path? }`: called with `{ id, path, state, step }` each time a run gets further or ends. Ask `shell::scm::publish-status` for the rest. |
 
 `next` answers `{ root, branch?, head?, default_branch?, remote?, opens_into?,
 new_branch_address?, ahead, behind, changes, next, pull_request?, stops }`. The

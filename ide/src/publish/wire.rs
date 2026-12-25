@@ -315,8 +315,30 @@ pub enum Opened {
     Unsupported,
 }
 
-/// How far a run is, or how it ended. `shell::scm::on-publish-changed` is
-/// called with the same.
+/// What `shell::scm::on-publish-changed` is called with: that a run got
+/// further, and nothing of what it is about. An agent may observe it, and
+/// `shell::scm::publish-status` checks who asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PublishChanged {
+    pub id: String,
+    /// The checkout's top folder.
+    pub path: String,
+    pub state: State,
+    pub step: Doing,
+}
+
+impl From<&PublishStatus> for PublishChanged {
+    fn from(status: &PublishStatus) -> Self {
+        Self {
+            id: status.id.clone(),
+            path: status.path.clone(),
+            state: status.state,
+            step: status.step,
+        }
+    }
+}
+
+/// How far a run is, or how it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PublishStatus {
     pub id: String,

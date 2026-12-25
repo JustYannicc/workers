@@ -56,8 +56,8 @@ use run::Job;
 use runs::{Listener, Report, Runs};
 use settings::Remote;
 use wire::{
-    Allow, Doing, NextRequest, NextResponse, OpensInto, PublishRequest, PublishResponse,
-    PublishStatus, RemoteInfo, State, StatusRequest, Step,
+    Allow, Doing, NextRequest, NextResponse, OpensInto, PublishChanged, PublishRequest,
+    PublishResponse, PublishStatus, RemoteInfo, State, StatusRequest, Step,
 };
 use workers::Workers;
 
@@ -449,11 +449,11 @@ fn register_changed(iii: &IIIClient, resolver: ResolverCell) {
     iii.register_function(
         ON_CHANGED_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
-            .request_format(schema::<PublishStatus>())
-            .response_format(schema::<PublishStatus>())
+            .request_format(schema::<PublishChanged>())
+            .response_format(schema::<PublishChanged>())
             .description(
-                "Called each time a shell::scm::publish gets further or ends, with what \
-                 shell::scm::publish-status answers. Observe with args { path } naming any folder \
+                "Called each time a shell::scm::publish gets further or ends, with { id, path, \
+                 state, step }: ask shell::scm::publish-status for the rest. Observe with args { path } naming any folder \
                  in a checkout, or without for every checkout (INVALID_PATH when it is in none).",
             )
             .args_format::<PublishChangedArgs>()
