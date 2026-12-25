@@ -118,6 +118,9 @@ pub struct Row {
     pub harness: Option<String>,
     /// Why it can't be installed here, for the person. None: it may be.
     pub refusal: Option<String>,
+    /// It would come from npm, which first has to look inside its packages:
+    /// its page takes up to a few minutes.
+    pub npm: bool,
 }
 
 impl Row {
@@ -130,6 +133,7 @@ impl Row {
             authors: agent.authors.clone(),
             harness: agent.harness.map(str::to_string),
             refusal: agent.refusal(here),
+            npm: matches!(agent.way(here), Ok(Way::Npm(_))),
         }
     }
 }

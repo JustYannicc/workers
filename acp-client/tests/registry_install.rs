@@ -391,10 +391,15 @@ async fn a_program_nobody_signed_waits_for_a_second_yes() {
         fingerprint = at(&worker, Step::Unsigned).await.fingerprint;
         // A click on the page of another version.
         worker.registry_answer(answer("another", true)).unwrap_err();
+        let running = worker.registry_installed().await.unwrap().installing;
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].fingerprint, fingerprint);
         // It has not run.
         assert_eq!(desk.agent.log().len(), 0);
         worker.registry_answer(answer(&fingerprint, start)).unwrap();
         at(&worker, step).await;
+        let running = worker.registry_installed().await.unwrap().installing;
+        assert!(running.is_empty());
     }
     let late = answer(&fingerprint, true);
     worker.registry_answer(late).unwrap_err();
@@ -826,7 +831,7 @@ async fn an_agent_from_npm_is_installed_as_its_page_showed_it() {
     let page = page.await.unwrap();
     assert_eq!(page.refusal, None);
     let has = |words: &str| page.notes.iter().any(|note| note.contains(words));
-    assert!(has("can't tell who made them") && has("One of its packages wants"));
+    assert!(has("can't tell who made these packages") && has("One of its packages wants"));
     let program = page.program.as_ref().unwrap();
     assert_eq!(program.command, ["node_modules/made-up/agent"]);
     assert_eq!(program.npm.as_ref().unwrap().packages, 2);

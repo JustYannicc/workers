@@ -17,7 +17,7 @@ use super::{Agent, Download, Launch, Package, Platform};
 
 const FIRST_START: &str = "iii starts it once afterwards, to learn its models. From then on it can do on this computer whatever you can, whatever folder it is in.";
 const SIGNATURE: &str = "Who signed its program file, if anybody did, shows after the download.";
-const NPM: &str = "npm holds every package against its checksum, but iii can't tell who made them: a script has no signature.";
+const NPM: &str = "iii can't tell who made these packages: npm only holds each one against its checksum, and a script has no signature.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Page {

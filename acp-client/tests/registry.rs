@@ -149,6 +149,7 @@ async fn looking_through_the_list_asks_no_publisher_and_the_registry_once() {
     let all = list(&worker, "").await.unwrap();
     assert_eq!((all.agents.len(), all.more, all.problem), (2, 0, None));
     assert_eq!(all.agents[0].refusal, None);
+    assert!(!all.agents[0].npm);
     let why = all.agents[1].refusal.as_deref().unwrap();
     assert!(why.contains("no checksum"), "{why}");
     assert_eq!(list(&worker, "tw").await.unwrap().agents[0].id, "two");
@@ -240,7 +241,8 @@ async fn a_download_nobody_can_check_gives_way_to_npm() {
     both["distribution"]["npx"] = json!({"package": "made-up@1.2.3"});
     let desk = Desk::new(json!([both]));
     let worker = desk.worker();
-    assert_eq!(list(&worker, "").await.unwrap().agents[0].refusal, None);
+    let row = list(&worker, "").await.unwrap().agents.remove(0);
+    assert_eq!((row.refusal, row.npm), (None, true));
     // This computer has no npm, which only its page asks for.
     let page = show(&worker, "both").await.unwrap();
     assert!(page.refusal.unwrap().contains("there is no npm"));

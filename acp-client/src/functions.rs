@@ -475,7 +475,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.registry_installed().await.map_err(Error::Handler) }
         })
         .description(
-            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, and another version the list has.",
+            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, and another version the list has. Also the installs that run now.",
         )
         .metadata(internal()),
     );

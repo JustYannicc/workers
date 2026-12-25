@@ -103,6 +103,8 @@ pub struct Progress {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct InstalledAgents {
     pub agents: Vec<InstalledAgent>,
+    /// The installs that run now, also of agents not listed above.
+    pub installing: Vec<Progress>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -469,9 +471,12 @@ impl Manager {
                 id,
             }
         });
-        Ok(InstalledAgents {
-            agents: agents.collect(),
-        })
+        let agents = agents.collect();
+        let runs = lock(&self.installs.runs);
+        let installing = runs.values().map(|run| run.now());
+        let mut installing: Vec<Progress> = installing.filter(|p| !p.step.is_last()).collect();
+        installing.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(InstalledAgents { agents, installing })
     }
 
     /// The person saw the entry of this version: it takes over.
