@@ -346,6 +346,8 @@ what a client is sent for one reply grows with the square of its length.
   event was lost or it came in the middle, reads the message once with
   `session::get-message`, which answers its `revision`, and drops events up to
   that one. Without `after`, `changes` holds every block.
+- They carry the content alone. `usage` and whatever else a write changed come
+  with the end, or with `session::get-message`.
 - The write that ends the reply calls `session::on-message-updated` alone, with
   the whole message. It is what counts, whatever the pieces said.
 
