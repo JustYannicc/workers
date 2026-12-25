@@ -45,6 +45,7 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
             "
         author {{ ... on User {{ id }} ... on Bot {{ id }} }} isCrossRepository headRepository {{ id }} headRefName createdAt
         baseRef {{ target {{ oid ... on Commit {{ {ROOT} }} }} }} mergeable reviewDecision isInMergeQueue
+        body closingIssuesReferences(first: 100) {{ totalCount nodes {{ repository {{ id }} }} }}
         autoMergeRequest(includeStack: true) {{ enabledAt }}
         headRef {{
           ever: associatedPullRequests {{ totalCount }}
@@ -128,6 +129,8 @@ pub(super) struct Ends {
     /// Every commit it brings has one parent alone, and GitHub gave all of them:
     /// then there is no other such commit.
     pub is_line: bool,
+    /// The message of each commit it brings: none unless GitHub gave all of them.
+    pub messages: Option<Vec<String>>,
 }
 
 /// What GitHub said, and whether that is all that was asked.
@@ -148,22 +151,39 @@ impl Seen {
     }
 }
 
-/// What GitHub's comparison of two commits says: where they split off, and
-/// whether what came since is one line.
-pub(super) fn compared(found: &Value) -> Option<(String, bool)> {
+/// What GitHub's comparison of two commits says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Compared {
+    /// Where they split off.
+    pub since: String,
+    /// Whether what came since is one line.
+    pub is_line: bool,
+    /// The message of each of those, when these are all.
+    pub messages: Option<Vec<String>>,
+}
+
+pub(super) fn compared(found: &Value) -> Option<Compared> {
     let parents = found["parents"].as_array()?;
-    let is_line = found["total"] == parents.len() && parents.iter().all(|many| *many == 1);
-    Some((found["since"].as_str()?.to_string(), is_line))
+    let is_whole = found["total"] == parents.len();
+    let messages = found["messages"].as_array()?.iter();
+    let messages: Option<Vec<_>> = messages
+        .map(|one| one.as_str().map(str::to_string))
+        .collect();
+    Some(Compared {
+        since: found["since"].as_str()?.to_string(),
+        is_line: is_whole && parents.iter().all(|many| *many == 1),
+        messages: messages.filter(|all| is_whole && all.len() == parents.len()),
+    })
 }
 
 /// GraphQL compares too, and does not say where they split off.
-async fn compare(cfg: &Config, to: &Repo, tip: &str, head: &str) -> Option<(String, bool)> {
+async fn compare(cfg: &Config, to: &Repo, tip: &str, head: &str) -> Option<Compared> {
     let whole = |sha| whole_commit("commit", Some(sha)).ok().flatten();
     let (tip, head) = (whole(tip)?, whole(head)?);
     let (host, owner, name) = to.parts();
     // One page, the longest there is. With more commits it asks.
     let path = format!("repos/{owner}/{name}/compare/{tip}...{head}?per_page=250");
-    const ASKS: &str = "{since: .merge_base_commit.sha, total: .total_commits, parents: [.commits[].parents | length]}";
+    const ASKS: &str = "{since: .merge_base_commit.sha, total: .total_commits, parents: [.commits[].parents | length], messages: [.commits[].commit.message]}";
     let mut args = args(["api", &path, "--jq", ASKS]);
     push_host(&mut args, host);
     let out = run(cfg, &args, None).await.ok()?;
@@ -187,13 +207,15 @@ async fn ends(cfg: &Config, to: &Repo, vars: Value) -> Result<Option<Ends>, Erro
         return Ok(None);
     };
     let compared = compare(cfg, to, &tip, &head).await;
-    let is_line = compared.as_ref().is_some_and(|(_, is_line)| *is_line);
+    let is_line = compared.as_ref().is_some_and(|it| it.is_line);
+    let (since, messages) = compared.map_or((None, None), |it| (Some(it.since), it.messages));
     Ok(Some(Ends {
         name,
         head,
         tip,
-        since: compared.map(|(since, _)| since),
+        since,
         is_line,
+        messages,
     }))
 }
 

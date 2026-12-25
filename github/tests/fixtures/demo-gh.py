@@ -1054,7 +1054,7 @@ def comment(day, item, body, now, kind='IssueComment', **more):
 
 
 def merge_in(state, graph, item, now):
-    item.update(state='MERGED', mergedAt=iso(now), closedAt=iso(now), mergedBy=state['login'], mergeSha='e81f0d2', auto=None)
+    item.update(state='MERGED', into=item.get('base', 'main'), mergedAt=iso(now), closedAt=iso(now), mergedBy=state['login'], mergeSha='e81f0d2', auto=None)
     item['talk'].append({'__typename': 'MergedEvent', 'createdAt': iso(now), 'actor': state['login'], 'commit': {'abbreviatedOid': 'e81f0d2'}})
     for ref in item['closes']:
         tied = graph.tie(ref)
@@ -1077,7 +1077,7 @@ def edit(graph, item, f, me):
     for key, what in (('labels', 'label'), ('assignees', 'assignee')):
         item[key] += [x for x in given[f'--add-{what}'] if x not in item[key]]
         item[key] = [x for x in item[key] if x not in given[f'--remove-{what}']]
-    for flag, key in (('--title', 'title'), ('--body', 'body'), ('--milestone', 'milestone')):
+    for flag, key in (('--title', 'title'), ('--body', 'body'), ('--milestone', 'milestone'), ('--base', 'base')):
         if flag in f:
             item[key] = f[flag][0]
     if '--remove-milestone' in f:
@@ -1117,7 +1117,8 @@ def rest(state, graph, now, args, stdin):
         # Where they split off, and how many parents each commit since has.
         if state.get('uncompared'):
             refuse(404, 'Not Found')
-        print(json.dumps({'since': '5' * 40, 'total': 3, 'parents': [1, 1, 1], **state.get('compared', {})}))
+        found = {'since': '5' * 40, 'total': 3, 'parents': [1, 1, 1], **state.get('compared', {})}
+        print(json.dumps({'messages': ['Work'] * len(found['parents']), **found}))
         state.update(state.pop('after_compare', {}))
         for i in state['items']:
             i.update(i.pop('after_compare', {}))

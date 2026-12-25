@@ -8,6 +8,7 @@ use super::super::super::pr::{MergeMethod, MergeRequest};
 use super::super::super::rules::Standing;
 use super::super::super::writes::{BASE_MOVED, HEAD_MOVED};
 use super::checks::{self, Stop, Whose};
+use super::closing;
 use super::github::{Github, of_github};
 use super::look::{About, Seen};
 
@@ -160,6 +161,9 @@ fn itself(call: &MergeRequest, seen: &Seen, about: About) -> Result<(), Stop> {
             return asks("it took other branches in, or is too long, so it may change .github");
         }
         Err(Github::NotTold) => return asks("GitHub does not say whether it changes .github"),
+    }
+    if let Some(why) = closing::elsewhere(seen) {
+        return asks(why);
     }
     let mut later = Ok(());
     match of_checks(item) {

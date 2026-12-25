@@ -28,6 +28,14 @@ const STARTS: &str = "may start a workflow with the repository's secrets";
 /// Said when there is room for it, so that the warning means more without it.
 const UNKNOWN: &str = " (couldn't look it up in time)";
 const PUBLISHES: &str = "may publish or deploy with the repository's secrets";
+/// Of a branch from a commit id: GitHub also finds those of a stranger's fork.
+const STRANGER: &str =
+    ", maybe a stranger's commit, whose scripts CI may run with the repository's secrets";
+const SIGN: &str = "be the sign for the bot that lands it";
+const MAYBE_SIGN: &str = "be a sign for a bot, if one lands there";
+/// A commit as a person reads it. Two with the same first 7 letters can be made
+/// on purpose.
+pub(crate) const SHORT: usize = 16;
 
 /// What a call says to the person.
 #[derive(Debug, Default)]
@@ -46,6 +54,10 @@ pub(crate) struct Said {
     pub publishes: bool,
     /// It can be the last thing that an auto-merge waits for.
     pub merges: bool,
+    /// It names a commit that may be nobody's here.
+    pub stranger: bool,
+    /// A bot that lands there may take it for its sign.
+    pub bot: bool,
 }
 
 /// What GitHub said of it in time, or a moment ago. Without that the line
@@ -62,6 +74,10 @@ pub(crate) struct Heard {
     pub why: Option<String>,
     /// Whether the branch has a merge queue: for a merge alone too.
     pub queue: Option<bool>,
+    /// The merge closes issues of other repositories.
+    pub elsewhere: bool,
+    /// Whether a bot lands there and would take this for its sign.
+    pub bot: Option<bool>,
 }
 
 impl Said {
@@ -72,17 +88,30 @@ impl Said {
     }
 
     /// What may happen by itself then, in words that are always the same.
-    fn sets_off(&self, listens: Option<bool>) -> String {
-        let may = match (self.publishes, self.starts && listens != Some(false)) {
+    fn sets_off(&self, heard: &Heard) -> String {
+        if self.stranger {
+            return STRANGER.into();
+        }
+        let may = match (self.publishes, self.starts && heard.listens != Some(false)) {
             (true, _) => Some(PUBLISHES),
             (_, true) => Some(STARTS),
             _ => None,
         };
-        match (may, self.merges) {
-            (None, false) => String::new(),
-            (None, true) => ", and may merge with auto-merge on".into(),
-            (Some(may), false) => format!(", which {may}"),
-            (Some(may), true) => format!(", which {may}, or merge with auto-merge on"),
+        let sign = match heard.bot {
+            _ if !self.bot => None,
+            Some(false) => None,
+            Some(true) => Some(SIGN),
+            None => Some(MAYBE_SIGN),
+        };
+        match (may, self.merges, sign) {
+            (None, false, None) => String::new(),
+            (None, true, None) => ", and may merge with auto-merge on".into(),
+            (Some(may), false, None) => format!(", which {may}"),
+            (Some(may), true, None) => format!(", which {may}, or merge with auto-merge on"),
+            (None, false, Some(sign)) => format!(", which may {sign}"),
+            (None, true, Some(sign)) => format!(", which may auto-merge it, or {sign}"),
+            (Some(may), false, Some(sign)) => format!(", which {may}, or {sign}"),
+            (Some(may), true, Some(sign)) => format!(", which {may}, auto-merge it, or {sign}"),
         }
     }
 
@@ -95,17 +124,25 @@ impl Said {
             .filter(|(_, text)| !text.trim().is_empty());
         let parts: Vec<_> = parts.chain(&self.more).collect();
         let mut line = format!("GitHub: {}", self.does);
-        let how = format!("{}{}", self.how, self.sets_off(heard.listens));
+        let how = format!("{}{}", self.how, self.sets_off(heard));
         let room = match parts.len() {
             0 => 0,
             1 => 2 + TEXTS / 2,
             _ => 2 + TEXTS,
         };
-        let left = LINE.checked_sub(long(&line) + long(&how) + room)?;
-        let naming = naming(&self.named(), left);
+        let spare = LINE.checked_sub(long(&line) + long(&how))?;
+        let names = self.named();
+        let left = match spare.checked_sub(room) {
+            Some(left) => left,
+            // The texts give way to what it does: at least their number stands.
+            None if spare >= long(&naming(&names, 0)) + long(&count(parts.len())) => 0,
+            None => return None,
+        };
+        let naming = naming(&names, left);
         // Their number alone may take some of the room of the texts.
         let mut left = left.saturating_sub(long(&naming));
-        let is_unknown = self.starts && !self.publishes && heard.listens.is_none();
+        let is_unknown =
+            self.starts && !self.publishes && !self.stranger && heard.listens.is_none();
         let has_room = is_unknown && long(UNKNOWN) <= left;
         let unknown = if has_room { UNKNOWN } else { "" };
         left -= long(unknown);
@@ -126,9 +163,25 @@ impl Said {
         line.push_str(unknown);
         line.push_str(&naming);
         for (n, (what, text)) in parts.iter().enumerate() {
-            line.push_str(if n == 0 { ": " } else { ", " });
             let left = LINE - long(&line);
             let after = parts.len() - n - 1;
+            let least = 2 + what.len() + 4;
+            if n == 0 && left < least + if after > 0 { TEXTS / 2 } else { 0 } {
+                let more = match after {
+                    0 => String::new(),
+                    more => format!(", and {more} more"),
+                };
+                // A few letters of the first one, or none of any.
+                if least + long(&more) <= left {
+                    let most = left - 2 - what.len() - long(&more);
+                    line.push_str(&format!(": {what}{}{more}", quoted(text, most)));
+                } else {
+                    line.push_str(&count(parts.len()));
+                }
+                break;
+            }
+            line.push_str(if n == 0 { ": " } else { ", " });
+            let left = LINE - long(&line);
             if n > 0 && after > 0 && left < TEXTS {
                 line.push_str(&format!("and {} more", after + 1));
                 break;
@@ -143,6 +196,20 @@ impl Said {
         }
         Some(line)
     }
+}
+
+/// How many texts there are, where none of them has room.
+fn count(texts: usize) -> String {
+    match texts {
+        0 => String::new(),
+        1 => ": 1 text".into(),
+        more => format!(": {more} texts"),
+    }
+}
+
+/// The first letters of a commit's id, as a person reads it.
+pub(crate) fn short(sha: &str) -> String {
+    whole(&sha.chars().take(SHORT).collect::<String>())
 }
 
 /// In quotes and whole. A letter of another alphabet can look like one of ours:
@@ -424,13 +491,16 @@ mod tests {
                 let mut heard = titled(&long);
                 heard.event = Some("push".into());
                 let (bare, titled) = (given.line(&Heard::default()), given.line(&heard));
-                let room = LINE - "GitHub: do it".len() - [0, 32, 62, 62, 62][texts];
+                // Of the texts at least their number has to fit.
+                let room = LINE - "GitHub: do it".len() - count(texts).len();
                 assert_eq!(bare.is_some(), how <= room, "{how} {texts}");
                 assert_eq!(bare.is_some(), titled.is_some(), "{how} {texts}");
                 for line in bare.iter().chain(&titled) {
                     assert!(line.chars().count() <= LINE, "{line}");
                     assert!(line.contains(&"h".repeat(how)), "{line}");
-                    assert!(texts == 0 || line.contains("\"ttt"), "{line}");
+                    let has_room = how + 62 <= room;
+                    let shown = if has_room { "\"ttt" } else { "t" };
+                    assert!(texts == 0 || line.contains(shown), "{line}");
                 }
             }
         }
@@ -488,6 +558,64 @@ mod tests {
                 assert!(line.contains(STARTS) && line.contains("naming "), "{line}");
             }
         }
+    }
+
+    /// What is not known takes the most room, so that nothing GitHub says later
+    /// makes a line too long.
+    #[test]
+    fn a_sign_for_a_bot_is_said_unless_none_lands_there() {
+        for (starts, merges) in [(false, false), (true, false), (false, true), (true, true)] {
+            let given = Said {
+                starts,
+                merges,
+                bot: true,
+                ..said("x", "", &[])
+            };
+            let line = |bot| {
+                let heard = Heard {
+                    listens: Some(true),
+                    bot,
+                    ..Heard::default()
+                };
+                given.line(&heard).unwrap()
+            };
+            assert!(line(Some(true)).ends_with(SIGN), "{}", line(Some(true)));
+            assert!(line(None).ends_with(MAYBE_SIGN), "{}", line(None));
+            assert!(line(None).len() > line(Some(true)).len());
+            assert!(!line(Some(false)).contains("bot"));
+        }
+        let none = said("x", "", &[]).line(&Heard::default()).unwrap();
+        assert!(!none.contains("bot"));
+    }
+
+    #[test]
+    fn the_texts_give_way_to_what_a_call_does() {
+        let mut shapes = std::collections::BTreeSet::new();
+        for texts in [
+            vec!["one"],
+            vec!["One text that is long", "two"],
+            vec!["@mira", "2", "3"],
+        ] {
+            for how in 0..=LINE {
+                let given = said("do it", &"h".repeat(how), &texts);
+                let line = given.line(&titled("A title"));
+                let Some(line) = line else {
+                    // Not one letter more has room.
+                    assert!(how > LINE - 45, "{how} {texts:?}");
+                    continue;
+                };
+                assert!(line.chars().count() <= LINE, "{line}");
+                assert!(line.contains(&"h".repeat(how)), "{line}");
+                assert_eq!(line.contains("naming"), texts[0] == "@mira", "{line}");
+                let rest = line.rsplit('h').next().unwrap();
+                shapes.insert(match rest {
+                    rest if rest.ends_with(" text") || rest.ends_with(" texts") => "their number",
+                    rest if rest.ends_with(" more") => "the first",
+                    _ => "all",
+                });
+            }
+        }
+        assert_eq!(shapes.len(), 3, "{shapes:?}");
     }
 
     #[test]

@@ -56,6 +56,7 @@ fn good() -> Value {
         "isCrossRepository": false, "headRepository": { "id": "R" }, "reviewDecision": null
     });
     let more = json!({
+        "body": "Closes #478", "closingIssuesReferences": list(vec![json!({ "repository": { "id": "R" } })]),
         "createdAt": "2026-12-18T12:00:00Z", "timelineItems": { "filteredCount": 0 },
         "again": { "nodes": [] },
         "baseRef": { "target": { "oid": BASE, "tree": root("g") } },
@@ -103,6 +104,7 @@ fn seen(data: Value) -> Seen {
             tip: BASE.into(),
             since: Some(SINCE.into()),
             is_line: true,
+            messages: Some(vec!["Work".into()]),
         }),
         at: Some("2026-12-18T17:26:00Z".parse().unwrap()),
     }
@@ -158,6 +160,12 @@ fn everything_has_to_hold_and_be_told() {
         (item("mergeable"), json!("CONFLICTING")),
         (item("potentialMergeCommit"), json!({})),
         (item("createdAt"), json!("a moment ago")),
+        (item("title"), json!("Fix acme/other#1")),
+        (
+            item("closingIssuesReferences"),
+            json!({ "totalCount": 101, "nodes": [] }),
+        ),
+        ("/r0/nameWithOwner".into(), json!(7)),
         (item("again"), json!({ "nodes": [{}] })),
         // The checks may be of another one.
         (item("headRef/ever/totalCount"), json!(2)),
@@ -493,30 +501,111 @@ fn a_look_counts_for_the_two_that_were_compared() {
 #[test]
 fn one_line_of_commits_is_told_whole() {
     let of = |more: Value| {
-        let mut found = json!({ "since": SINCE, "total": 2, "parents": [1, 1] });
-        found
-            .as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
+        let mut found = json!({
+            "since": SINCE, "total": 2, "parents": [1, 1], "messages": ["One", "Two"]
+        });
+        let fields = more.as_object().unwrap().clone();
+        found.as_object_mut().unwrap().extend(fields);
         super::look::compared(&found)
     };
-    let since = SINCE.to_string();
-    assert_eq!(of(json!({})), Some((since.clone(), true)));
-    assert_eq!(
-        of(json!({ "total": 0, "parents": [] })),
-        Some((since.clone(), true))
-    );
-    for odd in [
-        json!({ "total": 3 }),
-        json!({ "total": null }),
-        json!({ "parents": [1, 2] }),
-        json!({ "parents": [1, 0] }),
-        json!({ "parents": [1, null] }),
+    let told = of(json!({})).unwrap();
+    assert_eq!((told.since.as_str(), told.is_line), (SINCE, true));
+    assert_eq!(told.messages, Some(vec!["One".into(), "Two".into()]));
+    let none = of(json!({ "total": 0, "parents": [], "messages": [] })).unwrap();
+    assert_eq!((none.is_line, none.messages), (true, Some(Vec::new())));
+    for (odd, has_messages) in [
+        (json!({ "total": 3 }), false),
+        (json!({ "total": null }), false),
+        (json!({ "parents": [1, 2] }), true),
+        (json!({ "parents": [1, 0] }), true),
+        (json!({ "parents": [1, null] }), true),
     ] {
-        assert_eq!(of(odd.clone()), Some((since.clone(), false)), "{odd}");
+        let told = of(odd.clone()).unwrap();
+        assert!(!told.is_line, "{odd}");
+        assert_eq!(told.messages.is_some(), has_messages, "{odd}");
     }
-    assert_eq!(of(json!({ "since": null })), None);
-    assert_eq!(of(json!({ "parents": null })), None);
+    for messages in [json!(["One"]), json!(["One", null])] {
+        let told = of(json!({ "messages": messages })).unwrap();
+        assert_eq!((told.is_line, told.messages), (true, None));
+    }
+    for part in ["since", "parents", "messages"] {
+        assert_eq!(of(json!({ part: null })), None, "{part}");
+    }
+}
+
+/// GitHub closes them with the merge, wherever the account may.
+#[test]
+fn issues_of_other_repositories_are_not_closed_by_the_way() {
+    let item = |field: &str| format!("{ITEM}/{field}");
+    let closes = |got: Result<(), Stop>, word: &str| match got {
+        Err(Stop::Asks(why)) => assert!(why.contains(word), "{why}"),
+        got => panic!("{word}: {got:?}"),
+    };
+    let other = "closes issues in other repositories";
+    for about in [About::Merge, About::Queue] {
+        for (at, value) in [
+            (item("title"), json!("Retry, fixes acme/other#1")),
+            (
+                item("body"),
+                json!("Fixes https://github.com/acme/other/issues/1"),
+            ),
+            (
+                item("closingIssuesReferences"),
+                list(vec![
+                    json!({ "repository": { "id": "R" } }),
+                    json!({ "repository": { "id": "R2" } }),
+                ]),
+            ),
+            (
+                item("closingIssuesReferences"),
+                list(vec![json!({ "repository": null })]),
+            ),
+        ] {
+            closes(decided(with(&at, value), json!({}), about), other);
+        }
+        // A pull request has no text at all.
+        let bare = with(&item("body"), Value::Null);
+        assert_eq!(decided(bare, json!({}), about), Ok(()));
+        let mut said = seen(good());
+        let ends = said.ends.as_mut().unwrap();
+        ends.messages = Some(vec![
+            "Work".into(),
+            "Retry\n\nResolves: acme/other#1".into(),
+        ]);
+        closes(judged(&said, json!({}), about), other);
+        said.ends.as_mut().unwrap().messages = None;
+        closes(judged(&said, json!({}), about), "messages of its commits");
+        for unsaid in [
+            json!({ "totalCount": 2, "nodes": [] }),
+            json!({}),
+            Value::Null,
+        ] {
+            let got = decided(
+                with(&item("closingIssuesReferences"), unsaid),
+                json!({}),
+                about,
+            );
+            closes(got, "which issues it closes");
+        }
+    }
+    // It is on the line, whole, also with everything else there is.
+    let heard = Heard {
+        elsewhere: true,
+        title: Some("T".repeat(300)),
+        why: Some("w".repeat(300)),
+        ..Heard::default()
+    };
+    for bot in [Some(true), Some(false), None] {
+        let call = call(
+            json!({ "repo": "a-long-owner/a-project", "number": 1234, "head_sha": HEAD, "base": "main", "auto": true }),
+        );
+        let said = line(&call, &heard, bot).unwrap();
+        assert!(said.contains(", closes issues elsewhere"), "{said}");
+        assert!(
+            said.chars().count() <= super::super::super::line::LINE,
+            "{said}"
+        );
+    }
 }
 
 /// What the checks say, for these and one more that passed.
@@ -856,7 +945,7 @@ fn the_line_has_the_commit_and_the_branch_whole() {
         call(all)
     };
     let none = Heard::default();
-    let plain = r#"GitHub: merge pull request #482 in "acme/shop", commit "9f2c1ab", into "main", squashed into one commit"#;
+    let plain = r#"GitHub: merge pull request #482 in "acme/shop", commit "9f2c1ab000000000", into "main", squashed into one commit"#;
     assert_eq!(line(&read(json!({})), &none, Some(false)).unwrap(), plain);
     let heard = Heard {
         title: Some("Retry".into()),
@@ -866,11 +955,11 @@ fn the_line_has_the_commit_and_the_branch_whole() {
     let all = json!({ "method": "rebase", "delete_branch": true, "auto": true });
     assert_eq!(
         line(&read(json!({})), &heard, Some(true)).unwrap(),
-        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", commit "9f2c1ab", into "main", squashed into one commit, past the bot that lands there. It asks since the check "e2e" ended as "FAILURE""#
+        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", commit "9f2c1ab000000000", into "main", squashed into one commit, past its landing bot. It asks since the check "e2e" ended as "FAILURE""#
     );
     let said = line(&read(all), &none, Some(false)).unwrap();
     assert!(
-        said.ends_with(", rebased or as a merge queue does it, then delete its branch, now, or later by itself, with whatever is pushed until then"),
+        said.ends_with(", rebased or by a merge queue, then delete its branch, now or later by itself, with what is pushed by then"),
         "{said}"
     );
     // Every field changes it.
@@ -922,23 +1011,23 @@ fn the_line_has_the_commit_and_the_branch_whole() {
                     "{said}"
                 );
                 assert!(said.contains(&format!("into \"{}\", ", "b".repeat(length))));
-                assert_eq!(said.contains(", past the bot"), bot == Some(true), "{said}");
-                assert_eq!(said.contains(", maybe past a bot"), bot.is_none(), "{said}");
                 assert_eq!(
-                    said.contains("later by itself, with whatever"),
-                    auto,
+                    said.contains(", past its landing bot"),
+                    bot == Some(true),
                     "{said}"
                 );
+                assert_eq!(
+                    said.contains(", maybe past a landing bot"),
+                    bot.is_none(),
+                    "{said}"
+                );
+                assert_eq!(said.contains("later by itself, with what"), auto, "{said}");
                 // How it is merged there is not up to the call.
                 let is_queue = heard.queue == Some(true);
-                assert_eq!(
-                    said.contains(", as its merge queue does it"),
-                    is_queue,
-                    "{said}"
-                );
+                assert_eq!(said.contains(", by its merge queue"), is_queue, "{said}");
                 assert_eq!(said.contains("squashed"), !is_queue, "{said}");
                 assert_eq!(
-                    said.contains(" or as a merge queue"),
+                    said.contains(" or by a merge queue"),
                     auto && !is_queue,
                     "{said}"
                 );

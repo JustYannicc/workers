@@ -9,6 +9,7 @@
 //! GitHub lets such an account through then.
 
 mod checks;
+mod closing;
 mod decision;
 mod github;
 mod landing;
@@ -36,7 +37,7 @@ use super::super::writes::whole_commit;
 use super::super::{FunctionSpec, OK, TextResponse, expect_ok, spec};
 use super::calls::Needs;
 use super::memory::{self, Key};
-use super::{WITHIN_MS, place};
+use super::{WITHIN_MS, place, turn};
 use crate::config::{Config, Landing};
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
@@ -169,6 +170,8 @@ async fn merge(
         ));
     }
     let label = bot.map(|bot| bot.label.as_str());
+    // Until it is merged: no edit sends it into another branch meanwhile.
+    let _turn = turn(cfg, NOTHING).await?;
     let mut seen = look(cfg, &written, &call, about, label).await?;
     let rests = !asked && !matches!(standing, Standing::Asks(_));
     if call.auto != Some(true) && is_working(&seen, rests) {
@@ -208,6 +211,7 @@ async fn merge(
             let key = key.and(&ways(&call, head, base));
             let heard = Heard {
                 queue: item["isMergeQueueEnabled"].as_bool(),
+                elsewhere: closing::elsewhere(&seen) == Some(closing::CLOSES),
                 title: item["title"].as_str().map(str::to_string),
                 why: Some(why.to_string()),
                 ..Heard::default()
@@ -265,10 +269,10 @@ async fn describe(iii: &IIIClient, cfg: &Config, held: Held) -> (String, bool) {
         return refusal(TOO_LONG);
     }
     let until = tokio::time::Instant::now() + within;
-    let bot = tokio::time::timeout_at(until, rules::has_a_bot(iii, &call.repo));
+    let bot = tokio::time::timeout_at(until, rules::bots_by_name(iii, &call.repo));
     let heard = hear(cfg, &call, until);
     let (bot, heard) = tokio::join!(bot, heard);
-    let bot = bot.ok().flatten();
+    let bot = bot.ok().flatten().map(|bots| !bots.is_empty());
     if heard.queue == Some(true) && call.auto != Some(true) {
         return refusal("The branch has a merge queue, so it needs `auto: true`.");
     }

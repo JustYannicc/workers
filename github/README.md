@@ -390,11 +390,17 @@ say counts as missing:
 - `method` is `squash` or `merge`. A `rebase` asks: it brings in each commit by
   itself, and one that changes `.github` as the branch did meanwhile, with a later
   one that takes it back, takes back what the branch has.
+- It closes no issue of another repository. GitHub does that with the merge, for a
+  word like `Fixes` before `acme/engine#4` or before its address, in the title,
+  the text or the message of a commit. Issues of its own repository are closed.
 - With `delete_branch`, no other open pull request comes from that branch or goes
   into it.
 
 It merges exactly the commit it looked at (`--match-head-commit`), whether the
-call named it or not.
+call named it or not. GitHub ties a merge to nothing but the commit, so while one
+is looked at and merged, `github::pr::edit` and `github::pr::edit-any` wait, which
+can send it into another branch, and a merge waits for them. Who waits longer than
+`default_timeout_ms` is refused with `busy`, and nothing was written.
 
 **`queue`** is for a repository where a bot lands. There `github::pr::merge`
 writes `comment`, with the whole id of the commit for `{head}`, puts `label` on,
@@ -418,10 +424,12 @@ bot lands, and these ask everywhere.
 
 **`github::pr::merge-any`** needs `head_sha` and `base`, and merges that commit
 into that branch or nothing. The refusal of the other one has both. Its line says
-them whole, how it is merged, whether the branch is deleted, whether it goes past
-a bot, also when nobody can tell, and why it asks. `refuse` holds for it too. Where
-the branch has a merge queue it needs `auto: true` (`merge_queue`): gh leaves it to
-the queue then, which merges later, with whatever is pushed until then.
+them, the commit by its first 16 letters and the branch whole, how it is merged,
+whether the branch is deleted, whether it goes past a bot, also when nobody can
+tell, whether it closes issues in other repositories, and why it asks. `refuse`
+holds for it too. Where the branch has a merge queue it needs `auto: true`
+(`merge_queue`): gh leaves it to the queue then, which merges later, with whatever
+is pushed until then.
 
 A yes changes nothing about these, so nobody is asked for one: `not_mergeable`
 (closed, a draft, a conflict, or something that a protection asks for),
@@ -508,8 +516,13 @@ name or the number means, `…-any` is refused too, with `github_error`.
 Each `…-any` has its describer, `…-any::describe`, marked `read_only`. Its line
 says what is done, where, to which number and to whom it is assigned; what that
 can set off, in words that are always the same; whom it names, as many as fit
-and how many more; then the title and the texts as far as they fit. When the
-first two don't fit, the call is refused with `too_long`.
+and how many more; then the title and the texts as far as they fit, or how many
+there are. When the first two don't fit, the call is refused with `too_long`. A
+commit is shown by its first 16 letters.
+
+Of a call that a landing bot may take for its sign (its label put on or taken off,
+another base, any text on a pull request) the line says so, also when nobody can
+tell whether one lands there.
 
 The line also has the title of the pull request or the issue, the name of a run
 and what started it, and it leaves the warning out when no workflow listens. The
@@ -563,10 +576,18 @@ nothing tells its clicks from theirs, and no approval gate is in between.
   commit then. A check that turns red stops the merge only when the branch
   requires it, and an account that may go past a protection still can when the
   base moves in that moment. When the branch takes back a change of `.github` just
-  then, the merge can bring it in again. Right after a push GitHub may not have the workflows
-  yet that are about to start.
+  then, the merge can bring it in again. Right after a push GitHub may not have
+  the workflows yet that are about to start.
 - When the repository deletes branches by itself after a merge, GitHub sends the
   pull requests that go into such a branch to another one.
+- Everything else that can change where a pull request goes waits for no merge:
+  `github::api`, `github::exec`, and whoever works on GitHub itself. A policy that
+  lets one of the two run opens that moment too.
+- `github::branch::create-any` from a commit id can't tell whose commit it is, so
+  its line always says that it may be a stranger's.
+- When the stored configuration is gone, and not just out of reach, nobody knows
+  which projects take no work by AI: `github::pr::create-any` opens there after a
+  yes.
 - A script or an action that a workflow calls can look at the branch, the message
   or the labels too. What it writes to `GITHUB_ENV` or `GITHUB_OUTPUT` is not
   seen, and neither are the outputs of another workflow file. An action that is
@@ -603,7 +624,9 @@ nothing tells its clicks from theirs, and no approval gate is in between.
 - A text that names something in another project, like `acme/engine#4`, can leave
   a note there. No function asks for that: not in a private repository, not in
   the message of a commit to a public one, and not in the edit of a pull request
-  elsewhere.
+  elsewhere. With a word like `Fixes` before it, it closes that one, once it is in
+  the default branch: a merge asks for that, and `github::commit::create` to the
+  default branch does not.
 - The line does not show the content of a commit's files, nor on which lines the
   comments of a review are.
 

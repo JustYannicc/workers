@@ -1501,6 +1501,32 @@ async fn the_account_s_own_pull_request_can_be_edited_anywhere() {
     day.asks(&start, opened, row, &comment).await;
 }
 
+/// The person is told, though nothing says whether it is one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_from_a_commit_may_start_what_a_stranger_wrote() {
+    let (day, start) = a_day_of_rows().await;
+    day.change(|s| *s = start.clone());
+    let words = "maybe a stranger's commit, whose scripts CI may run with the repository's secrets";
+    for (from, is_commit) in [
+        (json!(HEAD), true),
+        (json!("warehouse-backoff"), false),
+        (Value::Null, false),
+    ] {
+        let mut call = on_shop(json!({ "branch": "fix/new" }), json!({}));
+        if !from.is_null() {
+            call["from"] = from.clone();
+        }
+        let held = json!({ "arguments": call, "within_ms": 4_000 });
+        let said = day.call("github::branch::create-any::describe", held).await;
+        assert_eq!(
+            said["summary"].as_str().unwrap().contains(words),
+            is_commit,
+            "{said}"
+        );
+        assert_eq!(said["may_start"], is_commit, "{from}: {said}");
+    }
+}
+
 /// A commit of a stranger's fork is found in the original too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_branch_starts_at_what_is_the_account_s_own() {

@@ -511,6 +511,7 @@ fn says<W: Write>(call: &W) -> Said {
         starts: needs.acts.any(),
         publishes: needs.again,
         merges: needs.merges || needs.again || needs.branch.is_some(),
+        bot: needs.bot.is_some(),
         ..call.says()
     }
 }
@@ -536,13 +537,7 @@ async fn tells_a_bot(
         Ok(bots) => bots,
         Err(why) => return Ok(Some(format!("a bot may land there: {why}"))),
     };
-    let is_one = match told {
-        ForBot::Text => !bots.is_empty(),
-        ForBot::Labels(names) => bots
-            .iter()
-            .any(|bot| names.iter().any(|name| name.has(bot))),
-    };
-    Ok(is_one.then(|| {
+    Ok(told.tells(&bots).then(|| {
         "a bot lands there, and this may tell it something: only github::pr::merge does".into()
     }))
 }
@@ -608,6 +603,24 @@ fn place(
         .map_err(|why: &str| failure("github_error", why))
 }
 
+/// GitHub ties a merge to a commit and never to the branch it goes into. So no
+/// merge looks while an edit is at work, which may send the pull request into
+/// another branch, and no edit while a merge is: one lock for all of them, since
+/// a repository can have more than one name. It is let go of however a call ends.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits for it as long as one run of gh may take.
+async fn turn(cfg: &Config, nothing: &str) -> Result<tokio::sync::MutexGuard<'static, ()>, Error> {
+    let most = Duration::from_millis(cfg.resolve_timeout(None));
+    let turn = tokio::time::timeout(most, TURN.lock()).await;
+    turn.map_err(|_| {
+        failure(
+            "busy",
+            format!("{nothing} Another merge or edit is still at work. Try again in a moment."),
+        )
+    })
+}
+
 /// `asked`: a person was, since only the `-any` one gets here so.
 async fn write<W: Write>(
     iii: &IIIClient,
@@ -647,6 +660,11 @@ async fn write<W: Write>(
     let account = match asked {
         true => None,
         false => who::account(cfg, None).await.ok(),
+    };
+    // Until it is written.
+    let _turn = match row.id {
+        pr::EDIT_ID => Some(turn(cfg, NOTHING).await?),
+        _ => None,
     };
     let began = Instant::now();
     let lets = (!asked).then_some(row.lets);
@@ -772,30 +790,49 @@ async fn hear(
     }
 }
 
-/// The line, and whether a workflow may start with it.
-async fn describe<W: Write>(cfg: &Config, held: Held) -> (String, bool) {
-    let row = row::<W>();
-    let within = Duration::from_millis(held.within_ms.unwrap_or(WITHIN_MS).min(4_000));
+/// The call that a line is for, or the line of one that is refused whatever the
+/// person answers.
+fn readable<W: Write>(arguments: Value) -> Result<W, String> {
     let refused = |why: &str| {
-        let start = format!("GitHub: {}. ", row.any);
-        let line = format!("{start}{why} It is refused, whatever you answer.");
-        (line, false)
+        let any = row::<W>().any;
+        format!("GitHub: {any}. {why} It is refused, whatever you answer.")
     };
-    let Ok(Strict(mut call)) = serde_json::from_value::<Strict<W>>(held.arguments) else {
-        return refused("The call can't be read.");
+    let Ok(Strict(call)) = serde_json::from_value::<Strict<W>>(arguments) else {
+        return Err(refused("The call can't be read."));
     };
     if let Some((_, why)) = call.needs().refused {
-        return refused(why);
+        return Err(refused(why));
     }
+    match says(&call).line(&Heard::default()) {
+        Some(_) => Ok(call),
+        None => Err(refused(TOO_LONG)),
+    }
+}
+
+/// The line, and whether a workflow may start with it.
+async fn describe<W: Write>(iii: &IIIClient, cfg: &Config, held: Held) -> (String, bool) {
+    let row = row::<W>();
+    let within = Duration::from_millis(held.within_ms.unwrap_or(WITHIN_MS).min(4_000));
+    let mut call = match readable::<W>(held.arguments) {
+        Ok(call) => call,
+        Err(line) => return (line, false),
+    };
     let said = says(&call);
-    if said.line(&Heard::default()).is_none() {
-        return refused(TOO_LONG);
-    }
     let to = call.repo().clone();
-    let heard = hear(cfg, &to, row.id, &call.needs(), within).await;
-    let changes_workflows = row.id == commits::COMMIT_ID && call.needs().asks.is_some();
-    let may_start =
-        said.publishes || changes_workflows || (said.starts && heard.listens != Some(false));
+    let needs = call.needs();
+    let bot = async {
+        let told = needs.bot?;
+        let bots = tokio::time::timeout(within, rules::bots_by_name(iii, &to)).await;
+        Some(told.tells(&bots.ok()??))
+    };
+    let (mut heard, bot) = tokio::join!(hear(cfg, &to, row.id, &needs, within), bot);
+    heard.bot = bot;
+    let changes_workflows = row.id == commits::COMMIT_ID && needs.asks.is_some();
+    let may_start = said.publishes
+        || said.stranger
+        || changes_workflows
+        || (said.starts && heard.listens != Some(false))
+        || (said.bot && heard.bot != Some(false));
     (said.line(&heard).unwrap_or_default(), may_start)
 }
 
@@ -846,12 +883,12 @@ fn register_both<W: Write>(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledE
                 .metadata(metadata),
         );
     }
-    let cell = cell.clone();
+    let (client, cell) = (iii.clone(), cell.clone());
     let describer = move |held: Held| {
-        let cell = cell.clone();
+        let (client, cell) = (client.clone(), cell.clone());
         async move {
             let cfg = cell.read().await.clone();
-            let (summary, may_start) = describe::<W>(&cfg, held).await;
+            let (summary, may_start) = describe::<W>(&client, &cfg, held).await;
             Ok::<_, Error>(json!({ "summary": summary, "may_start": may_start }))
         }
     };

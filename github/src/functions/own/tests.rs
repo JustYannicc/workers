@@ -309,26 +309,33 @@ fn the_line_says_what_is_done_and_where() {
             r#"create branch "fix" in "acme/shop" from "next", which may start a workflow with the repository's secrets"#,
         ),
         (
+            said::<commits::BranchRequest>(on(
+                json!({ "branch": "fix", "from": "9f2c1ab0".repeat(5) }),
+                json!({}),
+            )),
+            r#"create branch "fix" in "acme/shop" from "9f2c1ab09f2c1ab09f2c1ab09f2c1ab09f2c1ab0", maybe a stranger's commit, whose scripts CI may run with the repository's secrets"#,
+        ),
+        (
             said::<commits::CommitRequest>(commit(json!({
                 "files": [{ "path": "a.ts", "content": "" }], "delete": ["b.ts"]
             }))),
-            r#"commit to branch "fix" in "acme/shop" after "9f2c1ab", which may start a workflow with the repository's secrets, or merge with auto-merge on: "Fix it", writing "a.ts", deleting "b.ts""#,
+            r#"commit to branch "fix" in "acme/shop" after "9f2c1ab9f2c1ab9f", which may start a workflow with the repository's secrets, or merge with auto-merge on: "Fix it", writing "a.ts", deleting "b.ts""#,
         ),
         (
             said::<commits::CommitRequest>(commit(
                 json!({ "delete": [".github/workflows/ci.yml"] }),
             )),
-            r#"commit to branch "fix" in "acme/shop" after "9f2c1ab", deleting ".github/workflows/ci.yml", which GitHub may run with the repository's secrets, and may merge with auto-merge on: "Fix it""#,
+            r#"commit to branch "fix" in "acme/shop" after "9f2c1ab9f2c1ab9f", deleting ".github/workflows/ci.yml", which GitHub may run with the repository's secrets, and may merge with auto-merge on: "Fix it""#,
         ),
         (
             said::<pr::EditRequest>(seven(json!({ "title": "New", "base": "next" }))),
-            r#"change pull request #7 in "acme/shop", to go into "next", which may start a workflow with the repository's secrets, or merge with auto-merge on: new title "New""#,
+            r#"change pull request #7 in "acme/shop", to go into "next", which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there: new title "New""#,
         ),
         (
             said::<pr::LabelRequest>(seven(
                 json!({ "add_labels": ["a", "b"], "remove_labels": ["c"] }),
             )),
-            r#"change the labels of pull request #7 in "acme/shop", adding "a", "b", removing "c", which may start a workflow with the repository's secrets, or merge with auto-merge on"#,
+            r#"change the labels of pull request #7 in "acme/shop", adding "a", "b", removing "c", which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there"#,
         ),
         (
             said::<issue::LabelRequest>(seven(json!({ "add_labels": ["a"] }))),
@@ -373,17 +380,17 @@ fn the_line_says_what_is_done_and_where() {
         ),
         (
             said::<pr::CommentRequest>(seven(json!({ "body": "Yes" }))),
-            r#"comment on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets: "Yes""#,
+            r#"comment on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, or be a sign for a bot, if one lands there: "Yes""#,
         ),
         (
             said::<attention::ReplyRequest>(seven(json!({ "comment_id": 9, "body": "Yes" }))),
-            r#"answer comment 9 on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets: "Yes""#,
+            r#"answer comment 9 on pull request #7 in "acme/shop", which may start a workflow with the repository's secrets, or be a sign for a bot, if one lands there: "Yes""#,
         ),
         (
             said::<pr::ReviewRequest>(seven(json!({
                 "event": "approve", "commit_sha": "9f2c1ab0", "comments": [{ "path": "a", "line": 1, "body": "One" }]
             }))),
-            r#"approve pull request #7 in "acme/shop", at commit "9f2c1ab", comments on lines: 1, which may start a workflow with the repository's secrets, or merge with auto-merge on: "One""#,
+            r#"approve pull request #7 in "acme/shop", at commit "9f2c1ab0", comments on lines: 1, which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there: "One""#,
         ),
     ] {
         let line = line.unwrap();
@@ -411,6 +418,32 @@ fn the_line_says_what_is_done_and_where() {
             line.contains("\"acme/shop\", and takes its text away, which"),
             "{line}"
         );
+    }
+}
+
+/// A repository name and a number as long as ordinary ones are leave room for
+/// all that a call may set off, whatever the texts are: they give way.
+#[test]
+fn what_it_may_set_off_is_never_left_out() {
+    let sha = "9f2c1ab0".repeat(5);
+    let texts = |many: usize| -> Vec<Value> {
+        let one = json!({ "path": "a", "line": 1, "body": format!("@mira {}", "b".repeat(300)) });
+        vec![one; many]
+    };
+    for many in [0, 1, 2, 40] {
+        let call = json!({
+            "repo": "a-long-owner/a-project", "number": 12_345, "event": "approve", "body": "b".repeat(300),
+            "commit_sha": sha, "comments": texts(many)
+        });
+        let line = said::<pr::ReviewRequest>(call).expect("it fits");
+        assert!(line.chars().count() <= LINE, "{line}");
+        for part in [
+            "\"a-long-owner/a-project\", at commit \"9f2c1ab09f2c1ab0\"",
+            "which may start a workflow with the repository's secrets, auto-merge it, or be a sign for a bot, if one lands there",
+        ] {
+            assert!(line.contains(part), "{many}: {line}");
+        }
+        assert_eq!(line.contains("naming "), many > 0, "{line}");
     }
 }
 
@@ -548,23 +581,20 @@ fn a_field_that_is_not_taken_is_refused() {
     ));
 }
 
-#[tokio::test]
-async fn a_call_that_is_refused_says_so_to_the_person() {
-    let held = |arguments: Value| Held {
-        arguments,
-        within_ms: None,
-    };
-    let cfg = Config::default();
+#[test]
+fn a_call_that_is_refused_says_so_to_the_person() {
     let many: Vec<String> = (0..40).map(|n| format!("label-{n}")).collect();
     let long = json!({ "repo": "a/b", "number": 1, "add_labels": many });
     let labels = json!({ "repo": "a/b", "number": 1, "add_labels": ["x"] });
     let blind = json!({ "repo": "a/b", "number": 1, "event": "approve" });
-    for (line, _) in [
-        describe::<pr::LabelRequest>(&cfg, held(long)).await,
-        describe::<pr::CommentRequest>(&cfg, held(json!({ "repo": "a" }))).await,
-        describe::<pr::EditRequest>(&cfg, held(labels)).await,
-        describe::<pr::ReviewRequest>(&cfg, held(blind)).await,
+    assert!(readable::<pr::LabelRequest>(labels.clone()).is_ok());
+    for line in [
+        readable::<pr::LabelRequest>(long).err(),
+        readable::<pr::CommentRequest>(json!({ "repo": "a" })).err(),
+        readable::<pr::EditRequest>(labels).err(),
+        readable::<pr::ReviewRequest>(blind).err(),
     ] {
+        let line = line.expect("a refusal");
         assert!(
             line.contains("It is refused, whatever you answer."),
             "{line}"

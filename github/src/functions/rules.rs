@@ -381,12 +381,14 @@ fn which(
     Ok(here.map(|(_, bot)| bot).collect())
 }
 
-/// Whether a bot lands there, by the name alone: for the line, which has no time
-/// to ask GitHub. None when the lists can't be read.
-pub(crate) async fn has_a_bot(iii: &IIIClient, to: &repo::Repo) -> Option<bool> {
+/// The bots that land there, by the name alone: for a line, which has no time to
+/// ask GitHub. None when nobody can tell.
+pub(crate) async fn bots_by_name(iii: &IIIClient, to: &repo::Repo) -> Option<Vec<Landing>> {
     let rules = fetch_config(iii).await.ok()?.repository_rules;
-    let mut bots = rules.queue.iter().flatten();
-    Some(bots.any(|bot| bot.repository.trim().eq_ignore_ascii_case(to.as_str())))
+    rules.ask?;
+    let bots = rules.queue.unwrap_or_default().into_iter();
+    let is_there = |bot: &Landing| bot.repository.trim().eq_ignore_ascii_case(to.as_str());
+    Some(bots.filter(is_there).collect())
 }
 
 /// `asked`: a person was, since only `github::pr::create-any` gets here so.

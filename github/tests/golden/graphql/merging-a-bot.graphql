@@ -10,6 +10,7 @@ query($owner: String!, $name: String!, $number: Int!, $label: String!, $since: G
         title repository { id nameWithOwner } state isDraft headRefOid baseRefName mergeStateStatus isMergeQueueEnabled stack { id }
         author { ... on User { id } ... on Bot { id } } isCrossRepository headRepository { id } headRefName createdAt
         baseRef { target { oid ... on Commit { tree { entries { name type mode oid } } } } } mergeable reviewDecision isInMergeQueue
+        body closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } }
         autoMergeRequest(includeStack: true) { enabledAt }
         headRef {
           ever: associatedPullRequests { totalCount }

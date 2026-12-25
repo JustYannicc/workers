@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 
 use super::super::attention::{REPLY_ID, ReplyRequest, reply_args};
 use super::super::commits::{self, BranchRequest, BranchResponse, CommitRequest, CommitResponse};
-use super::super::line::{Said, may_name, may_name_in_commit, whole};
+use super::super::line::{Said, may_name, may_name_in_commit, short, whole};
 use super::super::writes::{DISABLE_AUTO_ID, DisableAutoRequest, disable_auto_args, whole_commit};
 use super::super::{OK, TextResponse, actions, expect_ok, issue, pr, send_review};
 use super::workflows::{Acts, Also, Event};
@@ -56,6 +56,19 @@ impl Names<'_> {
         let texts = self.0.iter().flatten();
         let mut names = texts.flat_map(|text| text.split([',', '"', '\n', '\r']));
         names.any(|name| fold(name) == label)
+    }
+}
+
+impl ForBot<'_> {
+    /// Whether one of `bots`, which land there, takes it for its sign.
+    pub(super) fn tells(&self, bots: &[Landing]) -> bool {
+        match self {
+            Self::Text => !bots.is_empty(),
+            Self::Labels(names) => {
+                let has = |bot: &Landing| names.iter().any(|name| name.has(bot));
+                bots.iter().any(has)
+            }
+        }
     }
 }
 
@@ -393,11 +406,6 @@ by_gh! {
     |r| Needs { run: Some(r.run_id), acts: acts(RUN_ENDS), ..Needs::default() };
 }
 
-/// A commit as people write it. Whole ids alone get past the write itself.
-fn short(sha: &str) -> String {
-    whole(&sha.chars().take(7).collect::<String>())
-}
-
 impl Write for pr::ReviewRequest {
     const ID: &'static str = pr::REVIEW_ID;
     type Done = TextResponse;
@@ -449,6 +457,14 @@ impl Write for pr::ReviewRequest {
     }
 }
 
+impl BranchRequest {
+    /// As the write reads it: a commit, or else a branch.
+    fn starts_at(&self) -> Option<&str> {
+        let from = self.from.as_ref().map(Branch::as_str);
+        from.filter(|from| whole_commit("from", Some(from)).is_ok())
+    }
+}
+
 impl Write for BranchRequest {
     const ID: &'static str = commits::BRANCH_ID;
     type Done = BranchResponse;
@@ -464,13 +480,13 @@ impl Write for BranchRequest {
         Said {
             does: format!("create branch {}", whole(self.branch.as_str())),
             how: inside(&self.repo) + &from,
+            stranger: self.starts_at().is_some(),
             ..Said::default()
         }
     }
     fn needs(&self) -> Needs<'_> {
         let from = self.from.as_ref().map(Branch::as_str);
-        // As the write reads it: a commit, or else a branch.
-        let start = from.filter(|from| whole_commit("from", Some(from)).is_ok());
+        let start = self.starts_at();
         Needs {
             start,
             acts: Acts {
