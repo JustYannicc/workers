@@ -375,6 +375,8 @@ fn origin_with(turn_id: &str, annotations: &serde_json::Map<String, Value>) -> V
     for (k, v) in annotations {
         obj.insert(k.clone(), v.clone());
     }
+    // Nobody decided a call that was never held, whatever a hook annotates.
+    obj.remove(crate::deferred::APPROVAL);
     Value::Object(obj)
 }
 
@@ -2276,6 +2278,7 @@ fn restore_checkpoints(
                     held_arguments: None,
                     reconciled: None,
                     needs_human: None,
+                    approval: None,
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: None,
@@ -3184,6 +3187,7 @@ async fn finish_step(
                         held_arguments: None,
                         reconciled: None,
                         needs_human: None,
+                        approval: None,
                         pending_timeout_ms: None,
                         pending_at: None,
                         namespace: call.namespace.clone(),
@@ -3213,6 +3217,7 @@ async fn finish_step(
                     held_arguments: None,
                     reconciled: None,
                     needs_human: None,
+                    approval: None,
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: call.namespace.clone(),
@@ -5345,6 +5350,7 @@ fn checkpoint_pending(
             held_arguments: info.held_arguments.clone(),
             reconciled: info.reconciled.clone(),
             needs_human: call.needs_human.clone(),
+            approval: None,
             pending_timeout_ms: info.pending_timeout_ms,
             pending_at: Some(AgentMessage::now_ms()),
             namespace: call.namespace.clone(),
@@ -5369,6 +5375,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             held_arguments: None,
             reconciled: None,
             needs_human: None,
+            approval: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),

@@ -64,7 +64,15 @@ to forward to push/Slack payloads (arguments are redacted and clipped).
 A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
 `outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
-only), `session_metadata`, `resolved_at`.
+only), `decided_by?`, `session_metadata`, `resolved_at`.
+
+`decided_by` is the name of the connection the decision came in by
+(`iii-cli:call`, `browser:…`), to show as "allowed from a terminal". The gate
+sends the same to the harness, which keeps it as
+`approval: { decision, by? }` in the `origin` of the call's result entry, so a
+client can still show it after a reload. An answer about a folder is not noted
+there: the note is about the call. A call allowed first and then refused by a
+later hook has none.
 
 ### Observing them
 

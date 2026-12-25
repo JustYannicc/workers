@@ -1614,6 +1614,74 @@ async fn a_person_who_allowed_the_call_is_not_asked_for_again_after_a_later_hold
     assert!(ran(&calls), "{calls:?}");
 }
 
+/// How a held call was decided stays on its result, allowed or denied, for
+/// whoever reads the chat later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_keeps_how_its_call_was_decided() {
+    for (action, decision) in [("execute", "allow"), ("deliver", "deny")] {
+        let approval = json!({ "decision": decision, "by": "iii-cli:call" });
+        let mut request = resolve_request("call_hold", action);
+        request.approval = Some(serde_json::from_value(approval.clone()).unwrap());
+        let (_, calls, _) = run_on_fake_engine(
+            json!({"call_hold": held_call()}),
+            json!([]),
+            None,
+            json!({}),
+            |deps| async move { crate::deferred::resolve(&deps, request).await },
+        )
+        .await;
+        let (_, entry) = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_call_hold")
+            .expect("the result is stored");
+        assert_eq!(entry["origin"]["approval"], approval, "{action}");
+    }
+}
+
+/// Prevents: a hook's annotation shown as the decision about a call, held or
+/// not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_hook_says_how_a_call_was_decided() {
+    let annotated = json!({"harness::hook::on-post-call": {"decision": "continue",
+        "annotations": {"approval": {"decision": "allow", "by": "browser:x"}, "kept": 1}}});
+    let (_, ran, _) = generate_observed(hold_reply()["message"].clone(), annotated.clone()).await;
+    let (_, released, _) = release(json!({"call_hold": held_call()}), annotated).await;
+    for calls in [ran, released] {
+        let (_, entry) = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_call_hold")
+            .expect("the result is stored");
+        assert_eq!(entry["origin"]["kept"], 1, "{entry}");
+        assert!(entry["origin"]["approval"].is_null(), "{entry}");
+    }
+}
+
+/// A call allowed first and then held for a folder keeps the word about the
+/// call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_hold_keeps_how_the_call_was_decided() {
+    let approval = json!({ "decision": "allow", "by": "iii-cli:call" });
+    let mut held = held_call();
+    held["approval"] = approval.clone();
+    for action in ["execute", "deliver"] {
+        let (_, calls, _) = run_on_fake_engine(
+            json!({"call_hold": held.clone()}),
+            json!([]),
+            None,
+            json!({}),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", action)).await
+            },
+        )
+        .await;
+        let (_, entry) = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_call_hold")
+            .expect("the result is stored");
+        assert_eq!(entry["origin"]["approval"], approval, "{action}");
+    }
+}
+
 /// The model is offered the field only where approval-gate could ask.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ask_for_a_person_is_offered_only_beside_a_gate() {

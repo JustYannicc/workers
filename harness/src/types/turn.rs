@@ -471,6 +471,10 @@ pub struct CallCheckpoint {
     /// after it still see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_human: Option<String>,
+    /// How the call was decided, kept while it is held once more for another
+    /// reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::functions::function_resolve::ApprovalNote>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1180,6 +1184,7 @@ pub(crate) mod tests {
             held_arguments: None,
             reconciled: None,
             needs_human: None,
+            approval: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: None,
