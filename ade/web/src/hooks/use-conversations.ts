@@ -2628,6 +2628,10 @@ export function useConversations(
      `conversation.draftText`, so the in-tab value (which knows about sends
      and edits) always wins over the boot snapshot. */
   const draftTextsRef = useRef(new Map<string, string>())
+  /** For `ensureSession`, which stands before it. */
+  const queueDraftSaveRef = useRef<
+    ((id: string, patch: { text: string }) => void) | null
+  >(null)
   /* The chips, same idea: one live list per conversation, so the composer is
      re-seeded with the very objects it held (a `File` and its thumbnail are
      not persisted anywhere else). For server-backed sessions each chip is
@@ -4802,6 +4806,9 @@ export function useConversations(
         forgetNewChatDraft(id)
         retireChatDraftSeed(id)
         saveDraftText(id, '')
+        // Typed while the session was being made: nothing else saves it.
+        const typed = draftTextsRef.current.get(id)
+        if (typed) queueDraftSaveRef.current?.(id, { text: typed })
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
@@ -4933,6 +4940,8 @@ export function useConversations(
     },
     [flushDraft, placedByServer],
   )
+
+  queueDraftSaveRef.current = queueDraftSave
 
   const setDraftText = useCallback(
     (id: string, text: string, places?: DraftPlaces) => {
