@@ -30,6 +30,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
 import { SKILL_PREFIX } from '@/lib/slash-search'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -624,46 +625,7 @@ async function realListQueued(
 }
 
 async function realConnected(): Promise<void> {
-  const client = await getIiiClient()
-  let off = () => {}
-  await new Promise<void>((resolve) => {
-    off = client.addConnectionStateListener((state) => {
-      if (state === 'connected') resolve()
-    })
-  })
-  off()
-}
-
-/**
- * The queue first, then the transcript: a message only ever moves that way,
- * so one that moves in between is still found.
- */
-async function realHasMessage(
-  sessionId: string,
-  entryId: string,
-): Promise<boolean | undefined> {
-  const timeoutMs = 5_000
-  try {
-    const client = await getIiiClient()
-    const status = await client.call<HarnessStatusReport | null>(
-      'harness::status',
-      { session_id: sessionId, verbose: true },
-      { timeoutMs },
-    )
-    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
-    await fetchTranscriptRange(
-      sessionId,
-      { entryIds: [entryId] },
-      { timeoutMs },
-    )
-    return true
-  } catch (err) {
-    const reason = errText(err)
-    // Nobody wrote it; on another branch, somebody did.
-    if (reason.includes('session/entry_not_found')) return false
-    if (reason.includes('session/invalid_cursor')) return true
-    return undefined
-  }
+  await whenConnected(await getIiiClient())
 }
 
 /**
