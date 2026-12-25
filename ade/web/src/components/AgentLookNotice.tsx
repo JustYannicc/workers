@@ -1,18 +1,24 @@
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { useAppearance } from '@/lib/appearance-prefs'
+import { type AgentLook as Look, useAppearance } from '@/lib/appearance-prefs'
 import { keepAgentLook, undoAgentLook } from '@/lib/theme/chosen'
 import { findTheme, type NotKept } from '@/lib/theme/library'
 import { WHY } from '@/lib/theme/why'
 
+const nameOf = (look: Look) => (look.theme ?? findTheme(look.id))?.name ?? 'iii'
+
 /** What an agent changed, and the two answers to it. Nothing while no agent's
  *  look lies over the person's own. */
 export function AgentLook() {
-  const [{ agentLook }] = useAppearance()
+  const [{ agentLook, agentChange }] = useAppearance()
+  if (!agentLook) return null
+  // A new change starts afresh: what failed was about the one before.
+  return <Answers key={agentChange} look={agentLook} />
+}
+
+function Answers({ look }: { look: Look }) {
   const [failed, setFailed] = useState<NotKept | null>(null)
   const [keeping, setKeeping] = useState(false)
-  if (!agentLook) return null
-  const name = (agentLook.theme ?? findTheme(agentLook.id))?.name ?? 'iii'
   const keep = async () => {
     setKeeping(true)
     setFailed(await keepAgentLook())
@@ -21,7 +27,8 @@ export function AgentLook() {
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
       <p className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
-        Look changed by an agent: <bdi className="font-medium">{name}</bdi>
+        Look changed by an agent:{' '}
+        <bdi className="font-medium">{nameOf(look)}</bdi>
       </p>
       <div className="flex gap-2">
         <Button type="button" variant="secondary" onClick={undoAgentLook}>
@@ -53,13 +60,19 @@ export function AgentLook() {
 export function AgentLookNotice() {
   const [{ agentLook }] = useAppearance()
   return (
-    // Always there: a screen reader only hears a place it knows.
-    <div role="status" aria-live="polite">
+    <>
+      {/* Always there: a screen reader only hears a place it knows. */}
+      <span role="status" className="sr-only">
+        {agentLook ? `Look changed by an agent: ${nameOf(agentLook)}` : null}
+      </span>
       {agentLook ? (
-        <div className="fixed top-14 left-1/2 z-40 flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg bg-popover px-4 py-2 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge">
+        <section
+          aria-label="Look changed by an agent"
+          className="fixed top-14 left-1/2 z-40 flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg bg-popover px-4 py-2 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+        >
           <AgentLook />
-        </div>
+        </section>
       ) : null}
-    </div>
+    </>
   )
 }

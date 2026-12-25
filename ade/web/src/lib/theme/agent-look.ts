@@ -11,13 +11,11 @@ import { findTheme, isBuiltIn } from './library'
 import type { Mode } from './palette'
 import { OWN_LOOK } from './themes'
 
-/** The changes this window has answered; each ring brings the last one again. */
-const answered = new Set<string>()
-
 /**
  * Show what an agent set, if this window has its chat open. The window says so
  * first: only if the agent still waits for an answer does the look change, so
- * what the agent tells the person is what happened.
+ * what the agent tells the person is what happened. The browser's other tabs
+ * follow, as with a theme the person chooses.
  */
 export async function showAgentLook(
   { id: change, session_id, theme_id }: AgentChange,
@@ -25,10 +23,10 @@ export async function showAgentLook(
   hasChat: (id: string) => boolean,
   client: Pick<IiiClient, 'call'>,
 ): Promise<void> {
-  if (answered.has(change) || !hasChat(session_id)) return
+  // Each ring brings the last change again.
+  if (readAppearance().agentChange === change || !hasChat(session_id)) return
   const theme = findTheme(theme_id)
   if (!theme && theme_id !== OWN_LOOK) return
-  answered.add(change)
   const contrast = drawnContrast(
     readAppearance().contrast,
     deviceWantsMoreContrast(),
@@ -43,6 +41,7 @@ export async function showAgentLook(
   })
   if (!ok) return
   writeAppearance({
+    agentChange: change,
     agentLook: {
       id: theme_id,
       ...(theme && !isBuiltIn(theme_id) && { theme }),

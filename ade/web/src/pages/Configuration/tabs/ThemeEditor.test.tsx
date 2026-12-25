@@ -141,8 +141,9 @@ it('stays chosen under a new name', async () => {
   await press('Edit My theme')
   type('Name', 'Better')
   await press('Save theme')
-  expect(addedThemes().map(({ id }) => id)).toEqual(['better'])
-  expect(readAppearance().darkTheme).toBe('better')
+  // Another device that has chosen it still has it.
+  expect(addedThemes()).toMatchObject([{ id: 'my-theme', name: 'Better' }])
+  expect(readAppearance().darkTheme).toBe('my-theme')
 })
 
 it('shows a theme the mouse points at, and only as long as it does', async () => {
@@ -260,10 +261,8 @@ it('keeps the focus in the editor when a button goes away', async () => {
 })
 
 it('saves nothing when the choice can not be kept', async () => {
+  act(() => void writeAppearance({ darkTheme: 'grove' }))
   await press('Make a theme')
-  await press('Save theme')
-  await press('Edit My theme')
-  type('Name', 'Better')
   const set = Storage.prototype.setItem
   const full = vi
     .spyOn(Storage.prototype, 'setItem')
@@ -274,8 +273,8 @@ it('saves nothing when the choice can not be kept', async () => {
   await press('Save theme')
   full.mockRestore()
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('no room')
-  expect(addedThemes().map(({ id }) => id)).toEqual(['my-theme'])
-  expect(readAppearance().darkTheme).toBe('my-theme')
+  expect(addedThemes()).toEqual([])
+  expect(readAppearance().darkTheme).toBe('grove')
 })
 
 it("marks a theme that isn't one of iii's", async () => {

@@ -33,7 +33,7 @@
   file is opened. A broken or too big file says so and changes nothing. The ADE worker keeps them in its
   data directory, so every browser that uses this server has them; which one is used stays up to each.
 - **Ask an agent for a look.** "Make iii look like a forest": the agent makes a theme and it shows in
-  the windows that have that chat open, with Undo and Keep. Undo is back at what you had, also after
+  the browsers that have that chat open, with Undo and Keep. Undo is back at what you had, also after
   several changes and a reload. An agent sets colours and nothing else, through the same checks as a theme
   from a file, never changes a theme of yours, and at most four times a minute
   (`ade::themes::list`, `ade::themes::set`).

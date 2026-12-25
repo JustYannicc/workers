@@ -20,11 +20,13 @@ import { guardPalette } from '@/lib/theme/guard'
 import {
   type AddedTheme,
   isBuiltIn,
+  type NotKept,
   themesFor,
   useAddedThemes,
 } from '@/lib/theme/library'
 import { type Mode, OWN_LOOK_COLORS } from '@/lib/theme/palette'
 import { OWN_LOOK, type Theme } from '@/lib/theme/themes'
+import { WHY } from '@/lib/theme/why'
 import { cn } from '@/lib/utils'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
@@ -100,6 +102,7 @@ function ThemeChoice({
 }) {
   const [prefs] = useAppearance()
   const [pageMode] = useTheme()
+  const [failed, setFailed] = useState<NotKept | null>(null)
   const points = !still && pageMode === mode
   // Settings can close under the pointer.
   useEffect(() => {
@@ -111,10 +114,12 @@ function ThemeChoice({
   // A theme that is gone shows as iii's own look, which is what is painted. An
   // agent's look is painted all the same: then none of these is chosen.
   const at = found < 0 && !chosen.byAgent ? 0 : found
-  const choose = (theme: AddedTheme) => {
+  const choose = async (theme: AddedTheme) => {
+    // What a person uses, no agent may change any more: first it is theirs.
+    const why = theme.offered ? await keepTheme(theme) : null
+    setFailed(why)
+    if (why) return
     chooseTheme({ [mode]: theme.id })
-    // What a person uses, no agent changes any more.
-    void keepTheme(theme)
     // Chosen is chosen, wherever the mouse is.
     showTheme(null)
   }
@@ -128,7 +133,7 @@ function ThemeChoice({
     event.preventDefault()
     const from = Math.max(0, at)
     const next = (from + (forward ? 1 : -1) + themes.length) % themes.length
-    choose(themes[next])
+    void choose(themes[next])
     event.currentTarget
       .querySelectorAll<HTMLElement>('[role="radio"]')
       [next]?.focus()
@@ -148,7 +153,7 @@ function ThemeChoice({
           role="radio"
           aria-checked={index === at}
           tabIndex={index === Math.max(0, at) ? 0 : -1}
-          onClick={() => choose(theme)}
+          onClick={() => void choose(theme)}
           onPointerEnter={(event) => {
             if (points && event.pointerType === 'mouse') {
               showTheme({ theme, mode })
@@ -175,6 +180,11 @@ function ThemeChoice({
           </span>
         </Pressable>
       ))}
+      {failed ? (
+        <p role="alert" className="col-span-full text-sm text-alert">
+          It wasn’t chosen. {WHY[failed]}
+        </p>
+      ) : null}
     </div>
   )
 }

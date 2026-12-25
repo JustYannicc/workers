@@ -121,3 +121,17 @@ it('takes no signs from a file name that turn the sentence', async () => {
   expect(said()).not.toContain('\u202E')
   expect(said()).toContain('ev il.json: This file is broken')
 })
+
+it('sends the focus on after a theme is deleted', async () => {
+  await choose({ 'nord.json': nord('#2e3440') })
+  await press('Delete Nord')
+  const button = [...document.querySelectorAll('button')].find(
+    (one) => one.textContent === 'Delete',
+  )
+  await act(async () => {
+    button?.click()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+  })
+  expect(addedThemes()).toEqual([])
+  expect(document.activeElement?.textContent).toBe('Make a theme')
+})

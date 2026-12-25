@@ -11,8 +11,9 @@ import { guardPalette } from '@/lib/theme/guard'
 import { deleteTheme, saveTheme } from '@/lib/theme/installation'
 import {
   asCopy,
-  findTheme,
+  freeId,
   isBuiltIn,
+  themeNamed,
   useAddedThemes,
   useAreInstalled,
 } from '@/lib/theme/library'
@@ -83,15 +84,21 @@ async function read(file: File): Promise<Said> {
       throw new ThemeFileError('This file is too big for a theme.')
     }
     const found = readThemeFile(await file.text(), file.name)
-    const { id } = found.theme
+    const { name, id } = found.theme
+    const there = themeNamed(name)
     // Nobody else's theme goes by the name of one of iii's.
-    if (isBuiltIn(id))
+    if (isBuiltIn(there?.id ?? id)) {
       return await add({ ...found, theme: asCopy(found.theme) })
-    const there = findTheme(id)
-    if (!there) return await add(found)
+    }
+    if (!there) {
+      return await add({
+        ...found,
+        theme: { ...found.theme, id: freeId(name) },
+      })
+    }
     return {
       text: `You already have a theme called “${there.name}”.`,
-      waiting: found,
+      waiting: { ...found, theme: { ...found.theme, id: there.id } },
     }
   } catch (error) {
     const why =

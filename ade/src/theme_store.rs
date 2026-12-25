@@ -22,8 +22,9 @@ pub const THEMES_FILE: &str = "themes.json";
 /// iii's own look, which is no theme, and the themes the console brings
 /// (`web/src/lib/theme/themes.ts`; a test holds the two together).
 pub const BUILT_IN: [&str; 5] = ["iii", "grove", "ocean", "ember", "iris"];
-/// As many as the console's own list takes.
-pub const MOST_THEMES: usize = 100;
+/// More than the 100 a browser adds, so that what a second browser kept by
+/// itself still finds room when it moves here.
+pub const MOST_THEMES: usize = 200;
 /// Offered and not yet kept or deleted by a person, of all agents together.
 pub const MOST_OFFERED: usize = 10;
 pub const LONGEST_NAME: usize = 48;
@@ -282,9 +283,9 @@ impl ThemeStore {
         Ok(())
     }
 
-    /// A person's save: add `theme`, or put it in the place of `instead`,
-    /// which is its own id unless it was renamed. It is theirs from then on.
-    pub async fn save(&self, mut theme: Theme, instead: Option<&str>) -> Result<(), Refused> {
+    /// A person's save: a new theme, or one in the place of the theme with its
+    /// id. It is theirs from then on.
+    pub async fn save(&self, mut theme: Theme) -> Result<(), Refused> {
         if !is_theme_id(&theme.id) || BUILT_IN.contains(&theme.id.as_str()) {
             return Err(Refused::Invalid("this id can't be used".into()));
         }
@@ -301,29 +302,19 @@ impl ThemeStore {
         theme.offered = false;
         let _guard = self.write_lock.lock().await;
         let mut themes = self.load().await?;
-        let instead = instead.unwrap_or(&theme.id);
-        let at = themes.iter().position(|one| one.id == instead);
         let kept = themes
             .iter()
-            .filter(|one| !one.offered && one.id != instead && one.id != theme.id)
+            .filter(|one| !one.offered && one.id != theme.id)
             .count();
         if kept >= MOST_THEMES {
             return Err(Refused::TooMany(format!(
                 "{MOST_THEMES} themes is the most"
             )));
         }
-        let id = theme.id.clone();
-        match at {
-            Some(at) => themes[at] = theme,
+        match themes.iter_mut().find(|one| one.id == theme.id) {
+            Some(there) => *there = theme,
             None => themes.push(theme),
         }
-        // The same id once: the one just saved, in its place.
-        let place = at.unwrap_or(themes.len() - 1);
-        let mut index = 0;
-        themes.retain(|one| {
-            index += 1;
-            one.id != id || index - 1 == place
-        });
         self.store(themes).await
     }
 
@@ -533,20 +524,18 @@ mod tests {
         let store = store(&dir);
         assert_eq!(store.load().await.unwrap(), vec![]);
         for id in ["a", "b", "c"] {
-            store.save(theme(id), None).await.unwrap();
+            store.save(theme(id)).await.unwrap();
         }
-        // In its place under the new name.
-        store.save(theme("d"), Some("a")).await.unwrap();
-        assert_eq!(ids(&store).await, ["d", "b", "c"]);
-        // Renamed to one that is there: once, in the place it was renamed.
-        store.save(theme("b"), Some("c")).await.unwrap();
-        assert_eq!(ids(&store).await, ["d", "b"]);
-        // What it stood for is gone meanwhile: added.
-        store.save(theme("e"), Some("gone")).await.unwrap();
-        assert_eq!(ids(&store).await, ["d", "b", "e"]);
+        let renamed = Theme {
+            name: "Another".into(),
+            ..theme("b")
+        };
+        store.save(renamed.clone()).await.unwrap();
+        assert_eq!(ids(&store).await, ["a", "b", "c"]);
+        assert_eq!(store.load().await.unwrap()[1], renamed);
         assert!(store.delete("b").await.unwrap());
         assert!(!store.delete("b").await.unwrap());
-        assert_eq!(ids(&store).await, ["d", "e"]);
+        assert_eq!(ids(&store).await, ["a", "c"]);
     }
 
     #[tokio::test]
@@ -570,10 +559,7 @@ mod tests {
         };
         for bad in [theme("grove"), theme("../a"), no_colours, bad_code, no_name] {
             assert!(
-                matches!(
-                    store.save(bad.clone(), None).await,
-                    Err(Refused::Invalid(_))
-                ),
+                matches!(store.save(bad.clone()).await, Err(Refused::Invalid(_))),
                 "{bad:?}"
             );
         }
@@ -584,7 +570,7 @@ mod tests {
     async fn an_agent_changes_its_own_offer_and_nobody_elses_theme() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
-        store.save(theme("mine"), None).await.unwrap();
+        store.save(theme("mine")).await.unwrap();
         let made = store.offer(offer("Forest")).await.unwrap();
         assert!(made.by_agent && made.offered);
         assert!(is_theme_id(&made.id));
@@ -606,7 +592,7 @@ mod tests {
         }
 
         // Once a person keeps it, it is theirs, and still says who made it.
-        store.save(changed.clone(), None).await.unwrap();
+        store.save(changed.clone()).await.unwrap();
         assert!(matches!(
             store.offer(change(&made.id)).await,
             Err(Refused::NotYours(_))
@@ -628,16 +614,13 @@ mod tests {
         ));
         // Offers take nothing from a person's number.
         for number in 0..MOST_THEMES {
-            store
-                .save(theme(&format!("t{number}")), None)
-                .await
-                .unwrap();
+            store.save(theme(&format!("t{number}"))).await.unwrap();
         }
         assert!(matches!(
-            store.save(theme("more"), None).await,
+            store.save(theme("more")).await,
             Err(Refused::TooMany(_))
         ));
-        store.save(theme("more"), Some("t0")).await.unwrap();
+        store.save(theme("t0")).await.unwrap();
     }
 
     #[tokio::test]
@@ -647,7 +630,7 @@ mod tests {
         let path = dir.path().join(THEMES_FILE);
         std::fs::write(&path, b"{ not json").unwrap();
         assert!(matches!(store.load().await, Err(Refused::Unavailable(_))));
-        assert!(store.save(theme("a"), None).await.is_err());
+        assert!(store.save(theme("a")).await.is_err());
         assert!(store.offer(offer("Forest")).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
     }
@@ -657,10 +640,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         let mut rung = store.subscribe();
-        store.save(theme("a"), None).await.unwrap();
+        store.save(theme("a")).await.unwrap();
         assert!(rung.has_changed().unwrap());
         rung.mark_unchanged();
-        assert!(store.save(theme("grove"), None).await.is_err());
+        assert!(store.save(theme("grove")).await.is_err());
         assert!(!store.delete("gone").await.unwrap());
         assert!(!rung.has_changed().unwrap());
     }

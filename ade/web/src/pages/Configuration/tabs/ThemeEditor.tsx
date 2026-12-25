@@ -96,7 +96,7 @@ async function save(
   const { theme } = done
   const { from } = draft
   const before = from ? findTheme(from) : undefined
-  const failed = await saveTheme(theme, from ?? undefined)
+  const failed = await saveTheme(theme)
   if (failed) return { wrong: `The theme wasn’t saved. ${WHY[failed]}` }
   const prefs = readAppearance()
   const { lightTheme, darkTheme, agentLook } = prefs
@@ -107,7 +107,7 @@ async function save(
   choose({ light: chosen('light'), dark: chosen('dark') })
   if (!appearanceIsKept()) {
     // Saved but not chosen for the next opening is neither: all back.
-    if (before) await saveTheme(before, theme.id)
+    if (before) await saveTheme(before)
     else await deleteTheme(theme.id)
     writeAppearance({ lightTheme, darkTheme, agentLook })
     return { wrong: `The theme wasn’t saved. ${WHY['no room']}` }
@@ -156,6 +156,8 @@ export function ThemeEditor({
     [mode, side],
   )
   const change = (next: (now: number) => Draft) => {
+    // What is on its way to the server is what was seen.
+    if (saving) return
     setProblem(null)
     setDraft(next(performance.now()))
   }
@@ -283,8 +285,9 @@ export function ThemeEditor({
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
-          disabled={saving}
+          aria-busy={saving}
           onClick={async () => {
+            if (saving) return
             setSaving(true)
             const done = await save(draft, mode)
             setSaving(false)
@@ -297,7 +300,7 @@ export function ThemeEditor({
         <Button
           type="button"
           variant="outline"
-          disabled={draft.past.length === 0}
+          disabled={saving || draft.past.length === 0}
           onClick={() => {
             setProblem(null)
             setDraft(undone(draft))
@@ -305,7 +308,12 @@ export function ThemeEditor({
         >
           Undo
         </Button>
-        <Button type="button" variant="ghost" onClick={() => onClose()}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={saving}
+          onClick={() => onClose()}
+        >
           Cancel
         </Button>
       </div>

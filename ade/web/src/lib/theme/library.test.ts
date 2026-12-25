@@ -7,13 +7,15 @@ import {
   asCopy,
   deleteHere,
   findTheme,
+  freeId,
   MOST_THEMES,
   saveHere,
   THEMES_KEY,
+  themeNamed,
   themesFor,
 } from './library'
 import { themeIdFrom, themeName } from './theme-name'
-import type { Theme } from './themes'
+import { isThemeId, type Theme } from './themes'
 
 const theme = (id: string, name = id): Theme => ({
   id,
@@ -44,9 +46,13 @@ describe('the themes somebody added', () => {
     saveHere(theme('sky'))
     saveHere(theme('nord', 'Nord'))
     expect(addedThemes().map(({ name }) => name)).toEqual(['Nord', 'sky'])
-    // A new name, the same place.
-    saveHere(theme('north', 'North'), 'nord')
+    // A new name, the same theme: another "Nord" gets a place of its own.
+    saveHere(theme('nord', 'North'))
     expect(addedThemes().map(({ name }) => name)).toEqual(['North', 'sky'])
+    expect(themeNamed('nord')).toBeUndefined()
+    expect(themeNamed('NORTH')?.id).toBe('nord')
+    expect(freeId('Nord')).toBe('nord--2')
+    expect(isThemeId(freeId('Nord'))).toBe(true)
   })
 
   it('are copied under a name that is free and stays its own', () => {
@@ -110,8 +116,8 @@ describe('the themes somebody added', () => {
     for (let n = 0; n < MOST_THEMES; n += 1) saveHere(theme(`t${n}`))
     expect(saveHere(theme('one-more'))).toBe('too many')
     expect(findTheme('one-more')).toBeUndefined()
-    expect(saveHere(theme('renamed'), 't5')).toBeNull()
-    expect(addedThemes()[5].id).toBe('renamed')
+    expect(saveHere(theme('t5', 'renamed'))).toBeNull()
+    expect(addedThemes()[5].name).toBe('renamed')
   })
 
   it("are each engine's own, while the choice is the device's", () => {

@@ -1,8 +1,8 @@
 import { formatColor, parseColor } from './color'
-import { asCopy, findTheme, isBuiltIn } from './library'
+import { asCopy, freeId, themeNamed } from './library'
 import { type Mode, OWN_LOOK_COLORS, type Role } from './palette'
 import { themeIdFrom, themeName } from './theme-name'
-import type { Theme, ThemeSide } from './themes'
+import { OWN_LOOK, type Theme, type ThemeSide } from './themes'
 
 /** A theme being made, with the steps before it. */
 export interface Draft {
@@ -30,19 +30,17 @@ export const ownSide = (mode: Mode): ThemeSide => ({
   },
 })
 
-const isTaken = (id: string) => isBuiltIn(id) || findTheme(id) !== undefined
-
 /** A new theme that starts as `like`, or as iii's own page and button. */
 export function newDraft(like: Theme | undefined, mode: Mode): Draft {
   const { light, dark } = like ?? { [mode]: ownSide(mode) }
   const name = 'My theme'
   const theme: Theme = {
-    id: themeIdFrom(name),
+    id: freeId(name),
     name,
     ...(light && { light }),
     ...(dark && { dark }),
   }
-  const free = isTaken(theme.id) ? asCopy(theme) : theme
+  const free = themeNamed(name) ? asCopy(theme) : theme
   return { theme: free, from: null, past: [] }
 }
 
@@ -111,10 +109,12 @@ export function finished(
 ): { theme: Theme } | { wrong: 'no name' } | { wrong: 'taken'; by: string } {
   if (!draft.theme.name.trim()) return { wrong: 'no name' }
   const name = themeName(draft.theme.name, 'My theme')
-  const id = themeIdFrom(name)
-  if (id !== draft.from && isTaken(id)) {
-    return { wrong: 'taken', by: findTheme(id)?.name ?? name }
+  const other = themeNamed(name)
+  if (themeIdFrom(name) === OWN_LOOK || (other && other.id !== draft.from)) {
+    return { wrong: 'taken', by: other?.name ?? name }
   }
+  // Other devices have chosen it by its id: a new name leaves that alone.
+  const id = draft.from ?? freeId(name)
   // Only the theme: whoever changes an agent's has made one of their own.
   const { light, dark } = draft.theme
   return {

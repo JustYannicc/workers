@@ -7,7 +7,12 @@ import {
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
-import { addedThemes, deleteHere, saveHere } from '@/lib/theme/library'
+import {
+  addedThemes,
+  deleteHere,
+  saveHere,
+  takeOver,
+} from '@/lib/theme/library'
 import { ThemeRows } from './ThemeRows'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -109,4 +114,28 @@ it("shows an agent's look as what is painted, and a choice ends it", async () =>
     writeAppearance({ agentLook: { id: theme.id, theme } })
   })
   expect(chosen('Dark theme')).toBeUndefined()
+})
+
+it("doesn't choose an agent's theme that couldn't be made the person's", async () => {
+  // The themes are the server's, and it hasn't answered yet.
+  act(() =>
+    takeOver([
+      {
+        id: 'agent-1',
+        name: 'Forest',
+        dark: { colors: { background: 'oklch(0.2 0 0)' } },
+        by_agent: true,
+        offered: true,
+      },
+    ]),
+  )
+  await act(async () =>
+    [...(group('Dark theme')?.querySelectorAll('button') ?? [])]
+      .at(-1)
+      ?.click(),
+  )
+  expect(readAppearance().darkTheme).toBe('iii')
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'It wasn’t chosen.',
+  )
 })

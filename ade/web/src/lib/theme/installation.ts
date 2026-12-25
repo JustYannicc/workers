@@ -5,8 +5,8 @@ import {
   type AddedTheme,
   addedThemes,
   areInstalled,
-  asCopy,
   deleteHere,
+  MOST_THEMES,
   type NotKept,
   parseThemes,
   saveHere,
@@ -14,6 +14,7 @@ import {
   textOf,
   withTheme,
 } from './library'
+import { LONGEST, themeIdFrom } from './theme-name'
 
 /**
  * The added themes on the server: the ADE worker keeps them for every browser
@@ -46,43 +47,60 @@ async function write(
   }
 }
 
-/** Add a theme, or put it in the place of `instead`, which is its own id
- *  unless it was renamed. Says why where that failed, and changed nothing. */
-export async function saveTheme(
-  theme: AddedTheme,
-  instead = theme.id,
-): Promise<NotKept | null> {
-  if (!server) {
-    return areInstalled() ? 'not reached' : saveHere(theme, instead)
-  }
-  const failed = await write('save', { theme, instead })
-  if (!failed) takeOver(withTheme(addedThemes(), theme, instead))
+/** While this browser's themes move to the server: a save waits for that, or
+ *  the list that comes back would be from before it. */
+let moving: Promise<unknown> | null = null
+
+/** Add a theme, or put it in the place of the one with its id. Says why where
+ *  that failed, and changed nothing. */
+export async function saveTheme(theme: AddedTheme): Promise<NotKept | null> {
+  await moving
+  const themes = addedThemes()
+  const isNew = !themes.some(({ id }) => id === theme.id)
+  const kept = themes.filter(({ offered }) => !offered).length
+  if (isNew && kept >= MOST_THEMES) return 'too many'
+  if (!server) return areInstalled() ? 'not reached' : saveHere(theme)
+  const failed = await write('save', { theme })
+  if (!failed) takeOver(withTheme(addedThemes(), theme))
   return failed
 }
 
 export async function deleteTheme(id: string): Promise<NotKept | null> {
+  await moving
   if (!server) return areInstalled() ? 'not reached' : deleteHere(id)
   const failed = await write('delete', { id })
   if (!failed) takeOver(addedThemes().filter((theme) => theme.id !== id))
   return failed
 }
 
-const looks = ({ name, light, dark }: AddedTheme) =>
-  textOf({ name, light, dark })
+const colorsOf = ({ light, dark }: AddedTheme) => textOf({ light, dark })
 
-/** Bring this browser's themes to the server. One whose name is taken there by
- *  another theme goes by the next free name, and stays chosen. A move that
- *  stops half-way is taken up again: what is there already isn't sent twice. */
+/**
+ * Bring this browser's themes to the server. One whose place is taken there by
+ * another theme goes by the next free name, and stays chosen. A move that
+ * stopped half-way is taken up again, also by another tab: what is there
+ * already, under its own name or as a copy, isn't sent twice.
+ */
 async function moveIn(to: Server, there: AddedTheme[]): Promise<AddedTheme[]> {
   const all = [...there]
-  for (const theme of addedThemes()) {
-    const same = all.find(({ id }) => id === theme.id)
-    if (same && looks(same) === looks(theme)) continue
-    const isTaken = (id: string) =>
-      [...all, ...addedThemes()].some((one) => one.id === id)
-    const moved = same ? asCopy(theme, isTaken) : theme
-    await to.call('ade::themes::save', { theme: moved })
-    all.push(moved)
+  const mine = addedThemes()
+  const at = (id: string) => all.find((one) => one.id === id)
+  for (const theme of mine) {
+    const differs = (one?: AddedTheme) =>
+      one !== undefined && colorsOf(one) !== colorsOf(theme)
+    let moved = theme
+    for (let number = 2; differs(at(moved.id)); number += 1) {
+      const end = ` ${number}`
+      const name = theme.name.slice(0, LONGEST - end.length).trim() + end
+      const id = themeIdFrom(name)
+      // Nor the place of one that hasn't moved yet.
+      if (mine.some((one) => one.id === id && differs(one))) continue
+      moved = { ...theme, id, name }
+    }
+    if (!at(moved.id)) {
+      await to.call('ade::themes::save', { theme: moved })
+      all.push(moved)
+    }
     const { lightTheme, darkTheme } = readAppearance()
     if (moved.id !== theme.id) {
       writeAppearance({
@@ -113,7 +131,21 @@ export async function readInstallation(
       change?: AgentChange
     }>('ade::themes::read', {})
     const there = parseThemes(answer.themes)
-    const all = areInstalled() ? there : await moveIn(from, there)
+    let all = there
+    if (!areInstalled()) {
+      const move = moveIn(from, there)
+      const over = move.then(
+        () => {},
+        () => {},
+      )
+      moving = over
+      try {
+        all = await move
+        takeOver(all)
+      } finally {
+        if (moving === over) moving = null
+      }
+    }
     if (writes !== before) continue
     server = from
     takeOver(all)
@@ -124,4 +156,5 @@ export async function readInstallation(
 /** Test seam: as before the server was reached. */
 export function forgetServerForTest(): void {
   server = null
+  moving = null
 }

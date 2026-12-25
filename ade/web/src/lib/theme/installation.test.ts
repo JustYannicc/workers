@@ -51,8 +51,7 @@ function worker(...stored: AddedTheme[]) {
         answer = { themes: structuredClone(it.stored), change: it.change }
       } else if (what === 'save') {
         const saved = input.theme as AddedTheme
-        const instead = input.instead ?? saved.id
-        const at = it.stored.findIndex(({ id }) => id === instead)
+        const at = it.stored.findIndex(({ id }) => id === saved.id)
         it.stored[at < 0 ? it.stored.length : at] = structuredClone(saved)
       } else if (what === 'delete') {
         it.stored = it.stored.filter(({ id }) => id !== input.id)
@@ -118,25 +117,43 @@ describe('themes on the server', () => {
   })
 
   it('finish a move that stopped half-way without a second copy', async () => {
-    saveHere(theme('a'))
+    saveHere(theme('a', 0.1))
     saveHere(theme('b'))
-    const ade = worker()
+    const ade = worker(theme('a', 0.3))
     const { call } = ade
     ade.call = async (name, input) => {
       if ((input?.theme as AddedTheme)?.id === 'b') throw new Error('gone')
       return call(name, input)
     }
-    await expect(readInstallation(ade)).rejects.toThrow()
+    for (let ring = 0; ring < 3; ring += 1) {
+      await expect(readInstallation(ade)).rejects.toThrow()
+    }
     expect(ids(addedThemes())).toEqual(['a', 'b'])
     ade.call = call
-    await readInstallation(ade)
-    expect(ids(ade.stored)).toEqual(['a', 'b'])
+    // Two tabs at once, too.
+    await Promise.all([readInstallation(ade), readInstallation(ade)])
+    expect(ids(ade.stored)).toEqual(['a', 'a-2', 'b'])
+  })
+
+  it("don't lose what is saved or deleted while they move", async () => {
+    saveHere(theme('a'))
+    saveHere(theme('b'))
+    const ade = worker()
+    const move = readInstallation(ade)
+    await vi.waitFor(() => expect(ade.calls).toContain('save'))
+    const saved = saveTheme(theme('new'))
+    const deleted = deleteTheme('a')
+    await move
+    expect([await saved, await deleted]).toEqual([null, null])
+    expect(ids(ade.stored)).toEqual(['b', 'new'])
+    expect(ids(addedThemes())).toEqual(['b', 'new'])
   })
 
   it('are saved there, or nothing changed', async () => {
     const ade = worker(theme('nord'))
     await readInstallation(ade)
-    expect(await saveTheme(theme('north'), 'nord')).toBeNull()
+    expect(await saveTheme(theme('north'))).toBeNull()
+    expect(await deleteTheme('nord')).toBeNull()
     expect(ids(ade.stored)).toEqual(['north'])
     expect(ids(addedThemes())).toEqual(['north'])
     ade.fails = { code: 'THEMES_TOO_MANY', message: 'x' }

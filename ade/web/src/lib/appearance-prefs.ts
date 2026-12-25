@@ -33,6 +33,9 @@ export interface AppearancePrefs {
    * taking this away, however often the agent changed it.
    */
   agentLook: AgentLook | null
+  /** The last change of an agent this browser took, so that it isn't shown
+   *  again after Undo. */
+  agentChange: string | null
 }
 
 export interface AgentLook {
@@ -49,6 +52,7 @@ export const DEFAULT_APPEARANCE: AppearancePrefs = {
   lightTheme: OWN_LOOK,
   darkTheme: OWN_LOOK,
   agentLook: null,
+  agentChange: null,
 }
 
 export const MAX_PANEL_MS = 400
@@ -92,6 +96,8 @@ const store = createPrefStore<AppearancePrefs>({
     lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
     darkTheme: isThemeId(value.darkTheme) ? value.darkTheme : OWN_LOOK,
     agentLook: parseAgentLook(value.agentLook),
+    agentChange:
+      typeof value.agentChange === 'string' ? value.agentChange : null,
   }),
 })
 

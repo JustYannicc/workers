@@ -27,8 +27,8 @@ export interface AddedTheme extends Theme {
 export const THEMES_KEY = 'iii-themes'
 /** More than anybody looks through, and far from filling the storage. */
 export const MOST_THEMES = 100
-/** Those and the ones agents offer. */
-const MOST_READ = 2 * MOST_THEMES
+/** Those of two browsers that moved to one server, and what agents offer. */
+const MOST_READ = 3 * MOST_THEMES
 
 type Data = Record<string, unknown>
 const isData = (value: unknown): value is Data =>
@@ -153,25 +153,37 @@ function write(themes: readonly AddedTheme[]): NotKept | null {
   return 'no room'
 }
 
-/** `themes` with `theme` in the place of `instead`, or at the end. */
+/** The theme that goes by this name, but for capitals, spaces and hyphens. */
+export const themeNamed = (name: string): AddedTheme | undefined =>
+  [...BUILT_IN_THEMES, ...addedThemes()].find(
+    (theme) => themeIdFrom(theme.name) === themeIdFrom(name),
+  )
+
+/** An id for a new theme of this name. One that was renamed keeps its first
+ *  id, by which other devices have chosen it, so this one may be taken. */
+export function freeId(name: string): string {
+  const id = themeIdFrom(name)
+  for (let number = 2; ; number += 1) {
+    const free = number === 2 ? id : `${id.slice(0, 40)}--${number - 1}`
+    if (!isBuiltIn(free) && !findTheme(free)) return free
+  }
+}
+
+/** `themes` with `theme` in the place of the one with its id, or at the end. */
 export function withTheme(
   themes: readonly AddedTheme[],
   theme: AddedTheme,
-  instead: string,
 ): AddedTheme[] {
-  const at = themes.findIndex(({ id }) => id === instead)
+  const at = themes.findIndex(({ id }) => id === theme.id)
   const next = [...themes]
   next[at < 0 ? themes.length : at] = theme
   return next
 }
 
-/** Save a theme in this browser alone, in the place of `instead`. Says why
- *  where that failed, and changed nothing. */
-export function saveHere(
-  theme: AddedTheme,
-  instead = theme.id,
-): NotKept | null {
-  const next = withTheme(addedThemes(), theme, instead)
+/** Save a theme in this browser alone. Says why where that failed, and
+ *  changed nothing. */
+export function saveHere(theme: AddedTheme): NotKept | null {
+  const next = withTheme(addedThemes(), theme)
   return next.length > MOST_THEMES ? 'too many' : write(next)
 }
 
@@ -182,13 +194,12 @@ export function deleteHere(id: string): NotKept | null {
 /** The same theme under the next free name: "Nord 2", "Nord 3". */
 export function asCopy(
   theme: Theme,
-  isTaken = (id: string) => findTheme(id) !== undefined,
+  isTaken = (name: string) => themeNamed(name) !== undefined,
 ): Theme {
   for (let number = 2; ; number += 1) {
     const end = ` ${number}`
     const start = [...theme.name].slice(0, LONGEST - end.length)
     const name = start.join('').trim() + end
-    const id = themeIdFrom(name)
-    if (!isBuiltIn(id) && !isTaken(id)) return { ...theme, id, name }
+    if (!isTaken(name)) return { ...theme, id: freeId(name), name }
   }
 }

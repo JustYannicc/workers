@@ -26,7 +26,7 @@ use tokio::time::Instant;
 
 use super::doorbell;
 use crate::theme_store::{
-    BUILT_IN, Colors, Offer, ROLES, Refused, Side, Theme, ThemeStore, agent_name, agent_side,
+    BUILT_IN, Colors, Offer, ROLES, Refused, Theme, ThemeStore, agent_name, agent_side,
 };
 use crate::workspace_store::WorkspaceStore;
 
@@ -92,6 +92,9 @@ struct Showing {
     now: Mutex<Option<(Change, Instant)>>,
     taken: watch::Sender<Taken>,
     recent: Mutex<VecDeque<Instant>>,
+    /// One change after the other, each until a window took it or it is too
+    /// late: two at once would hide each other.
+    turn: tokio::sync::Mutex<()>,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,11 +107,12 @@ impl Showing {
             now: Mutex::new(None),
             taken: watch::Sender::new(Taken::default()),
             recent: Mutex::new(VecDeque::new()),
+            turn: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Count one more change, or say how many seconds there is no room for it.
-    fn count(&self) -> Result<(), u64> {
+    /// Whether there is room for one more change, or in how many seconds.
+    fn room(&self) -> Result<(), u64> {
         let now = Instant::now();
         let mut recent = held(&self.recent);
         while recent
@@ -121,8 +125,11 @@ impl Showing {
             let wait = CHANGES_IN - now.duration_since(recent[0]);
             return Err(wait.as_secs() + 1);
         }
-        recent.push_back(now);
         Ok(())
+    }
+
+    fn count(&self) {
+        held(&self.recent).push_back(Instant::now());
     }
 
     /// The change windows can still take.
@@ -297,7 +304,8 @@ async fn set(
             "there is no theme with this id; ade::themes::list has them".into(),
         ));
     }
-    showing.count().map_err(|wait| {
+    let _turn = showing.turn.lock().await;
+    showing.room().map_err(|wait| {
         Refused::TooMany(format!(
             "agents changed the look {MOST_CHANGES} times in the last minute, which is the most; \
              nothing was changed, try again in {wait} s"
@@ -307,6 +315,8 @@ async fn set(
         (Some(id), false) => (id, ""),
         _ => (store.offer(offer).await?.id, "The theme is saved. "),
     };
+    // Only what changed something: a refusal takes nobody's turn.
+    showing.count();
     let seen = match asking.filter(|_| watched) {
         Some(session_id) => {
             let change = showing.begin(&session_id, &id);
@@ -322,8 +332,8 @@ async fn set(
         }
         Some(Seen { visible: true, .. }) => "It shows now where this chat is open.",
         Some(_) => {
-            "The console is in the mode this theme has no colours for, so nothing changed on the \
-             screen yet: it shows once the person switches between light and dark."
+            "The console is in the mode this theme has no colours for, so it doesn't show yet: \
+             it does once the person switches between light and dark."
         }
     };
     let Seen { adjusted, visible } = seen.clone().unwrap_or_default();
@@ -368,9 +378,6 @@ pub struct ReadOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SaveInput {
     pub theme: Theme,
-    /// The id of the theme it takes the place of; its own unless renamed.
-    #[serde(default)]
-    pub instead: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -487,10 +494,7 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
         RegisterFunction::new_async(move |input: SaveInput| {
             let store = themes.clone();
             async move {
-                store
-                    .save(input.theme, input.instead.as_deref())
-                    .await
-                    .map_err(remote)?;
+                store.save(input.theme).await.map_err(remote)?;
                 Ok::<_, Error>(Done { ok: true })
             }
         })
@@ -653,6 +657,32 @@ mod tests {
         assert_eq!(bench.showing.current(), None);
     }
 
+    #[tokio::test]
+    async fn two_agents_at_once_each_get_their_own_answer() {
+        let bench = bench();
+        let mut rung = bench.store.subscribe();
+        let asks = |id: &str, chat: &str| {
+            let asking = Some(chat.to_string());
+            set(&bench.store, &bench.showing, show(id), asking, true)
+        };
+        let window = async {
+            let mut chats = Vec::new();
+            while chats.len() < 2 {
+                rung.changed().await.unwrap();
+                let change = bench.showing.current().unwrap();
+                let seen = Seen {
+                    adjusted: vec![change.session_id.clone()],
+                    visible: true,
+                };
+                assert!(bench.showing.take(&change.id, seen));
+                chats.push(change.session_id);
+            }
+        };
+        let (one, two, ()) = tokio::join!(asks("iris", "one"), asks("ocean", "two"), window);
+        assert_eq!(one.unwrap().adjusted, ["one"]);
+        assert_eq!(two.unwrap().adjusted, ["two"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_loop_can_not_make_the_screen_flicker() {
         let bench = bench();
@@ -679,6 +709,17 @@ mod tests {
                 ..forest()
             };
             assert!(bench.set(input).await.is_err());
+            // A person's or iii's own, and a new one without a name.
+            let input = AgentSetInput {
+                id: Some("grove".into()),
+                ..forest()
+            };
+            assert!(bench.set(input).await.is_err());
+            let input = AgentSetInput {
+                name: None,
+                ..forest()
+            };
+            assert!(bench.set(input).await.is_err());
         }
         assert_eq!(bench.store.load().await.unwrap(), vec![]);
         assert!(bench.set(forest()).await.is_ok());
@@ -700,7 +741,7 @@ mod tests {
         assert_eq!(all.color_names, ROLES);
 
         kept.by_agent = false;
-        bench.store.save(kept, None).await.unwrap();
+        bench.store.save(kept).await.unwrap();
         let all = list(&bench.store, ListInput::default()).await.unwrap();
         let last = all.themes.last().unwrap();
         assert_eq!((last.made_by, last.can_change), ("person", false));

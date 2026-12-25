@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { AgentLookNotice } from '@/components/AgentLookNotice'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { InstalledThemes } from '@/components/InstalledThemes'
 import { Sheet } from '@/components/ui/Sheet'
@@ -88,6 +89,7 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        <AgentLookNotice />
         <InstalledThemes />
         {settingsOpen ? (
           <ConfigurationOverlay
