@@ -1,0 +1,102 @@
+# android
+
+Android emulators on the iii bus. Start this machine's virtual devices without a
+window, watch them live, and drive them with touch, buttons and typing. Agents
+use the same functions as for [`ios-simulator`](https://github.com/iii-hq/workers/tree/main/ios-simulator).
+
+**Real phones are never listed or touched.** The worker runs an adb server of
+its own, told to look for no phone, neither on a cable nor on the network, and
+talks only to emulators it started. An adb too old to do as it is told is
+refused. Android Studio's adb server and emulators stay as they are.
+
+## Install
+
+```bash
+iii call compose::add worker=android
+```
+
+It needs, on macOS or Linux:
+
+- the Android SDK with **Platform-Tools** (31 or newer) and **Emulator**, as Android Studio
+  installs them. The worker finds it by `ANDROID_HOME` or where Android Studio
+  puts it, and downloads nothing itself.
+- a virtual device with Android 10 or newer, made in Android Studio's **Device
+  Manager**. Key chords such as `ctrl`+`a` need Android 12.
+- on Linux, the right to use KVM: `sudo usermod -aG kvm $USER`, then sign in
+  again.
+
+A running emulator takes about 4 GB of memory.
+
+## Quickstart
+
+```bash
+iii call android::devices::list
+# -> { "devices": [{ "udid": "Pixel_7", "name": "Pixel 7", "state": "Shutdown", … }] }
+iii call android::devices::boot udid=Pixel_7 --timeout-ms 180000
+
+# Look, then act in the screenshot's pixels
+iii call android::screenshot udid=Pixel_7
+iii call android::gesture --json '{"udid":"Pixel_7","kind":"tap","x":540,"y":1200}'
+iii call android::type --json '{"udid":"Pixel_7","text":"hello"}'
+iii call android::button udid=Pixel_7 button=back
+
+iii call android::open-url udid=Pixel_7 url=http://10.0.2.2:3000
+iii call android::apps::launch udid=Pixel_7 bundle_id=com.android.settings
+iii call android::devices::shutdown udid=Pixel_7
+```
+
+`udid` is the virtual device's name in Android Studio's files. On the device,
+`localhost` is the device itself; the machine it runs on is `10.0.2.2`.
+
+- **Starting** waits up to 150 seconds. A device that takes longer comes back as
+  `Booting` and goes on starting: that is no error.
+- **Emulators outlive the worker.** After a restart it finds them again.
+- **Every start is a cold one.** The worker neither loads nor saves a snapshot,
+  which would bring old data back and take gigabytes. Apps and data on the
+  device stay.
+
+## What it can't do yet
+
+| | |
+|---|---|
+| Two fingers (`pinch`) | refused; Android's own `input` moves one |
+| Letters that no US keyboard has (`ü`, `日`) | the text is refused as a whole, before anything is typed |
+| Recording, creating, erasing and deleting devices | not there; use Android Studio |
+| Tenants | one, `default` |
+
+The live view takes whole pictures, a few a second, and sends one only when the
+screen changed.
+
+## Who has control
+
+A person at a console can take control of a device (`android::control`). Until
+they give it back, everybody else's gestures, typing, apps, starts, shutdowns
+and screenshots are refused with `busy: a person has control of this device`.
+What is under way ends first, and lifts its finger. Control ends by itself after
+60 seconds unless it is renewed, and no chat can take it. The rules are
+those of `ios-simulator`.
+
+## Configuration
+
+Stored in the `configuration` worker under `android`. Every field applies to the
+next operation; an emulator that runs keeps the adb server it was started with.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `data_dir` | `data/android` | Screenshots, emulator logs, and which emulators run |
+| `sdk_dir` | `""` | Android SDK; empty means `ANDROID_HOME`, or where Android Studio puts it |
+| `adb_port` | `5137` | Port of the worker's own adb server. 5037 is refused: that server knows this machine's phones |
+| `max_booted` | `1` | Emulators running at once |
+| `stream_fps` / `stream_max_dimension` / `stream_quality` | `10` / `1000` / `70` | Live view: pictures a second at most, longest edge, JPEG quality |
+
+## Observable functions
+
+Each event is a call of a private function whose handler returns the event: only
+this worker calls them. Nothing is built for a function nobody observes.
+
+| Function | Args | Event |
+|---|---|---|
+| `android::on-device-changed` | none; filter on `input.udid` | `{ tenant, udid, name, state, previous_state, change, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`) |
+| `android::on-media-changed` | none; filter on `input.udid` | `{ tenant, udid, name, kind, change, timestamp }` when a screenshot is saved or deleted |
+| `android::on-frame-event` | `{ tenant?, udid? }` | `{ tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG of the live view, while someone renews `android::watch` every few seconds (the lease lasts 15s) |
+| `android::on-activity` | none; filter on `input.udid` | `{ tenant, udid, function, by_a_chat, timestamp }` after a caller drove a device |

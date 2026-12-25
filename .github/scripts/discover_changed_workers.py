@@ -150,6 +150,8 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # android's catalog test compares its shapes with ios-simulator's.
+    "ios-simulator/src/functions.rs": ("android",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),

@@ -484,6 +484,13 @@ rules:
   - '!ios-simulator::control'
   - '!ios-simulator::tenants::list'
   - '!ios-simulator::on-config-change'
+  # android: the same split as ios-simulator.
+  - '!android::touch'
+  - '!android::watch'
+  - '!android::frame'
+  - '!android::control'
+  - '!android::tenants::list'
+  - '!android::on-config-change'
   # rbac-proxy: internal reload + catalog-cache handlers — the targets of the
   # proxy's own observers, never agent-callable. The handlers already
   # re-fetch/ignore the event payload; these denies are defense-in-depth.
