@@ -11,6 +11,8 @@ export interface BackgroundNotice {
   title: string
   /** Why it did not start; it stays until somebody has seen it. */
   reason?: string
+  /** It may have gone out after all. */
+  unsure?: boolean
 }
 
 let notices: readonly BackgroundNotice[] = []
@@ -40,8 +42,22 @@ export function noticeBackgroundStart(notice: BackgroundNotice): void {
 }
 
 /** A reload stopped its first message, which is its draft now. */
-export function noticeInterrupted(chatId: string, title: string): void {
-  noticeBackgroundStart({ chatId, title, reason: 'the page was reloaded' })
+export function noticeInterrupted(
+  chatId: string,
+  title: string,
+  unsure = false,
+): void {
+  noticeBackgroundStart(
+    unsure
+      ? {
+          chatId,
+          title,
+          unsure,
+          reason:
+            'the page was reloaded while it went out. Look before you send it again',
+        }
+      : { chatId, title, reason: 'the page was reloaded' },
+  )
 }
 
 export function backgroundNotices(): readonly BackgroundNotice[] {

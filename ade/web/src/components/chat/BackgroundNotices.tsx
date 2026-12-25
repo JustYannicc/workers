@@ -49,7 +49,7 @@ export function BackgroundNotices({
       text: 'Waits for you: may its setup script run?',
       dismiss: () => setDismissed((ids) => [...ids, id]),
     })),
-    ...useBackgroundNotices().map(({ chatId, title, reason }) =>
+    ...useBackgroundNotices().map(({ chatId, title, reason, unsure }) =>
       reason === undefined
         ? {
             chatId,
@@ -61,7 +61,7 @@ export function BackgroundNotices({
             chatId,
             title,
             state: 'draft' as const,
-            text: `Not sent: ${reason}`,
+            text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
             dismiss: () => dismissBackgroundNotice(chatId),
           },
     ),

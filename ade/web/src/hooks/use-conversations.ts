@@ -91,7 +91,9 @@ import {
 import {
   heldFiles,
   heldMessages,
+  holdOn,
   isMessageHeld,
+  isReturned,
   keepReturned,
   releaseMessage,
   returnMessage,
@@ -372,6 +374,8 @@ export function emptyConversation(
 export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
+  /** Whether something is written in it: that one is never left behind. */
+  written: (id: string) => boolean = () => false,
 ): Conversation | undefined {
   // A notice (a send that failed) does not make it sent. One that starts right
   // now is on its way out: what is typed next belongs to another chat. One
@@ -383,6 +387,7 @@ export function unsentDraft(
     !isMessageHeld(c.id)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
+    conversations.find((c) => unsent(c) && written(c.id)) ??
     conversations.find(unsent)
   )
 }
@@ -1589,6 +1594,8 @@ export function applyCatalogModelFallback(
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
+    // Its message waits for this model, and no other.
+    if (isMessageHeld(c.id) || isChatStarting(c.id)) return c
     // The list is iii's, and another harness's models are never in it.
     // Foreign drafts get their model from ChatView's starting-model effect.
     if (c.harness && c.harness !== DEFAULT_HARNESS_ID) return c
@@ -2555,10 +2562,11 @@ export function useConversations(
     )
     // Chats whose first message a reload stopped on the way, or that could
     // not start: each with its own words, and what was typed there since.
+    const { noProject: _last, ...plain } = draft
     const held = heldMessages().map(({ chatId, text, choices, returned }) => {
       const since = loadDraftText(chatId)
       return {
-        ...draft,
+        ...plain,
         ...choices,
         id: chatId,
         draftText: returned ? text : [text, since].filter(Boolean).join('\n\n'),
@@ -2571,6 +2579,8 @@ export function useConversations(
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
+  /** Deleted here: none of them comes back with a late answer or event. */
+  const deletedRef = useRef(new Set<string>())
   /** The local draft the saved new-chat text belongs to (on boot, the one
       it was restored into): only that one's removal or send clears it. */
   const newChatDraftOwnerRef = useRef<string | null>(
@@ -3224,6 +3234,8 @@ export function useConversations(
       if (cancelled) return
       off = subscribeSessionDirectory(client, {
         onCreated: (event) => {
+          // Deleted while the engine made it (`ensureSession` takes it back).
+          if (deletedRef.current.has(event.session_id)) return
           clearConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
@@ -3942,7 +3954,14 @@ export function useConversations(
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
-      const pending = draft ? undefined : unsentDraft(conversations, activeId)
+      const pending = draft
+        ? undefined
+        : unsentDraft(conversations, activeId, (id) =>
+            Boolean(
+              draftTextsRef.current.get(id)?.trim() ||
+                draftAttachmentsRef.current.get(id)?.length,
+            ),
+          )
       if (pending) {
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
@@ -4345,6 +4364,7 @@ export function useConversations(
       )
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
+      for (const deletedId of deletedIds) deletedRef.current.add(deletedId)
       const kept = (c: Conversation) => !deletedIds.has(c.id)
       // At once: a chat that is just starting asks before it sends.
       conversationsRef.current = conversationsRef.current.filter(kept)
@@ -4884,7 +4904,7 @@ export function useConversations(
           ...(getChatCapabilities().harnesses ? { harness } : {}),
         })
         // Deleted while the engine made it: nothing of it was there to delete.
-        if (!conversationsRef.current.some((c) => c.id === id)) {
+        if (deletedRef.current.has(id)) {
           await deleteSessionTree(id).catch(() => undefined)
           throw new Error('this chat was deleted')
         }
@@ -4921,6 +4941,8 @@ export function useConversations(
         // Typed while the chat started: the session keeps it from now on.
         const typed = draftTextsRef.current.get(id)
         if (typed) queueDraftSaveRef.current(id, { text: typed })
+        if (draftAttachmentsRef.current.get(id)?.length)
+          storeDraftAttachmentsRef.current(id)
       } catch (err) {
         if (import.meta.env.DEV) {
           console.warn('[conversations] session::ensure failed', err)
@@ -4938,6 +4960,21 @@ export function useConversations(
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
+  /** The session has a message that did not go out: words and files. */
+  const letGoSaved = useCallback((id: string) => {
+    if (!isReturned(id) || isChatStarting(id)) return
+    if (conversationsRef.current.find((c) => c.id === id)?.draft !== false)
+      return
+    const saved = lastSavedDraftRef.current.get(id)
+    const files = draftAttachmentsRef.current.get(id) ?? []
+    const whole =
+      saved?.text === (draftTextsRef.current.get(id) ?? '') &&
+      files.every(
+        ({ attachmentId }) =>
+          attachmentId && saved.attachmentIds?.includes(attachmentId),
+      )
+    if (whole) releaseMessage(id)
+  }, [])
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
@@ -4968,6 +5005,7 @@ export function useConversations(
           // A text-only save leaves the server's list as it was.
           attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
         })
+        letGoSaved(pending.id)
       })
       .catch((err) => {
         if (import.meta.env.DEV) {
@@ -4978,8 +5016,9 @@ export function useConversations(
         if (chain.get(pending.id) === tail) chain.delete(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [letGoSaved])
 
+  const storeDraftAttachmentsRef = useRef<(id: string) => void>(() => {})
   const queueDraftSaveRef = useRef<
     (id: string, patch: { text?: string }) => void
   >(() => {})
@@ -5027,8 +5066,8 @@ export function useConversations(
           newChatDraftOwnerRef.current = id
         }
         saveDraftText(id, text)
-        if (!isChatStarting(id)) keepReturned(id, { text })
       }
+      if (!isChatStarting(id)) keepReturned(id, { text })
       if (!serverEnabled) return
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
@@ -5109,6 +5148,8 @@ export function useConversations(
     [patchConversation, queueDraftSave],
   )
 
+  storeDraftAttachmentsRef.current = storeDraftAttachments
+
   const setDraftAttachments = useCallback(
     (
       id: string,
@@ -5130,10 +5171,8 @@ export function useConversations(
       // Local drafts have no session to store into; their chips wait in the
       // ref map and are uploaded by the first send, as before.
       if (!conv) return
-      if (conv.draft) {
-        if (!isChatStarting(id)) keepReturned(id, { attachments: next })
-        return
-      }
+      if (!isChatStarting(id)) keepReturned(id, { attachments: next })
+      if (conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
@@ -5187,7 +5226,7 @@ export function useConversations(
       if (draftAttachmentsRef.current.get(chatId)?.length)
         storeDraftAttachments(chatId)
       forgetNewChatDraft(chatId)
-      releaseMessage(chatId)
+      holdOn(chatId)
     }
   }, [conversations, queueDraftSave, storeDraftAttachments, forgetNewChatDraft])
 

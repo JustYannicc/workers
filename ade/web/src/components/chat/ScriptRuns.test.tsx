@@ -8,13 +8,11 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => Promise.reject(new Error('no engine in tests')),
 }))
 
-import { holdMessage, holdOn } from '@/lib/held-message'
 import {
   type ScriptRun,
   scriptRunsOf,
   seedScriptRunsForTests,
 } from '@/lib/script-runs'
-import type { Conversation } from '@/types/chat'
 import { ScriptRuns } from './ScriptRuns'
 
 const run: ScriptRun = {
@@ -42,12 +40,12 @@ afterEach(async () => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
-const show = (over: Partial<ScriptRun>, onHeldMessage?: () => void) =>
+const show = (over: Partial<ScriptRun>) =>
   act(async () => {
     seedScriptRunsForTests([{ ...run, ...over }])
     root.render(
       <TooltipProvider>
-        <ScriptRuns chatId="c" onHeldMessage={onHeldMessage} />
+        <ScriptRuns chatId="c" />
       </TooltipProvider>,
     )
   })
@@ -87,17 +85,4 @@ it('keeps a failed script with its last lines until it is dismissed', async () =
 it('says that nobody knows how a lost script ended', async () => {
   await show({ state: 'lost' })
   expect(tray()).toContain("it isn't known how Check ended")
-})
-
-it('gives back the message a reload kept from going out, once', async () => {
-  holdMessage({ id: 'c' } as Conversation, 'Go', [])
-  holdOn('c')
-  const back = vi.fn()
-  await show({}, back)
-  expect(back).toHaveBeenCalledExactlyOnceWith({
-    text: 'Go',
-    attachments: [],
-    unsure: false,
-  })
-  expect(sessionStorage).toHaveLength(0)
 })

@@ -47,6 +47,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { type HeldBack, useHeldMessage } from '@/hooks/use-held-message'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -2876,8 +2877,12 @@ export function ChatView({
     [conversationsCtx, putBack, conversation.id, inSideChat],
   )
   const takeBack = useCallback(
-    (message: ComposerSubmitPayload & { unsure: boolean }) => {
-      restoreDraft(message)
+    (message: HeldBack) => {
+      // The session may have had the words in its draft already.
+      const known = conversationsCtx?.getDraftText(conversation.id)
+      restoreDraft(
+        known?.includes(message.text) ? { ...message, text: '' } : message,
+      )
       if (message.unsure)
         onAppendMessage(
           conversation.id,
@@ -2887,8 +2892,12 @@ export function ChatView({
           ),
         )
     },
-    [restoreDraft, onAppendMessage, conversation.id],
+    [restoreDraft, onAppendMessage, conversationsCtx, conversation.id],
   )
+  useHeldMessage(readOnly || side ? null : conversation.id, {
+    hasMessage: backend.hasMessage,
+    onBack: takeBack,
+  })
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -4075,12 +4084,16 @@ export function ChatView({
         if (start.reason !== undefined)
           onAppendMessage(
             chat.id,
-            makeSystemNotice(`nothing was sent: ${start.reason}`, 'error'),
+            makeSystemNotice(
+              `${start.unsure ? 'the message may have been sent' : 'nothing was sent'}: ${start.reason}`,
+              'error',
+            ),
           )
         noticeBackgroundStart({
           chatId: chat.id,
           title: payload.text,
           reason: start.reason,
+          unsure: start.unsure,
         })
       })
       onOpenNextChat?.(chat)
@@ -5850,11 +5863,7 @@ export function ChatView({
                 onShowInTranscript={showBackgroundCall}
               />
               {workingDirEnabled ? (
-                <ScriptRuns
-                  chatId={conversation.id}
-                  onHeldMessage={takeBack}
-                  hasMessage={backend.hasMessage}
-                />
+                <ScriptRuns chatId={conversation.id} />
               ) : null}
               <ChecklistStatus key={conversation.id} lists={checklists} />
               {checklistShown(checklists.list) ? (

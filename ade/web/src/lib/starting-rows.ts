@@ -4,7 +4,7 @@
  * the background, it would be nowhere to be seen with its message.
  */
 
-import { deriveTitle, UNTITLED_CHAT } from '@/hooks/use-conversations'
+import { deriveTitle } from '@/hooks/use-conversations'
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
 import { isChatStarting } from '@/lib/chat-start'
 import { heldText, isMessageHeld } from '@/lib/held-message'
@@ -25,14 +25,14 @@ export function startingKey(conversations: readonly Conversation[]): string {
     .map((c) =>
       isChatStarting(c.id)
         ? `${c.id}${waitsForPerson(c.id) ? '?' : ''}`
-        : `${c.id}!`,
+        : `${c.id}!${named(c).title}`,
     )
     .join(' ')
 }
 
 /** An unsent chat has no name of its own yet: its message says which it is. */
 function named(chat: Conversation): Conversation {
-  const text = chat.title === UNTITLED_CHAT ? heldText(chat.id) : undefined
+  const text = chat.titleManual ? undefined : heldText(chat.id)
   return text?.trim() ? { ...chat, title: deriveTitle(text) } : chat
 }
 

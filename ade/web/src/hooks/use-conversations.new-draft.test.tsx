@@ -4,7 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
-import { heldMessages, holdMessage, releaseMessage } from '@/lib/held-message'
+import {
+  forgetPageForTests,
+  heldMessages,
+  holdMessage,
+} from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   ensureSession,
@@ -53,6 +57,7 @@ function Probe() {
 /** A fresh mount of the store: what a browser restart does to it. */
 async function boot() {
   if (root) await act(async () => root?.unmount())
+  forgetPageForTests()
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -70,8 +75,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
-  for (const { chatId } of heldMessages()) releaseMessage(chatId)
   sessionStorage.clear()
+  forgetPageForTests()
   vi.mocked(getIiiClient).mockResolvedValue({
     addConnectionStateListener: (listener: (state: string) => void) => {
       listener('connected')
@@ -271,7 +276,6 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText('c-held')).toBe('Go on')
     // Another tab, or the browser opened again.
     sessionStorage.clear()
-    await act(async () => releaseMessage('c-held'))
     await boot()
     expect(api.getDraftText(newChat().id)).toBe('Go on')
   })
@@ -336,12 +340,41 @@ describe('the new chat across a browser restart', () => {
     })
   })
 
+  it('keeps the project of a held message after a chat without one', async () => {
+    hold('c-held', 'Go', { workingDir: '/w/acme' })
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    const chat = api.conversations.find((c) => c.id === 'c-held')
+    expect(chat?.workingDir).toBe('/w/acme')
+    expect(chat?.noProject).toBeUndefined()
+  })
+
+  it('goes back to the new chat that has words in it', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'typed'))
+    await act(async () => void api.createNew({ text: '' }))
+    await act(async () => api.select('somewhere-else'))
+    let again = ''
+    await act(async () => {
+      again = api.createNew()
+    })
+    expect(again).toBe(id)
+  })
+
   it('hands a held message to its session, once there is one after all', async () => {
     hold('c-held', 'Go')
     await boot()
     engineKeeps()
+    // The connection is gone: it stays held until the draft is saved.
+    vi.mocked(setSessionDraft).mockRejectedValueOnce(new Error('offline'))
     await act(async () => api.ensureSession('c-held', 'Go'))
-    await vi.waitFor(() => expect(heldMessages()).toEqual([]))
+    await vi.waitFor(() =>
+      expect(vi.mocked(setSessionDraft)).toHaveBeenCalled(),
+    )
+    expect(heldMessages(true)).toMatchObject([{ text: 'Go' }])
+    await act(async () => api.setDraftText('c-held', 'Go'))
+    await vi.waitFor(() => expect(heldMessages(true)).toEqual([]))
     expect(api.getDraftText('c-held')).toBe('Go')
     await vi.waitFor(() =>
       expect(vi.mocked(setSessionDraft).mock.lastCall?.slice(0, 2)).toEqual([
@@ -358,11 +391,17 @@ describe('the new chat across a browser restart', () => {
     vi.mocked(ensureSession).mockReturnValue(
       new Promise((resolve) => (made = resolve)) as never,
     )
+    const events = vi.mocked(subscribeSessionDirectory).mock.calls.at(-1)?.[1]
     const ensured = api.ensureSession(id, 'Go')
     await act(async () => api.remove(id))
+    // The engine tells everybody before it answers.
+    await act(async () =>
+      events?.onCreated?.({ session_id: id, created_at: 1 } as never),
+    )
     made({ meta: { session_id: id, metadata: {} } })
     await expect(ensured).rejects.toThrow('deleted')
     expect(vi.mocked(deleteSessionTree)).toHaveBeenCalledWith(id)
+    expect(api.hasConversation(id)).toBe(false)
   })
 
   it('stops a chat that is deleted while it starts', async () => {

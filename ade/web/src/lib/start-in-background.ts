@@ -64,6 +64,8 @@ import {
   holdMessage,
   holdOn,
   holdSent,
+  isMessageHeld,
+  isReturned,
   releaseMessage,
   returnMessage,
 } from '@/lib/held-message'
@@ -88,6 +90,8 @@ export interface BackgroundStart {
       `deleted`: somebody deleted it meanwhile, and nothing was sent. */
   state: 'started' | 'draft' | 'deleted'
   reason?: string
+  /** Nobody could say whether the message arrived all the same. */
+  unsure?: boolean
   /** What the person should know although it started (a file not read). */
   notices: string[]
 }
@@ -219,11 +223,7 @@ async function startOne(
     Promise.race([work, stopped])
   stopped.catch(() => undefined)
   let hasSession = false
-  // Without a session nothing else brings the chat and its message back.
-  const letGo = () => {
-    if (hasSession || !deps.chats.hasConversation(id)) releaseMessage(id)
-    else returnMessage(id)
-  }
+  let unsure = false
 
   try {
     holdMessage(draft, message.text, message.attachments)
@@ -284,15 +284,14 @@ async function startOne(
     } catch (err) {
       const arrived = await deps.hasMessage?.(id, row)
       if (!arrived) {
-        const unsure = Boolean(deps.hasMessage) && arrived === undefined
+        unsure = Boolean(deps.hasMessage) && arrived === undefined
         deps.chats.settleUnsentMessage(id, row, { keepRow: unsure })
         throw unsure
-          ? new Error(
-              `${errText(err)}. It may have arrived: look before you send it again`,
-            )
+          ? new Error(`${errText(err)}. Look before you send it again`)
           : err
       }
     }
+    releaseMessage(id)
     return { chatId: id, state: 'started', notices }
   } catch (err) {
     if (!deps.chats.hasConversation(id)) {
@@ -302,12 +301,17 @@ async function startOne(
     // Made for this chat, and nothing has run in it: its next try gets it.
     if (place && !hasSession) keepChatStart(draft, place)
     begun.end()
-    letGo()
+    returnMessage(id)
     giveBack(message, id, deps)
-    return { chatId: id, state: 'draft', reason: errText(err), notices }
+    return {
+      chatId: id,
+      state: 'draft',
+      reason: errText(err),
+      ...(unsure ? { unsure } : {}),
+      notices,
+    }
   } finally {
     begun.end()
-    if (hasSession) releaseMessage(id)
   }
 }
 
@@ -320,9 +324,12 @@ export async function noticeInterruptedSends(
   hasMessage?: HasMessage,
 ): Promise<void> {
   for (const held of heldMessages(true)) {
-    if (held.chatId === shownId || (await heldArrived(held, hasMessage)))
+    if (held.chatId === shownId) continue
+    const arrived = await heldArrived(held, hasMessage)
+    // Opened meanwhile, it says so itself.
+    if (arrived || !isMessageHeld(held.chatId) || isReturned(held.chatId))
       continue
-    noticeInterrupted(held.chatId, held.text)
+    noticeInterrupted(held.chatId, held.text, arrived === undefined)
   }
 }
 

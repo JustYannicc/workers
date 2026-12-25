@@ -454,15 +454,16 @@ export function ChatPanel({
   // Start in background: the same choices in an empty chat, ready to write in.
   const openNextChat = useCallback(
     (from: Conversation) => {
+      const written = (id: string) =>
+        Boolean(getDraftText(id)?.trim() || getDraftAttachments(id))
       // One that holds words of its own is the next one already: it is in no
       // list, so another one would hide it.
       const begun = unsentDraft(
         conversations.filter(({ id }) => id !== from.id),
         null,
+        written,
       )
-      const written =
-        begun && (getDraftText(begun.id) || getDraftAttachments(begun.id))
-      const next = begun && written ? begun : draftLike(from)
+      const next = begun && written(begun.id) ? begun : draftLike(from)
       if (next !== begun) addDraft(next)
       handleSelect(next.id)
       requestComposerFocus()
@@ -471,8 +472,7 @@ export function ChatPanel({
   )
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
-    if (!pinned)
-      void noticeInterruptedSends(displayedConversation?.id, backend.hasMessage)
+    if (!pinned) void noticeInterruptedSends(displayedId, backend.hasMessage)
   }, [])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat

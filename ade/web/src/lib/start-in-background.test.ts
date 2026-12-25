@@ -64,6 +64,7 @@ import {
 import { isChatStarting, stopChatStart } from './chat-start'
 import { composerRefills } from './composer-refills'
 import {
+  forgetPageForTests,
   heldMessages,
   holdMessage,
   holdSent,
@@ -112,6 +113,7 @@ let deps: BackgroundDeps
 
 beforeEach(() => {
   sessionStorage.clear()
+  forgetPageForTests()
   vi.clearAllMocks()
   mocks.optionChanges.mockReturnValue(null)
   mocks.setUpWorktree.mockImplementation(async () => {})
@@ -286,17 +288,19 @@ describe('one chat', () => {
     expect(shown).toEqual(['fix the build', [file]])
   })
 
-  it('stays held only while no session keeps the chat', async () => {
+  it('stays held until the session has it, in the list or not', async () => {
     const [refused, unmade] = [chat(), chat()]
     send.mockRejectedValue(new Error('refused'))
     await startInBackground(message, [refused], deps)
     expect(heldMessages()).toEqual([])
+    expect(heldMessages(true)).toMatchObject([
+      { chatId: refused.id, text: 'fix the build', returned: true },
+    ])
     ensureSession.mockRejectedValue(new Error('no harness'))
     await startInBackground(message, [unmade], deps)
     expect(heldMessages()).toMatchObject([
       { chatId: unmade.id, returned: true },
     ])
-    releaseMessage(unmade.id)
   })
 
   it('shows its message, which also asks for a title, before it goes out', async () => {
@@ -319,13 +323,14 @@ describe('one chat', () => {
   it.each([
     ['arrived all the same', true, 'started', undefined],
     ['did not arrive', false, 'draft', 'gone'],
-    ['may have arrived', undefined, 'draft', 'gone. It may have arrived'],
+    ['may have arrived', undefined, 'draft', 'gone. Look before'],
   ])('a send without an answer that %s', async (_, arrived, state, reason) => {
     send.mockRejectedValue(new Error('gone'))
     deps.hasMessage = vi.fn(async () => arrived)
     const [start] = await startInBackground(message, [chat()], deps)
     expect(start.state).toBe(state)
     expect(start.reason ?? '').toContain(reason ?? '')
+    expect(start.unsure ?? false).toBe(arrived === undefined)
     expect(texts.size).toBe(state === 'draft' ? 1 : 0)
   })
 
@@ -358,7 +363,7 @@ describe('one chat', () => {
     expect(stopChatStart(draft.id)).toBe(true)
     expect((await run)[0].state).toBe('draft')
     expect(send).toHaveBeenCalledTimes(1)
-    expect(heldMessages(true)).toEqual([])
+    expect(heldMessages(true)).toMatchObject([{ returned: true }])
   })
 
   it('never runs in another folder when its own is gone', async () => {
@@ -618,13 +623,8 @@ describe('the next new chat', () => {
 describe('a message that a reload left on its way', () => {
   const left = (id: string) => {
     holdMessage(chat({ id }), 'fix the build', [])
-    // As the page after the reload finds it: nothing goes out here.
     holdSent(id, 'e_1')
-    const stored = { ...sessionStorage }
-    releaseMessage(id)
-    holdMessage(chat({ id }), 'fix the build', [])
-    for (const [key, value] of Object.entries(stored))
-      sessionStorage.setItem(key, value)
+    forgetPageForTests()
   }
 
   it('is not taken back when it has arrived', async () => {
@@ -646,7 +646,11 @@ describe('a message that a reload left on its way', () => {
       text: 'fix the build',
       unsure: false,
     })
+    releaseMessage('a')
     left('b')
+    await noticeInterruptedSends(null, async () => undefined)
+    expect(backgroundNotices()).toMatchObject([{ chatId: 'b', unsure: true }])
+    dismissBackgroundNotice('b')
     expect(await takeHeldMessage('b', async () => undefined)).toMatchObject({
       unsure: true,
     })

@@ -1,12 +1,10 @@
 import { LoaderCircle, Square, X } from '@iii-workers/icons'
-import { useEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { Tray } from '@/components/ui/TrayButton'
 import { useRestoredScriptRuns } from '@/hooks/use-script-runs'
-import { type HasMessage, takeHeldMessage } from '@/lib/held-message'
 import {
   allowScript,
   dismissScript,
@@ -15,7 +13,6 @@ import {
   type ScriptRun,
   stopScript,
 } from '@/lib/script-runs'
-import type { Attachment } from '@/types/chat'
 import {
   formatClock,
   formatSpan,
@@ -54,34 +51,8 @@ export function scriptRunText(run: ScriptRun): string {
  * clock and Stop; what finished, for a minute; what failed, with its last
  * lines, until it is dismissed.
  */
-export function ScriptRuns({
-  chatId,
-  onHeldMessage,
-  hasMessage,
-}: {
-  chatId: string
-  /** A reload kept the chat's first message from going out: here it is. */
-  onHeldMessage?: (message: {
-    text: string
-    attachments: Attachment[]
-    unsure: boolean
-  }) => void
-  hasMessage?: HasMessage
-}) {
+export function ScriptRuns({ chatId }: { chatId: string }) {
   const runs = useRestoredScriptRuns(chatId)
-  const giveBack = useRef(onHeldMessage)
-  giveBack.current = onHeldMessage
-  const arrived = useRef(hasMessage)
-  arrived.current = hasMessage
-  useEffect(() => {
-    // A turn later: the chat around it takes text back once it is mounted.
-    queueMicrotask(async () => {
-      // This chat's: another one may be open once the files are read.
-      const give = giveBack.current
-      const held = give && (await takeHeldMessage(chatId, arrived.current))
-      if (held) give(held)
-    })
-  }, [chatId])
   const now = useClock(
     runs.some((run) => isRunning(run) || run.state === 'finished'),
   )

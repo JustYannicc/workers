@@ -46,6 +46,11 @@ export interface HeldMessage {
 /* Which chats have a message held, whether or not the browser stores it. */
 
 let held: Map<string, string> | null = null
+/** Those that are a draft again, not on their way. */
+const returned = new Set<string>()
+/** What this page knows about: opening the chat takes nothing back. */
+const ours = new Set<string>()
+
 const listeners = new Set<() => void>()
 
 /** Their words, by chat id. */
@@ -83,6 +88,8 @@ export function holdMessage(
   attachments: readonly Attachment[],
 ): void {
   heldChats().set(chat.id, text)
+  returned.delete(chat.id)
+  ours.add(chat.id)
   changed()
   const choices = choicesOf(chat)
   try {
@@ -103,13 +110,17 @@ function holdFiles(chatId: string, attachments: readonly Attachment[]): void {
 }
 
 /**
- * The chat did not start and has no session: the message is its draft again.
- * It stays held, because nothing else brings such a chat back.
+ * The message did not go out and is its chat's draft again. It stays held
+ * until the chat's session has it, words and files: without a session nothing
+ * else brings the chat back, and with one, its draft still has to be saved.
  */
 export function returnMessage(
   chatId: string,
   now: { text?: string; attachments?: readonly Attachment[] } = {},
 ): void {
+  if (!isMessageHeld(chatId)) return
+  returned.add(chatId)
+  ours.add(chatId)
   mark(chatId, { returned: true })
   keepReturned(chatId, now)
 }
@@ -123,10 +134,13 @@ export function keepReturned(
     chat?: Conversation
   },
 ): void {
-  if (!isMessageHeld(chatId)) return
+  if (!returned.has(chatId)) return
   const { text, attachments, chat } = change
   if (attachments) holdFiles(chatId, attachments)
-  if (text !== undefined) heldChats().set(chatId, text)
+  if (text !== undefined) {
+    heldChats().set(chatId, text)
+    changed()
+  }
   if (text === undefined && !chat) return
   mark(chatId, {
     ...(text === undefined ? {} : { text }),
@@ -134,12 +148,19 @@ export function keepReturned(
   })
 }
 
-/* Sends this page still waits for: opening the chat takes nothing back. */
-const goingOut = new Set<string>()
+export function isReturned(chatId: string): boolean {
+  return returned.has(chatId)
+}
+
+/** As after a reload, which leaves only what the browser stored. */
+export function forgetPageForTests(): void {
+  returned.clear()
+  ours.clear()
+  held = null
+}
 
 /** It is on its way now, as `entryId`, until `releaseMessage`. */
 export function holdSent(chatId: string, entryId: string): void {
-  goingOut.add(chatId)
   mark(chatId, { started: true, sent: entryId })
 }
 
@@ -166,14 +187,15 @@ export type HasMessage = (
   entryId: string,
 ) => Promise<boolean | undefined>
 
-/** One that a reload left on its way has arrived after all. */
+/** Whether one that a reload left on its way has arrived after all. */
 export async function heldArrived(
   { chatId, sent }: HeldMessage,
   hasMessage?: HasMessage,
-): Promise<boolean> {
-  if (!sent || !(await hasMessage?.(chatId, sent))) return false
-  releaseMessage(chatId)
-  return true
+): Promise<boolean | undefined> {
+  if (!sent) return false
+  const arrived = await hasMessage?.(chatId, sent)
+  if (arrived) releaseMessage(chatId)
+  return arrived
 }
 
 /**
@@ -188,22 +210,25 @@ export async function takeHeldMessage(
   attachments: Attachment[]
   unsure: boolean
 } | null> {
-  if (isChatStarting(chatId) || goingOut.has(chatId)) return null
+  if (isChatStarting(chatId) || ours.has(chatId)) return null
   const held = heldMessages(true).find((one) => one.chatId === chatId)
   if (!held) return null
   const arrived = held.sent ? await hasMessage?.(chatId, held.sent) : false
   const attachments = arrived ? [] : await heldFiles(chatId)
   // Another view of the chat was faster.
-  if (!isMessageHeld(chatId)) return null
-  releaseMessage(chatId)
-  return arrived
-    ? null
-    : { text: held.text, attachments, unsure: arrived === undefined }
+  if (!isMessageHeld(chatId) || ours.has(chatId)) return null
+  if (arrived || (!held.text && attachments.length === 0)) {
+    releaseMessage(chatId)
+    return null
+  }
+  returnMessage(chatId)
+  return { text: held.text, attachments, unsure: arrived === undefined }
 }
 
 /** The message is sent, or back in the composer. */
 export function releaseMessage(chatId: string): void {
-  goingOut.delete(chatId)
+  returned.delete(chatId)
+  ours.delete(chatId)
   if (!heldChats().delete(chatId)) return
   changed()
   try {

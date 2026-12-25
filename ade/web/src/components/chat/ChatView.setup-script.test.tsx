@@ -7,7 +7,7 @@ import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ChatStart } from '@/lib/chat-start'
 import type { CreatedWorktree } from '@/lib/chat-worktree'
-import { holdMessage, holdOn } from '@/lib/held-message'
+import { forgetPageForTests, holdMessage, holdOn } from '@/lib/held-message'
 import { seedScriptRunsForTests } from '@/lib/script-runs'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload } from './composer/host'
@@ -287,6 +287,7 @@ it('puts the message a reload held back into the composer', async () => {
   await act(async () => root.unmount())
   holdMessage(draft, 'Go', [])
   holdOn('c-new')
+  forgetPageForTests()
   root = createRoot(host)
   await act(async () => renderChat())
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
