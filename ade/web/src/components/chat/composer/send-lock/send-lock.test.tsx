@@ -75,6 +75,8 @@ const placeCaret = () =>
   })
 const shackle = () =>
   document.querySelector<HTMLElement>('[aria-label="Lock sending"]')!
+const button = (label: string) =>
+  document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
 const latch = () =>
   document.querySelector<HTMLElement>('[data-send-lock]')?.dataset.sendLock
 const key = (
@@ -270,7 +272,7 @@ describe.each([
   it('a finger resting on the send button locks and unlocks, and never sends', async () => {
     vi.useFakeTimers()
     await render()
-    const button = () =>
+    const target = () =>
       document.querySelector<HTMLElement>(
         '[data-send-lock] > button:last-of-type',
       )!
@@ -278,24 +280,84 @@ describe.each([
       act(async () => {
         const event = new MouseEvent(type, { bubbles: true, clientX: x })
         Object.assign(event, { pointerType: 'touch' })
-        button().dispatchEvent(event)
+        Object.defineProperty(event, 'timeStamp', { value: Date.now() })
+        target().dispatchEvent(event)
       })
     const rest = async (ms: number, moved = 0) => {
       await finger('pointerdown')
       await finger('pointermove', moved)
       await act(async () => vi.advanceTimersByTime(ms))
       await finger('pointerup')
-      await act(async () => button().click())
+      await act(async () => target().click())
     }
     await rest(LONG_PRESS_MS)
     expect(latch()).toBe('closed')
     await rest(LONG_PRESS_MS)
     expect(latch()).toBe('open')
     expect(onSubmit).not.toHaveBeenCalled()
-    // A finger that slides away changes nothing; its click is a tap's.
+    // One that slid is no lock, but it was no tap either.
     await rest(LONG_PRESS_MS, 40)
     expect(latch()).toBe('open')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await rest(LONG_PRESS_MS / 2, 40)
     expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('stays in reach while a turn runs, for what is queued next', async () => {
+    const running = { isStreaming: true, queueWhileStreaming: true }
+    await render({ ...running, initialText: '' })
+    expect(button('stop generating')).not.toBeNull()
+    await key('l', { altKey: true, code: 'KeyL' })
+    expect(isSendLocked('chat')).toBe(true)
+    expect(latch()).toBe('closed')
+    expect(button('stop generating')?.disabled).toBe(false)
+  })
+
+  it('keeps the focus on the button as Send becomes Stop', async () => {
+    await render()
+    const send = button('send message')
+    await act(async () => send?.focus())
+    await render({ isStreaming: true })
+    expect(button('stop generating')).toBe(send)
+    expect(document.activeElement).toBe(send)
+  })
+
+  it('the shortcut on the send button leaves the focus where it can unlock', async () => {
+    await render()
+    await act(async () => button('send message')?.focus())
+    const press = () =>
+      act(async () => {
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'l',
+            code: 'KeyL',
+            altKey: true,
+            bubbles: true,
+          }),
+        )
+      })
+    await press()
+    expect(document.activeElement).toBe(shackle())
+    await press()
+    expect(isSendLocked('chat')).toBe(false)
+  })
+
+  it('is heard when it turns, and only then', async () => {
+    toggleSendLock('chat')
+    await render()
+    const heard = () =>
+      document.querySelector('[data-send-lock] [role="status"]')?.textContent
+    expect(heard()).toBe('')
+    await key('l', { altKey: true, code: 'KeyL' })
+    expect(heard()).toBe('Sending is unlocked.')
+    await key('l', { altKey: true, code: 'KeyL' })
+    expect(heard()).toContain('Sending is locked')
+  })
+
+  it('leaves the keys to an input method that is composing', async () => {
+    await render()
+    await key('l', { altKey: true, code: 'KeyL', isComposing: true })
+    expect(isSendLocked('chat')).toBe(false)
   })
 
   it.each([false, true])(
