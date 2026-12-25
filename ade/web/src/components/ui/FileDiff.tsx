@@ -202,21 +202,31 @@ function makeContextExpandersAccessible(
   if (target?.isConnected) target.focus({ preventScroll: true })
 }
 
+/** So long nobody types before the diff below compares again. */
+const REST_MS = 400
+
 /** Edits a file whose diff is too slow to compare with every change. */
 function EditAbove({
   file,
   onChange,
+  onRest,
 }: {
   file: FileDiffSide
   onChange?(contents: string): void
+  /** Once nobody types for a moment. */
+  onRest(contents: string): void
 }) {
   const [text, setText] = useState(file.contents)
+  const rest = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(rest.current), [])
   return (
     <CodeEditor
       value={text}
       onChange={(next) => {
         setText(next)
         onChange?.(next)
+        clearTimeout(rest.current)
+        rest.current = setTimeout(() => onRest(next), REST_MS)
       }}
       language="plaintext"
       aria-label={`Edit ${file.name}`}
@@ -285,15 +295,6 @@ export function FileDiff({
     ownIgnoreWhitespace ??
     // Who edits a file has to see all that they change.
     (prefs.diffIgnoreWhitespace && whitespaceOf !== file && !edit)
-  const [place, setPlace] = useState<HTMLElement | null>(null)
-  const wantsSplit =
-    (ownDiffStyle ?? (prefs.diffLayout === 'split' ? 'split' : 'unified')) ===
-      'split' &&
-    // A new or a deleted file would be half a page of nothing.
-    oldFile.contents !== '' &&
-    newFile.contents !== ''
-  const tooNarrow = useTooNarrow(place, wantsSplit)
-  const diffStyle = wantsSplit && !tooNarrow ? 'split' : 'unified'
   const [EditorConstructor, setEditorConstructor] =
     useState<PierreEditorConstructor | null>(null)
   const [editLoadFailed, setEditLoadFailed] = useState(false)
@@ -347,7 +348,7 @@ export function FileDiff({
 
   // Callers pass inline `{ name, contents }`: keyed on their values, an
   // unrelated render or a style or theme switch reuses the diff there is.
-  const parsed = useMemo(
+  const given = useMemo(
     () =>
       parseFileDiff(
         { name: oldFile.name, contents: oldFile.contents },
@@ -362,9 +363,50 @@ export function FileDiff({
       ignoreWhitespace,
     ],
   )
+  // Pierre's editor compares the files again, in full, while one types. The
+  // text the caller gives decides, not the draft: that can be quick by now.
+  const editsAbove = edit && !given.quick
+  // It counts until the caller gives another file or another text.
+  const [draft, setDraft] = useState<{
+    name: string
+    over: string
+    contents: string
+  } | null>(null)
+  const newText =
+    editsAbove &&
+    draft?.name === newFile.name &&
+    draft.over === newFile.contents
+      ? draft.contents
+      : newFile.contents
+  const [place, setPlace] = useState<HTMLElement | null>(null)
+  const wantsSplit =
+    (ownDiffStyle ?? (prefs.diffLayout === 'split' ? 'split' : 'unified')) ===
+      'split' &&
+    // A new or a deleted file would be half a page of nothing.
+    oldFile.contents !== '' &&
+    newText !== ''
+  const tooNarrow = useTooNarrow(place, wantsSplit)
+  const diffStyle = wantsSplit && !tooNarrow ? 'split' : 'unified'
+  const parsed = useMemo(
+    () =>
+      newText === newFile.contents
+        ? given
+        : parseFileDiff(
+            { name: oldFile.name, contents: oldFile.contents },
+            { name: newFile.name, contents: newText },
+            ignoreWhitespace,
+          ),
+    [
+      given,
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newFile.contents,
+      newText,
+      ignoreWhitespace,
+    ],
+  )
   const { fileDiff, simplified, tokenizeMaxLineLength } = parsed
-  // Pierre's editor compares the files again, in full, while one types.
-  const editsAbove = edit && !parsed.quick
   const editState = resolveFileDiffEditState(
     edit,
     editsAbove || EditorConstructor !== null,
@@ -383,13 +425,13 @@ export function FileDiff({
       ...(editing ? cloneFileDiffMetadata(fileDiff) : fileDiff),
       cacheKey: editing
         ? undefined
-        : [
+        : JSON.stringify([
             oldFile.name,
             oldFile.contents,
             newFile.name,
-            newFile.contents,
+            newText,
             ignoreWhitespace,
-          ].join('\0'),
+          ]),
     }),
     [
       fileDiff,
@@ -397,7 +439,7 @@ export function FileDiff({
       oldFile.name,
       oldFile.contents,
       newFile.name,
-      newFile.contents,
+      newText,
       ignoreWhitespace,
     ],
   )
@@ -509,7 +551,7 @@ export function FileDiff({
     : fileDiffNotes({
         parsed,
         oldText: oldFile.contents,
-        newText: newFile.contents,
+        newText,
         marksWords: lineDiffType !== 'none',
         editsAbove,
       })
@@ -545,7 +587,19 @@ export function FileDiff({
     <>
       {said}
       {editsAbove && !collapsed && (
-        <EditAbove key={newFile.name} file={newFile} onChange={onChange} />
+        <EditAbove
+          key={newFile.name}
+          // Folded and opened again it goes on with the draft.
+          file={{ name: newFile.name, contents: newText }}
+          onChange={onChange}
+          onRest={(contents) =>
+            setDraft({
+              name: newFile.name,
+              over: newFile.contents,
+              contents,
+            })
+          }
+        />
       )}
       {diff}
       {edit && !editsAbove && (
