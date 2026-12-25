@@ -209,7 +209,7 @@ it('merges the commit on the screen, with the second click', async () => {
   await press('Squash and merge')
   expect(calls.runAction).not.toHaveBeenCalled()
   answer = answerWith({}, { state: { category: 'merged' } })
-  await confirm('Merge aaaaaaa into main?')
+  await confirm('Squash aaaaaaa into main?')
   expect(calls.runAction.mock.calls).toEqual([[merge, { method: 'squash' }]])
   expect(text()).toContain('It is merged.')
   // The button is gone, the focus isn't.
@@ -241,7 +241,7 @@ it('merges nothing that somebody pushed meanwhile', async () => {
   await readAgain()
   calls.runAction.mockRejectedValue({ code: 'head_moved', message: 'Moved.' })
   await press('Squash and merge')
-  await confirm('Merge aaaaaaa into main?')
+  await confirm('Squash aaaaaaa into main?')
   // What goes along is what was on the screen, so the worker refuses it.
   expect(calls.runAction.mock.calls[0][0].input.head_sha).toBe(HEAD)
   expect(text()).toContain('New commits arrived, so nothing was done.')
@@ -257,7 +257,7 @@ it('turns auto-merge on while something is missing, and off again', async () => 
   await press(/^Auto-merge/)
   const off = act('stop_auto_merge')
   answer = answerWith({ can: [merge, off] }, { merge: { state: 'blocked' } })
-  await confirm('Auto-merge, later pushes too, into main?')
+  await confirm('Auto-squash, later pushes too, into main?')
   expect(calls.runAction.mock.calls).toEqual([[auto, { method: 'squash' }]])
   expect(text()).toContain('Auto-merge is on')
   await press('More')
@@ -288,7 +288,7 @@ it('sends a choice with its own fields, and says no to what nobody ticked', asyn
   const ready = { merge: { state: 'ready' as const } }
   await open(answerWith({ can: [merge] }, ready))
   await press('Squash and merge')
-  await confirm('Merge aaaaaaa into main?')
+  await confirm('Squash aaaaaaa into main?')
   const sent = () => calls.runAction.mock.lastCall?.[1]
   expect(sent()).toEqual({ squash: true, remove_source_branch: false })
   await press('More')
@@ -296,7 +296,7 @@ it('sends a choice with its own fields, and says no to what nobody ticked', asyn
     document.querySelector<HTMLElement>('[role=menuitemcheckbox]')?.click(),
   )
   await press('Squash and merge')
-  await confirm('Merge aaaaaaa into main?')
+  await confirm('Squash aaaaaaa into main?')
   expect(sent()).toEqual({ squash: true, remove_source_branch: true })
 })
 
@@ -324,6 +324,29 @@ it('says it above the tabs when merging deletes the branch', async () => {
   })
 })
 
+it('says what goes with it while it goes in by itself, whatever is ticked', async () => {
+  const branch = {
+    field: 'remove_source_branch',
+    name: 'Delete the branch winter',
+    required: true,
+    of: 'boolean' as const,
+    value: true,
+  }
+  const merge = act('merge', {
+    ...seenNow,
+    choices: [{ id: 'merge', name: 'Merge', input: { squash: false } }],
+    needs: [branch],
+  })
+  const can = [merge, act('stop_auto_merge')]
+  await open(answerWith({ can }, { merge: { state: 'waiting', auto: {} } }))
+  await press('More')
+  expect(text()).toContain('If you merge it now')
+  await settle(async () =>
+    document.querySelector<HTMLElement>('[role=menuitemcheckbox]')?.click(),
+  )
+  expect(text()).toContain('also does this: Delete the branch winter')
+})
+
 it('keeps the way it is merged for the next one', async () => {
   const merge = act('merge', { ...METHODS, ...seenNow })
   await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
@@ -335,6 +358,14 @@ it('keeps the way it is merged for the next one', async () => {
   )
   expect(button('Rebase and merge')).toBeTruthy()
   expect(localStorage.getItem('iii::merge-method')).toBe('rebase')
+})
+
+it('shows a check in a state it doesn’t know, and doesn’t call it passed', async () => {
+  const odd = { id: '3', name: 'tide', state: 'cancelled' as 'failed' }
+  await open(answerWith({ checks: [odd] }))
+  expect(button('Checks: 1 waiting of 1')).toBeTruthy()
+  await press(/^Checks: /)
+  expect(text()).toContain('Cancelled')
 })
 
 it('greys out what is blocked, with the reason', async () => {

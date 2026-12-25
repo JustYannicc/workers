@@ -96,8 +96,7 @@ const LOST = new Set([
  */
 export function gotNoAnswer(error: unknown): boolean {
   const message = errorMessage(error)
-  // No connection was made, so nothing was sent; its words can say "timeout".
-  if (codeOf(error) === 'offline' || /\boffline: /.test(message)) return false
+  // `offline`: no connection was made, so nothing was sent.
   const { code } = problemOf(error)
   if (code === 'timeout') return true
   if (code !== 'unavailable') return false

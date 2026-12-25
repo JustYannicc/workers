@@ -9,18 +9,24 @@ const STATES: Record<CheckState, string> = {
   skipped: 'Skipped',
 }
 
+/** One that isn't known here waits for somebody to look at it. */
+export const stateOf = ({ state }: Check): CheckState =>
+  Object.hasOwn(STATES, state) ? state : 'waiting'
+
 /** The service's own word, and that nothing depends on it. */
 export function checkWords(check: Check): string {
-  const word = check.name_of_state
-    ? check.name_of_state.replaceAll('_', ' ')
-    : STATES[check.state]
+  const word = (
+    check.name_of_state ||
+    STATES[check.state] ||
+    check.state
+  ).replaceAll('_', ' ')
   const name = word.charAt(0).toUpperCase() + word.slice(1)
   return check.optional ? `${name}, may fail` : name
 }
 
 /** A failed job that is allowed to fail needs nobody. */
 const needsSomebody = (check: Check) =>
-  check.state === 'waiting' || (check.state === 'failed' && !check.optional)
+  stateOf(check) === 'waiting' || (check.state === 'failed' && !check.optional)
 
 export function groupChecks(checks: readonly Check[]) {
   return {

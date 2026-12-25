@@ -15,7 +15,7 @@ import {
 } from '@/components/shadcn/popover'
 import { cn } from '@/lib/utils'
 import type { Check, CheckState } from '../types'
-import { checkWords, groupChecks, summarizeChecks } from './checks'
+import { checkWords, groupChecks, stateOf, summarizeChecks } from './checks'
 import { webUrl } from './ServiceLink'
 
 const LOOKS: Record<CheckState, { Icon: IconComponent; tone: string }> = {
@@ -30,7 +30,7 @@ const LOOKS: Record<CheckState, { Icon: IconComponent; tone: string }> = {
 }
 
 function CheckLine({ check }: { check: Check }) {
-  const { Icon, tone } = LOOKS[check.state]
+  const { Icon, tone } = LOOKS[stateOf(check)]
   const href = webUrl(check.url)
   return (
     <li className="flex min-w-0 items-start gap-2 py-1 text-xs">
