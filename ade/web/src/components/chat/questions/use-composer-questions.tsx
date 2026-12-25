@@ -164,8 +164,9 @@ export function useComposerQuestions(
   const { questionId, index, sending } = shown
   const entry = entries?.find((each) => each.questionId === questionId) ?? null
   const question = entry?.questions[index] ?? null
-  const { landed, hint } = useSendAfterChange({
+  const { landed, hint, forgetHint } = useSendAfterChange({
     questionId,
+    index,
     chatRef,
     guard,
     closedHere,
@@ -312,7 +313,12 @@ export function useComposerQuestions(
       takes,
       panel:
         (landed && hint) || notice ? (
-          <ClosedQuestionNotice onDismiss={forgetNotice}>
+          <ClosedQuestionNotice
+            onDismiss={() => {
+              forgetHint()
+              forgetNotice()
+            }}
+          >
             {(landed && hint) || notice || ''}
           </ClosedQuestionNotice>
         ) : null,

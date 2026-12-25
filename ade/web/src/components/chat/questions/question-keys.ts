@@ -50,6 +50,11 @@ export function isAnswerBox(
   )
 }
 
+/** Whether the composer has a menu open (`@`, `/`), which takes the keys. */
+export function picksFromMenu(event: KeyboardEvent): boolean {
+  return elementOf(event.target)?.closest('[aria-activedescendant]') != null
+}
+
 /** Whether `target` is where `chat`'s composer picks its files. */
 export function isFileInputOf(
   target: EventTarget | null,

@@ -8,9 +8,10 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { useStableCallback } from '@/hooks/use-stable-callback'
-import { isSendEvent, loadSendKey } from '@/lib/send-key'
+import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
+import { isSendEvent, loadSendKey, sendBinding } from '@/lib/send-key'
 import { COMPOSER_TYPING_IDLE_MS } from './composerTypingGuard'
-import { isAnswerBox } from './question-keys'
+import { isAnswerBox, picksFromMenu } from './question-keys'
 import type { ComposerTypingGuard } from './useComposerTypingGuard'
 
 /** How long a send is ignored after a question closed and the message came
@@ -19,9 +20,19 @@ const LANDED_MS = 500
 /** Who wrote at their message this lately may type on without looking. */
 const WROTE_MS = 10_000
 
-const CLOSED = 'The question closed. Press Enter again to send your message.'
-const CAME =
-  'This question came while you were writing. Press Enter again to answer it.'
+const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta']
+
+/** The key that sends here, as the send button names it. */
+function sendKeyName(): string {
+  const key = loadSendKey()
+  if (key === 'enter') return 'Enter'
+  const mac = shortcutPlatform() === 'mac'
+  return formatBinding(sendBinding(key)).join(mac ? '' : '+')
+}
+const closedHint = () =>
+  `The question closed. Press ${sendKeyName()} again to send your message.`
+const cameHint = () =>
+  `This question came while you were writing. Press ${sendKeyName()} again to answer it.`
 
 /** Holds the message back after a question closed, for a moment. When it
  *  closed elsewhere, also for as long as the person still types: they mean the
@@ -63,18 +74,21 @@ function useLanded(
  */
 export function useSendAfterChange({
   questionId,
+  index,
   chatRef,
   guard,
   closedHere,
   hasMessage,
 }: {
   questionId: string | null
+  /** Which of its questions. */
+  index: number
   chatRef: RefObject<HTMLElement | null>
   guard: ComposerTypingGuard
   closedHere: () => boolean
   /** An unsent message steps aside for the question. */
   hasMessage: () => boolean
-}): { landed: boolean; hint: string | null } {
+}): { landed: boolean; hint: string | null; forgetHint: () => void } {
   const [landed, letGo] = useLanded(questionId, guard, closedHere)
   const [hint, setHint] = useState<string | null>(null)
   const pressedOnQuestion = useRef(false)
@@ -89,15 +103,17 @@ export function useSendAfterChange({
   useLayoutEffect(() => {
     const now = performance.now()
     typesOn.current =
-      before.current === null &&
       questionId !== null &&
       now - lastKeyAt.current < WROTE_MS &&
-      waits()
+      // Or an answer to a question that another one has replaced.
+      (before.current === null ? waits() : !closedHere())
     before.current = questionId
     shownAt.current = now
     told.current = false
     setHint(null)
-  }, [questionId, waits])
+  }, [questionId, waits, closedHere])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: said about the question that was on screen.
+  useEffect(() => setHint(null), [index])
 
   const onKeyDown = useStableCallback((event: KeyboardEvent) => {
     if (!isAnswerBox(event.target, chatRef.current)) return
@@ -105,8 +121,12 @@ export function useSendAfterChange({
     const since = at - Math.max(lastKeyAt.current, shownAt.current)
     if (since >= COMPOSER_TYPING_IDLE_MS) typesOn.current = false
     lastKeyAt.current = at
+    // It confirms a word, or picks from an open menu.
+    if (event.isComposing || event.keyCode === 229 || picksFromMenu(event)) {
+      return
+    }
     if (!isSendEvent(loadSendKey(), event)) {
-      told.current = false
+      if (!MODIFIERS.includes(event.key)) told.current = false
       return
     }
     if (!event.repeat) pressedOnQuestion.current = questionId !== null
@@ -125,10 +145,10 @@ export function useSendAfterChange({
         return
       }
       told.current = true
-      setHint(CLOSED)
+      setHint(closedHint())
     } else if (at < shownAt.current || typesOn.current) {
       typesOn.current = false
-      setHint(CAME)
+      setHint(cameHint())
       stop()
     } else setHint(null)
   })
@@ -136,5 +156,5 @@ export function useSendAfterChange({
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [onKeyDown])
-  return { landed, hint }
+  return { landed, hint, forgetHint: useCallback(() => setHint(null), []) }
 }

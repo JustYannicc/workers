@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { saveSendKey } from '@/lib/send-key'
 
 /** A question never takes the composer from under the person's hands. */
 
@@ -79,13 +80,14 @@ const pause = (ms: number) =>
 const stall = (ms: number) => act(async () => jump(ms))
 
 /** A key in the box, stamped as browsers do it: `ms` from now. */
-const press = async (key: string, ms = 0) => {
+const press = async (key: string, ms = 0, init: KeyboardEventInit = {}) => {
   const event = new KeyboardEvent('keydown', {
     key,
     code: key,
     keyCode: key === 'Enter' ? 13 : 0,
     bubbles: true,
     cancelable: true,
+    ...init,
   })
   Object.defineProperty(event, 'timeStamp', { value: performance.now() + ms })
   await act(async () => void field().dispatchEvent(event))
@@ -114,6 +116,51 @@ describe('somebody who types on without looking', () => {
     expect(footer()).toContain('This question came while you were writing.')
     await press('Enter', 1200)
     expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirms a word with Enter, and still means the message', async () => {
+    await comesMidway()
+    await press('Enter', 600, { isComposing: true })
+    expect(footer()).not.toContain('This question came')
+    await press('Enter', 900)
+    expect(answer).not.toHaveBeenCalled()
+    expect(footer()).toContain('This question came while you were writing.')
+  })
+
+  it('may have been answering another question, which this one replaced', async () => {
+    await show()
+    await arrives(
+      ask(),
+      ask({ questionId: 'q2', askedAt: 2, questions: [place] }),
+    )
+    await press('p')
+    await type('a pear, I')
+    await pause(1500)
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    expect(panels()[0].textContent).toContain('Where?')
+    await press('t', 300)
+    await type('think')
+    await press('Enter', 600)
+    expect(answer).not.toHaveBeenCalled()
+  })
+
+  it('sends with the key that is set, held and let go again', async () => {
+    saveSendKey('mod-enter')
+    await show()
+    await arrives(ask())
+    await strike('g')
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    const chord = async (ms: number) => {
+      await press('Control', ms, { ctrlKey: true })
+      await press('Enter', ms + 20, { ctrlKey: true })
+    }
+    await chord(0)
+    expect(appended).not.toHaveBeenCalled()
+    expect(footer()).toMatch(/Press ctrl\+(↵|enter) again/i)
+    await chord(700)
+    expect(appended).toHaveBeenCalledTimes(1)
   })
 
   it('has seen it after a pause: one Enter answers', async () => {
