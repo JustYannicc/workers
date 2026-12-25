@@ -3,6 +3,10 @@ export type TailScrollState = 'initializing' | 'following' | 'paused'
 /** Only the actual end re-arms follow; this tolerance covers sub-pixel layout. */
 export const TAIL_REARM_DISTANCE_PX = 2
 
+/** Near enough for a person on their way back down: from here the end follows
+ *  again. A few pixels off is what a wheel or a finger leaves (T3 Code's 40). */
+export const TAIL_RETURN_DISTANCE_PX = 40
+
 /** Ignore browser rounding noise when comparing consecutive scroll positions. */
 export const TAIL_DIRECTION_EPSILON_PX = 0.5
 
@@ -53,13 +57,15 @@ export function didScrollUp(
  * caller saw start is driving the scroll (a held mouse button: scrollbar
  * drag, selection auto-scroll); wheel, touch and keyboard pause straight
  * from their own events. Re-arming needs no gesture: reaching the tail by
- * any route resumes following.
+ * any route resumes following. `returning` says that a person who had left the
+ * tail is scrolling: on their way down, near it is enough.
  */
 export function tailStateAfterScroll(
   state: TailScrollState,
   previousScrollTop: number,
   metrics: TailScrollMetrics,
   gesture: boolean,
+  returning = false,
 ): TailScrollState {
   if (gesture && didScrollUp(previousScrollTop, metrics.scrollTop)) {
     // Shrinking content (or a taller viewport) clamps scrollTop downward and
@@ -71,7 +77,11 @@ export function tailStateAfterScroll(
     }
     return 'paused'
   }
-  if (state === 'paused' && isAtTail(metrics)) return 'following'
+  const near =
+    returning && didScrollUp(metrics.scrollTop, previousScrollTop)
+      ? TAIL_RETURN_DISTANCE_PX
+      : TAIL_REARM_DISTANCE_PX
+  if (state === 'paused' && isAtTail(metrics, near)) return 'following'
   return state
 }
 

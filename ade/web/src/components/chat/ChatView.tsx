@@ -329,7 +329,9 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useDropJump } from './use-drop-jump'
 import { useHarnessSwitch } from './use-harness-switch'
+import type { StepToMessage } from './use-message-steps'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -577,6 +579,7 @@ export function ChatView({
   // not whichever chat beside it was used last.
   const composerId = useId()
   const viewRef = useRef<HTMLElement>(null)
+  const stepRef = useRef<StepToMessage>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
   // waiting indicator detail: submit → harness::send ack → turn-started.
@@ -4106,6 +4109,20 @@ export function ChatView({
     conversationsCtx,
   ])
 
+  const handleFocusMessageHandled = useCallback(() => {
+    if (chatFocusIdRef.current !== null) {
+      clearChatMessageFocus(chatFocusIdRef.current)
+    }
+  }, [])
+  useDropJump(
+    viewRef,
+    entryFocus !== null || (Boolean(chatFocus) && focusMessageId === null),
+    useCallback(() => {
+      setEntryFocus(null)
+      handleFocusMessageHandled()
+    }, [handleFocusMessageHandled]),
+  )
+
   /* Paged history: the list asks for the page above when the reader nears
  the top, and for placeholder calls when a group expands. Both are
  store actions; the view only forwards them with its conversation id. */
@@ -4127,11 +4144,6 @@ export function ChatView({
         : undefined,
     [loadActivityEntries, conversation.id],
   )
-  const handleFocusMessageHandled = useCallback(() => {
-    if (chatFocusIdRef.current !== null) {
-      clearChatMessageFocus(chatFocusIdRef.current)
-    }
-  }, [])
 
   const isDock = density === 'dock'
   const compact = isDock || onBack !== undefined
@@ -4377,22 +4389,6 @@ export function ChatView({
         ?.querySelector<HTMLButtonElement>(`[data-message-action="${action}"]`)
         ?.click()
     }
-    const focusMessage = (delta: 1 | -1) => {
-      const nodes = messageNodes()
-      if (nodes.length === 0) return
-      const current = nodes.findIndex((node) =>
-        node.contains(document.activeElement),
-      )
-      const start = delta === 1 ? 0 : nodes.length - 1
-      const index =
-        current === -1
-          ? start
-          : Math.min(nodes.length - 1, Math.max(0, current + delta))
-      const node = nodes[index]
-      node.tabIndex = -1
-      node.focus({ preventScroll: true })
-      node.scrollIntoView({ block: 'nearest' })
-    }
     return commands.register([
       {
         id: 'focus-composer',
@@ -4407,14 +4403,14 @@ export function ChatView({
         title: 'Next message',
         detail: 'Move focus to the next message',
         keywords: ['down', 'read', 'inspect'],
-        run: () => focusMessage(1),
+        run: () => stepRef.current?.(1),
       },
       {
         id: 'previous-message',
         title: 'Previous message',
         detail: 'Move focus to the previous message',
         keywords: ['up', 'read', 'inspect'],
-        run: () => focusMessage(-1),
+        run: () => stepRef.current?.(-1),
       },
       {
         id: 'latest',
@@ -5049,6 +5045,7 @@ export function ChatView({
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
+                          stepRef={stepRef}
                           messages={shownMessages}
                           header={
                             side && shownMessages.length === 0

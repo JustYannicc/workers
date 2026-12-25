@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onReaderScroll } from './reader-scroll'
+import { isReturning, onReaderScroll } from './reader-scroll'
 
 let list: HTMLElement
 let stop: () => void
@@ -62,5 +62,19 @@ describe('a person scrolls the list', () => {
     window.dispatchEvent(new MouseEvent('mouseup'))
     list.dispatchEvent(new Event('scroll'))
     expect(scrolled).toHaveBeenCalledOnce()
+  })
+})
+
+describe('coming back to the end', () => {
+  const at = (scrollTop: number) =>
+    ({ scrollTop, scrollHeight: 1000, clientHeight: 100 }) as HTMLElement
+
+  it('takes a person, and having left the end', () => {
+    const state = { person: true, left: false }
+    // The first pixels up: the end is still near.
+    expect(isReturning(state, at(890))).toBe(false)
+    expect(isReturning(state, at(500))).toBe(true)
+    expect(isReturning(state, at(870))).toBe(true)
+    expect(isReturning({ person: false, left: true }, at(870))).toBe(false)
   })
 })

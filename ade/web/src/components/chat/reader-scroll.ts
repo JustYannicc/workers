@@ -1,3 +1,6 @@
+import { type RefObject, useEffect, useRef } from 'react'
+import { isAtTail, TAIL_RETURN_DISTANCE_PX } from './tail-scroll'
+
 const SCROLL_KEYS = new Set([
   'ArrowUp',
   'ArrowDown',
@@ -94,4 +97,35 @@ export function onReaderScroll(
     options,
   )
   return () => stop.abort()
+}
+
+/**
+ * Whether a scroll is a person coming back to the end after having left it.
+ * Both halves matter: a jump that lands near the end stays where it landed,
+ * and the first pixels up, with the end still near, don't turn into a way back
+ * at the slightest move down.
+ */
+export function useTailReturn(
+  containerRef: RefObject<HTMLElement | null>,
+  /** False while the empty chat shows: there is no list then. */
+  mounted: boolean,
+) {
+  const state = useRef({ person: false, left: false })
+  useEffect(() => {
+    const container = containerRef.current
+    if (!mounted || !container) return
+    return onReaderScroll(container, () => {
+      state.current.person = true
+    })
+  }, [containerRef, mounted])
+  return state
+}
+
+/** Notes where a paused list stands; true for a person on the way back. */
+export function isReturning(
+  state: { person: boolean; left: boolean },
+  container: HTMLElement,
+): boolean {
+  if (!isAtTail(container, TAIL_RETURN_DISTANCE_PX)) state.left = true
+  return state.person && state.left
 }

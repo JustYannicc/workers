@@ -11,6 +11,7 @@
  *   ?headbatch=1  start the transcript on a batch, so a page can merge into it
  *   ?uniform=46  one prose row per turn, this many repeats tall (46 is about
  *  800px, well over the estimate) and short every fifth turn
+ *   ?words=170  one reply per turn: a single paragraph of this many long words
  *   ?mixed=1  replies with headings, lists and code, and thoughts between them
  *   ?giant=200000  the reply in the middle has this many characters
  *   ?pictures=1  a picture in every third reply, under `/stress-picture/`:
@@ -30,6 +31,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from '../components/chat/MessageList'
+import type { StepToMessage } from '../components/chat/use-message-steps'
 import '../index.css'
 
 interface TranscriptDriver {
@@ -58,6 +60,10 @@ interface TranscriptDriver {
   show: (chat: string | null) => void
   /** Take a message out, as a chat rewound elsewhere does. */
   remove: (id: string) => void
+  /** The focus to the next (1) or previous (-1) message, as the keys do. */
+  step: StepToMessage
+  /** The answer being written came with a gap: all of its text anew. */
+  rewrite: (text: string) => void
   /** What the page shows now. */
   messages: () => readonly Message[]
 }
@@ -79,6 +85,7 @@ const initialTurns = Number(params.get('turns')) || 100
 const hasMore = params.get('more') === '1'
 const headBatch = params.get('headbatch') === '1'
 const uniform = Number(params.get('uniform')) || 0
+const words = Number(params.get('words')) || 0
 const mixed = params.get('mixed') === '1'
 const giant = Number(params.get('giant')) || 0
 const pictures = params.get('pictures') === '1'
@@ -149,12 +156,17 @@ function replyText(index: number, shape: number): string {
 
 function turn(index: number): Message[] {
   const shape = Math.abs(index)
-  if (uniform) {
+  if (uniform || words) {
     return [
       {
         id: `row-${index}`,
         role: 'assistant',
-        content: `Row ${index}. ${PROSE.repeat(shape % 5 === 0 ? 1 : uniform)}`,
+        content: words
+          ? Array.from(
+              { length: words },
+              (_, word) => `extraordinarily${index}x${word}`,
+            ).join(' ')
+          : `Row ${index}. ${PROSE.repeat(shape % 5 === 0 ? 1 : uniform)}`,
         stopReason: 'end',
         createdAt: 0,
       },
@@ -234,6 +246,7 @@ function App() {
   const [width, setWidth] = useState<number | null>(null)
   const [chat, setChat] = useState<string | null>('stress-session')
 
+  const stepRef = useRef<StepToMessage>(null)
   const shown = useRef(messages)
   useEffect(() => {
     shown.current = messages
@@ -323,6 +336,16 @@ function App() {
         setMessages((current) => current.filter((m) => m.id !== id))
       },
       messages: () => shown.current,
+      step: (delta) => stepRef.current?.(delta),
+      rewrite(text) {
+        setMessages((current) =>
+          current.map((message) =>
+            message.role === 'assistant' && message.streaming
+              ? { ...message, content: text }
+              : message,
+          ),
+        )
+      },
       holdCall(id) {
         patchCalls((message) => message.id === id, {
           running: false,
@@ -353,6 +376,7 @@ function App() {
         {chat === null ? null : (
           <MessageList
             key={chat}
+            stepRef={stepRef}
             sessionId={chat}
             messages={messages}
             turnVisualPhase={working ? 'calling' : 'idle'}

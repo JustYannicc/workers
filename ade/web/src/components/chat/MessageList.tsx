@@ -97,6 +97,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { isReturning, isSidewaysWheel, useTailReturn } from './reader-scroll'
 import { createRowHeights } from './row-heights'
 import {
   nextTailScrollTop,
@@ -132,6 +133,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { type StepToMessage, useMessageSteps } from './use-message-steps'
 import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import './chat-motion.css'
 import './tool-group.css'
@@ -257,6 +259,8 @@ interface MessageListProps {
    * shows as an eye and a count that opens it, not an inline group.
    */
   onShowObservers?: () => void
+  /** Moves the focus to the next or previous message, mounted or not. */
+  stepRef?: Ref<StepToMessage>
 }
 
 const ACTIVITY_RESULT_DWELL_MS = 250
@@ -343,6 +347,9 @@ function useLiveEntryKeys(
 
   return liveKeys
 }
+
+const touchPoint = ({ touches }: TouchEvent<HTMLElement>) =>
+  touches[0] ? { x: touches[0].clientX, y: touches[0].clientY } : null
 
 interface LiveTimelineRowProps {
   children: ReactNode
@@ -583,6 +590,7 @@ export function MessageList({
   onLoadOlder,
   onLoadActivityEntries,
   onShowObservers,
+  stepRef,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -599,7 +607,7 @@ export function MessageList({
    *  stays down while the rows it landed on mount and measure. */
   const landingUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
-  const lastTouchYRef = useRef<number | null>(null)
+  const lastTouchRef = useRef<{ x: number; y: number } | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
   // auto-scroll is the one upward scroll that reaches handleScroll with no
   // wheel, touch or key event of its own.
@@ -778,10 +786,14 @@ export function MessageList({
   }, [])
   const pinInteractedRow = useCallback(
     (event: SyntheticEvent<HTMLElement>) => {
-      pinRow(topLevelRowKey(event.target as Element))
+      const target = event.target as HTMLElement
+      // The focus on a row itself is a step by key: `steppedRow` holds it.
+      if (event.type === 'focus' && target.dataset.messageRow) return
+      pinRow(topLevelRowKey(target))
     },
     [pinRow],
   )
+  const [steppedRow, setSteppedRow] = useState<string>()
   const selectedRows = useSelectedRowKeys(contentRef)
   const remembered = useRememberedRow(
     sessionId,
@@ -797,7 +809,7 @@ export function MessageList({
     flatRows.forEach((flat, index) => {
       if (isLiveRow(flat)) pinned.add(index)
     })
-    for (const key of stickyRowKeys) {
+    for (const key of [...stickyRowKeys, steppedRow ?? '']) {
       const index = rowIndexById.get(key)
       if (index !== undefined) pinned.add(index)
     }
@@ -830,6 +842,7 @@ export function MessageList({
     focusMessageId,
     rowIndexById,
     selectedRows,
+    steppedRow,
     stickyRowKeys,
     awaitingQuestionIds,
     rememberedIndex,
@@ -984,11 +997,16 @@ export function MessageList({
     return rect.bottom > box.top && rect.top < box.bottom
   }, [])
 
-  const transitionTailState = useCallback((next: TailScrollState) => {
-    if (tailStateRef.current === next) return
-    tailStateRef.current = next
-    setTailState(next)
-  }, [])
+  const tailReturn = useTailReturn(containerRef, flatRows.length > 0)
+  const transitionTailState = useCallback(
+    (next: TailScrollState) => {
+      if (tailStateRef.current === next) return
+      tailStateRef.current = next
+      tailReturn.current.left = false
+      setTailState(next)
+    },
+    [tailReturn],
+  )
 
   const cancelTailAnimation = useCallback(() => {
     if (animationFrameRef.current !== null) {
@@ -1029,6 +1047,7 @@ export function MessageList({
   const landingRowRef = useRef<HTMLElement | null>(null)
   const scrollRowToCenter = useCallback(
     (container: HTMLElement, node: HTMLElement, settling = false) => {
+      tailReturn.current.person = false
       const containerRect = container.getBoundingClientRect()
       const nodeRect = node.getBoundingClientRect()
       const centeredTop =
@@ -1051,7 +1070,7 @@ export function MessageList({
         landingRowRef.current = node
       }
     },
-    [writeScrollTop],
+    [tailReturn, writeScrollTop],
   )
   // The rows around a jump mount in the next commit, and a tall one above the
   // target pushes it down without counting as above the viewport.
@@ -1446,9 +1465,13 @@ export function MessageList({
         lastScrollTopRef.current,
         container,
         mouseHeldRef.current,
+        isReturning(tailReturn.current, container),
       )
       if (nextState === 'paused') cancelTailAnimation()
+      const returned =
+        tailStateRef.current === 'paused' && nextState === 'following'
       transitionTailState(nextState)
+      if (returned) scheduleTailFollow()
       lastScrollTopRef.current = currentScrollTop
       // A prepend restores against the offset the reader was at, not the
       // one at the last commit.
@@ -1458,6 +1481,8 @@ export function MessageList({
     [
       cancelTailAnimation,
       recordScrollMetrics,
+      scheduleTailFollow,
+      tailReturn,
       transitionTailState,
       checkQuestions,
     ],
@@ -1472,9 +1497,18 @@ export function MessageList({
     )
   }, [])
 
+  useMessageSteps({
+    stepRef,
+    containerRef,
+    contentRef,
+    flatRows,
+    mountRow: setSteppedRow,
+    pause: pauseTailFollow,
+  })
+
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0) pauseTailFollow()
+      if (event.deltaY < 0 && !isSidewaysWheel(event)) pauseTailFollow()
     },
     [pauseTailFollow],
   )
@@ -1491,23 +1525,28 @@ export function MessageList({
   }, [])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
-    lastTouchYRef.current = event.touches[0]?.clientY ?? null
+    lastTouchRef.current = touchPoint(event)
   }, [])
 
   const handleTouchMove = useCallback(
     (event: TouchEvent<HTMLElement>) => {
-      const nextY = event.touches[0]?.clientY
-      const previousY = lastTouchYRef.current
-      if (nextY !== undefined && previousY !== null && nextY > previousY) {
+      const next = touchPoint(event)
+      const previous = lastTouchRef.current
+      // More down than sideways: a swipe over a table wobbles.
+      if (
+        next &&
+        previous &&
+        next.y - previous.y > Math.abs(next.x - previous.x)
+      ) {
         pauseTailFollow()
       }
-      lastTouchYRef.current = nextY ?? null
+      lastTouchRef.current = next
     },
     [pauseTailFollow],
   )
 
   const clearTouchPosition = useCallback(() => {
-    lastTouchYRef.current = null
+    lastTouchRef.current = null
   }, [])
 
   /* "latest" lands at once, from any distance, even mid-fling. A glide down
