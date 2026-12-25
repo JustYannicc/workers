@@ -499,9 +499,8 @@ A yes changes nothing about these, so nobody is asked for one: `not_mergeable`
 (closed, a draft, a conflict, or something that a protection asks for),
 `stacked` (one of GitHub's stacks, which can't be merged this way) and
 `not_ready` (GitHub still works it out: the worker waits two seconds and looks
-once more). Neither function ever goes past a protection. gh alone would, for an
-account that may: it sends a merge while GitHub has not worked out yet whether
-something holds it back.
+once more). Neither function ever goes past a protection, and what GitHub has not
+worked out yet is refused.
 
 ### The other writes, by whose repository it is
 
@@ -667,8 +666,7 @@ approval gate is in between.
   requests need the branch.
 - Between the last look and the merge there is a moment. GitHub refuses another
   commit then. A check that turns red stops the merge only when the branch
-  requires it, and an account that may go past a protection still can when the
-  base moves in that moment. When the branch takes back a change of `.github` just
+  requires it. When the branch takes back a change of `.github` just
   then, the merge can bring it in again. Right after a push GitHub may not have
   the workflows yet that are about to start.
 - When the repository deletes branches by itself after a merge, GitHub sends the

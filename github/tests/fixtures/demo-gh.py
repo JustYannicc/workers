@@ -1343,7 +1343,6 @@ def command(state, graph, now, argv, stdin):
             # By itself, whatever is pushed until then.
             item['auto'] = 'SQUASH'
         elif node['mergeStateStatus'] in ('CLEAN', 'UNSTABLE', 'HAS_HOOKS') or node['mergeStateStatus'] == 'UNKNOWN' and '--auto' not in f:
-            # Also what GitHub has not worked out yet: whoever may go past a protection gets past it so.
             merge_in(state, graph, item, now)
             if '--merge' in f:
                 merge_along(state, graph, item, now)

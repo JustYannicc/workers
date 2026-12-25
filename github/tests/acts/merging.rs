@@ -1113,8 +1113,7 @@ async fn a_person_merges_what_they_read() {
     );
 }
 
-/// GitHub lets an account past a protection that it has not looked at yet, and
-/// gh does not ask twice.
+/// What GitHub has not worked out yet is refused, after one more look.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_merges_while_github_works_it_out() {
     let (day, start) = a_day(listed()).await;

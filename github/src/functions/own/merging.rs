@@ -5,9 +5,7 @@
 //! and names `github::pr::merge-any`, which a person is asked about.
 //!
 //! What GitHub leaves out of its answer counts against the merge. Neither of the
-//! two gets past a protection, also for an account that may: gh would send a
-//! merge while GitHub still works out whether something holds it back, and
-//! GitHub lets such an account through then.
+//! two goes past a protection, and what GitHub has not worked out yet is refused.
 
 mod along;
 mod around;
