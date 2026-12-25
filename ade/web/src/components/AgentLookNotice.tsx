@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { type AgentLook as Look, useAppearance } from '@/lib/appearance-prefs'
-import { keepAgentLook, undoAgentLook } from '@/lib/theme/chosen'
+import { canKeep, keepAgentLook, undoAgentLook } from '@/lib/theme/chosen'
 import { findTheme, type NotKept } from '@/lib/theme/library'
 import { WHY } from '@/lib/theme/why'
 
@@ -34,14 +34,16 @@ function Answers({ look }: { look: Look }) {
         <Button type="button" variant="secondary" onClick={undoAgentLook}>
           Undo
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={keeping}
-          onClick={() => void keep()}
-        >
-          Keep
-        </Button>
+        {canKeep(look) ? (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={keeping}
+            onClick={() => void keep()}
+          >
+            Keep
+          </Button>
+        ) : null}
       </div>
       {failed ? (
         <p role="alert" className="basis-full text-alert">

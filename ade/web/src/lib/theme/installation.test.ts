@@ -7,7 +7,14 @@ import {
   writeAppearance,
 } from '../appearance-prefs'
 import { showAgentLook } from './agent-look'
-import { choose, keepAgentLook, onScreen, undoAgentLook } from './chosen'
+import {
+  canKeep,
+  choose,
+  chooseOffered,
+  keepAgentLook,
+  onScreen,
+  undoAgentLook,
+} from './chosen'
 import {
   deleteTheme,
   forgetServerForTest,
@@ -118,6 +125,7 @@ describe('themes on the server', () => {
 
   it('finish a move that stopped half-way without a second copy', async () => {
     saveHere(theme('a', 0.1))
+    writeAppearance({ darkTheme: 'a' })
     saveHere(theme('b'))
     const ade = worker(theme('a', 0.3))
     const { call } = ade
@@ -129,10 +137,21 @@ describe('themes on the server', () => {
       await expect(readInstallation(ade)).rejects.toThrow()
     }
     expect(ids(addedThemes())).toEqual(['a', 'b'])
+    // What is on the screen stays there meanwhile.
+    expect(findTheme(readAppearance().darkTheme)?.id).toBe('a')
     ade.call = call
     // Two tabs at once, too.
     await Promise.all([readInstallation(ade), readInstallation(ade)])
     expect(ids(ade.stored)).toEqual(['a', 'a-2', 'b'])
+    expect(readAppearance().darkTheme).toBe('a-2')
+  })
+
+  it('are copied without cutting a sign in two', async () => {
+    const name = `${'a'.repeat(45)}🌲🌲🌲`
+    saveHere({ ...theme('forest', 0.1), name })
+    const ade = worker(theme('forest', 0.3))
+    await readInstallation(ade)
+    expect(ade.stored[1].name).toBe(`${'a'.repeat(45)}🌲 2`)
   })
 
   it("don't lose what is saved or deleted while they move", async () => {
@@ -302,6 +321,43 @@ describe("an agent's look", () => {
     })
   })
 
+  it('is only chosen when it was kept and changed in another browser', async () => {
+    const ade = worker()
+    await sets(ade, offered('agent-1', 0.2))
+    ade.stored = [theme('agent-1', 0.4)]
+    ade.change = undefined
+    await readInstallation(ade)
+    expect(await keepAgentLook()).toBeNull()
+    expect(ade.stored).toEqual([theme('agent-1', 0.4)])
+    expect(painted()).toMatchObject({ id: 'agent-1', byAgent: false })
+  })
+
+  it('gives way to what the person does while the server is asked', async () => {
+    choose({ dark: 'ocean' })
+    const ade = worker()
+    await sets(ade, offered('agent-1'))
+    const keeping = keepAgentLook()
+    undoAgentLook()
+    await keeping
+    expect(painted()).toMatchObject({ id: 'ocean', byAgent: false })
+    const choosing = chooseOffered(offered('agent-2'), { dark: 'agent-2' })
+    choose({ dark: 'iris' })
+    await choosing
+    expect(painted().id).toBe('iris')
+  })
+
+  it('can only be undone on another engine, where the theme isn’t', async () => {
+    const ade = worker()
+    await sets(ade, offered('agent-1'))
+    const look = readAppearance().agentLook
+    expect(look && canKeep(look)).toBe(true)
+    writeAppearance({ agentLook: look && { ...look, engine: 'another' } })
+    ade.calls = []
+    await keepAgentLook()
+    expect(ade.calls).toEqual([])
+    expect(readAppearance().agentLook?.id).toBe('agent-1')
+  })
+
   it("can be iii's own look, for both modes", async () => {
     choose({ light: 'grove', dark: 'ocean' })
     const ade = worker()
@@ -331,4 +387,14 @@ describe("an agent's look", () => {
       expect(readAppearance().agentLook).toBeNull()
     }
   })
+})
+
+it('has the themes until a reload in a browser that stores nothing', async () => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('full')
+  })
+  const ade = worker(theme('nord'))
+  await readInstallation(ade)
+  expect(ids(addedThemes())).toEqual(['nord'])
+  expect(ade.calls.length).toBeLessThan(4)
 })

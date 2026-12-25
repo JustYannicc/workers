@@ -98,7 +98,7 @@ async function read(file: File): Promise<Said> {
     }
     return {
       text: `You already have a theme called “${there.name}”.`,
-      waiting: { ...found, theme: { ...found.theme, id: there.id } },
+      waiting: found,
     }
   } catch (error) {
     const why =
@@ -180,8 +180,16 @@ export function AddedThemesRow({
     say(said)
   }
 
-  const answer = async (outcome: Outcome, found: ReadTheme) => {
-    const said = await add(found)
+  const answer = async (outcome: Outcome, both: boolean) => {
+    const found = outcome.waiting
+    if (!found) return
+    // By its name as it is now: the one that had it may have another, or be
+    // gone.
+    const { name } = found.theme
+    const theme = both
+      ? asCopy(found.theme)
+      : { ...found.theme, id: themeNamed(name)?.id ?? freeId(name) }
+    const said = await add({ ...found, theme })
     setOutcomes((all) =>
       all.map((one) =>
         one.key === outcome.key ? { ...said, key: one.key } : one,
@@ -317,7 +325,7 @@ export function AddedThemesRow({
                   <Question
                     outcome={outcome}
                     disabled={draft !== null}
-                    onAnswer={(one, found) => void answer(one, found)}
+                    onAnswer={(one, both) => void answer(one, both)}
                   />
                 </li>
               ))}
@@ -338,7 +346,7 @@ function Question({
   outcome: Outcome
   /** While a theme is being made, or saving it would undo the answer. */
   disabled: boolean
-  onAnswer: (outcome: Outcome, theme: ReadTheme) => void
+  onAnswer: (outcome: Outcome, both: boolean) => void
 }) {
   const found = outcome.waiting
   if (!found) return null
@@ -350,7 +358,7 @@ function Question({
         variant="outline"
         aria-label={`Replace ${name}`}
         disabled={disabled}
-        onClick={() => onAnswer(outcome, found)}
+        onClick={() => onAnswer(outcome, false)}
       >
         Replace
       </Button>
@@ -359,9 +367,7 @@ function Question({
         variant="outline"
         aria-label={`Keep both ${name}`}
         disabled={disabled}
-        onClick={() =>
-          onAnswer(outcome, { ...found, theme: asCopy(found.theme) })
-        }
+        onClick={() => onAnswer(outcome, true)}
       >
         Keep both
       </Button>

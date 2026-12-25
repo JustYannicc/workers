@@ -43,6 +43,8 @@ export interface AgentLook {
   /** The theme as it was shown: the agent may change it for another window.
    *  Only iii's own go by their id. */
   theme?: AddedTheme
+  /** The engine it is from. The look is the browser's, its themes aren't. */
+  engine?: string
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
@@ -73,11 +75,16 @@ function parsePanelMs(value: unknown): number {
 
 function parseAgentLook(value: unknown): AgentLook | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, theme: stored } = value as Partial<Record<string, unknown>>
+  const {
+    id,
+    theme: stored,
+    engine,
+  } = value as Partial<Record<string, unknown>>
   if (!isThemeId(id)) return null
   if (isBuiltIn(id)) return { id }
   const theme = parseTheme(stored)
-  return theme?.id === id ? { id, theme } : null
+  if (theme?.id !== id) return null
+  return { id, theme, ...(typeof engine === 'string' && { engine }) }
 }
 
 const store = createPrefStore<AppearancePrefs>({

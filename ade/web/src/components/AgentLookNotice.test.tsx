@@ -7,6 +7,7 @@ import {
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import { bootEngineId } from '@/lib/engine-storage'
 import { takeOver } from '@/lib/theme/library'
 import { AgentLookNotice } from './AgentLookNotice'
 ;(
@@ -64,7 +65,10 @@ it('says so when it could not be kept, and leaves the choice open', async () => 
   // The themes are the server's, and it hasn't answered yet.
   takeOver([forest])
   act(
-    () => void writeAppearance({ agentLook: { id: 'agent-1', theme: forest } }),
+    () =>
+      void writeAppearance({
+        agentLook: { id: 'agent-1', theme: forest, engine: bootEngineId() },
+      }),
   )
   await press('Keep')
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(

@@ -4,6 +4,7 @@ import {
   readAppearance,
   writeAppearance,
 } from '../appearance-prefs'
+import { bootEngineId } from '../engine-storage'
 import type { IiiClient } from '../iii-client'
 import { guardPalette } from './guard'
 import type { AgentChange } from './installation'
@@ -44,7 +45,7 @@ export async function showAgentLook(
     agentChange: change,
     agentLook: {
       id: theme_id,
-      ...(theme && !isBuiltIn(theme_id) && { theme }),
+      ...(theme && !isBuiltIn(theme_id) && { theme, engine: bootEngineId() }),
     },
   })
 }

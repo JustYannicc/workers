@@ -138,4 +138,20 @@ it("doesn't choose an agent's theme that couldn't be made the person's", async (
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(
     'It wasn’t chosen.',
   )
+  // The arrow keys go past it all the same.
+  const right = () =>
+    act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      )
+    })
+  act(() =>
+    [...(group('Dark theme')?.querySelectorAll('button') ?? [])]
+      .find((card) => card.textContent === 'Iris')
+      ?.focus(),
+  )
+  await right()
+  expect(document.activeElement?.textContent).toContain('Forest')
+  await right()
+  expect(document.activeElement?.textContent).toBe('iii')
 })

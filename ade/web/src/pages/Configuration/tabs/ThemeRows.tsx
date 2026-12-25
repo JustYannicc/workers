@@ -14,7 +14,11 @@ import {
   MORE_CONTRAST_QUERY,
   useAppearance,
 } from '@/lib/appearance-prefs'
-import { choose as chooseTheme, keepTheme, onScreen } from '@/lib/theme/chosen'
+import {
+  chooseOffered,
+  choose as chooseTheme,
+  onScreen,
+} from '@/lib/theme/chosen'
 import type { Draft } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
 import {
@@ -115,11 +119,15 @@ function ThemeChoice({
   // agent's look is painted all the same: then none of these is chosen.
   const at = found < 0 && !chosen.byAgent ? 0 : found
   const choose = async (theme: AddedTheme) => {
-    // What a person uses, no agent may change any more: first it is theirs.
-    const why = theme.offered ? await keepTheme(theme) : null
-    setFailed(why)
-    if (why) return
-    chooseTheme({ [mode]: theme.id })
+    const ids = { [mode]: theme.id }
+    if (theme.offered) {
+      const why = await chooseOffered(theme, ids)
+      setFailed(why)
+      if (why) return
+    } else {
+      setFailed(null)
+      chooseTheme(ids)
+    }
     // Chosen is chosen, wherever the mouse is.
     showTheme(null)
   }
@@ -131,12 +139,18 @@ function ThemeChoice({
     if (event.altKey || event.ctrlKey || event.metaKey) return
     if (!forward && !back) return
     event.preventDefault()
-    const from = Math.max(0, at)
+    const cards = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
+    ]
+    // From the card with the focus: an agent's that couldn't be chosen has it
+    // all the same.
+    const from = Math.max(
+      0,
+      cards.findIndex((card) => card === event.target),
+    )
     const next = (from + (forward ? 1 : -1) + themes.length) % themes.length
     void choose(themes[next])
-    event.currentTarget
-      .querySelectorAll<HTMLElement>('[role="radio"]')
-      [next]?.focus()
+    cards[next]?.focus()
   }
 
   return (

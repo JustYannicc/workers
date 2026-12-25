@@ -27,6 +27,8 @@ import { LONGEST, themeIdFrom } from './theme-name'
  */
 type Server = Pick<IiiClient, 'call'>
 let server: Server | null = null
+/** A person waits for it. */
+const SOON = { timeoutMs: 10_000 }
 
 /** Counts saves as they start and as they end: a list read meanwhile may be
  *  from before one, and would take it off the page again. */
@@ -38,7 +40,7 @@ async function write(
 ): Promise<NotKept | null> {
   writes += 1
   try {
-    await server?.call(`ade::themes::${name}`, payload)
+    await server?.call(`ade::themes::${name}`, payload, SOON)
     return null
   } catch (error) {
     return errorCode(error) === 'THEMES_TOO_MANY' ? 'too many' : 'not reached'
@@ -79,10 +81,12 @@ const colorsOf = ({ light, dark }: AddedTheme) => textOf({ light, dark })
  * Bring this browser's themes to the server. One whose place is taken there by
  * another theme goes by the next free name, and stays chosen. A move that
  * stopped half-way is taken up again, also by another tab: what is there
- * already, under its own name or as a copy, isn't sent twice.
+ * already, under its own name or as a copy, isn't sent twice. Until all of it
+ * is there, this browser's list and choice stay as they are.
  */
-async function moveIn(to: Server, there: AddedTheme[]): Promise<AddedTheme[]> {
+async function moveIn(to: Server, there: AddedTheme[]): Promise<void> {
   const all = [...there]
+  const ids = new Map<string, string>()
   const mine = addedThemes()
   const at = (id: string) => all.find((one) => one.id === id)
   for (const theme of mine) {
@@ -91,25 +95,25 @@ async function moveIn(to: Server, there: AddedTheme[]): Promise<AddedTheme[]> {
     let moved = theme
     for (let number = 2; differs(at(moved.id)); number += 1) {
       const end = ` ${number}`
-      const name = theme.name.slice(0, LONGEST - end.length).trim() + end
+      const start = [...theme.name].slice(0, LONGEST - end.length)
+      const name = start.join('').trim() + end
       const id = themeIdFrom(name)
       // Nor the place of one that hasn't moved yet.
       if (mine.some((one) => one.id === id && differs(one))) continue
       moved = { ...theme, id, name }
     }
     if (!at(moved.id)) {
-      await to.call('ade::themes::save', { theme: moved })
+      await to.call('ade::themes::save', { theme: moved }, SOON)
       all.push(moved)
     }
-    const { lightTheme, darkTheme } = readAppearance()
-    if (moved.id !== theme.id) {
-      writeAppearance({
-        ...(lightTheme === theme.id && { lightTheme: moved.id }),
-        ...(darkTheme === theme.id && { darkTheme: moved.id }),
-      })
-    }
+    ids.set(theme.id, moved.id)
   }
-  return all
+  takeOver(all)
+  const { lightTheme, darkTheme } = readAppearance()
+  writeAppearance({
+    lightTheme: ids.get(lightTheme) ?? lightTheme,
+    darkTheme: ids.get(darkTheme) ?? darkTheme,
+  })
 }
 
 /** A theme an agent wants to show in the windows that have its chat open. */
@@ -131,24 +135,21 @@ export async function readInstallation(
       change?: AgentChange
     }>('ade::themes::read', {})
     const there = parseThemes(answer.themes)
-    let all = there
     if (!areInstalled()) {
       const move = moveIn(from, there)
-      const over = move.then(
-        () => {},
-        () => {},
-      )
+      const over = move.catch(() => {})
       moving = over
       try {
-        all = await move
-        takeOver(all)
+        await move
       } finally {
         if (moving === over) moving = null
       }
+      // Read again: now the list has them.
+      continue
     }
     if (writes !== before) continue
     server = from
-    takeOver(all)
+    takeOver(there)
     return answer.change ?? null
   }
 }

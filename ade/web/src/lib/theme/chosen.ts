@@ -1,10 +1,12 @@
 import {
+  type AgentLook,
   type AppearancePrefs,
   readAppearance,
   writeAppearance,
 } from '../appearance-prefs'
+import { bootEngineId } from '../engine-storage'
 import { saveTheme } from './installation'
-import { type AddedTheme, findTheme, type NotKept } from './library'
+import { type AddedTheme, findTheme, type NotKept, textOf } from './library'
 import type { Mode } from './palette'
 import { OWN_LOOK } from './themes'
 
@@ -36,12 +38,32 @@ export function choose(ids: Partial<Record<Mode, string>>): void {
   })
 }
 
-/** Make a theme an agent offers the person's, so that no agent changes it any
- *  more. It still says who made it. */
-export async function keepTheme(theme: AddedTheme): Promise<NotKept | null> {
-  if (!theme.offered) return null
-  const { offered: _, ...kept } = theme
-  return saveTheme(kept)
+/** What the person sees and has chosen. While the server is asked they may do
+ *  something else, and the later one counts. */
+const state = (): string => {
+  const { lightTheme, darkTheme, agentLook, agentChange } = readAppearance()
+  return textOf({ lightTheme, darkTheme, agentLook, agentChange })
+}
+
+/**
+ * Choose `ids` once `theme` is the person's: one an agent offers is saved as
+ * theirs first, so that no agent changes it any more. It still says who made
+ * it. Says why where that failed, and has chosen nothing then.
+ */
+export async function chooseOffered(
+  theme: AddedTheme,
+  ids: Partial<Record<Mode, string>>,
+): Promise<NotKept | null> {
+  const before = state()
+  // Kept in another browser meanwhile, and maybe changed there: that one stays.
+  const now = findTheme(theme.id)
+  if (!now || now.offered) {
+    const { offered: _, ...kept } = theme
+    const failed = await saveTheme(kept)
+    if (failed) return failed
+  }
+  if (state() === before) choose(ids)
+  return null
 }
 
 /** Back to what the person had. */
@@ -49,17 +71,21 @@ export const undoAgentLook = (): void => {
   writeAppearance({ agentLook: null })
 }
 
+/** An offered theme can only be kept where it is: on its own engine. */
+export const canKeep = (look: AgentLook): boolean =>
+  !look.theme?.offered || look.engine === bootEngineId()
+
 /** Choose what an agent shows. Says why where that failed. */
 export async function keepAgentLook(): Promise<NotKept | null> {
   const look = readAppearance().agentLook
-  if (!look) return null
+  if (!look || !canKeep(look)) return null
   const theme = look.theme ?? findTheme(look.id)
-  const failed = look.theme ? await keepTheme(look.theme) : null
-  if (failed) return failed
   const has = (mode: Mode) => look.id === OWN_LOOK || theme?.[mode]
-  choose({
+  const ids = {
     ...(has('light') && { light: look.id }),
     ...(has('dark') && { dark: look.id }),
-  })
+  }
+  if (look.theme?.offered) return chooseOffered(look.theme, ids)
+  choose(ids)
   return null
 }

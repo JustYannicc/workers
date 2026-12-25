@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { addedThemes, deleteHere } from '@/lib/theme/library'
+import { addedThemes, deleteHere, saveHere } from '@/lib/theme/library'
 import { AddedThemesRow } from './AddedThemesRow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -134,4 +134,14 @@ it('sends the focus on after a theme is deleted', async () => {
   })
   expect(addedThemes()).toEqual([])
   expect(document.activeElement?.textContent).toBe('Make a theme')
+})
+
+it('replaces what has the name when the person answers', async () => {
+  await choose({ 'nord.json': nord('#2e3440') })
+  await choose({ 'nord.json': nord('#101010') })
+  const [first] = addedThemes()
+  act(() => void saveHere({ ...first, name: 'North' }))
+  await press('Replace Nord')
+  expect(addedThemes().map(({ name }) => name)).toEqual(['North', 'Nord'])
+  expect(addedThemes()[0].dark).toEqual(first.dark)
 })
