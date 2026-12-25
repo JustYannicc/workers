@@ -490,7 +490,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             {oneRow ? (
               <>
                 {settingsButton}
-                {permissionButton}
+                <span className="flex" onPointerDown={keepCaret}>
+                  {permissionButton}
+                </span>
               </>
             ) : null}
             <div
