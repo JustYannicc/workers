@@ -552,6 +552,10 @@ interface ChatViewProps {
   }
   /** The pane edge the side panel hugs: opposite the conversation list. */
   asideSide?: 'left' | 'right'
+  /** False for a chat that opens by itself while somebody writes elsewhere. */
+  takesCaret?: boolean
+  /** Somebody has written, attached or sent something here. */
+  onUsed?: () => void
 }
 
 /** The Judge row while no judge worker's picker is registered. */
@@ -653,6 +657,8 @@ export function ChatView({
   onCompactConversation,
   side,
   asideSide = 'right',
+  takesCaret = true,
+  onUsed,
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
@@ -1256,7 +1262,7 @@ export function ChatView({
   ])
   // This view is keyed by conversation, so mounting IS opening a session:
   // the caret belongs in the composer, on the devices where that is free.
-  const focusComposerOnOpen = useMediaQuery(DESKTOP_POINTER_QUERY)
+  const focusComposerOnOpen = useMediaQuery(DESKTOP_POINTER_QUERY) && takesCaret
 
   /* What the model on the other end can do with a picture, read at send time
  rather than closed over: the send and edit-queued callbacks are built
@@ -2991,11 +2997,25 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // What the composer held last. It first reports a restored draft itself,
+  // maybe in other marks (`* a` as `- a`), so only letters count there.
+  const heldTextRef = useRef({
+    text: composerInitialText ?? '',
+    restored: Boolean(composerInitialText),
+  })
   const handleComposerTextChange = useCallback(
     (text: string, places?: DraftPlaces) => {
+      const { text: before, restored } = heldTextRef.current
+      heldTextRef.current = { text, restored: false }
+      const letters = (all: string) => all.replace(/\P{L}+/gu, '')
+      if (
+        onUsed &&
+        (restored ? letters(text) !== letters(before) : text !== before)
+      )
+        onUsed()
       conversationsCtx?.setDraftText(conversation.id, text, places)
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, onUsed],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -3011,13 +3031,14 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
+      if (change.reason !== 'hydrate') onUsed?.()
       conversationsCtx?.setDraftAttachments(
         conversation.id,
         attachments,
         change,
       )
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, onUsed],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -3196,6 +3217,7 @@ export function ChatView({
     ) => {
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
+      onUsed?.()
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
@@ -4243,6 +4265,7 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      onUsed,
     ],
   )
 

@@ -244,8 +244,11 @@ describe('leaves the key where it is', () => {
     expect(caret()).toBe('a')
   })
 
-  it('what misses the field of a card that asks for a secret beside the chat', async () => {
-    const card = put('<div data-private-entry><input></div>')
+  it.each([
+    '<div data-private-entry><input></div>',
+    '<div><input type="password"></div>',
+  ])('what misses a field for a secret beside the chat: %s', async (html) => {
+    const card = put(html)
     await press('h', {}, document.body)
     const pasted = new Event('paste', { bubbles: true, cancelable: true })
     const clipboardData = { getData: () => 'made-up-secret', files: [] }

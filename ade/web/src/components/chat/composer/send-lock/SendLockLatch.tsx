@@ -141,6 +141,9 @@ function useLongPress(toggle: () => void, enabled: boolean) {
     onClickCapture: (event: MouseEvent) => {
       if (!wasLong.current) return
       wasLong.current = false
+      // Not the end of that press but a key or a screen reader: a button that
+      // was locked under the finger never got its click.
+      if (event.detail === 0) return
       event.preventDefault()
       event.stopPropagation()
     },
