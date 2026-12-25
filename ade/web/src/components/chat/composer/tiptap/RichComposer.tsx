@@ -48,6 +48,11 @@ import {
   UseSuggestion,
 } from '../next-prompt/NextPromptHint'
 import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
+import {
+  openQuietControl,
+  QuietControlsContext,
+  useQuietControls,
+} from '../quiet-controls'
 import { useSendLock } from '../send-lock/use-send-lock'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
@@ -208,6 +213,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }, [request, tray, openSettings])
 
   const { menu } = options
+  const quiet = useQuietControls(chat.sessionId)
+  const menuShown = menu.shown || quiet.list.length > 0
+  const showQuietControl = (id: string) => {
+    quiet.keep(id)
+    // After the menu has given the focus back.
+    requestAnimationFrame(() => openQuietControl(shellRef.current, id))
+  }
   const handledOpen = useRef(menu.openRequest)
   useEffect(() => {
     if (handledOpen.current === menu.openRequest) return
@@ -216,8 +228,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }, [menu.openRequest, openSettings])
   // Gone while it was open, the menu doesn't come back open.
   useEffect(() => {
-    if (!phone && !menu.shown) setSettingsOpen(false)
-  }, [phone, menu.shown])
+    if (!phone && !menuShown) setSettingsOpen(false)
+  }, [phone, menuShown])
 
   const [agentName, setAgentName] = useState<string | null>(null)
   const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
@@ -379,6 +391,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       attachDisabled={state.blocked}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={phone ? workers.controls : undefined}
+      quietControls={quiet.list}
+      onQuietControl={showQuietControl}
       agent={
         agentPicker && agentName !== null
           ? { name: agentName, pageRef: setAgentPage }
@@ -537,10 +551,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {!phone && menu.shown ? settings : null}
+                {!phone && menuShown ? settings : null}
                 {modelPicker}
                 {!phone && workers.controls ? (
-                  <Fold name="controls">{workers.controls}</Fold>
+                  <QuietControlsContext.Provider value={quiet}>
+                    <Fold name="controls">{workers.controls}</Fold>
+                  </QuietControlsContext.Provider>
                 ) : null}
                 {agentPicker ? <Fold name="agent">{agentPicker}</Fold> : null}
                 {!phone && memory.shown && memory.bank !== null ? (
