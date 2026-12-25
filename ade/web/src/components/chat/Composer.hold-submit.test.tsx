@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { LexicalEditor } from 'lexical'
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -24,7 +24,14 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  {
+    submitBlocked = false,
+    holdSubmit = false,
+    ...queue
+  }: Pick<
+    ComponentProps<typeof Composer>,
+    'submitBlocked' | 'holdSubmit' | 'queuedForEdit' | 'onEditQueued'
+  > = {},
 ) {
   await act(async () =>
     root?.render(
@@ -40,20 +47,22 @@ async function render(
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
+        {...queue}
       />,
     ),
   )
 }
 
-async function pressEnter() {
+const pressEnter = () => press('Enter')
+async function press(key: 'Enter' | 'ArrowUp') {
   const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')
   expect(editor).not.toBeNull()
   await act(async () => {
     editor?.dispatchEvent(
       new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
+        key,
+        code: key,
+        keyCode: key === 'Enter' ? 13 : 38,
         bubbles: true,
         cancelable: true,
       }),
@@ -111,6 +120,28 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('an edit of a queued message goes back to the queue', async () => {
+    const onSubmit = vi.fn()
+    const onEditQueued = vi.fn()
+    const queue = {
+      onEditQueued,
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    expect(document.body.textContent).toContain('the queued one')
+    await render(onSubmit, { ...queue, ...loading })
+    await press('Enter')
+    expect(onEditQueued).not.toHaveBeenCalled()
+    await render(onSubmit, queue)
+    expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('q1', {
+      text: 'the queued one',
+      attachments: [],
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 
   it('is forgotten once the text is erased', async () => {
     const onSubmit = vi.fn()

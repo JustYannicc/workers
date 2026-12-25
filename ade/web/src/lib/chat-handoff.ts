@@ -17,6 +17,9 @@
 
 import { resolveRunParams } from '@/lib/backend/real'
 import { readAnswer } from '@/lib/chat-title'
+import { citeOf } from '@/lib/cites/cite'
+import { citeAsText } from '@/lib/cites/message'
+import { sinceFresh } from '@/lib/fresh-session'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Message, ModelId } from '@/types/chat'
 
@@ -42,10 +45,15 @@ function clip(text: string, max: number): string {
 function line(message: Message): string | null {
   switch (message.role) {
     case 'user': {
-      if (message.notification || message.command) return null
-      const files = (message.attachments ?? []).map((a) => a.name)
+      if (message.notification || message.command || message.goalTurn)
+        return null
+      const cites = (message.attachments ?? []).map(citeOf)
+      const files = (message.attachments ?? []).filter((_, i) => !cites[i])
       const attached =
-        files.length > 0 ? `\n(attached: ${files.join(', ')})` : ''
+        cites.map((cite) => (cite ? `\n${citeAsText(cite)}` : '')).join('') +
+        (files.length > 0
+          ? `\n(attached: ${files.map((a) => a.name).join(', ')})`
+          : '')
       const text = message.content.trim()
       return text || attached ? `Person: ${text}${attached}` : null
     }
@@ -76,10 +84,11 @@ function line(message: Message): string | null {
 /**
  * The transcript the summariser reads: one paragraph per message, newest
  * kept when it is too long (the start is where an earlier compaction's
- * summary, if any, already stands in for the oldest turns).
+ * summary, if any, already stands in for the oldest turns), and nothing from
+ * before a fresh session.
  */
 export function handoffTranscript(messages: readonly Message[]): string {
-  const text = messages
+  const text = sinceFresh(messages)
     .map(line)
     .filter((entry): entry is string => entry !== null)
     .join('\n\n')
@@ -90,6 +99,15 @@ export function handoffTranscript(messages: readonly Message[]): string {
 
 /** The function the new agent can call to read the earlier chat in full. */
 export const HANDOFF_READ_FUNCTION = 'session::messages'
+
+const HANDOFF_OPENING = 'Continuing from an earlier chat'
+
+/** Written by the app, although the person's chat sent it. */
+export function isHandoffMessage(text: string): boolean {
+  return (
+    text.startsWith(HANDOFF_OPENING) && text.includes(HANDOFF_READ_FUNCTION)
+  )
+}
 
 /**
  * The new chat's first message, sent as soon as the chat can: it names the
@@ -113,7 +131,7 @@ export function handoffMessage(
   const named = title ? ` ${JSON.stringify(title)}` : ''
   const lookup = `${HANDOFF_READ_FUNCTION} ${JSON.stringify({ session_id: from.sessionId })}`
   return [
-    `Continuing from an earlier chat${named}. Here is a summary of it:`,
+    `${HANDOFF_OPENING}${named}. Here is a summary of it:`,
     body,
     `If you need more than this summary, read that chat with ${lookup}. Carry on from where it left off.`,
   ].join('\n\n')

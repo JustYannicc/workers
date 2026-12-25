@@ -53,12 +53,15 @@ function setup(opts: {
   removeQueued: (cid: string, id: string) => Promise<boolean>
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
+  message?: UserMessage
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
   const warn = vi.fn()
   const hook = renderHook(() => {
-    const [drafts, setDrafts] = useState<UserMessage[]>([queued])
+    const [drafts, setDrafts] = useState<UserMessage[]>([
+      opts.message ?? queued,
+    ])
     const ref = { current: drafts }
     const edits = useQueuedEdits({
       conversationId: 'c1',
@@ -91,6 +94,7 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'edited', attachments: [] },
       'edit',
+      'q1',
     )
     expect(hook.result.current.edits.held.size).toBe(0)
     expect(hook.result.current.drafts).toEqual([])
@@ -177,6 +181,23 @@ describe('useQueuedEdits', () => {
     )
   })
 
+  // Prevents: a look at a waiting message costs it the skill it asked for.
+  it('sends an untouched original back with its skills', async () => {
+    const { hook, send } = setup({
+      removeQueued: async () => true,
+      message: { ...queued, skills: ['babysit-pr'] },
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    await flush()
+    act(() => hook.result.current.edits.release('q1'))
+    await flush()
+    expect(send).toHaveBeenCalledWith(
+      { text: 'original ask', attachments: [], skills: ['babysit-pr'] },
+      'original',
+      'q1',
+    )
+  })
+
   it('browsing back in before the reservation answers keeps the message', async () => {
     // ↑, ↓, ↑ faster than the harness answers: one request, nothing sent,
     // and the message is still the composer's to edit.
@@ -201,6 +222,7 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'edited', attachments: [] },
       'edit',
+      'q1',
     )
     expect(hook.result.current.drafts).toEqual([])
     expect(hook.result.current.edits.held.size).toBe(0)
@@ -222,6 +244,7 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'original ask', attachments: [] },
       'original',
+      'q1',
     )
     expect(hook.result.current.drafts).toEqual([])
     expect(hook.result.current.edits.held.size).toBe(0)

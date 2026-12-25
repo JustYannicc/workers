@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type Cite, citeOf } from '@/lib/cites/cite'
+import { citeBlock } from '@/lib/cites/message'
 import type {
   Attachment,
   FunctionCallMessage,
@@ -154,6 +156,43 @@ describe('entrySegments', () => {
       ],
     })
     expect((msg as { content: string }).content).not.toContain('fn main')
+  })
+
+  it('puts a quote back where it stood, among files', () => {
+    const cite: Cite = {
+      version: 1,
+      text: 'the quoted words',
+      comment: 'why?',
+      source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 2 },
+    }
+    const [msg] = entrySegments({
+      entry_id: 'msg-2-user-0',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'see [quote 1] and ' },
+          {
+            type: 'file',
+            attachment_id: 'a_1',
+            name: 'a.zip',
+            mime: 'application/zip',
+            size: 5,
+          },
+          { type: 'text', text: ' too [quote 9]' },
+          { type: 'text', text: citeBlock(cite, 1) },
+        ],
+        timestamp: 1,
+      },
+    })
+    expect(msg).toMatchObject({
+      content: 'see  and  too [quote 9]',
+      attachments: [
+        { name: 'Quote from a terminal', offset: 4 },
+        { name: 'a.zip', offset: 9 },
+      ],
+    })
+    const chips = (msg as { attachments: Attachment[] }).attachments
+    expect(citeOf(chips[0])).toEqual(cite)
   })
 
   /* A pasted screenshot IS the message's content for a vision model. Dropping
@@ -702,6 +741,22 @@ describe('entrySegments', () => {
     ).not.toHaveProperty('validation')
   })
 
+  it('tells the turns of a goal from what the person wrote', () => {
+    const next = 'The goal is not met yet: two tests fail.'
+    expect(
+      entrySegments(
+        userItem('e-1', next, { goal: { id: 'g', turn: 2, max_turns: 25 } }),
+      )[0],
+    ).toMatchObject({ goalTurn: { turn: 2, maxTurns: 25 } })
+    // Read back, a message has no origin.
+    expect(
+      entrySegments(userItem('e_goal_0a1f_turn_12', next))[0],
+    ).toMatchObject({ role: 'user', goalTurn: { turn: 12 } })
+    expect(
+      entrySegments(userItem('e-2', 'All tests pass'))[0],
+    ).not.toHaveProperty('goalTurn')
+  })
+
   it('renders durable skill catalog updates as skill-index markers', () => {
     const content = [
       'The available skills have changed. This list supersedes the previous',
@@ -1010,6 +1065,21 @@ describe('entrySegments', () => {
       kind: 'compaction',
       summaryText: 'older turns',
       tokensBefore: 1200,
+    })
+  })
+
+  it('maps the line of a fresh session, which sums nothing up', () => {
+    const [line] = entrySegments({
+      entry_id: 'e-n',
+      custom: {
+        custom_type: 'compaction',
+        data: { summary: '', trigger: 'clear', cleared: true, timestamp: 9 },
+      },
+    })
+    expect(line).toMatchObject({
+      kind: 'compaction',
+      cleared: true,
+      content: 'New session',
     })
   })
 
