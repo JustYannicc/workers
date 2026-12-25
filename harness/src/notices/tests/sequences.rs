@@ -1,0 +1,326 @@
+//! Many made-up sequences: devices come, go silent and come back, notices settle,
+//! the harness restarts, also between writing something down and doing it, and the
+//! clock is set back. The seed is fixed, so a failure is the same one the next time.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+
+const SEQUENCES: u64 = 3_000;
+const STEPS: usize = 40;
+const DEVICES: [&str; 3] = ["d0", "d1", "d2"];
+const CHATS: [&str; 3] = ["a", "b", "c"];
+const PAUSES: [i64; 9] = [
+    500,
+    2 * SECOND,
+    5 * SECOND,
+    11 * SECOND,
+    31 * SECOND,
+    61 * SECOND,
+    125 * SECOND,
+    10 * MINUTE,
+    3 * HOUR,
+];
+/// How long ago a device that says something was used.
+const AGO: [i64; 3] = [0, 30 * SECOND, 10 * MINUTE];
+
+/// Xorshift: enough to make things up.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % sides
+    }
+
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len() as u64) as usize]
+    }
+}
+
+struct Story {
+    w: World,
+    dice: Dice,
+    waits: BTreeMap<&'static str, Items>,
+    asked: i64,
+    /// Up to here the log was looked at.
+    seen: usize,
+    /// What rang on a console that said so.
+    rang: BTreeSet<Told>,
+    /// The turns that are done and rang on a console that said so.
+    heard: Turns,
+}
+
+/// A notice and its revision.
+type Told = (String, u64);
+/// Conversations, and when their turn ended.
+type Turns = BTreeSet<(String, i64)>;
+
+impl Story {
+    fn new(number: u64) -> Self {
+        Self {
+            w: world(),
+            dice: Dice(number.wrapping_mul(0x9E37_79B9_7F4A_7C15).max(1)),
+            waits: BTreeMap::new(),
+            asked: 0,
+            seen: 0,
+            rang: BTreeSet::new(),
+            heard: Turns::new(),
+        }
+    }
+
+    /// The turns that are done which notice `id` tells of; none for any other.
+    fn turns(&self, id: &str) -> Turns {
+        let of_this = self.w.state.open.iter().filter(|open| open.notice.id == id);
+        let ends = of_this.flat_map(|open| &open.ends);
+        ends.map(|(chat, end)| (chat.clone(), *end)).collect()
+    }
+
+    fn is_news(&self, turns: &Turns) -> bool {
+        turns.is_empty() || !turns.is_subset(&self.heard)
+    }
+
+    /// What rang does not again for the same revision, whatever happened since.
+    fn look(&mut self) {
+        for (at, action) in self.w.log[self.seen..].to_vec() {
+            let Action::Show {
+                notice,
+                ring: Some(device),
+                ..
+            } = action
+            else {
+                continue;
+            };
+            let turns = self.turns(&notice.id);
+            let told = (notice.id.clone(), notice.revision);
+            assert!(
+                !self.rang.contains(&told),
+                "rang twice, at {at}: {notice:?}"
+            );
+            assert!(self.is_news(&turns), "told already, at {at}: {notice:?}");
+            if self.w.awake.contains(&device.as_str()) {
+                self.rang.insert(told);
+                self.heard.extend(turns);
+            }
+        }
+        self.seen = self.w.log.len();
+    }
+
+    fn say(&mut self, event: Event) {
+        self.w.hear(event);
+        self.look();
+    }
+
+    fn time_passes(&mut self, by: i64) {
+        let until = self.w.now + by;
+        // One timer after the other, to see what each of them did.
+        while let Some(due) = self.w.state.next_due().filter(|due| *due <= T0 + until) {
+            let at = self.w.now.max(due - T0);
+            self.w.at(at);
+            self.look();
+        }
+        self.w.at(until);
+        self.look();
+    }
+
+    fn waiting(&self) -> Vec<(String, Items)> {
+        CHATS
+            .iter()
+            .map(|chat| {
+                let items = self.waits.get(chat).cloned().unwrap_or_default();
+                ((*chat).to_owned(), items)
+            })
+            .collect()
+    }
+
+    fn tell_waits(&mut self) {
+        for (chat, items) in self.waiting() {
+            self.say(Event::Waits { chat, items });
+        }
+    }
+
+    fn one_more(&mut self, chat: &'static str, kind: ItemKind) {
+        self.asked += 1;
+        let (id, raised_at) = (format!("q{}", self.asked), T0 + self.w.now);
+        let items = self.waits.entry(chat).or_default();
+        items.insert(id, Waiting { kind, raised_at });
+    }
+
+    fn present(&mut self, device: &str, ago: i64, chats: &[&str]) {
+        self.w.present(device, ago, chats);
+        self.look();
+    }
+
+    /// Now and then the state is lost with the process.
+    fn restart(&mut self) {
+        let waits = self.waiting();
+        if self.dice.below(8) == 0 {
+            let last = self.w.state.revision as i64 - T0;
+            self.w.now = self.w.now.max(last) + SECOND;
+            let index = self.waits.values();
+            self.w.state = State::unknown_past(index, T0 + self.w.now);
+        }
+        self.w.restart_with(waits);
+        self.look();
+        for device in self.w.awake.clone() {
+            let ago = self.dice.pick(&AGO);
+            self.present(device, ago, &[]);
+        }
+    }
+
+    /// `chat` is done and that is told.
+    fn done(&mut self, chat: &str) {
+        self.w.ended(chat, Kind::Done);
+        self.look();
+        self.time_passes(4_100);
+    }
+
+    /// The harness writes down what it is about to do, and is gone.
+    fn lost(&mut self, event: Event) {
+        let state = std::mem::take(&mut self.w.state);
+        self.w.state = decide(state, event, T0 + self.w.now).0;
+    }
+
+    fn step(&mut self) {
+        let what = self.dice.below(16);
+        let chat = self.dice.pick(&CHATS);
+        let device = self.dice.pick(&DEVICES);
+        match what {
+            0..=2 => {
+                let pause = self.dice.pick(&PAUSES);
+                self.time_passes(pause);
+            }
+            3 | 4 => {
+                if what == 3 && !self.w.awake.contains(&device) {
+                    self.w.awake.push(device);
+                    self.w.awake.sort_unstable();
+                }
+                let ago = self.dice.pick(&AGO);
+                let on_screen = usize::from(self.dice.below(2) == 0);
+                self.present(device, ago, &[chat][..on_screen]);
+            }
+            5 => self.w.awake.retain(|awake| *awake != device),
+            6 => {
+                self.w.awake.retain(|awake| *awake != device);
+                self.w.gone(device);
+                self.look();
+            }
+            7 | 8 => {
+                let kind = match self.dice.below(4) {
+                    0 => ItemKind::RelayFailed,
+                    _ => ItemKind::Question,
+                };
+                self.one_more(chat, kind);
+                self.tell_waits();
+            }
+            9 => {
+                if self.dice.below(2) == 0 {
+                    self.waits.remove(chat);
+                } else if let Some(items) = self.waits.get_mut(chat) {
+                    items.pop_first();
+                }
+                self.waits.retain(|_, items| !items.is_empty());
+                self.tell_waits();
+            }
+            10 => {
+                let kind = self.dice.pick(&[Kind::Done, Kind::Failed, Kind::Limit]);
+                self.w.ended(chat, kind);
+                self.look();
+            }
+            11 => {
+                let (chat, at) = (chat.to_owned(), T0 + self.w.now);
+                let event = match self.dice.below(2) {
+                    0 => Event::Started { chat, at },
+                    _ => Event::Wrote { chat, at },
+                };
+                self.say(event);
+            }
+            12 => {
+                if self.dice.below(2) == 0 {
+                    self.one_more(chat, ItemKind::Question);
+                    let items = self.waits[chat].clone();
+                    let chat = chat.to_owned();
+                    self.lost(Event::Waits { chat, items });
+                    self.w.now += 2 * SECOND;
+                    self.lost(Event::Tick);
+                }
+                self.restart();
+            }
+            13 => {
+                let by = self.dice.pick(&[SECOND, 5 * MINUTE, 2 * HOUR]);
+                self.w.set_back(by);
+                self.heard = std::mem::take(&mut self.heard)
+                    .into_iter()
+                    .map(|(chat, end)| (chat, end - by))
+                    .collect();
+                self.look();
+            }
+            _ => {
+                // One is told, another joins it and is opened before anybody
+                // hears of it.
+                let at = CHATS.iter().position(|other| *other == chat).unwrap_or(0);
+                let other = CHATS[(at + 1) % CHATS.len()];
+                self.done(chat);
+                self.done(other);
+                let (chat, at) = (other.to_owned(), T0 + self.w.now);
+                self.say(Event::Wrote { chat, at });
+                let pause = self.dice.pick(&[2 * SECOND, 21 * SECOND, 61 * SECOND]);
+                self.time_passes(pause);
+            }
+        }
+    }
+
+    /// A console is there and says what it shows: nothing that waits is told to
+    /// nobody.
+    fn somebody_is_there(&mut self) {
+        self.w.awake = vec!["d0"];
+        for _ in 0..6 {
+            self.present("d0", 0, &[]);
+            let pause = self.dice.pick(&[25 * SECOND, 45 * SECOND, 125 * SECOND]);
+            self.time_passes(pause);
+        }
+        let state = &self.w.state;
+        for chat in self.waits.keys() {
+            assert!(state.needs_you(chat).is_some(), "no notice: {state:?}");
+        }
+        for (at, open) in state.open.iter().enumerate() {
+            let told = !open.out || !state.nobody_heard(at);
+            assert!(told, "told to nobody: {open:?}");
+        }
+    }
+
+    /// All is settled, and three days go by: nothing is left.
+    fn all_is_settled(&mut self) {
+        self.waits.clear();
+        self.tell_waits();
+        for _ in 0..12 {
+            self.time_passes(6 * HOUR);
+        }
+        self.say(Event::Tick);
+        let state = &self.w.state;
+        let nothing = state.open.is_empty()
+            && state.waits.is_empty()
+            && state.told.is_empty()
+            && state.patience.is_empty()
+            && state.ended.is_empty()
+            && state.devices.is_empty();
+        assert!(nothing, "something is left: {state:?}");
+    }
+}
+
+#[test]
+fn whatever_happens_it_is_told_once_and_then_forgotten() {
+    for number in 1..=SEQUENCES {
+        let run = std::panic::catch_unwind(|| {
+            let mut story = Story::new(number);
+            for _ in 0..STEPS {
+                story.step();
+            }
+            story.somebody_is_there();
+            story.all_is_settled();
+        });
+        assert!(run.is_ok(), "in sequence {number}");
+    }
+}
