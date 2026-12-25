@@ -2824,7 +2824,9 @@ at least the time in milliseconds.
 
 **What makes one.** An item of the Needs-you index that isn't settled within 2
 seconds; a turn of a main conversation that failed, or is done and has nothing
-after it. A turn the person stopped makes none, nor does a sub-agent's, a side
+after it. A failure is told whatever may start another turn later (a timer, an
+observer), and one that comes while something still waits on the person when that
+is settled. A turn the person stopped makes none, nor does a sub-agent's, a side
 chat's or `/compact`. A conversation that is snoozed or archived makes none when
 it is done, and one like any other when it needs the person. Turns that are done
 within 4 seconds are one notice, with the conversations in `chats`, and join an
@@ -2837,9 +2839,12 @@ makes none; if it needs the person and nobody touches that device, it counts as
 not seen. Else the device in use rings, else the phone, else the device used
 last. Without a phone, every open console shows what needs the person, and one
 of them rings. What needs the person goes to the phone too when nobody reacts for
-2 minutes. A device that was asked to ring and doesn't say within 10 seconds that
-it showed the notice is passed over. What nobody could be told rings on the first
-device that is there again.
+2 minutes; if the phone may not have it, every open console shows it. A device
+that was asked to ring and doesn't say within 10 seconds that it showed the notice
+is passed over and counts as gone until it says something again. It is asked three
+times at most for one revision. What nobody could be told rings on the first device
+that is there again. So does what was done in quiet hours with nobody there: that
+makes no sound anywhere, neither on the phone nor on a console.
 
 **When it goes.** `needs-you` when nothing waits any more; the others when the
 conversation was opened, written in or deleted, or after a day.
@@ -2859,14 +2864,18 @@ the harness is starting: say it again.
 
 On `harness::notices::on-changed` with `op: 'show'`, `ring` is the one device that
 shows it and makes the sound, and `show_on: 'all'` means that every open console
-shows it. With neither, a notice that is shown somewhere changed, and nobody is
+shows it. Each console that shows it calls `shown`. A `ring` can come again for a
+revision whose first ring was not confirmed in time: a console that made the sound
+for that revision already only calls `shown`. With neither, a notice that is shown somewhere changed, and nobody is
 told. On `take-back` it goes.
 
 **The phone.** `notices.phone_function` is called with `{ op: 'send' |
 'take-back', id, revision, kind, session_id, count?, items? }` and nothing else; it
 writes the words and the link. `count` is the number of conversations in a bundle.
 `items`, on a `send` of `needs-you`, is what waits now: `[{ id, kind, raised_at }]`
-with the id, kind and `since_ms` of the Needs-you index. It answers within 15
+with the id, kind and `since_ms` of the Needs-you index. The ids are only for
+comparing: a provider's own call id is part of one, and that may name a function,
+so whoever gets them neither shows nor logs them. It answers within 15
 seconds with `{ result }`:
 
 - `sent`.
