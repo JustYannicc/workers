@@ -858,6 +858,17 @@ export interface MentionRendererRegistration {
     because that chat's composer is not mounted. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
+/** Words put into a chat's draft, followed for as long as nobody changes them. */
+export interface PlacedWords {
+  /** The box they are in. */
+  element(): Element | null
+  /** The wording that stands there, also after an undo; null once it was changed, sent or left. */
+  text(): string | null
+  /** Another wording in its place, in one undo step. False when `text` is null. */
+  replace(text: string): boolean
+  release(): void
+}
+
 /** A marked place in a chat's draft (`host.chat.holdPlace`). */
 export interface ComposerPlace {
   /** The draft on either side of it. A chip is U+FFFC. */
@@ -867,8 +878,17 @@ export interface ComposerPlace {
    * that it was spoken, with what the recogniser heard. False when nothing was
    * written, as the chat is gone. Text can also wait until a queued message
    * leaves the box: `lost` is called if its chat is deleted before that.
+   * `placed` is called with the words once they stand in a box on screen;
+   * release them when done.
    */
-  insert(text: string, dictation?: { heard: string; lost?(): void }): boolean
+  insert(
+    text: string,
+    dictation?: {
+      heard: string
+      lost?(): void
+      placed?(words: PlacedWords): void
+    },
+  ): boolean
   /** Give the place up. */
   release(): void
 }

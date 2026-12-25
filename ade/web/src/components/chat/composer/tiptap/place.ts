@@ -1,4 +1,4 @@
-import { type Editor, Extension } from '@tiptap/core'
+import { type Editor, type EditorEvents, Extension } from '@tiptap/core'
 import { Mark, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
   type EditorState,
@@ -17,7 +17,12 @@ import type { Dictation, PlaceAround } from '@/lib/composer-place'
 /** Marked stretches of the draft, by number; a caret is an empty one. */
 export type Places = ReadonlyMap<
   number,
-  { readonly from: number; readonly to: number }
+  {
+    readonly from: number
+    readonly to: number
+    /** Words that were put there: what replaces them whole is in their place. */
+    readonly words?: boolean
+  }
 >
 
 const PLACES = new PluginKey<Places>('composerPlaces')
@@ -52,11 +57,22 @@ export const ComposerPlacesExtension = Extension.create({
           if (set) return set
           if (!tr.docChanged || places.size === 0) return places
           return new Map(
-            [...places].map(([id, { from, to }]) => {
+            [...places].map(([id, { from, to, words: placed }]) => {
               // What is typed at the caret stays before the place.
               const start = tr.mapping.map(from, 1)
               const end = from === to ? start : tr.mapping.map(to, -1)
-              return [id, { from: Math.min(start, end), to: end }]
+              if (placed && start >= end) {
+                const wide = tr.mapping.map(from, -1)
+                return [id, { from: wide, to: tr.mapping.map(to), words: true }]
+              }
+              return [
+                id,
+                {
+                  from: Math.min(start, end),
+                  to: end,
+                  ...(placed ? { words: true } : {}),
+                },
+              ]
             }),
           )
         },
@@ -76,6 +92,16 @@ export function inlineAt(doc: ProseMirrorNode, pos: number): number {
 }
 
 let numbered = 0
+
+function changePlaces(
+  editor: Editor,
+  next: (places: Map<number, Range & { words?: boolean }>) => void,
+): void {
+  if (editor.isDestroyed) return
+  const places = new Map(placesOf(editor.state))
+  next(places)
+  editor.view.dispatch(setPlaces(editor.state.tr, places))
+}
 
 interface Range {
   from: number
@@ -115,13 +141,7 @@ export function markPlace(
       : (storedMarks ?? selection.$from.marks()))
   numbered += 1
   const id = numbered
-  const change = (next: (places: Map<number, Range>) => void) => {
-    if (editor.isDestroyed) return
-    const places = new Map(placesOf(editor.state))
-    next(places)
-    editor.view.dispatch(setPlaces(editor.state.tr, places))
-  }
-  change((places) => places.set(id, range))
+  changePlaces(editor, (places) => places.set(id, range))
   const kept = whole ? '' : taken
   const now = (): Range => {
     const { doc: current } = editor.state
@@ -173,8 +193,76 @@ export function markPlace(
         words(current, 0, caret.to) === words(current, 0, at.to)
       )
     },
-    release: () => change((places) => places.delete(id)),
+    release: () => changePlaces(editor, (places) => places.delete(id)),
   }
+}
+
+/** Run `write`, which puts words at `over`, and follow them from then on. */
+export function followWords(editor: Editor, over: Range, write: () => void) {
+  numbered += 1
+  const id = numbered
+  let [start, end] = [over.from, over.to]
+  const widen = ({
+    transaction,
+    appendedTransactions,
+  }: EditorEvents['transaction']) => {
+    for (const { mapping, before, doc } of [
+      transaction,
+      ...appendedTransactions,
+    ]) {
+      start = mapping.map(start, -1)
+      // Lines can replace the end of theirs too, where a position stays before
+      // them; what is behind them is as long as it was.
+      const behind = before.content.size - end
+      end = Math.max(mapping.map(end), doc.content.size - behind)
+    }
+  }
+  editor.on('transaction', widen)
+  try {
+    write()
+  } finally {
+    editor.off('transaction', widen)
+  }
+  changePlaces(editor, (places) =>
+    places.set(id, { from: start, to: end, words: true }),
+  )
+  /** From the first letter to the last: the marks can be between two lines. */
+  const range = (): Range | null => {
+    const at = editor.isDestroyed ? null : placesOf(editor.state).get(id)
+    if (!at) return null
+    const { doc } = editor.state
+    const $from = doc.resolve(at.from)
+    const from = $from.parent.inlineContent
+      ? at.from
+      : Selection.near($from, 1).from
+    const to = inlineAt(doc, at.to)
+    return to > from ? { from, to } : null
+  }
+  return {
+    range,
+    /** As the box shows it, a line each. */
+    shown(): string | null {
+      const at = range()
+      return at && words(editor.state.doc, at.from, at.to)
+    },
+    release: () => changePlaces(editor, (places) => places.delete(id)),
+  }
+}
+
+/** The top-level blocks that hold `range` and nothing else; null if there is more in them. */
+export function blocksOf(
+  { state: { doc } }: Editor,
+  { from, to }: Range,
+): Range | null {
+  const [$from, $to] = [doc.resolve(from), doc.resolve(to)]
+  const first = $from.node(1)
+  const last = $to.node(1)
+  const only =
+    words(doc, $from.start(1), from) === '' &&
+    words(doc, to, $to.end(1)) === '' &&
+    first !== undefined &&
+    last !== undefined
+  return only ? { from: $from.before(1), to: $to.after(1) } : null
 }
 
 const itemAt = ({ $from }: Selection) =>

@@ -1,22 +1,33 @@
 import type { Editor } from '@tiptap/core'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
+import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
 import {
   draftText,
   type OpenedDraft,
   openDraft,
 } from '@/lib/composer-editor/opened-draft'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
+import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import {
   type Dictation,
   type EditorPlace,
+  type EditorWords,
   markFor,
   type SavedPlace,
 } from '@/lib/composer-place'
 import { keepingSelection } from './draft'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 import { insertDraftText } from './paste'
-import { inlineAt, insertLines, markPlace, takesLines } from './place'
+import {
+  blocksOf,
+  followWords,
+  inlineAt,
+  insertLines,
+  markAsDictation,
+  markPlace,
+  takesLines,
+} from './place'
 
 /** What is written on either side of `from` to `to` once a word stands there. */
 function writtenAround(
@@ -57,6 +68,90 @@ function readBack(
     : null
 }
 
+/** Spoken words at `range`: lines are read as a draft is, where they can be. */
+function writeWords(
+  editor: Editor,
+  text: string,
+  range: { from: number; to: number },
+  marks: readonly Mark[],
+  dictation?: Dictation,
+): void {
+  if (!text.includes('\n') || !takesLines(editor, range.from)) {
+    insertLines(editor, text, range, marks, dictation)
+    return
+  }
+  const { tr } = editor.state
+  editor.view.dispatch(
+    tr.setSelection(TextSelection.create(tr.doc, range.from, range.to)),
+  )
+  insertDraftText(editor, text, dictation ? { dictation } : {})
+}
+
+/** Blocks that are nothing but the words: others can be a list where these were a line. */
+function rewriteBlocks(
+  editor: Editor,
+  text: string,
+  { from, to }: { from: number; to: number },
+  dictation?: Dictation,
+): void {
+  const { schema, tr } = editor.state
+  const nodes = text.includes('\n')
+    ? buildTiptapContent(text).map((each) => schema.nodeFromJSON(each))
+    : [schema.nodes.paragraph.create(null, text ? schema.text(text) : null)]
+  markAsClipboardEdit(tr, 'paste')
+  if (dictation) markAsDictation(tr, dictation)
+  editor.view.dispatch(tr.replaceWith(from, to, nodes))
+}
+
+/** Put them there and swap them for another wording, until they are changed. */
+function putWords(
+  editor: Editor,
+  text: string,
+  range: { from: number; to: number },
+  marks: readonly Mark[],
+  write: () => void,
+  dictation?: Dictation,
+): EditorWords {
+  const wasLine = takesLines(editor, range.from)
+  const kind = editor.state.doc.resolve(range.from).parent.type
+  let words = followWords(editor, range, write)
+  const wordings = new Map<string, string>()
+  const remember = (wording: string) => {
+    const shown = words.shown()
+    if (shown !== null) wordings.set(shown, wording)
+  }
+  remember(text)
+  const now = () => wordings.get(words.shown() ?? '') ?? null
+  return {
+    text: now,
+    replace(next) {
+      const at = words.range()
+      if (!at || now() === null) return
+      const { from, to } = editor.state.selection
+      const beside = from >= at.from && to <= at.to
+      const { doc } = editor.state
+      const $from = doc.resolve(at.from)
+      const isLine =
+        $from.depth === 1 &&
+        $from.parent.type === kind &&
+        $from.sameParent(doc.resolve(at.to))
+      const blocks = wasLine && !isLine ? blocksOf(editor, at) : null
+      const swap = () =>
+        blocks
+          ? rewriteBlocks(editor, next, blocks, dictation)
+          : writeWords(editor, next, at, marks, dictation)
+      words.release()
+      words = followWords(editor, blocks ?? at, () =>
+        keepingSelection(editor, swap),
+      )
+      remember(next)
+      const end = words.range()?.to
+      if (beside && end !== undefined) editor.commands.setTextSelection(end)
+    },
+    release: () => words.release(),
+  }
+}
+
 /** The caret or selection, or a place in the saved text, for text to come. */
 export function holdEditorPlace(
   editor: Editor,
@@ -85,20 +180,13 @@ export function holdEditorPlace(
     around: () => place.around(),
     insert(text: string, dictation?: Dictation) {
       const range = place.range()
-      const write = () => {
-        if (!text.includes('\n') || !takesLines(editor, range.from)) {
-          insertLines(editor, text, range, place.marksAt(range), dictation)
-          return
-        }
-        const { tr } = editor.state
-        editor.view.dispatch(
-          tr.setSelection(TextSelection.create(tr.doc, range.from, range.to)),
-        )
-        insertDraftText(editor, text, dictation ? { dictation } : {})
-      }
+      const marks = place.marksAt(range)
+      const write = () => writeWords(editor, text, range, marks, dictation)
       // The caret goes along only for who left it there.
-      if (place.followed()) write()
-      else keepingSelection(editor, write)
+      const put = place.followed()
+        ? write
+        : () => keepingSelection(editor, write)
+      return putWords(editor, text, range, marks, put, dictation)
     },
     saved() {
       const { doc } = editor.state
