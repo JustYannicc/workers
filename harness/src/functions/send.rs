@@ -1842,6 +1842,7 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
     else {
         return Ok(UnqueueResponse { removed: false });
     };
+    crate::goal::message_withdrawn(deps, &req.session_id, &req.entry_id).await?;
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
     Ok(UnqueueResponse { removed: true })
 }
@@ -1900,7 +1901,10 @@ pub async fn edit_queued(
     else {
         return Ok(EditQueuedResponse { updated: false });
     };
-    let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    let edited = normalize_message(req.message)?;
+    // `/goal` was refused above, so what it says now sets none.
+    crate::goal::message_withdrawn(deps, &req.session_id, &req.entry_id).await?;
+    let original = std::mem::replace(&mut row.message, edited);
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,

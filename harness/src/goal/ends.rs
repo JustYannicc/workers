@@ -128,6 +128,27 @@ fn is_over(goal: &Goal, why: GoalWhy, message: &str) -> Goal {
     }
 }
 
+/// The message `entry_id` is taken out of the queue, or changed there: the
+/// goal it set is over. Before the queue is written: a goal must not go on
+/// without its message.
+pub(crate) async fn message_withdrawn(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<(), HarnessError> {
+    let done = update(deps, session_id, |now| match now {
+        Some(now) if now.message_id.as_deref() == Some(entry_id) => Step::Remove,
+        _ => Step::Keep,
+    })
+    .await?;
+    if let Some(goal) = done.before.as_ref().filter(|_| done.changed) {
+        let message = "The goal ended because its message was taken back.";
+        say(deps, &is_over(goal, GoalWhy::Cleared, message)).await;
+        mirror(deps, session_id).await;
+    }
+    Ok(())
+}
+
 /// End the chat's goal, whatever its state. The caller says so ([`say`]):
 /// for `/clear` that comes behind the line it draws.
 pub(crate) async fn end(

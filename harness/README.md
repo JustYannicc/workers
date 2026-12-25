@@ -2693,6 +2693,10 @@ out of a file, go to the agent and are no part of the goal. With a file attached
 it is an ordinary message, and so is `/goals` or a `/goal` behind other words.
 `harness::send` answers with `goal`, the goal as it stands.
 
+Sent while a turn runs, the message waits in the queue as the objective alone,
+under the goal's `message_id`. Taking it back (`harness::unqueue`) or editing it
+there (`harness::edit_queued`) ends the goal.
+
 After a turn that completed, and that no waiting message and no observer
 continues, `writing::check` (the `writing` worker) reads the end of the agent's
 last reply, at most 8,000 characters. When it says the goal is met, the chat
@@ -2724,10 +2728,10 @@ goal went on with. `harness::retry { resume_goal: true }`, from a person's clien
 goal go on that paused because the turn failed.
 
 The session metadata key `goal` is a copy for clients: `{ id, session_id,
-objective, status, turn, max_turns, started_at, checks, cost_usd, last_check?
-{ met, reason, at }, why?, message? }`, `status` one of `active`, `waiting`,
-`paused`, `met`. It is gone when the goal ended. A fork copies the metadata, so
-compare `session_id` with the chat's. Each change of the state is a `notice`
+objective, message_id?, status, turn, max_turns, started_at, checks, cost_usd,
+last_check? { met, reason, at }, why?, message? }`, `status` one of `active`,
+`waiting`, `paused`, `met`. It is gone when the goal ended. A fork copies the
+metadata, so compare `session_id` with the chat's. Each change of the state is a `notice`
 entry with `reason: "goal"`. The record itself is `harness_goal/<session_id>`,
 in a private scope that no public state call reaches.
 

@@ -823,6 +823,59 @@ async fn a_question_makes_it_wait_and_costs_no_turn() {
     assert_eq!(stored(&stack).await.turn, 2);
 }
 
+/// The person takes the message back that set it, or makes it another one,
+/// before the running turn is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_ends_with_its_waiting_message() {
+    for edit in [false, true] {
+        let stack = chat().await;
+        let mut running = turn(&stack).await;
+        running.status = TurnStatus::Running;
+        put(&stack.deps, &running).await;
+        types(&stack, "/goal All tests pass").await.unwrap();
+        let entry_id = stored(&stack).await.message_id.unwrap();
+        let rows = crate::state::list_queued(&stack.deps.iii, "s1", TIMEOUT).await;
+        assert_eq!(rows.unwrap()[0].entry_id, entry_id);
+        assert_eq!(mirrored(&stack)["message_id"], json!(entry_id));
+
+        let other = send::UnqueueRequest {
+            session_id: "s1".into(),
+            entry_id: "e_idem_other".into(),
+        };
+        assert!(!send::unqueue(&stack.deps, other).await.unwrap().removed);
+        assert_eq!(stored(&stack).await.status, GoalStatus::Active);
+
+        if edit {
+            let req = json!({ "session_id": "s1", "entry_id": entry_id, "message": "Look first" });
+            let req = serde_json::from_value(req).unwrap();
+            let edited = send::edit_queued(&stack.deps, req).await.unwrap();
+            assert!(edited.updated);
+        } else {
+            let req = send::UnqueueRequest {
+                session_id: "s1".into(),
+                entry_id,
+            };
+            assert!(send::unqueue(&stack.deps, req).await.unwrap().removed);
+        }
+        assert!(read(&stack.deps, "s1").await.unwrap().is_none());
+        assert!(said(&stack).last().unwrap().contains("taken back"));
+    }
+}
+
+/// "Try again" pressed before the goal was told of the failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_goes_before_the_pause_it_answers() {
+    let stack = chat().await;
+    types(&stack, "/goal All tests pass").await.unwrap();
+    let before = stored(&stack).await;
+    after_retry(&stack.deps, "s1", stack.deps.cancels.tick(None)).await;
+    let late = "The goal is paused because the turn failed.".to_string();
+    super::ends::pause(&stack.deps, &before, GoalWhy::TurnFailed, late).await;
+    assert_eq!(stored(&stack).await.status, GoalStatus::Active);
+    // Setting it is all the chat was told.
+    assert_eq!(said(&stack).len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_pauses_it_and_says_why() {
     let failure = |code: &str, usage_limit: bool| TurnFailure {

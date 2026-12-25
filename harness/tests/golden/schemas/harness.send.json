@@ -555,6 +555,13 @@
               "null"
             ]
           },
+          "message_id": {
+            "description": "The entry id of the message that set it, also while that waits in the queue, where its text is the objective alone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "objective": {
             "description": "What to reach, in the person's words. A long one is cut.",
             "type": "string"

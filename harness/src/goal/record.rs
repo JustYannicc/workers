@@ -67,6 +67,10 @@ pub(crate) struct Goal {
     pub id: String,
     pub session_id: String,
     pub objective: String,
+    /// The transcript entry of the message that set it, and its name in the
+    /// queue while it waits there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     pub status: GoalStatus,
     /// The turn it is at, from 1. Only a turn the goal itself starts counts.
     pub turn: u32,
@@ -117,6 +121,10 @@ pub struct GoalView {
     pub session_id: String,
     /// What to reach, in the person's words. A long one is cut.
     pub objective: String,
+    /// The entry id of the message that set it, also while that waits in the
+    /// queue, where its text is the objective alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     pub status: GoalStatus,
     /// The turn it is at, from 1.
     pub turn: u32,
@@ -153,6 +161,7 @@ impl Goal {
             id: self.id.clone(),
             session_id: self.session_id.clone(),
             objective: head(&self.objective, SHOWN_CHARS),
+            message_id: self.message_id.clone(),
             status: self.status,
             turn: self.turn,
             max_turns: self.max_turns,

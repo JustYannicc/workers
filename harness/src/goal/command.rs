@@ -176,6 +176,10 @@ async fn set(
         id: id_of(&session_id, &req),
         session_id: session_id.clone(),
         objective: objective.clone(),
+        message_id: req
+            .idempotency_key
+            .as_deref()
+            .map(crate::ids::idem_user_entry_id),
         status: GoalStatus::Active,
         turn: 1,
         max_turns: MAX_TURNS,
@@ -390,7 +394,8 @@ async fn resume(
 }
 
 /// The person ran the turn again that failed (`harness::retry` with
-/// `resume_goal`): a goal that paused because of it goes on with that turn.
+/// `resume_goal`): a goal that paused because of it goes on with that turn,
+/// and one that is about to pause doesn't.
 pub(crate) async fn after_retry(deps: &Deps, session_id: &str, asked_at: i64) {
     let done = update(deps, session_id, |now| match now {
         Some(now)
@@ -398,7 +403,8 @@ pub(crate) async fn after_retry(deps: &Deps, session_id: &str, asked_at: i64) {
                 && matches!(
                     now.why,
                     Some(GoalWhy::UsageLimit | GoalWhy::Budget | GoalWhy::TurnFailed)
-                ) =>
+                )
+                || now.status == GoalStatus::Active =>
         {
             let asked_at = deps.cancels.later_than(asked_at, Some(now.asked_at));
             Step::put(resumed(now, asked_at, &deps.goals.process))
@@ -407,6 +413,8 @@ pub(crate) async fn after_retry(deps: &Deps, session_id: &str, asked_at: i64) {
     })
     .await;
     let told = match done {
+        // It never said that it paused.
+        Ok(done) if done.before.as_ref().is_some_and(Goal::is_live) => Ok(()),
         Ok(done) => tell_change(deps, done).await.map(|_| ()),
         Err(error) => Err(error),
     };
