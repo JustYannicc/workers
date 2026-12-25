@@ -568,14 +568,16 @@ async fn a_stop_during_a_release_leaves_them_held() {
 /// Its answer ended at a usage limit: `first` and `second` wait for it.
 async fn at_the_limit() -> Stack {
     let stack = waiting().await;
-    for mut row in rows(&stack).await {
-        (row.held, row.held_for) = (true, Some(HeldFor::Limit));
-        crate::state::enqueue_message(&stack.deps.iii, &row, 1000)
-            .await
-            .unwrap();
-    }
-    stack.reset("s", TurnStatus::Failed).await;
+    ends_at_the_limit(&stack).await;
     stack
+}
+
+/// The chat waits for it, as the setting says.
+async fn ends_at_the_limit(stack: &Stack) {
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.limits.carry_on = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    crate::turn_loop::end_turn(&stack.deps, "s", true).await;
 }
 
 async fn reasons(stack: &Stack) -> Vec<Option<HeldFor>> {
@@ -645,13 +647,10 @@ async fn what_waited_for_a_limit_stays_held_when_the_wait_ends() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn at_a_limit_the_queue_waits_until_an_answer_gets_through() {
     let stack = Stack::new().await;
-    let mut cfg = (*stack.deps.cfg().await).clone();
-    cfg.limits.carry_on = true;
-    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
     stack.reset("s", TurnStatus::Running).await;
     write(&stack, "first", "k1").await;
 
-    crate::turn_loop::end_turn(&stack.deps, "s", true).await;
+    ends_at_the_limit(&stack).await;
 
     let failed = turn(&stack).await;
     assert_eq!(
@@ -680,4 +679,87 @@ async fn at_a_limit_the_queue_waits_until_an_answer_gets_through() {
     let next = turn(&stack).await;
     assert_ne!(next.turn_id, tried, "a turn reads them");
     assert_eq!(next.status, TurnStatus::Running);
+}
+
+fn wait_key() -> (String, String) {
+    (crate::limit_wait::SCOPE.into(), "s".into())
+}
+
+/// Another agent writes, and `happens` while its message goes into the queue.
+async fn agent_writes_while(
+    stack: &Stack,
+    happens: impl FnOnce(&mut Data) + Send + 'static,
+) -> SendResponse {
+    let happens: Meanwhile = Box::new(happens);
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", happens));
+    let sent = handle_call(&stack.deps, request("s", "agent", None, None)).await;
+    assert!(stack.data.lock().unwrap().meanwhile.is_none());
+    sent.unwrap()
+}
+
+// Prevents: a message that comes as the answer ends at the limit starting a turn
+// into it, without the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_meets_the_end_at_the_limit_waits_along() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    ends_at_the_limit(&stack).await;
+    let turn_key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+    let ended = {
+        let mut data = stack.data.lock().unwrap();
+        let turn = data.state[&turn_key].clone();
+        let wait = data.state.remove(&wait_key()).unwrap();
+        [(turn_key, turn), (wait_key(), wait)]
+    };
+    // The same turn, just before that.
+    stack.reset("s", TurnStatus::Running).await;
+
+    let sent = agent_writes_while(&stack, |data| data.state.extend(ended)).await;
+
+    assert_eq!((sent.turn_id.as_str(), sent.queued), ("t-s", Some(true)));
+    assert_eq!(turn(&stack).await.turn_id, "t-s", "nothing started");
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit)]);
+}
+
+// Prevents: "Don't wait" pressed as an agent's message comes in, and the whole
+// queue sent off with that message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_meets_the_end_of_the_wait_takes_nothing_along() {
+    let stack = at_the_limit().await;
+
+    // The press has written its record, and not reached the queue yet.
+    agent_writes_while(&stack, |data| {
+        data.state.get_mut(&wait_key()).unwrap()["state"] = json!("off");
+    })
+    .await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    assert_ne!(turn(&stack).await.turn_id, "t-s", "it goes as any other");
+}
+
+// Prevents: a folder boundary or a cap a send asks for lost without a word,
+// because the waiting chat reads it with the options it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_waiting_chat_could_not_keep_to_is_refused() {
+    let stack = at_the_limit().await;
+    let mut confined = request("s", "agent", None, None);
+    confined.options.as_mut().unwrap().metadata = Some(json!({ "fs_scope": {
+        "root": "/work", "boundary": "workspace" } }));
+
+    let refused = handle_call(&stack.deps, confined).await.unwrap_err();
+
+    assert!(refused.to_string().contains("usage limit"), "{refused}");
+    assert_eq!(rows(&stack).await.len(), 2);
+}
+
+// Prevents: messages nobody but Resume can get at, because the end of a wait did
+// not reach the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_left_held_for_no_limit_goes_with_the_persons_next_message() {
+    let stack = at_the_limit().await;
+    stack.data.lock().unwrap().state.remove(&wait_key());
+
+    write(&stack, "third", "k3").await;
+
+    assert!(held(&stack).await.is_empty());
 }

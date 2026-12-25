@@ -173,10 +173,10 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     }
     if turn_id != wait.shown.turn_id {
         // The harness went down between that turn's end and noting it.
-        turns::missed_end(deps, &last).await;
+        let noted = turns::missed_end(deps, &last).await;
         // Nor could the conversation that started it as a sub-agent be told.
         crate::child_report::tell_held_end(deps, session_id);
-        return Ok(Look::Later);
+        return noted.map(|()| Look::Later);
     }
     if status != TurnStatus::Failed {
         return drop_wait(deps, session_id).await;

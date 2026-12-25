@@ -146,16 +146,40 @@ pub(crate) async fn hold_for_limit(deps: &Deps, session_id: &str) -> Result<(), 
 
 /// An answer got through again: what waited for the limit goes on as any queued
 /// message, for the caller's turn or the next one to read.
-pub(crate) fn release_after_limit<'a>(
-    deps: &'a Deps,
-    session_id: &'a str,
-) -> BoxFuture<'a, Result<(), HarnessError>> {
-    Box::pin(async move {
-        let at = deps.cancels.tick(None);
-        release(deps, session_id, Release::Limit, at)
-            .await
-            .map(|_| ())
-    })
+pub(crate) async fn release_after_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let at = deps.cancels.tick(None);
+    release(deps, session_id, Release::Limit, at)
+        .await
+        .map(|_| ())
+}
+
+/// The message `entry_id` alone, held for a limit just when it was sent, goes on.
+/// False while it stays held: somebody paused it meanwhile.
+pub(crate) async fn let_go(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<bool, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    // Again for one that was edited or moved in between.
+    for _ in 0..3 {
+        let rows = list_queued(&deps.iii, session_id, timeout).await?;
+        let own = rows.into_iter().find(|row| row.entry_id == entry_id);
+        let Some(row) = own.filter(|row| row.held) else {
+            return Ok(true);
+        };
+        if row.held_for != Some(HeldFor::Limit) {
+            return Ok(false);
+        }
+        let next = QueuedMessage {
+            held: false,
+            ..row.clone()
+        };
+        if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The person ended a wait at a usage limit without going on, as with a fresh session:
@@ -267,6 +291,16 @@ pub(crate) fn going_along<'a>(
                 return Vec::new();
             }
         };
+        let for_limit = |row: &QueuedMessage| row.held && row.held_for == Some(HeldFor::Limit);
+        // Left over from a wait that could not be ended on the queue too.
+        if rows.iter().any(for_limit)
+            && !crate::limit_wait::queue::still_waits(deps, session_id).await
+        {
+            crate::limit_wait::queue::pause(deps, session_id).await;
+            rows = list_queued(&deps.iii, session_id, timeout)
+                .await
+                .unwrap_or_default();
+        }
         rows.retain(|row| Release::Message.takes(row));
         if !rows.is_empty() && crate::ask_store::answers_open_card(deps, session_id, text).await {
             rows.clear();

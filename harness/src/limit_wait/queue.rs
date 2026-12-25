@@ -14,34 +14,36 @@
 use std::collections::BTreeSet;
 
 use futures_util::future::BoxFuture;
+use serde_json::json;
 
 use super::{Wait, WaitState, control, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::held_queue::{self, HeldFor};
 
-/// A turn ended and left the chat's record as `wait`. `got_through`: with an
-/// answer. Says whether the chat waits.
+/// A turn ended and left the chat's record as `wait`. `waited`: the chat waited
+/// until then. `got_through`: the turn has an answer. Says whether it waits now.
 pub(super) async fn after_turn(
     deps: &Deps,
     session_id: &str,
     wait: Option<&Wait>,
+    waited: bool,
     got_through: bool,
 ) -> bool {
     match wait.map(|wait| wait.shown.state) {
-        Some(WaitState::Waiting) => return hold(deps, session_id).await,
-        // As long as it waited nothing was to run into the limit, and nothing
-        // is now.
-        Some(WaitState::GaveUp) => {
-            hold(deps, session_id).await;
-        }
         None if got_through => {
             let released = held_queue::release_after_limit(deps, session_id).await;
             warn(session_id, released);
+            false
         }
-        _ => pause(deps, session_id).await,
+        // What came during the last try is paused with the rest, not started
+        // ahead of it.
+        state if waited || state == Some(WaitState::Waiting) => hold(deps, session_id).await,
+        _ => {
+            pause(deps, session_id).await;
+            false
+        }
     }
-    false
 }
 
 /// Hold what waits behind the limit. Says whether the chat still waits; else
@@ -60,11 +62,13 @@ pub(crate) async fn hold(deps: &Deps, session_id: &str) -> bool {
 
 /// The wait is over and the chat did not carry on: what waited for it goes on
 /// only when the person says so.
-pub(crate) async fn pause(deps: &Deps, session_id: &str) {
-    warn(
-        session_id,
-        held_queue::keep_after_limit(deps, session_id).await,
-    );
+pub(crate) fn pause<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        warn(
+            session_id,
+            held_queue::keep_after_limit(deps, session_id).await,
+        );
+    })
 }
 
 /// For who just held a message for the limit. Unreadable counts as yes: the
@@ -94,6 +98,43 @@ pub(crate) fn waits_since<'a>(
     })
 }
 
+/// A message was held for the limit when its send found the chat waiting. False
+/// when the chat no longer does: that message alone goes as if it came now, and
+/// whoever ended the wait sees to the others.
+pub(crate) fn keeps<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+) -> BoxFuture<'a, Result<bool, HarnessError>> {
+    Box::pin(async move {
+        Ok(still_waits(deps, session_id).await
+            || !held_queue::let_go(deps, session_id, entry_id).await?)
+    })
+}
+
+/// A message went into the queue of a turn that ended meanwhile: whether a turn
+/// is to start for it. Not in a chat that waits now, unless a `persons`. The
+/// caller holds the session lock.
+pub(crate) fn may_start<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+    persons: bool,
+) -> BoxFuture<'a, Result<bool, HarnessError>> {
+    Box::pin(async move {
+        // While a try runs, that turn takes the message.
+        let waits =
+            |wait: Wait| wait.shown.state == WaitState::Waiting && wait.shown.trying.is_none();
+        if !persons && store::get(deps, session_id).await?.is_some_and(waits) {
+            held_queue::hold_for_limit(deps, session_id).await?;
+            if still_waits(deps, session_id).await {
+                return Ok(false);
+            }
+        }
+        held_queue::let_go(deps, session_id, entry_id).await
+    })
+}
+
 /// Pause what a harness that went down left held for a limit nobody waits for.
 pub(super) async fn recover(deps: &Deps) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -116,6 +157,20 @@ pub(super) async fn recover(deps: &Deps) -> Result<(), HarnessError> {
         pause(deps, &session_id).await;
     }
     Ok(())
+}
+
+/// A sub-agent that waits takes no new task: its parent is told of the end of
+/// the one it has, and would not hear when the wait ends without an answer.
+pub(crate) fn refuse_task(session_id: &str) -> HarnessError {
+    HarnessError::rejected(
+        "child_waits_for_limit",
+        format!(
+            "The sub-agent in session {session_id} waits for its provider's usage limit and carries \
+             on by itself. Its end notifies you: spawn into it again after that. A message sent \
+             with harness::send waits there and is read then."
+        ),
+        json!({ "session_id": session_id }),
+    )
 }
 
 fn warn(session_id: &str, done: Result<(), HarnessError>) {

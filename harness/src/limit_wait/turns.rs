@@ -11,10 +11,12 @@ use crate::functions::ext_turn::ExtTurnRecord;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
-/// Read which chats have a record, before turns are recovered. A failed read
-/// is only logged: the loop reads them again.
+/// Read which chats have a record, before any turn can start or end. A read
+/// that goes on failing is only logged: the loop reads them again.
 pub async fn recover(deps: &Deps) {
-    if let Err(error) = store::all(deps).await {
+    let read = || async { store::all(deps).await };
+    let what = "read the chats that wait for a usage limit";
+    if let Err(error) = crate::needs_you::at_boot(what, read).await {
         tracing::warn!(%error, "could not read the chats that wait for a usage limit");
     }
     if let Err(error) = queue::recover(deps).await {
@@ -232,12 +234,14 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, got_through: bool) ->
         }
     }
     let carry_on = deps.cfg().await.limits.carry_on;
+    let mut waited = false;
     let settled = store::update(deps, &session_id, |wait| {
+        waited = wait.is_some_and(|wait| wait.shown.state == WaitState::Waiting);
         Ok(decide::next(wait, &ended, carry_on, now))
     })
     .await;
     match settled {
-        Ok(wait) => queue::after_turn(deps, &session_id, wait.as_ref(), got_through).await,
+        Ok(wait) => queue::after_turn(deps, &session_id, wait.as_ref(), waited, got_through).await,
         Err(error) => {
             tracing::warn!(%session_id, %error, "could not keep what a chat does at its usage limit");
             false
@@ -246,12 +250,26 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, got_through: bool) ->
 }
 
 /// The end of the chat's last turn, for a harness that died before it noted it.
-pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) {
+/// The caller holds the session lock.
+pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) -> Result<(), HarnessError> {
     match last {
+        // iii's loop notes an end before the turn is over. Should it be missed
+        // all the same, nothing is left to read the queue: the person says so.
         ChildTurn::Iii(record) => {
+            if record.status == TurnStatus::Completed {
+                queue::pause(deps, &record.session_id).await;
+            }
             turn_ended(deps, record).await;
+            Ok(())
         }
-        ChildTurn::Foreign(record) => foreign_turn_ended(deps, record, None).await,
+        ChildTurn::Foreign(record) => {
+            foreign_turn_ended(deps, record, None).await;
+            if record.status != TurnStatus::Completed {
+                return Ok(());
+            }
+            // Nor did it start the message that was to follow.
+            Box::pin(crate::functions::ext_turn::start_waiting(deps, record)).await
+        }
     }
 }
 

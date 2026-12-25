@@ -8,8 +8,11 @@ use super::super::tests::{HOUR, TURN, agent, at_limit, came, end, hit, set_carry
 use super::super::{DontWaitRequest, dont_wait, setting_changed};
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, report_req, request, start, stop_req};
+use crate::functions::ext_turn::{delegate, swap_record};
+use crate::functions::harnesses::{Route, resolve_route};
 use crate::functions::send::StartOutcome;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
 use serde_json::{Value, json};
 
 /// The person writes into `s1`.
@@ -173,19 +176,62 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
 // limit it gave up on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_that_gives_up_leaves_its_queue_paused() {
-    let stack = agent().await;
-    let turn = start(&stack, "hello").await;
-    end(&stack, "s1", &turn, at_limit(0)).await;
-    for step in 0..3 {
-        let turn = carries_on(&stack).await;
-        if step == 2 {
-            says(&stack, "second").await;
-        }
+    // Refused each time, or cut off with nobody able to say whether it got through.
+    let cut_off = json!({ "status": "failed", "reason": "cut off",
+        "failure": { "code": "router/provider_transient", "retryable": true } });
+    for (how, left) in [(at_limit(0), Some(WaitState::GaveUp)), (cut_off, None)] {
+        let stack = agent().await;
+        let turn = start(&stack, "hello").await;
         end(&stack, "s1", &turn, at_limit(0)).await;
+        while state(&stack).await == Some(WaitState::Waiting) {
+            let turn = carries_on(&stack).await;
+            if stack.calls(TURN).len() == 4 {
+                says(&stack, "second").await;
+            }
+            end(&stack, "s1", &turn, how.clone()).await;
+            assert!(stack.calls(TURN).len() <= 4);
+        }
+        assert_eq!(state(&stack).await, left);
+        assert_eq!(rows(&stack).await, held(&BOTH[..1], HeldFor::Stop));
+        assert_eq!(stack.calls(TURN).len(), 4);
     }
-    assert_eq!(state(&stack).await, Some(WaitState::GaveUp));
-    assert_eq!(rows(&stack).await, held(&BOTH[..1], HeldFor::Stop));
-    assert_eq!(stack.calls(TURN).len(), 4);
+}
+
+// Prevents: a queue released with nobody to start it, because the harness went
+// down between the answer and noting it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_nobody_noted_still_lets_the_queue_go() {
+    let stack = hit_with_a_queue().await;
+    carries_on(&stack).await;
+    let running = stack.record("s1").await;
+    let mut done = running.clone();
+    done.status = TurnStatus::Completed;
+    done.ended_at = Some(AgentMessage::now_ms());
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&done)).await;
+    assert!(swapped.unwrap());
+
+    carries_on(&stack).await;
+
+    assert_eq!(started_with(&stack)[2], BOTH[0]);
+    assert_eq!(rows(&stack).await, [(BOTH[1].to_string(), None)]);
+}
+
+// Prevents: a parent that waits for hours for a task its sub-agent never began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_that_waits_takes_no_new_task() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let route = resolve_route(&stack.deps, None, Some("s1")).await;
+    let Route::Foreign(target) = route.unwrap().0 else {
+        panic!("another harness runs it");
+    };
+    let task = AgentMessage::user_text("next task");
+    let opts = Default::default();
+    let refused = delegate(&stack.deps, &target, "s1", task, opts, true).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("child_waits_for_limit"));
+    assert!(rows(&stack).await.is_empty());
+    assert_eq!(stack.calls(TURN).len(), 1);
 }
 
 // Prevents: a change for whoever has not switched the setting on.

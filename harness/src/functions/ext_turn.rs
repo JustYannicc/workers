@@ -890,12 +890,10 @@ pub(crate) async fn delegate(
             ));
         }
     }
-    let at_limit = waits_for_limit(deps, last.as_ref()).await?;
-    let behind = match &last {
-        Some(record) if at_limit => Some(record.turn_id.clone()),
-        _ => wait_behind(deps, target, session_id, &mut last).await?,
-    };
-    if let Some(live_turn_id) = behind {
+    if waits_for_limit(deps, last.as_ref()).await? {
+        return Err(crate::limit_wait::queue::refuse_task(session_id));
+    }
+    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
         let timeout = deps.cfg().await.session_timeout_ms;
         let row = QueuedMessage {
             id: ids::new_queued_id(),
@@ -909,13 +907,10 @@ pub(crate) async fn delegate(
             voice: None,
             queued_at: AgentMessage::now_ms(),
             hold_on_restart: false,
-            held: at_limit,
-            held_for: at_limit.then_some(HeldFor::Limit),
+            held: false,
+            held_for: None,
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
-        if at_limit {
-            joined_at_limit(deps, session_id).await;
-        }
         deps.events
             .emit_queued(session_id, &row.entry_id, row.queued_at)
             .await;
@@ -1734,6 +1729,15 @@ async fn start_queued(
         };
     }
     Ok(())
+}
+
+/// Start what waits behind the ended turn `last`, the session's last one, whose
+/// end a harness that went down did not get to. The caller holds the session
+/// lock.
+pub(crate) async fn start_waiting(deps: &Deps, last: &ExtTurnRecord) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let queued = waiting(deps, &last.session_id, timeout).await?;
+    start_queued(deps, last, queued).await
 }
 
 /// Release the held messages of a session another harness runs
