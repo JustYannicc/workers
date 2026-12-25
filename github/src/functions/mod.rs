@@ -334,7 +334,7 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                     async move {
                         let cfg = cell.read().await.clone();
                         if req.head_sha.is_none() {
-                            return Err(writes::head_needed());
+                            return Err(writes::head_needed(&cfg, &req).await);
                         }
                         req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
                         pulls::takes_message(&req)?;

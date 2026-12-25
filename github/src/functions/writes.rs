@@ -66,10 +66,25 @@ pub(crate) async fn of_pull(
     printed(cfg, &args, None).await
 }
 
-/// What a merge without the commit it is for is told.
-pub(crate) fn head_needed() -> Error {
-    let why = "`head_sha` is missing: name the commit you have read, `card.pr.head_sha` of github::item. Nothing was merged.";
-    failure("head_needed", why)
+/// What a merge without the commit it is for is told: also which one is there
+/// now, for whoever called without one until now.
+pub(crate) async fn head_needed(cfg: &Config, r: &MergeRequest) -> Error {
+    let repo = Repo::from(&r.repo);
+    let now = match of_pull(cfg, &repo, r.number, ".head.sha").await {
+        Ok(sha) => format!(
+            " The newest commit of {}#{} is {sha}: look at it, then call again with it.",
+            repo.full(),
+            r.number,
+        ),
+        // Whatever kept the look from it says the next call too.
+        Err(_) => String::new(),
+    };
+    failure(
+        "head_needed",
+        format!(
+            "`head_sha` is missing, so nothing was merged. It is the commit you have read, `card.pr.head_sha` of github::item.{now}"
+        ),
+    )
 }
 
 /// How long GitHub gets to work out whether a pull request can go in.

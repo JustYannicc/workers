@@ -206,7 +206,10 @@ async fn a_merge_names_its_commit_and_waits_for_github() {
     let mut merge = json!({ "repo": "acme/shop", "number": 482, "method": "squash" });
     let (code, words) = day.refused("github::pr::merge", merge.clone()).await;
     assert_eq!(code, "head_needed");
-    assert!(words.contains("card.pr.head_sha"), "{words}");
+    assert!(
+        words.contains("card.pr.head_sha") && words.contains(HEAD),
+        "{words}"
+    );
     merge["head_sha"] = json!(HEAD);
     day.change(|s| the(s, 482)["merge_state"] = json!("UNKNOWN"));
     let (code, _) = day.refused("github::pr::merge", merge.clone()).await;
