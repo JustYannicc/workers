@@ -159,7 +159,14 @@ it('reads the harness’s model list, not the router, once the engine has it (ch
 describe('another harness', () => {
   const row = (id: string) => ({
     rows: [{ id, provider: 'p', display_name: id }],
-    providers: [],
+    providers: [
+      {
+        id: 'p',
+        display_name: 'Made up',
+        supports_model_listing: true,
+        available: true,
+      },
+    ],
   })
   let source!: ReturnType<typeof useModelPickerSource>
   /** What each drawn frame said: a wait must not end between two of them. */
@@ -194,6 +201,35 @@ describe('another harness', () => {
       catalogLoading: false,
       catalogKeys: [],
       modelOptions: [],
+      presentProviders: [],
+    })
+    await end()
+  })
+
+  it('keeps its own list when a later read fails', async () => {
+    const { end } = await start()
+    const { modelOptions } = source
+    expect(modelOptions).toHaveLength(1)
+    expect(source.presentProviders).toHaveLength(1)
+    mocks.harnessModels.mockRejectedValue(new Error('no'))
+    await act(async () => source.refresh())
+    expect(source).toMatchObject({
+      listHarness: 'codex',
+      catalogLoading: false,
+      modelOptions,
+    })
+    await end()
+  })
+
+  it('has its list at once when the person comes back before the other answered', async () => {
+    const { show, end } = await start()
+    mocks.harnessModels.mockReturnValue(new Promise(() => {}))
+    await show('claude-code')
+    expect(source.catalogLoading).toBe(true)
+    await show('codex')
+    expect(source).toMatchObject({
+      listHarness: 'codex',
+      catalogLoading: false,
     })
     await end()
   })
