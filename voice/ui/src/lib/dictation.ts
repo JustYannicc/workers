@@ -165,6 +165,9 @@ export class DictationController {
     if (this.state.help) this.set((s) => ({ ...s, help: undefined }))
   }
 
+  /** Say something about the dictation that just ended. */
+  tell = (outcome: string): void => this.set((s) => ({ ...s, outcome }))
+
   dismissOutcome = (): void => {
     if (this.state.outcome) this.set((s) => ({ ...s, outcome: undefined }))
   }
