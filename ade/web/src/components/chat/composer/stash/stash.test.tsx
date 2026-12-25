@@ -106,11 +106,31 @@ const rows = () =>
   [...document.querySelectorAll('[data-stash-restore]')].map(
     (row) => row.textContent,
   )
+/** What lies in the browser, also under the name of a page. */
+const storedCount = () =>
+  new Promise<number>((resolve) => {
+    const request = indexedDB.open('iii-prompt-stash', 1)
+    request.onsuccess = () => {
+      const count = request.result
+        .transaction('entries')
+        .objectStore('entries')
+        .count()
+      count.onsuccess = () => resolve(count.result)
+    }
+  })
 const stashed = async (...texts: string[]) => {
   for (const text of texts) {
     await act(async () => store.stashPrompt(text, []))
     await settle()
   }
+}
+
+const undo = async () => {
+  const button = [...document.querySelectorAll('button')].find(
+    ({ textContent }) => textContent === 'Undo',
+  )
+  await act(async () => button?.click())
+  await settle()
 }
 
 it('puts the draft aside and gets it back with the same keys', async () => {
@@ -172,15 +192,68 @@ it('Escape closes the list; a deleted one can come back', async () => {
   await save()
   await press('Backspace', { ctrlKey: true })
   expect(rows()).toEqual(['one'])
-  const undo = [...document.querySelectorAll('button')].find(
-    (button) => button.textContent === 'Undo',
-  )
-  await act(async () => undo?.click())
-  await settle()
+  await press('Backspace', { ctrlKey: true })
+  expect(rows()).toEqual([])
+  await undo()
+  await undo()
   expect(rows()).toEqual(['two', 'one'])
   await press('Escape')
   expect(rows()).toEqual([])
   expect(words()).toBe('')
+})
+
+it('leaves the keys to whoever writes on', async () => {
+  await render()
+  await stashed('one', 'two')
+  await type('mine')
+  await act(async () => badge()?.click())
+  // It deletes a word of the draft.
+  await press('Backspace', { ctrlKey: true })
+  expect(rows()).toHaveLength(2)
+  await act(async () => {
+    field().dispatchEvent(
+      new InputEvent('beforeinput', { inputType: 'insertText', bubbles: true }),
+    )
+  })
+  expect(rows()).toEqual([])
+  expect(badge()?.textContent).toBe('Stash2')
+})
+
+it('closes with the same keys from inside the list', async () => {
+  await render()
+  await stashed('one', 'two')
+  await save()
+  const row = document.querySelector<HTMLElement>('[data-stash-restore]')
+  await act(async () => row?.focus())
+  expect((await save(row as Element)).defaultPrevented).toBe(true)
+  expect(rows()).toEqual([])
+})
+
+it('says where it is while the caret stays in the draft', async () => {
+  await render()
+  await stashed('one', 'two')
+  await save()
+  await press('ArrowDown')
+  const said = [...document.querySelectorAll('[role="status"]')]
+  expect(said.map((status) => status.textContent)).toContainEqual(
+    expect.stringContaining('one, 2 of 2 in the stash'),
+  )
+})
+
+it('keeps a prompt with files until they are safe', async () => {
+  const file = new File(['plan'], 'plan.txt', { type: 'text/plain' })
+  await render()
+  await act(async () =>
+    store.stashPrompt('see', [{ name: 'plan.txt', type: '', data: file }]),
+  )
+  await settle()
+  await save()
+  expect(words()).toContain('see')
+  expect(badge()).toBeNull()
+  expect(await storedCount()).toBe(1)
+  await press('Enter')
+  await settle()
+  expect(await storedCount()).toBe(0)
 })
 
 it('keeps the draft when it could not be stored, and says why', async () => {

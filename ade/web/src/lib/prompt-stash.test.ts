@@ -9,6 +9,7 @@ import {
   type StashedPrompt,
   StashFullError,
   type StashList,
+  settleStashed,
   stashPrompt,
   takeStashed,
   usePromptStash,
@@ -68,6 +69,39 @@ it('gives one entry to one of two tabs that ask at once', async () => {
   const got = await Promise.all([takeStashed(id), takeStashed(id)])
   await settled()
   expect(got.filter(Boolean)).toHaveLength(1)
+})
+
+it('is back when the page that took it is gone, and only then', async () => {
+  await mount()
+  // Another page, that answers as long as it is there.
+  const other = new BroadcastChannel('iii-prompt-stash')
+  let there = true
+  other.onmessage = ({ data }) => {
+    if (there && data?.ask === 'page-b') other.postMessage({ here: 'page-b' })
+  }
+  const taken = { v: 1, id: 'x', at: 1, text: 'one', files: [] }
+  await act(async () => putBackStashed(taken))
+  const claim = (page: string) =>
+    new Promise<void>((resolve) => {
+      const request = indexedDB.open('iii-prompt-stash', 1)
+      request.onsuccess = () => {
+        const change = request.result.transaction('entries', 'readwrite')
+        change.objectStore('entries').put({ ...taken, taken: page })
+        change.oncomplete = () => resolve()
+      }
+    })
+  await claim('page-b')
+  other.postMessage('changed')
+  await act(async () => new Promise((r) => setTimeout(r, 1_300)))
+  expect(list.rows).toEqual([])
+  expect(await takeStashed('x')).toBeNull()
+  there = false
+  other.postMessage('changed')
+  await act(async () => new Promise((r) => setTimeout(r, 1_300)))
+  expect(list.rows.map(({ text }) => text)).toEqual(['one'])
+  other.close()
+  await act(async () => settleStashed('x'))
+  expect(list.rows).toEqual([])
 })
 
 it('refuses one too many and throws nothing away', async () => {

@@ -149,7 +149,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
 
-  const stash = useComposerStash(shellRef, chat.composerId, state)
+  const stash = useComposerStash(shellRef, chat, state)
 
   const { folder } = files
   const picksFolder = folder.shown || folder.pending
@@ -259,7 +259,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           search={files.search}
         />
         {stash.open ? (
-          <StashList stash={stash} shellRef={shellRef} frameRef={cardRef} />
+          <StashList
+            stash={stash}
+            shellRef={shellRef}
+            frameRef={cardRef}
+            inDraft={state.hasContent}
+          />
         ) : null}
         <div
           ref={cardRef}

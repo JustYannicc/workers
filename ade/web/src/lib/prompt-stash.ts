@@ -6,12 +6,17 @@
  * stash is confirmed only once it is on the disk. Nothing is ever thrown away
  * to make room.
  *
+ * One that is taken stays here under the name of the page that took it, in no
+ * list, until that page says that it is safe (`settleStashed`). When the page
+ * goes before that, the entry is back in the stash.
+ *
  * The database keeps its version for good: raised, an older page that is
  * still open could not read it any more. What changes is `v` of an entry. One
  * that a newer page wrote is listed, and otherwise left alone.
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { errText } from '@/lib/errors'
+import { mintId } from '@/lib/session-id'
 
 export const MAX_STASHED = 100
 const VERSION = 1
@@ -32,6 +37,8 @@ export interface StashedPrompt {
   at: number
   text: string
   files: StashedFile[]
+  /** The page that took it (`PAGE`). */
+  taken?: string
 }
 
 /** What the list knows; `readable` is false for one of a newer page. */
@@ -62,7 +69,7 @@ export async function stashPrompt(
 ): Promise<void> {
   const entry: StashedPrompt = {
     v: VERSION,
-    id: crypto.randomUUID(),
+    id: mintId('stash-'),
     at: Date.now(),
     text,
     files,
@@ -78,30 +85,70 @@ export async function stashPrompt(
 
 /** Take one out; null when it is gone: restored or deleted in another tab. */
 export async function takeStashed(id: string): Promise<StashedPrompt | null> {
-  let taken: StashedPrompt | null = null
+  let got: StashedPrompt | null = null
   await change((store) => {
     const found = store.get(id)
     found.onsuccess = () => {
       const entry = found.result as StashedPrompt | undefined
       if (!entry || entry.v > VERSION) return
-      taken = entry
-      store.delete(id)
+      if (entry.taken && !gonePages.has(entry.taken)) return
+      got = entry
+      store.put({ ...entry, taken: PAGE })
     }
   })
-  return taken
+  return got
+}
+
+/** It is safe elsewhere, or was deleted for good. */
+export function settleStashed(id: string): Promise<void> {
+  return change((store) => void store.delete(id))
 }
 
 /** Back where it was, for a deletion that is undone or a restore that failed. */
 export function putBackStashed(entry: StashedPrompt): Promise<void> {
-  return change((store) => void store.put(entry))
+  return change((store) => void store.put({ ...entry, taken: undefined }))
+}
+
+/* ── which pages are there ──────────────────────────────────────────── */
+
+const PAGE = mintId('page-')
+/** How long a page has to answer before what it took is free again. */
+const ANSWER_MS = 1_000
+const gonePages = new Set<string>()
+const askedPages = new Set<string>()
+type PageMessage = 'changed' | { ask: string } | { here: string }
+
+/** Web Locks would say it better, but only on https; this works everywhere.
+    Opened once and kept: a page answers for what it took. */
+let opened: BroadcastChannel | undefined
+function channel(): BroadcastChannel | undefined {
+  if (opened || typeof BroadcastChannel === 'undefined') return opened
+  opened = new BroadcastChannel(NAME)
+  opened.onmessage = ({ data }: MessageEvent<PageMessage>) => {
+    if (data === 'changed') return void read()
+    if ('here' in data) askedPages.delete(data.here)
+    else if (data.ask === PAGE) tell({ here: PAGE })
+  }
+  return opened
+}
+const tell = (message: PageMessage) => channel()?.postMessage(message)
+
+/** Ask a page that took something whether it is still there. */
+function askFor(page: string): void {
+  if (page === PAGE || askedPages.has(page) || gonePages.has(page)) return
+  askedPages.add(page)
+  tell({ ask: page })
+  setTimeout(() => {
+    if (!askedPages.delete(page)) return
+    gonePages.add(page)
+    void read()
+  }, ANSWER_MS)
 }
 
 /* ── the list ───────────────────────────────────────────────────────── */
 
 let list: StashList = { state: 'reading', rows: [] }
 const listeners = new Set<() => void>()
-/** Tells the other tabs; they read again. */
-let channel: BroadcastChannel | undefined
 
 function show(next: StashList): void {
   list = next
@@ -121,7 +168,12 @@ async function read(): Promise<void> {
       },
     )
     if (mine !== reads) return
-    const rows = entries.map(rowOf).sort((a, b) => b.at - a.at)
+    const free = entries.filter(({ taken }) => {
+      if (!taken || gonePages.has(taken)) return true
+      askFor(taken)
+      return false
+    })
+    const rows = free.map(rowOf).sort((a, b) => b.at - a.at)
     show({ state: 'ready', rows })
   } catch (err) {
     if (mine === reads)
@@ -144,16 +196,8 @@ function rowOf(entry: StashedPrompt): StashRow {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
-  if (listeners.size === 1 && typeof BroadcastChannel !== 'undefined') {
-    channel = new BroadcastChannel(NAME)
-    channel.onmessage = () => void read()
-  }
-  return () => {
-    listeners.delete(listener)
-    if (listeners.size > 0) return
-    channel?.close()
-    channel = undefined
-  }
+  channel()
+  return () => listeners.delete(listener)
 }
 
 const current = () => list
@@ -170,7 +214,7 @@ async function change(
   work: (store: IDBObjectStore, fail: (why: Error) => void) => void,
 ): Promise<void> {
   await inStore<void>('readwrite', (store, _done, fail) => work(store, fail))
-  channel?.postMessage('changed')
+  tell('changed')
   await read()
 }
 

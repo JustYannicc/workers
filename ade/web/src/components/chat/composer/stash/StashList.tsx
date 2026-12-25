@@ -58,15 +58,20 @@ export function StashList({
   stash,
   shellRef,
   frameRef,
+  inDraft,
 }: {
   stash: ComposerStash
   shellRef: RefObject<HTMLElement | null>
   frameRef: RefObject<HTMLElement | null>
+  /** Something is written in the box. */
+  inDraft: boolean
 }) {
   const { rows, refused, deleted, restore, remove, undoRemove, close } = stash
   const listRef = useRef<HTMLDivElement>(null)
   const [picked, setPicked] = useState<string | null>(null)
-  const active = rows.find((row) => row.id === picked) ?? rows[0]
+  // None in an empty stash.
+  const active: StashRow | undefined =
+    rows.find((row) => row.id === picked) ?? rows[0]
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return
@@ -87,7 +92,9 @@ export function StashList({
     if (button && !button.matches(`${BADGE}, [data-stash-restore]`)) return
     const chord = event.metaKey || event.ctrlKey
     if (event.shiftKey || event.altKey) return
-    if (event.key === 'Backspace' && chord && active?.readable) {
+    // In a draft it deletes a word or a line there.
+    const deletes = event.key === 'Backspace' && (inList || !inDraft)
+    if (deletes && chord && active?.readable) {
       take()
       if (!event.repeat) remove(active.id)
       return
@@ -119,13 +126,19 @@ export function StashList({
   useEffect(() => {
     const key = (event: KeyboardEvent) => onKeyDown(event)
     const pointer = (event: PointerEvent) => onPointerDown(event)
+    // Whoever writes on is done with the list.
+    const shell = shellRef.current
     window.addEventListener('keydown', key, true)
     document.addEventListener('pointerdown', pointer, true)
+    shell?.addEventListener('beforeinput', close, true)
+    shell?.addEventListener('paste', close, true)
     return () => {
       window.removeEventListener('keydown', key, true)
       document.removeEventListener('pointerdown', pointer, true)
+      shell?.removeEventListener('beforeinput', close, true)
+      shell?.removeEventListener('paste', close, true)
     }
-  }, [])
+  }, [shellRef, close])
 
   const keys = shortcutChord('composer.stash')
   return (
@@ -200,10 +213,16 @@ export function StashList({
             ))}
           </ul>
         )}
+        {/* The focus can stay in the draft, so the list says where it is. */}
+        <p role="status" className="sr-only">
+          {active
+            ? `${stashSnippet(active)}, ${rows.indexOf(active) + 1} of ${rows.length} in the stash. Enter restores it, Escape closes.`
+            : null}
+        </p>
         <div role="status">
-          {deleted ? (
+          {deleted.length > 0 ? (
             <div className="flex items-center justify-between gap-2 border-t border-border py-1 pr-1 pl-3 text-muted-foreground">
-              Deleted
+              {deleted.length === 1 ? 'Deleted' : `${deleted.length} deleted`}
               <Button variant="ghost" size="sm" onClick={undoRemove}>
                 Undo
               </Button>

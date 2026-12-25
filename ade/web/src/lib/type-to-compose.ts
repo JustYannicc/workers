@@ -4,9 +4,10 @@
 /**
  * A letter or a paste that has no field to go to goes to the chat's composer.
  *
- * It takes only what nobody else wants: the caret is in no field, nothing that
- * takes keys has the focus, no dialog or menu is open, and no shortcut of the
- * page has used the key. A part of the page can keep things for itself:
+ * It takes only what nobody else wants: the pane used last is the chat's, the
+ * caret is in no field, nothing that takes keys has the focus, no dialog or
+ * menu is open, and no shortcut of the page has used the key. A part of the
+ * page can keep things for itself:
  *
  * - `data-page-keys="1 2 3"`: while it is shown, these keys are its own,
  *   wherever the focus is (a question card's answers).
@@ -15,6 +16,8 @@
  *   card that asks for a secret).
  */
 import { composersByUse, requestComposerFocus } from '@/lib/composer-insert'
+import { shortcutPlatform } from '@/lib/keybindings/bindings'
+import { paneRootOf } from '@/lib/pane-focus'
 
 const FIELDS =
   'input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]'
@@ -49,7 +52,7 @@ const elements = (event: Event) =>
   event.composedPath().filter((target) => target instanceof Element)
 
 /** Whether the caret is nowhere: a key or a paste that nobody waits for. */
-export function goesNowhere(event: Event): boolean {
+function goesNowhere(event: Event): boolean {
   if (event.defaultPrevented) return false
   const taken = `${FIELDS}, ${TAKES_KEYS}, ${PRIVATE}`
   if (elements(event).some((element) => element.matches(taken))) return false
@@ -57,7 +60,7 @@ export function goesNowhere(event: Event): boolean {
 }
 
 function isClaimed(event: KeyboardEvent): boolean {
-  const key = (event.key === ' ' ? 'Space' : event.key).toUpperCase()
+  const key = event.key.toUpperCase()
   const names = (value: string | null) =>
     value?.toUpperCase().split(/\s+/).includes(key) ?? false
   return (
@@ -75,33 +78,63 @@ function isShown(element: Element): boolean {
   return element.closest('[inert]') === null && element.checkVisibility()
 }
 
-/** The field of the composer used last, of those on screen that take text. */
-function takeCaret(): HTMLElement | null {
+/** Where the person was last. A click on a bare spot of a pane leaves the
+    focus on its root, or on the page. */
+let lastPane: HTMLElement | null = null
+const notePane = (event: Event) => {
+  lastPane = paneRootOf(event.target) ?? lastPane
+}
+
+/**
+ * The composer an event that goes nowhere is for: the one used last, of those
+ * on screen that take text, in the pane the person is in. Another pane's page
+ * has keys of its own, and what is typed there is not for the chat.
+ */
+export function composerFor(
+  event: Event,
+): { id: string; field: HTMLElement } | null {
+  if (!goesNowhere(event)) return null
+  const pane =
+    paneRootOf(event.target) ?? (lastPane?.isConnected ? lastPane : null)
   for (const id of composersByUse()) {
     const field = document.querySelector<HTMLElement>(
       `[data-composer-id="${CSS.escape(id)}"] [contenteditable="true"]`,
     )
     if (!field || !isShown(field)) continue
-    requestComposerFocus(id, { atEnd: true })
-    return field.contains(document.activeElement) ? field : null
+    if (pane && !pane.contains(field)) continue
+    return { id, field }
   }
   return null
 }
 
+function takeCaret(event: Event): HTMLElement | null {
+  const composer = composerFor(event)
+  if (!composer) return null
+  requestComposerFocus(composer.id, { atEnd: true })
+  return composer.field.contains(document.activeElement) ? composer.field : null
+}
+
+/** A key that writes something. Space scrolls what the person reads. AltGr,
+    and Option on a Mac, write characters such as @. */
+function writes(event: KeyboardEvent): boolean {
+  if (event.isComposing || event.keyCode === 229) return false
+  if (!/^\S$/u.test(event.key) || event.metaKey) return false
+  if (event.getModifierState('AltGraph')) return true
+  return !event.ctrlKey && (!event.altKey || shortcutPlatform() === 'mac')
+}
+
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
-  if (event.metaKey || event.ctrlKey || event.altKey) return
-  if (!/^.$/u.test(event.key) || !goesNowhere(event) || isClaimed(event)) return
+  if (!writes(event) || isClaimed(event)) return
   // The key itself is left alone: with the caret moved, the browser writes it.
-  takeCaret()
+  takeCaret(event)
 }
 
 function onPaste(event: ClipboardEvent): void {
   const { clipboardData } = event
-  if (!clipboardData || !goesNowhere(event)) return
+  if (!clipboardData) return
   if (!clipboardData.getData('text/plain') && clipboardData.files.length === 0)
     return
-  const field = takeCaret()
+  const field = takeCaret(event)
   if (!field) return
   event.preventDefault()
   // The composer knows best what to do with text, pictures and chips.
@@ -136,8 +169,13 @@ export function onLastKeyDown(
 export function typeToCompose(): () => void {
   const off = onLastKeyDown(onKeyDown)
   window.addEventListener('paste', onPaste)
+  window.addEventListener('pointerdown', notePane, true)
+  window.addEventListener('focusin', notePane, true)
   return () => {
     off()
+    lastPane = null
+    window.removeEventListener('pointerdown', notePane, true)
+    window.removeEventListener('focusin', notePane, true)
     window.removeEventListener('paste', onPaste)
   }
 }

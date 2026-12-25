@@ -146,6 +146,12 @@ describe.each<Kind>(['classic', 'rich'])('%s', (kind) => {
   })
 })
 
+it('takes a character of the third level', async () => {
+  await render(composer('rich', 'a'))
+  await press('@', { ctrlKey: true, altKey: true, modifierAltGraph: true })
+  expect(caret()).toBe('a')
+})
+
 it('goes to the one used last, of those on screen', async () => {
   const both = (hidden: boolean) =>
     render(
@@ -177,6 +183,10 @@ describe('leaves the key where it is', () => {
     ['a row of a list', '<div role="option" tabindex="-1">Row</div>'],
     ['what takes keys of its own', '<div tabindex="0">Terminal</div>'],
     ['a card for a secret', '<div data-private-entry>Key</div>'],
+    [
+      "another pane's bare spot",
+      '<div data-workspace-pane-id="ide" tabindex="-1">Editor</div>',
+    ],
     ['a part that says it uses it', '<div aria-keyshortcuts="H J">Map</div>'],
   ])('%s', async (_, html) => {
     await press('h', {}, put(html))
@@ -198,12 +208,26 @@ describe('leaves the key where it is', () => {
   it('a shortcut, or a key the page has used, also one that came later', async () => {
     await press('c', { metaKey: true })
     await press('Escape')
+    await press(' ')
+    await press('f', { altKey: true })
     await press('h', { isComposing: true })
     const use = (event: Event) => event.preventDefault()
     window.addEventListener('keydown', use)
     await press('?')
     window.removeEventListener('keydown', use)
     expect(caret()).toBeNull()
+  })
+
+  it('what is typed after a click in another pane, until the chat is back', async () => {
+    const other = put('<div data-workspace-pane-id="ide">Editor</div>')
+    const click = (on: Element) =>
+      on.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    click(other)
+    await press('h')
+    expect(caret()).toBeNull()
+    other.remove()
+    await press('h')
+    expect(caret()).toBe('a')
   })
 
   it("a question's digits, and only those", async () => {
