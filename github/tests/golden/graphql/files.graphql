@@ -10,5 +10,6 @@ fragment Threads on PullRequestReviewThreadConnection { nodes {
   isResolved isOutdated path line startLine originalLine diffSide
   comments(first: 30) { totalCount nodes {
     fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
+    isMinimized minimizedReason
   } }
 } }

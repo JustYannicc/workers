@@ -74,12 +74,12 @@ impl Problem {
         }
     }
 
-    pub(crate) fn of(cfg: &Config, asked: &Asked, error: &Error) -> Self {
+    pub(crate) fn of(cfg: &Config, asked: &Asked, error: &Error, place: Option<&str>) -> Self {
         match error {
-            Error::Remote { code, message, .. } => Self::said(cfg, asked, code, message, None),
+            Error::Remote { code, message, .. } => Self::said(cfg, asked, code, message, place),
             other => {
                 tracing::warn!(error = %other, "a read of GitHub failed");
-                Self::said(cfg, asked, "github_error", "", None)
+                Self::said(cfg, asked, "github_error", "", place)
             }
         }
     }

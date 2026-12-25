@@ -177,6 +177,7 @@ impl Commits {
                 .find(|(oid, _)| oid == sha)
                 .map(|(_, headline)| headline.clone())
                 .unwrap_or_default(),
+            at: String::new(),
         }
     }
 }

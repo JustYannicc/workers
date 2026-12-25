@@ -36,10 +36,10 @@ pub(crate) const PARTS: &str = "
 fragment PullParts on PullRequest {
   additions deletions changedFiles
   assignees(first: 10) { nodes { ...Somebody } }
-  labels(first: 20) { nodes { name color } }
+  labels(first: 20) { totalCount nodes { name color } }
   said: comments { totalCount }
-  reviewRequests(first: 10) { nodes { requestedReviewer { __typename ... on User { login } } } }
-  latestOpinionatedReviews(first: 10) { nodes { state } }
+  reviewRequests(first: 10) { totalCount nodes { requestedReviewer { __typename ... on User { login } } } }
+  latestOpinionatedReviews(first: 10) { totalCount nodes { state } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
     totalCount
     checkRunCountsByState { state count }
@@ -53,7 +53,7 @@ fragment PullParts on PullRequest {
 }
 fragment IssueParts on Issue {
   assignees(first: 10) { nodes { ...Somebody } }
-  labels(first: 20) { nodes { name color } }
+  labels(first: 20) { totalCount nodes { name color } }
   said: comments { totalCount }
 }";
 
@@ -67,7 +67,7 @@ pub(crate) fn rollup_of(host: &str) -> &'static str {
     }
 }
 
-fn newest_commit(node: &Value) -> &Value {
+pub(super) fn newest_commit(node: &Value) -> &Value {
     let first = nodes(&node["commits"]).first();
     first.map_or(&Value::Null, |c| &c["commit"])
 }

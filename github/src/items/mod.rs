@@ -9,6 +9,9 @@
 #[cfg(all(test, unix))]
 mod again_tests;
 mod ask;
+pub mod can;
+#[cfg(all(test, unix))]
+mod can_tests;
 pub mod format;
 pub mod list;
 mod me;
@@ -16,9 +19,13 @@ mod merge;
 mod names;
 mod parts;
 mod problems;
-mod rows;
+pub mod read;
+#[cfg(all(test, unix))]
+mod read_tests;
+pub(crate) mod rows;
 pub mod search;
 pub mod sources;
+pub mod talk;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -53,6 +60,13 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         list::LIST_DESC,
         |c, r| async move { list::list(&c, &r).await },
     );
+    register(
+        iii,
+        cell,
+        read::READ_ID,
+        read::READ_DESC,
+        |c, r| async move { read::read(&c, &r).await },
+    );
 }
 
 /// The wire surface, in registration order.
@@ -63,6 +77,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             sources::SOURCES_DESC,
         ),
         spec::<search::ListRequest, list::ListResponse>(list::LIST_ID, list::LIST_DESC),
+        spec::<read::ReadRequest, read::ReadResponse>(read::READ_ID, read::READ_DESC),
     ]
 }
 

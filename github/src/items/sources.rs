@@ -53,7 +53,7 @@ fn names<const N: usize>(all: [&str; N]) -> Vec<String> {
 
 pub(crate) async fn sources(cfg: &Config) -> Result<SourcesResponse, Error> {
     let mut sources = Vec::new();
-    for host in hosts(cfg).await {
+    for host in hosts(cfg).await.0 {
         let me = me(cfg, host.told.as_deref()).await;
         let asked = host.asked(me.as_ref().ok().map(|me| &**me));
         sources.push(Source {
@@ -70,7 +70,7 @@ pub(crate) async fn sources(cfg: &Config) -> Result<SourcesResponse, Error> {
             states: names(["open", "closed", "merged", "all"]),
             filters: names(FILTERS),
             sorts: names(["updated", "created", "oldest"]),
-            problem: me.err().map(|e| Problem::of(cfg, &asked, &e)),
+            problem: me.err().map(|e| Problem::of(cfg, &asked, &e, None)),
         });
     }
     Ok(SourcesResponse { sources })

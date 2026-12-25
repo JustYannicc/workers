@@ -14,10 +14,12 @@ use super::facts::{
     self, Card, Check, FRAGMENTS, Kind, Person, id, nodes, some, some_object, text,
 };
 use super::gh::{Problem, Rate, Repo, TOO_BIG, failure, graphql};
-use super::kept::Kept;
+use super::kept::{FRESH_EVERY, Got, Kept};
+use super::limit;
 use super::overview::{MILESTONE, Milestone, can_triage, can_write, milestone};
-use super::who::answered;
+use super::who::{self, answered_within};
 use crate::config::Config;
+use crate::items::rows::{FIELDS, PARTS};
 use crate::repo;
 
 pub const ITEM_ID: &str = "github::item";
@@ -255,6 +257,10 @@ pub struct CommitRef {
     pub sha: String,
     /// The first line of its message.
     pub headline: String,
+    /// When it was made, where the conversation has it: an entry of several
+    /// has the time of the last one.
+    #[serde(skip)]
+    pub at: String,
 }
 
 /// A thread on the code.
@@ -291,6 +297,9 @@ pub struct ThreadComment {
     /// True when `body` is only the start of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Why GitHub folds it: `abuse`, `off-topic`, `spam`…
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
 }
 
 /// The fragment `Threads`, with so many comments of each.
@@ -301,6 +310,7 @@ fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
   isResolved isOutdated path line startLine originalLine diffSide
   comments(first: {comments}) {{ totalCount nodes {{
     fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
+    isMinimized minimizedReason
   }} }}
 }} }}"
     )
@@ -340,27 +350,30 @@ pub(crate) fn query(ask: Ask) -> String {
     issueOrPullRequest(number: $number) {{
       __typename
       ... on PullRequest {{
-        ...PullCard body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
+        ...PullCard ...PullRow ...PullParts body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
+        locked repository {{ isArchived }}
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
-        viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
+        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
-        ties: closingIssuesReferences(first: 10) {{ nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
-        threads: reviewThreads(first: 100) {{ ...Threads }}
+        ties: closingIssuesReferences(first: 10) {{ totalCount nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
+        threads: reviewThreads(first: 100) {{ totalCount ...Threads }}
+        unsent: reviews(states: [PENDING], first: 1) {{ totalCount }}
         talk: timelineItems(last: {entries}, before: $before, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, AUTO_MERGE_ENABLED_EVENT, REVIEW_DISMISSED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}{PULL_TALK}
         }} }} }}
       }}
       ... on Issue {{
-        ...IssueCard body closedAt viewerCanClose viewerCanReopen
+        ...IssueCard ...IssueRow ...IssueParts body closedAt viewerCanUpdate viewerCanClose viewerCanReopen
+        locked repository {{ isArchived }}
         due: milestone {{ ...Progress }}
-        ties: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {{ nodes {{ ...Tied }} }}
+        ties: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {{ totalCount nodes {{ ...Tied }} }}
         talk: timelineItems(last: {entries}, before: $before, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}
         }} }} }}
       }}
     }}
   }}
 }}
-fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{threads}{MILESTONE}{FRAGMENTS}"
+fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{threads}{MILESTONE}{FRAGMENTS}{FIELDS}{PARTS}"
     )
 }
 
@@ -479,6 +492,7 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                                 at: text(&c["createdAt"]),
                                 body: said,
                                 cut,
+                                hidden: hidden(c),
                             })
                         })
                         .collect(),
@@ -486,6 +500,12 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
             ))
         })
         .collect()
+}
+
+/// Why GitHub folds a comment or a review, if it does.
+fn hidden(node: &Value) -> Option<String> {
+    (node["isMinimized"] == true)
+        .then(|| some(&node["minimizedReason"]).unwrap_or_else(|| "hidden".into()))
 }
 
 fn entry(node: &Value) -> Option<Entry> {
@@ -502,8 +522,7 @@ fn entry(node: &Value) -> Option<Entry> {
         cut: false,
         url: some(&node["url"]),
         state: None,
-        hidden: (node["isMinimized"] == true)
-            .then(|| some(&node["minimizedReason"]).unwrap_or_else(|| "hidden".into())),
+        hidden: hidden(node),
         target: None,
         tie: None,
         commits: Vec::new(),
@@ -513,6 +532,7 @@ fn entry(node: &Value) -> Option<Entry> {
     let commit = |c: &Value| CommitRef {
         sha: text(&c["abbreviatedOid"]),
         headline: text(&c["messageHeadline"]),
+        at: text(&c["committedDate"]),
     };
     e.kind = match node["__typename"].as_str()? {
         "IssueComment" => {
@@ -755,30 +775,92 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     })
 }
 
-pub(crate) static KEPT: LazyLock<Kept<ItemResponse>> = LazyLock::new(Kept::new);
+/// One read of GitHub, for `github::item` and for a page's
+/// `github::items::read`.
+#[derive(Debug)]
+pub(crate) struct Whole {
+    pub answer: ItemResponse,
+    /// GitHub's own node, without its texts.
+    pub node: Value,
+}
 
-pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, Error> {
-    let repo = Repo::from(&r.repo);
+/// The parts of the node that are in the answer, and can be long.
+const TEXTS: [&str; 4] = ["body", "talk", "comments", "reviewThreads"];
+/// Of these the node keeps how many there are.
+const COUNTED: [&str; 2] = ["threads", "ties"];
+
+fn without_texts(mut node: Value) -> Value {
+    if let Some(fields) = node.as_object_mut() {
+        fields.retain(|name, _| !TEXTS.contains(&name.as_str()));
+    }
+    for name in COUNTED {
+        if let Some(all) = node.get_mut(name).and_then(Value::as_object_mut) {
+            all.remove("nodes");
+        }
+    }
+    node
+}
+
+pub(crate) static KEPT: LazyLock<Kept<Whole>> = LazyLock::new(Kept::new);
+
+/// A page that has one open asks again after a quarter of an hour at most. One
+/// that was read before that is opened anew.
+const OPEN: Duration = Duration::from_secs(16 * 60);
+
+/// `keeps_up`: for a page that has it open, how old the answer may be. Opening
+/// it is something a person does, and asking again is not: that leaves the last
+/// of the hour's points alone, unless it is `fresh`.
+pub(crate) async fn whole(
+    cfg: &Config,
+    repo: &Repo,
+    number: u64,
+    before: Option<&str>,
+    fresh: bool,
+    keeps_up: Option<Duration>,
+) -> Result<Got<Whole>, Error> {
     let host = repo.host.as_deref();
-    let of = json!([repo.full(), r.number, r.before]);
-    let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
+    // GitHub takes a name in any letter case.
+    let of = json!([repo.lower().full(), number, before]);
+    let account = who::account(cfg, host).await?;
+    if let Some(after) = keeps_up.filter(|_| !fresh)
+        && let Some((old, age)) = KEPT.last(&who::question(&account, &of)).await
+        && (after..OPEN).contains(&age)
+        && let Err(e) = limit::spare(cfg, host, &account.key)
+        && let Some(late) = old.instead_of(&e)
+    {
+        return Ok(late);
+    }
+    let within = if fresh { Some(FRESH_EVERY) } else { keeps_up };
+    answered_within(&KEPT, cfg, host, &of, within, || async {
         let answer = asked(|ask| {
             let vars = json!({
-                "owner": repo.owner, "name": repo.name, "number": r.number, "before": r.before,
+                "owner": repo.owner, "name": repo.name, "number": number, "before": before,
             });
             async move { graphql(cfg, host, &query(ask), vars).await }
         })
-        .await?;
+        .await;
+        let mut answer = limit::noted(cfg, host, answer).await?;
         let mut found = assess(&answer.data)
-            .ok_or_else(|| failure("not_found", format!("{} has no #{}", repo.full(), r.number)))?;
+            .ok_or_else(|| failure("not_found", format!("{} has no #{number}", repo.full())))?;
         found.problems = answer.problems;
-        Ok((found, Duration::from_secs(5)))
+        let node = answer.data["repository"]["issueOrPullRequest"].take();
+        let whole = Whole {
+            answer: found,
+            node: without_texts(node),
+        };
+        Ok((whole, Duration::from_secs(5)))
     })
-    .await?;
+    .await
+}
+
+pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, Error> {
+    let repo = Repo::from(&r.repo);
+    let fresh = r.fresh == Some(true);
+    let got = whole(cfg, &repo, r.number, r.before.as_deref(), fresh, None).await?;
     Ok(ItemResponse {
         read_at: got.read_at(),
         late: got.late,
-        ..(*got.value).clone()
+        ..got.value.answer.clone()
     })
 }
 

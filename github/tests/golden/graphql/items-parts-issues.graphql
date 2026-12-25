@@ -4,7 +4,7 @@ query($ids: [ID!]!) {
 }
 fragment IssueParts on Issue {
   assignees(first: 10) { nodes { ...Somebody } }
-  labels(first: 20) { nodes { name color } }
+  labels(first: 20) { totalCount nodes { name color } }
   said: comments { totalCount }
 }
 fragment Somebody on Actor { __typename login avatarUrl ... on User { name } }

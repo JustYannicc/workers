@@ -225,7 +225,7 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// The repository it is about, `owner/name`, with its host before it when
-    /// that is not gh's own.
+    /// that is not gh's own; or the item, `owner/name#482`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

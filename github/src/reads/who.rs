@@ -127,6 +127,11 @@ pub(crate) fn changed() -> Error {
     )
 }
 
+/// What `kept` has the answer to `of` under, for this account.
+pub(crate) fn question(account: &Account, of: &Value) -> String {
+    format!("{}\n{of}", account.key)
+}
+
 /// The answer to `of` that `kept` has for the account gh runs as now, or what
 /// `read` gives. An answer is only kept for the account it was read with.
 pub(crate) async fn answered<T, F, Fut>(
@@ -161,7 +166,7 @@ where
     let mut account = account(cfg, host).await?;
     let mut tries = 0;
     loop {
-        let question = format!("{}\n{of}", account.key);
+        let question = question(&account, of);
         let got = kept
             .get_within(&question, within, || async {
                 let answer = read().await;

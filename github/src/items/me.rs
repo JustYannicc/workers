@@ -144,6 +144,14 @@ pub(super) struct Host {
 }
 
 impl Host {
+    /// gh's own, while nobody knows what it is called.
+    pub fn unnamed() -> Self {
+        Self {
+            told: None,
+            name: None,
+        }
+    }
+
     /// The `id` of its source. gh's own keeps it whatever it is called.
     pub fn source(&self) -> String {
         format!("github:{}", self.told.as_deref().unwrap_or("default"))
@@ -171,12 +179,16 @@ impl Host {
     }
 }
 
-/// gh's own host first, then those in `allowed_hosts`, each once.
-pub(super) async fn hosts(cfg: &Config) -> Vec<Host> {
-    let own = me(cfg, None).await.ok();
+/// gh's own host first, then those in `allowed_hosts`, each once; and what kept
+/// gh's own from saying its name. Without it an address on it fits no host.
+pub(super) async fn hosts(cfg: &Config) -> (Vec<Host>, Option<Error>) {
+    let (own, unnamed) = match me(cfg, None).await {
+        Ok(me) => (Some(me.host.clone()), None),
+        Err(e) => (None, Some(e)),
+    };
     let mut all = vec![Host {
         told: None,
-        name: own.map(|me| me.host.clone()),
+        name: own,
     }];
     for host in cfg.allowed_hosts.iter().filter(|h| crate::repo::is_host(h)) {
         if !all.iter().any(|known| known.is_called(host)) {
@@ -186,5 +198,5 @@ pub(super) async fn hosts(cfg: &Config) -> Vec<Host> {
             });
         }
     }
-    all
+    (all, unnamed)
 }

@@ -770,6 +770,7 @@ every worker with such items answers, so the page needs to know none of them:
 |---|---|---|
 | `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
 | `github::items::list` | `{ kind, places?, mine?, state?, filters?, search?, sort?, cursor?, limit? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
+| `github::items::read` | `{ id, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 
 ```typescript
 const list = await iii.call('github::items::list', {
@@ -789,6 +790,16 @@ const list = await iii.call('github::items::list', {
 - GitHub's search gives the first 1,000 of what it finds. A list that ends there
   says so in `problems`.
 
+**What can be done.** Each entry of `can` names the function to call and the part
+of its input that is fixed. A merge has the commit and the branch that were
+read, so what goes in is what was on the screen. Where `asks` is true, a page
+asks the person itself before it changes something. `approve` has it while
+auto-merge is on, since GitHub may merge right after.
+`blocked` says why something cannot be done now: a merge that waits for
+a review, a locked conversation, a review of one's own that was never sent. `can`
+is empty in an archived repository. `edit` names no `body` when the text was too
+long to be read whole, since the function replaces all of it.
+
 **What it costs.** GitHub counts [what a query
 asks](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api),
 5,000 points an hour for one login. A first page of 50 takes 5 points. Asked
@@ -796,13 +807,19 @@ again it takes 1, and 1 or 2 more for each 25 pull requests that changed or
 whose checks run: up to 8 for a page of 100. Those with a failed check are read
 again every ten minutes. `refresh_after_ms` says when asking makes sense: every
 two minutes, longer as the points go. All windows that ask for the same list
-share one answer, also while checks run.
+share one answer, also while checks run. An item is 1 point, and
+`github::items::read` asks for one at most once a minute however many have it
+open, unless `fresh` is set or something was written. `github::item` shares that
+read, and asks again after five seconds.
 
 **At the limit.** The last tenth of the points is left to what a person does. A
 list then answers what it last knew, with `late` saying since when and, in
 `problem.retry_at`, until when. A list that was never read fails with
 `rate_limited`. It is never an empty one. GitHub's secondary limit, for too much
-at once, brings a pause of a minute and is named as what it is.
+at once, brings a pause of a minute and is named as what it is. Opening an item
+goes on to the last point, as every write does; only bringing one that is open
+up to date stops. An item that was read in the last quarter of an hour counts as
+open.
 
 **When a host is silent.** No list waits for a server that it is not over. One
 over several hosts answers when the slowest has, or has failed.

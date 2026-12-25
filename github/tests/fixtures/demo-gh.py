@@ -576,7 +576,7 @@ class Graph:
             'author': self.person(i['author']), 'assignees': [self.person(a) for a in i['assignees']],
             'labels': [{'name': n, 'color': self.labels().get(n, ('ededed', ''))[0]} for n in i['labels']],
             'milestone': self.milestone(repo, i['milestone']), 'comments': [t for t in talk if t['__typename'] == 'IssueComment'],
-            'timelineItems': talk, 'closedAt': i['closedAt'], 'viewerCanClose': i['state'] == 'OPEN', 'viewerCanReopen': i['state'] == 'CLOSED',
+            'timelineItems': talk, 'closedAt': i['closedAt'], 'locked': i.get('locked', False), 'viewerCanUpdate': True, 'viewerCanClose': i['state'] == 'OPEN', 'viewerCanReopen': i['state'] == 'CLOSED',
         }
         if i['kind'] == 'issue':
             ref = f'{repo}#{number}'
@@ -596,7 +596,7 @@ class Graph:
         oid = i['sha'] + '0' * (40 - len(i['sha']))
         threads = []
         for t in i['threads']:
-            comments = [{**c, 'author': self.person(c['author'])} for c in t['comments']]
+            comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author'])} for c in t['comments']]
             threads.append({**t, 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.
         unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
@@ -605,7 +605,7 @@ class Graph:
             isDraft=i['draft'], additions=added + i['extra'][0], deletions=removed + i['extra'][1], changedFiles=len(i['files']) + i['extra'][2],
             mergeable='UNKNOWN' if unknown else 'CONFLICTING' if i['conflicts'] else 'MERGEABLE', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
-            latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
+            latestOpinionatedReviews=opinions, reviewThreads=threads, reviews=[t for t in talk if t['__typename'] == 'PullRequestReview'], closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
@@ -616,7 +616,8 @@ class Graph:
     def rollup(self, checks):
         ended = [c['conclusion'] for c in checks]
         state = 'FAILURE' if 'FAILURE' in ended else 'PENDING' if None in ended else 'SUCCESS'
-        return {'state': state, 'contexts': checks} if checks else None
+        # A token that may not read checks gets a null for each.
+        return {'state': state, 'contexts': [None] * len(checks) if self.s.get('checks_hidden') else checks} if checks else None
 
     def commits(self, i, checks):
         """statusCheckRollup is the last one's."""
@@ -632,7 +633,7 @@ class Graph:
             return None
         return {
             '__typename': 'Repository', 'id': f'R_{name}', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
-            'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
+            'isPrivate': r['private'], 'isArchived': r.get('archived', False), 'hasIssuesEnabled': True, 'viewerPermission': self.s.get('permission', 'WRITE'), 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
@@ -848,7 +849,9 @@ def carry_out(graph, query, variables, host='github.com'):
         if name == 'closedByPullRequestsReferences' and args.get('includeClosedPrs') is False:
             rows = [r for r in rows if r['state'] == 'OPEN']
         total, runs = len(rows), {}
-        for r in rows if name == 'contexts' else ():
+        if None in rows:
+            errors.append({'type': 'FORBIDDEN', 'path': [*trail, 'nodes', 0], 'message': 'Resource not accessible by personal access token'})
+        for r in rows if name == 'contexts' and None not in rows else ():
             state = r['conclusion'] or r['status']
             runs[state] = runs.get(state, 0) + 1
         before = 0
