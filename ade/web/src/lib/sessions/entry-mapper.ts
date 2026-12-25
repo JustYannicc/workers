@@ -542,6 +542,7 @@ function unwrapFunctionCall(
   input: unknown
   description?: string
   unresolvedTarget?: boolean
+  calledNamespace?: string
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -549,6 +550,7 @@ function unwrapFunctionCall(
         function?: unknown
         description?: unknown
         payload?: unknown
+        namespace?: unknown
         _streaming?: unknown
       }
       // Mid-stream, the harness supplies both incrementally reconstructed
@@ -561,6 +563,10 @@ function unwrapFunctionCall(
         args.description.trim().length > 0
           ? args.description.trim()
           : undefined
+      const calledNamespace =
+        typeof args.namespace === 'string' && args.namespace.trim()
+          ? { calledNamespace: args.namespace.trim() }
+          : {}
       if (typeof args.function === 'string' && args.function.length > 0) {
         if (streaming !== undefined) {
           const input =
@@ -576,12 +582,14 @@ function unwrapFunctionCall(
             functionId: args.function,
             input,
             description,
+            ...calledNamespace,
           }
         }
         return {
           functionId: args.function,
           input: args.payload ?? {},
           description,
+          ...calledNamespace,
         }
       }
       if (streaming !== undefined) {
@@ -1255,8 +1263,13 @@ function assistantSegments(
         })
         break
       case 'function_call': {
-        const { functionId, input, description, unresolvedTarget } =
-          unwrapFunctionCall(block)
+        const {
+          functionId,
+          input,
+          description,
+          unresolvedTarget,
+          calledNamespace,
+        } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
           role: 'function-call',
@@ -1264,6 +1277,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
+          ...(calledNamespace ? { calledNamespace } : {}),
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,

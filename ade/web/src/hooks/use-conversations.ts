@@ -120,6 +120,7 @@ import {
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
+  isCallSettled,
   prependTranscript,
   timeThought,
   transcriptToMessages,
@@ -2164,8 +2165,9 @@ export function mergeHydratedTranscript(
     if (rows) rows.push(m)
     else liveByEntry.set(entryId, [m])
   }
+  // Not a row that was kept below and only misses its result: it has its input.
   const isPlaceholder = (m: Message) =>
-    m.role === 'function-call' && m.unloaded === true
+    m.role === 'function-call' && m.unloaded === true && m.input === undefined
   // Window order of entries, for anchoring rows the page does not hold.
   const windowEntries: string[] = []
   for (const m of order) {
@@ -2184,9 +2186,31 @@ export function mergeHydratedTranscript(
       (m) => belongsToEntry(m.id, entryId) && isPlaceholder(m),
     )
     if (!pageElided || rows.some(isPlaceholder)) continue
+    // The page may know what the window missed: that a held call is over. Its
+    // result is not on the page, so the row asks for it once it is opened.
+    const paged = new Map(
+      messages.flatMap((m) =>
+        m.role === 'function-call' && m.functionCallId
+          ? [[m.functionCallId, m] as const]
+          : [],
+      ),
+    )
+    const kept = rows.map((m) => {
+      if (m.role !== 'function-call' || isCallSettled(m)) return m
+      const page = paged.get(m.functionCallId ?? '')
+      if (!page?.unloaded || page.resultEntryId === undefined) return m
+      return {
+        ...m,
+        running: false,
+        pendingApproval: false,
+        unloaded: true,
+        resultEntryId: page.resultEntryId,
+        ...(page.failed ? { failed: true } : {}),
+      }
+    })
     messages = [
       ...messages.slice(0, first),
-      ...rows,
+      ...kept,
       ...messages.slice(first).filter((m) => !belongsToEntry(m.id, entryId)),
     ]
   }
