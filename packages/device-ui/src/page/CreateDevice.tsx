@@ -12,7 +12,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useMemo, useState } from 'react'
-import type { Runtime, DeviceApi } from '../lib/api'
+import type { DeviceApi, Runtime } from '../lib/api'
 
 /** Pick a runtime and a device type (iPhones first), name it, create. */
 export function CreateDeviceDialog({

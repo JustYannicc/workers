@@ -8,9 +8,9 @@ use serde::Serialize;
 pub const MB: u64 = 1024 * 1024;
 pub const GB: u64 = 1024 * MB;
 
-/// `3.4 GB`.
+/// `3.4 GiB`, as the page writes sizes.
 pub fn gb(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / GB as f64)
+    format!("{:.1} GiB", bytes as f64 / GB as f64)
 }
 
 /// Memory nobody uses, with what only keeps files at hand and is given up at
@@ -191,11 +191,11 @@ mod tests {
         let running = ["Pixel 7".to_string()];
         let error = needs.met(Some(2 * GB), None, &running).unwrap_err();
         assert!(error.starts_with(NO_ROOM), "{error}");
-        for part in ["4.0 GB", "2.0 GB", "Pixel 7"] {
+        for part in ["4.0 GiB", "2.0 GiB", "Pixel 7"] {
             assert!(error.contains(part), "{error}");
         }
         let error = needs.met(Some(9 * GB), Some(GB), &[]).unwrap_err();
-        assert!(error.contains("1.0 GB left"), "{error}");
+        assert!(error.contains("1.0 GiB left"), "{error}");
         assert!(needs.met(Some(4 * GB), Some(5 * GB), &[]).is_ok());
         // Nobody tells, or nobody wants to know.
         assert!(needs.met(None, None, &[]).is_ok());

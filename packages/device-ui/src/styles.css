@@ -89,7 +89,12 @@
 }
 
 [data-iii-ui="device-ui"] .ios-ui-crumb {
-  flex-shrink: 0;
+  /* A narrow pane gives up the version before the name. */
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--color-ink-ghost);
@@ -568,4 +573,17 @@
 [data-iii-ui="device-ui"] .ios-ui-storage-list {
   max-height: 60vh;
   overflow-y: auto;
+}
+
+/* On a phone the sizes keep the line, and the buttons go under each other. */
+@media (max-width: 30rem) {
+  [data-iii-ui="device-ui"] .ios-ui-storage-list .ios-ui-control-actions {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+
+  [data-iii-ui="device-ui"] .ios-ui-storage-list .iii-ui-list-item__description {
+    white-space: normal;
+  }
 }

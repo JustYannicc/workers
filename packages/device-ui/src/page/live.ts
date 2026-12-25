@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
-import { fnId, frameEvent, ON_FRAME_EVENT, type DeviceApi, type TouchPoint } from '../lib/api'
+import { type DeviceApi, fnId, frameEvent, ON_FRAME_EVENT, type TouchPoint } from '../lib/api'
 
 export interface Screen {
   src: string

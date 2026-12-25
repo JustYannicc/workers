@@ -16,6 +16,7 @@ import {
   ListGroup,
   ListGroupLabel,
   ListItem,
+  LiveBadge,
   PageBody,
   PageHeader,
   PageMain,
@@ -24,7 +25,6 @@ import {
   PageSidebar,
   Selector,
   Skeleton,
-  LiveBadge,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
@@ -41,8 +41,8 @@ import {
   ON_DEVICE_CHANGED,
   parseDeviceKey,
   runtimeLabel,
-  type WorkerId,
   WORKERS,
+  type WorkerId,
 } from '../lib/api'
 import { whenWorkersChange } from '../lib/arrivals'
 import { anyArrived, type Devices, NOTHING, readDevices } from '../lib/devices'

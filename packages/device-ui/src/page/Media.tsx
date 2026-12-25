@@ -15,7 +15,7 @@ import { errorMessage, formatBytes, formatRelative } from '@iii-dev/console-ui/f
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { Film, Image, Trash2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
-import { fnId, type Media, ON_MEDIA_CHANGED, type DeviceApi } from '../lib/api'
+import { type DeviceApi, fnId, type Media, ON_MEDIA_CHANGED } from '../lib/api'
 
 /**
  * Screenshots and recordings of one device, newest first, live on the

@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { type Device, fnId, ON_ACTIVITY, type DeviceApi, type TouchPoint } from '../lib/api'
+import { type Device, type DeviceApi, fnId, ON_ACTIVITY, type TouchPoint } from '../lib/api'
 import type { InputQueue } from './live'
 
 /** The longest the worker lets control last without a word. */

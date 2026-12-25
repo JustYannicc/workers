@@ -93,8 +93,8 @@ describe('names', () => {
   })
 
   it('a start without room is told from one that failed', () => {
-    const refusal = 'handler error: not enough room: it takes about 4.0 GB of memory, and 1.8 GB are free'
-    expect(missingRoom(refusal)).toBe('it takes about 4.0 GB of memory, and 1.8 GB are free')
+    const refusal = 'handler error: not enough room: it takes about 4.0 GiB of memory, and 1.8 GiB are free'
+    expect(missingRoom(refusal)).toBe('it takes about 4.0 GiB of memory, and 1.8 GiB are free')
     expect(missingRoom('the emulator ended')).toBeNull()
   })
 
