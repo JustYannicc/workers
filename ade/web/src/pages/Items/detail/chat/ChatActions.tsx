@@ -94,7 +94,7 @@ export function ChatActions() {
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <IconButton label="Chats" size="xs">
+            <IconButton label="Start or link a chat" size="xs">
               <MessageSquareText />
             </IconButton>
           }
