@@ -185,6 +185,15 @@ describe('parseWorkspaceTabs', () => {
   })
 })
 
+describe('a fresh workspace', () => {
+  // `default_tabs` in `ade/src/functions/workspace.rs` answers the same.
+  it('is one tab with the chat alone', () => {
+    expect(defaultTabs()).toEqual([
+      { id: 'tab-home', columns: 1, screens: ['chat'] },
+    ])
+  })
+})
+
 describe('tabColumns', () => {
   it('prefers the explicit count, falls back to the screen count', () => {
     expect(tabColumns({ id: 't', columns: 2, screens: [] })).toBe(2)
