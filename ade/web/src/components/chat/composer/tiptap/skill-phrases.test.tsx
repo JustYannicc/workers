@@ -18,9 +18,11 @@ import { litPhrases } from './skill-phrases'
 /** "babysit this PR", in the editor the chat really mounts. */
 
 const listed = vi.hoisted(() => vi.fn())
+const read = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/backend/directory-prompts', async (original) => ({
   ...(await original<object>()),
   listSkills: listed,
+  getSkill: read,
 }))
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
@@ -647,6 +649,24 @@ describe('the card', () => {
     await type('babysit next')
     expect(lit()).toEqual(['babysit'])
     expect(card()).toBeNull()
+  })
+
+  it('opens the skill’s file, or says that there is none', async () => {
+    const onOpenFileMention = vi.fn()
+    await render({ onOpenFileMention })
+    await type('babysit this')
+    await tap('babysit')
+    read.mockResolvedValueOnce({ id: 'babysit-pr' })
+    await act(async () => cardButton('View instructions')?.click())
+    expect(card()?.textContent).toContain('Its file could not be found.')
+    read.mockResolvedValueOnce({ path: '/made/up/babysit-pr/SKILL.md' })
+    await act(async () => cardButton('View instructions')?.click())
+    expect(read.mock.lastCall?.[1]).toBe('babysit-pr')
+    expect(onOpenFileMention).toHaveBeenCalledWith({
+      path: '/made/up/babysit-pr/SKILL.md',
+    })
+    expect(card()).toBeNull()
+    expect(lit()).toEqual(['babysit'])
   })
 
   // Prevents: a wrong guess between two skills.

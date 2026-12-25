@@ -8,7 +8,9 @@ import {
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Popover, PopoverContent } from '@/components/shadcn/popover'
-import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { getSkill, type SkillEntry } from '@/lib/backend/directory-prompts'
+import type { FileMentionRef } from '@/lib/file-mention-token'
+import { getIiiClient } from '@/lib/iii-client'
 import { useSkillPhrases } from '@/lib/skill-phrase-source'
 import {
   type LitPhrase,
@@ -60,12 +62,62 @@ function originOf({ source, phrases_by }: SkillEntry): string {
   return phrases_by === 'person' ? `${from} · your phrase` : from
 }
 
+/** Opens the skill's file beside the chat. Only its worker knows where it is. */
+function ViewInstructions({
+  id,
+  openFile,
+  opened,
+}: {
+  id: string
+  openFile: (ref: FileMentionRef) => void
+  opened: () => void
+}) {
+  const [state, setState] = useState<'idle' | 'opening' | 'failed'>('idle')
+  const open = async () => {
+    setState('opening')
+    try {
+      const { path } = await getSkill(await getIiiClient(), id)
+      if (!path) throw new Error('no file')
+      openFile({ path })
+      opened()
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        className="self-start"
+        disabled={state === 'opening'}
+        onClick={() => void open()}
+      >
+        View instructions
+      </Button>
+      {state === 'failed' ? (
+        <p role="alert" className="text-xs text-ink-faint">
+          Its file could not be found.
+        </p>
+      ) : null}
+    </>
+  )
+}
+
 /**
- * What a lit phrase stands for: the skill, what it does, and "Not this time".
+ * What a lit phrase stands for: the skill, what it does, its file, and "Not
+ * this time".
  * Opened by the pointer or a tap; the caret stays in the text. The keyboard
  * has Escape and Tab in the words themselves, and hears of them here.
  */
-export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
+export function SkillPhraseCard({
+  editor,
+  openFile,
+}: {
+  editor: Editor | null
+  /** Absent where the page can't open files. */
+  openFile?: (ref: FileMentionRef) => void
+}) {
   const lit = useEditorState(editor, litPhrases, NONE)
   const takenBack = useEditorState(editor, skillsTakenBack, NO_SKILLS)
   const { skills } = useSkillPhrases()
@@ -184,6 +236,13 @@ export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
                       <p className="text-xs text-ink-faint">
                         {originOf(skill)}
                       </p>
+                      {openFile ? (
+                        <ViewInstructions
+                          id={id}
+                          openFile={openFile}
+                          opened={() => setAt(null)}
+                        />
+                      ) : null}
                     </>
                   ) : null}
                   {goes ? null : (
