@@ -54,16 +54,16 @@ it('puts the danger first, then what the answer is for and what was found', () =
       { danger: true, text: 'New here: cloned from github.com/acme/shop within the hour.' },
       { danger: false, text: 'Trusting lets Claude Code run what this folder sets up.' },
     ],
-    countsFor: 'Your answer counts for the whole project: ~/work/shop. Also counts for plain folders inside it.',
+    countsFor: 'Trusting counts for the whole project: ~/work/shop. Also counts for plain folders inside it.',
     found: claude.found,
     more: 4,
   })
 })
 
 it.each([
-  ['main_project', 'Your answer counts for the project this worktree belongs to: ~/work/shop.'],
-  ['folder', 'Your answer counts for ~/work/shop.'],
-  ['a kind from later', 'Your answer counts for ~/work/shop.'],
+  ['main_project', 'Trusting counts for the project this worktree belongs to: ~/work/shop.'],
+  ['folder', 'Trusting counts for ~/work/shop.'],
+  ['a kind from later', 'Trusting counts for ~/work/shop.'],
 ])('says what a %s answer is for', (kind, said) => {
   const counts_for = { path: '/home/ada/work/shop', display: '~/work/shop', kind }
   expect(trustView({ ...claude, counts_for })?.countsFor).toBe(said)
@@ -96,6 +96,7 @@ it('keeps the worker’s words plain text', () => {
 })
 
 it('folds a long list, never a warning, and says how many are missing', async () => {
+  expect(renderToStaticMarkup(<TrustDetails trust={{ found_more: 4 }} />)).toContain('4 not listed')
   const found = Array.from({ length: 6 }, (_, index) => ({ file: `hook-${index}`, what: '' }))
   const marks = Array.from({ length: 6 }, (_, index) => ({ tone: 'caution', text: `mark ${index}` }))
   const host = document.createElement('div')
@@ -104,14 +105,14 @@ it('folds a long list, never a warning, and says how many are missing', async ()
   expect(host.textContent).toContain('mark 5')
   expect(host.textContent).not.toContain('hook-4')
   const button = host.querySelector('button')
-  expect(button?.textContent).toBe('Show 6 more')
+  expect(button?.textContent).toBe('Show 2 more')
+  expect(host.textContent).toContain('and 4 more, not listed')
   await act(async () => button?.click())
   expect(host.textContent).toContain('hook-5')
-  expect(host.textContent).toContain('and 4 more')
   await act(async () => root.unmount())
 })
 
-it('stands in the question card, above its buttons', async () => {
+it('stands above the question, so a warning is read before the choice', async () => {
   const question = { header: 'Folder', question: 'Do you trust this folder?', options: [{ label: 'Trust folder' }] }
   const entry = { session_id: 's1', question_id: 'q1', state: 'open', trust: claude }
   const iii = {
@@ -133,7 +134,6 @@ it('stands in the question card, above its buttons', async () => {
   await act(async () => root.render(createAskRenderer({ iii } as unknown as Host).tryRender?.(message)))
   const text = host.textContent ?? ''
   expect(text).toContain('New here: cloned from github.com/acme/shop within the hour.')
-  expect(text.indexOf('Trust folder')).toBeLessThan(text.indexOf('New here'))
-  expect(text.indexOf('New here')).toBeLessThan(text.indexOf('Send'))
+  expect(text.indexOf('New here')).toBeLessThan(text.indexOf('Trust folder'))
   await act(async () => root.unmount())
 })

@@ -651,6 +651,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           {about.blocks?.length ? `Blocks: ${about.blocks.join(', ')}.` : ''}
         </p>
       ) : null}
+      <TrustDetails trust={entry?.trust} />
       {view.questions.map((question, index) => (
         <Fragment key={`${index}:${question.header}`}>
           {index > 0 ? <hr className="harness-ui-ask-divider" /> : null}
@@ -675,7 +676,6 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           )}
         </Fragment>
       ))}
-      <TrustDetails trust={entry?.trust} />
       <div className="harness-ui-ask-foot">
         <span id={hintId} className="harness-ui-ask-note" role="status">
           {note}

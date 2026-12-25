@@ -1,17 +1,17 @@
 /**
  * What a folder trust question is about (`trust` in `harness::ask::open`,
- * `v: 2`), from Claude Code's and Codex's workers. Every part is optional: an
- * older worker leaves some out, and one that can't be read is not shown. The
+ * `v: 2`), as the agent's worker sends it. Every part is optional: a worker
+ * leaves out what it doesn't know, and one that can't be read is not shown. The
  * texts are ready to show, one line each, and stay plain text.
  */
 export interface TrustView {
   /** What to know before the answer, `danger` first. */
   marks: { danger: boolean; text: string }[]
-  /** What the answer is for, where that isn't the chat's folder alone. */
+  /** What a yes is for, where that isn't the chat's folder alone. */
   countsFor?: string
-  /** The folder's own files that change what the agent does. */
+  /** Files of the folder or its project that change what the agent does. */
   found: { file: string; what: string }[]
-  /** How many more there are. */
+  /** How many more there are that the worker did not list. */
   more: number
 }
 
@@ -28,10 +28,10 @@ function countsForOf(trust: Row): string | undefined {
   if (!name || scope.path === trust.path) return note || undefined
   const said =
     scope.kind === 'git_project'
-      ? `Your answer counts for the whole project: ${name}`
+      ? `Trusting counts for the whole project: ${name}`
       : scope.kind === 'main_project'
-        ? `Your answer counts for the project this worktree belongs to: ${name}`
-        : `Your answer counts for ${name}`
+        ? `Trusting counts for the project this worktree belongs to: ${name}`
+        : `Trusting counts for ${name}`
   return note ? `${said}. ${note}` : `${said}.`
 }
 

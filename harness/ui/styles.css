@@ -1285,7 +1285,7 @@
 }
 /* The note keeps at least 12rem beside the buttons; with less, it takes its
    own line and the buttons stay at the end of the next one, instead of the
-   note squeezing into a column a word wide.
+   note squeezing into a column a word wide. */
 [data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note {
   flex: 1 1 12rem;
   min-width: 0;
