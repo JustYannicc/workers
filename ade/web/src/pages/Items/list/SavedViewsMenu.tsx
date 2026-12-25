@@ -20,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
 import type { ItemKind } from '../types'
-import { readSavedViews, type SavedView, writeSavedViews } from './kept'
+import { type SavedView, useSavedViews } from './use-saved-views'
 import { sameView, type View } from './view'
 
 const LONGEST = 80
@@ -45,12 +45,13 @@ export function SavedViewsMenu({
   view: View
   onApply: (view: View) => void
 }) {
-  const [views, setViews] = useState(() => readSavedViews(kind))
+  const { views, ready, busy, unread, undone, refresh, save, remove } =
+    useSavedViews(kind)
+  const [open, setOpen] = useState(false)
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [editor, setEditor] = useState<{ id?: string; name: string } | null>(
     null,
   )
-  const [failed, setFailed] = useState(false)
   const inputId = useId()
   const errorId = useId()
 
@@ -61,27 +62,30 @@ export function SavedViewsMenu({
   const changed = picked !== undefined && !sameView(picked.view, view)
   const error = editor ? nameError(editor.name, views, editor.id) : null
 
-  const keep = (next: SavedView[]) => {
-    const kept = writeSavedViews(kind, next)
-    setFailed(!kept)
-    if (kept) setViews(next)
-    return kept
-  }
-  const saveName = () => {
-    if (!editor || error) return
-    const name = editor.name.trim()
+  const saveName = async () => {
+    if (!editor || error || busy) return
     const id = editor.id ?? crypto.randomUUID()
-    const next = editor.id
-      ? views.map((saved) => (saved.id === id ? { ...saved, name } : saved))
-      : [...views, { id, name, view }]
-    if (!keep(next)) return
+    const before = views.find((saved) => saved.id === id)
+    const name = editor.name.trim()
+    if (!(await save({ id, name, view: before?.view ?? view }))) return
     setPickedId(id)
     setEditor(null)
   }
 
+  // Picking an entry closes the menu; what went wrong is said there.
+  const inMenu = async (done: Promise<boolean>) => {
+    if (!(await done)) setOpen(true)
+  }
+
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next)
+          if (next) refresh()
+        }}
+      >
         <DropdownMenuTrigger asChild>
           <Button
             variant="secondary"
@@ -118,7 +122,10 @@ export function SavedViewsMenu({
             </DropdownMenuItem>
           ))}
           {views.length > 0 ? <DropdownMenuSeparator /> : null}
-          <DropdownMenuItem onClick={() => setEditor({ name: '' })}>
+          <DropdownMenuItem
+            disabled={!ready}
+            onClick={() => setEditor({ name: '' })}
+          >
             <Plus aria-hidden />
             Save this view…
           </DropdownMenuItem>
@@ -126,13 +133,7 @@ export function SavedViewsMenu({
             <>
               {changed ? (
                 <DropdownMenuItem
-                  onClick={() =>
-                    keep(
-                      views.map((saved) =>
-                        saved.id === picked.id ? { ...saved, view } : saved,
-                      ),
-                    )
-                  }
+                  onClick={() => void inMenu(save({ ...picked, view }))}
                 >
                   Update “{picked.name}”
                 </DropdownMenuItem>
@@ -144,15 +145,15 @@ export function SavedViewsMenu({
               </DropdownMenuItem>
               <DropdownMenuItem
                 variant="destructive"
-                onClick={() => keep(views.filter(({ id }) => id !== picked.id))}
+                onClick={() => void inMenu(remove(picked.id))}
               >
                 Delete “{picked.name}”
               </DropdownMenuItem>
             </>
           ) : null}
-          {failed ? (
+          {(undone ?? unread) ? (
             <p role="alert" className="px-2 py-1 text-xs text-alert">
-              This browser did not save it.
+              {undone ?? unread}
             </p>
           ) : null}
         </DropdownMenuContent>
@@ -168,7 +169,7 @@ export function SavedViewsMenu({
             className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault()
-              saveName()
+              void saveName()
             }}
           >
             <DialogHeader>
@@ -176,7 +177,7 @@ export function SavedViewsMenu({
                 {editor?.id ? 'Rename view' : 'Save view'}
               </DialogTitle>
               <DialogDescription>
-                Keeps the search, the filters and the order, in this browser.
+                Keeps the search, the filters and the order.
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-2">
@@ -194,11 +195,7 @@ export function SavedViewsMenu({
                 }
               />
               <p id={errorId} role="alert" className="text-xs text-alert">
-                {failed
-                  ? 'This browser did not save it.'
-                  : editor?.name
-                    ? error
-                    : null}
+                {undone ?? (editor?.name ? error : null)}
               </p>
             </div>
             <DialogFooter>
@@ -209,7 +206,7 @@ export function SavedViewsMenu({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={error !== null}>
+              <Button type="submit" disabled={error !== null || busy}>
                 Save
               </Button>
             </DialogFooter>

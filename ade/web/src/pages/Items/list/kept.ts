@@ -2,52 +2,29 @@ import { useState } from 'react'
 import type { ItemKind } from '../types'
 import { defaultView, type View } from './view'
 
-/**
- * The last filters and the saved views. In this browser for now; the server
- * is to keep them (P19), and only this file will know.
- */
-
-export interface SavedView {
-  id: string
-  name: string
-  view: View
-}
-
 const lastKey = (kind: ItemKind) => `iii-items:1:${kind}:last`
-const savedKey = (kind: ItemKind) => `iii-items:1:${kind}:saved`
 
-function read<Value>(key: string, otherwise: Value): Value {
+function readLast(kind: ItemKind): View {
   try {
-    const raw = localStorage.getItem(key)
-    return raw === null ? otherwise : JSON.parse(raw)
+    const raw = localStorage.getItem(lastKey(kind))
+    return raw === null ? defaultView(kind) : JSON.parse(raw)
   } catch {
-    return otherwise
+    return defaultView(kind)
   }
 }
 
-/** False when the browser doesn't keep it. */
-function write(key: string, value: unknown): boolean {
-  try {
-    localStorage.setItem(key, JSON.stringify(value))
-    return true
-  } catch {
-    return false
-  }
-}
-
+/** The last filters, in this browser. The saved views are the server's. */
 export function useKeptView(kind: ItemKind) {
-  const [view, setView] = useState(() => read(lastKey(kind), defaultView(kind)))
+  const [view, setView] = useState(() => readLast(kind))
   return [
     view,
     (next: View) => {
       setView(next)
-      write(lastKey(kind), next)
+      try {
+        localStorage.setItem(lastKey(kind), JSON.stringify(next))
+      } catch {
+        // Full or blocked: then the next start has the usual filters.
+      }
     },
   ] as const
 }
-
-export const readSavedViews = (kind: ItemKind) =>
-  read<SavedView[]>(savedKey(kind), [])
-
-export const writeSavedViews = (kind: ItemKind, views: readonly SavedView[]) =>
-  write(savedKey(kind), views)
