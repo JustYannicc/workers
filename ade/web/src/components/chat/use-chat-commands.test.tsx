@@ -72,6 +72,7 @@ async function chat(over: Partial<Host> = {}) {
       clearFixed: null,
       goalFixed: null,
       openUsageLimits: null,
+      usageLimitsPending: false,
       ...host,
       ...over,
     })
@@ -352,9 +353,17 @@ describe('/usage-limits', () => {
   it('is there only where somebody knows the limits', async () => {
     await chat()
     expect(names()).not.toContain('/usage-limits')
-    expect(current.run(typed('/usage-limits'))).not.toBe(true)
+    expect(await run('/usage-limits')).toBe(false)
     await chat({ openUsageLimits: vi.fn() })
     expect(names()).toContain('/usage-limits')
+  })
+
+  it('is no message while nobody can say yet', async () => {
+    await chat({ usageLimitsPending: true })
+    expect(await run('/usage-limits')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith(
+      'Still asking which accounts there are. Try again in a moment.',
+    )
   })
 
   it('opens them and sends nothing; with words behind it, it is a message', async () => {

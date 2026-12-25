@@ -59,6 +59,8 @@ interface ChatCommandsHost {
   openModelPicker: (query: string) => void
   /** Shows how much of this chat's plan is used; null where nobody knows. */
   openUsageLimits: (() => void) | null
+  /** Nobody can say yet whether somebody does. */
+  usageLimitsPending: boolean
   /** Why no fresh session can start now. */
   clearFixed: string | null
   /** The next message starts a fresh session. */
@@ -96,12 +98,17 @@ export function useChatCommands(host: ChatCommandsHost): {
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const { openModelPicker, clearFixed, armFreshSession, goalFixed } = host
-  const { openUsageLimits } = host
+  const { openUsageLimits, usageLimitsPending } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
       ? 'This page is still loading. Try again in a moment.'
       : undefined
+    const limitsNotYet =
+      notYet ??
+      (usageLimitsPending
+        ? 'Still asking which accounts there are. Try again in a moment.'
+        : undefined)
     const sideFixed = inSideChat
       ? 'This is already a side chat. Ask in it directly.'
       : !sideChats
@@ -137,14 +144,15 @@ export function useChatCommands(host: ChatCommandsHost): {
         alone: true,
         run: armFreshSession,
       },
-      ...(openUsageLimits
+      ...(openUsageLimits || limitsNotYet
         ? [
             {
               command: '/usage-limits',
               description:
                 'Show how much of the plan is used, and when it is back',
+              disabled: limitsNotYet,
               alone: true,
-              run: openUsageLimits,
+              run: openUsageLimits ?? undefined,
             },
           ]
         : []),
@@ -171,6 +179,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     clearFixed,
     armFreshSession,
     openUsageLimits,
+    usageLimitsPending,
     goalFixed,
   ])
 

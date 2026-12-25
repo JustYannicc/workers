@@ -38,18 +38,20 @@ const list = () => ({
   ],
 })
 let fresh: () => Promise<unknown>
+let listed: () => Promise<unknown>
 const call = vi.fn(async (fn: string) =>
-  fn === 'harness::accounts::list' ? list() : fresh(),
+  fn === 'harness::accounts::list' ? listed() : fresh(),
 )
 
 let limits: ReturnType<typeof useUsageLimits>
+let current: string | null
 function Chat({ on }: { on: string }) {
   limits = useUsageLimits(on)
   if (!limits.shown) return null
   return (
     <UsageLimitsPanel
       limits={limits.shown}
-      current={null}
+      current={current}
       onClose={limits.close}
     />
   )
@@ -73,6 +75,8 @@ beforeEach(() => {
     accounts: true,
   })
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  listed = async () => list()
+  current = null
   fresh = async () => ({
     harnesses: [{ id: 'codex', accounts: [{ id: 'main', usage: usage(100) }] }],
   })
@@ -85,7 +89,13 @@ afterEach(async () => {
   setChatCapabilitiesForTests(null)
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
+
+const accounts = () =>
+  [...host.querySelectorAll('[data-usage-account]')].map(
+    (el) => el.textContent ?? '',
+  )
 
 describe('usage limits', () => {
   it('shows the last figures at once, with their age, and then new ones', async () => {
@@ -98,10 +108,6 @@ describe('usage limits', () => {
     await show('acp-codex')
     expect(host.innerHTML).toBe('')
     await act(async () => limits.open?.())
-    const accounts = () =>
-      [...host.querySelectorAll('[data-usage-account]')].map(
-        (el) => el.textContent ?? '',
-      )
     // The chat's own first; one nobody has read is not 0 %.
     expect(accounts()[0]).toMatch(/^Main.*40%.*Read an hour ago\.$/)
     expect(accounts()[1]).toMatch(/^Other.*Unknown/)
@@ -125,8 +131,79 @@ describe('usage limits', () => {
     await show('acp-codex')
     await act(async () => limits.open?.())
     expect(host.textContent).toContain('40%')
-    expect(host.textContent).toContain('Read an hour ago.')
+    expect(host.textContent).toContain(
+      'Couldn’t be read just now; these are from an hour ago.',
+    )
     expect(host.textContent).not.toContain('reading…')
+  })
+
+  it('has the account this chat runs on first', async () => {
+    current = 'other'
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    expect(accounts()[0]).toMatch(/^Other/)
+  })
+
+  it('reads the accounts again when it is opened', async () => {
+    await show('acp-codex')
+    const later = list()
+    later.harnesses[0].accounts.push({ id: 'new', name: 'New', usage: null })
+    listed = async () => later
+    await act(async () => limits.open?.())
+    expect(accounts()).toHaveLength(3)
+  })
+
+  it('asks again for a chat whose accounts were not there before', async () => {
+    listed = async () => ({ harnesses: [] })
+    await show('acp-codex')
+    expect(limits.open).toBeNull()
+    expect(limits.pending).toBe(false)
+    listed = async () => list()
+    await show('openai')
+    await show('nothing')
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await show('acp-codex')
+    expect(limits.open).not.toBeNull()
+  })
+
+  it('says so until the list has come, and asks again after one that did not', async () => {
+    vi.useFakeTimers()
+    listed = async () => Promise.reject(new Error('timeout'))
+    await show('acp-codex')
+    expect(limits.pending).toBe(true)
+    listed = async () => list()
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    expect(limits.pending).toBe(false)
+    expect(limits.open).not.toBeNull()
+  })
+
+  it('is still being read while the second of two readings is on its way', async () => {
+    const arrive: (() => void)[] = []
+    const read = fresh
+    fresh = () =>
+      new Promise((resolve) => {
+        arrive.push(() => void read().then(resolve))
+      })
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    await act(async () => limits.open?.())
+    await act(async () => arrive[0]())
+    expect(host.textContent).toContain('reading…')
+    await act(async () => arrive[1]())
+    expect(host.textContent).not.toContain('reading…')
+  })
+
+  it('moves its words on while it stays open, and reads nothing for that', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-25T12:00:00Z') })
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    const calls = call.mock.calls.length
+    expect(accounts()[0]).toContain('Resets')
+    await act(async () => vi.advanceTimersByTimeAsync(HOUR + 60_000))
+    expect(accounts()[0]).toContain('Reset since the last reading')
+    expect(accounts()[0]).toContain('Read an hour ago.')
+    expect(call).toHaveBeenCalledTimes(calls)
   })
 
   it('is not offered for a chat nobody knows the limits of', async () => {
@@ -137,6 +214,9 @@ describe('usage limits', () => {
     expect(host.textContent).toContain('Codex')
     // Another model or harness: those limits are not this chat's.
     await show('openai')
+    expect(host.innerHTML).toBe('')
+    // Back again, it doesn't open by itself.
+    await show('acp-codex')
     expect(host.innerHTML).toBe('')
   })
 

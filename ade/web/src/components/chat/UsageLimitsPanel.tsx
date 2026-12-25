@@ -2,6 +2,7 @@ import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Gauge, TrendingDown, TrendingUp, X } from '@iii-workers/icons'
 import { type CSSProperties, Fragment } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
+import { useRelativeClock } from '@/hooks/use-relative-clock'
 import type { OpenUsageLimits } from '@/hooks/use-usage-limits'
 import {
   type AccountLimits,
@@ -11,6 +12,7 @@ import {
   paceOf,
   readingNote,
   timeLeft,
+  windowAt,
   windowNote,
   windowSpoken,
 } from '@/lib/account-limits'
@@ -56,14 +58,17 @@ function WindowBar({
 function Account({
   account,
   named,
+  failed,
   times,
 }: {
   account: AccountLimits
   /** There are several: each says whose it is. */
   named: boolean
+  failed: boolean
   times: TimeStyle
 }) {
-  const note = readingNote(account, times)
+  useDateTimeFormat()
+  const note = readingNote(account, times, failed)
   return (
     <section
       data-usage-account={account.id}
@@ -76,15 +81,16 @@ function Account({
         </h4>
       ) : null}
       {account.usage && account.usage.windows.length > 0 ? (
-        <div className="grid grid-cols-[minmax(0,11rem)_minmax(3rem,1fr)_auto] items-center gap-x-3 gap-y-0.5 text-xs">
-          {account.usage.windows.map((window) => {
+        <div className="grid grid-cols-2 items-center gap-x-3 gap-y-0.5 text-xs @md:grid-cols-[minmax(0,11rem)_minmax(3rem,1fr)_auto]">
+          {account.usage.windows.map((read) => {
+            const window = windowAt(read, times.now)
             const pace = paceOf(window, times.now)
             const Pace = pace ? PACE_ICON[pace] : null
             return (
               <Fragment key={window.label}>
                 <span className="sr-only">{windowSpoken(window, times)}</span>
                 <span aria-hidden className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-ink-faint">
+                  <span className="min-w-0 text-ink-faint @md:truncate">
                     {window.label}
                   </span>
                   <span className="ml-auto shrink-0 font-medium text-ink tabular-nums">
@@ -94,14 +100,14 @@ function Account({
                 <WindowBar window={window} now={times.now} />
                 <span
                   aria-hidden
-                  className="flex items-center gap-2 whitespace-nowrap text-ink-faint tabular-nums"
+                  className="col-span-2 mb-1 flex items-center gap-2 whitespace-nowrap text-ink-faint tabular-nums @md:col-span-1 @md:mb-0"
                 >
                   {Pace && pace ? (
                     <span title={PACE_WORDS[pace]} className="inline-flex">
                       <Pace className="size-4" />
                     </span>
                   ) : null}
-                  <span className="ml-auto shrink-0">
+                  <span className="shrink-0 @md:ml-auto">
                     {windowNote(window, times)}
                   </span>
                 </span>
@@ -126,12 +132,13 @@ export function UsageLimitsPanel({
   onClose,
 }: {
   limits: OpenUsageLimits
-  /** The account this chat runs on, where that is known. */
+  /** The account this chat runs on; null: the default. */
   current: string | null
   onClose: () => void
 }) {
-  useDateTimeFormat()
-  const { family, now, reading } = limits
+  const { family, reading, failed } = limits
+  // Only the words move on by themselves; figures are read on opening.
+  const now = useRelativeClock(0)
   const first = current ?? family.defaultAccount
   const accounts = [
     ...family.accounts.filter(({ id }) => id === first),
@@ -143,7 +150,7 @@ export function UsageLimitsPanel({
       data-usage-limits={family.id}
       aria-label="Usage limits"
       aria-busy={reading}
-      className="mb-2 flex max-h-80 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-popover px-4 py-3 font-inter"
+      className="@container relative mb-2 flex max-h-80 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-popover px-4 py-3 font-inter"
     >
       <header className="flex items-start gap-2.5">
         <Gauge aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-faint" />
@@ -169,6 +176,7 @@ export function UsageLimitsPanel({
             key={account.id}
             account={account}
             named={!single}
+            failed={failed}
             times={{ now }}
           />
         ))}
