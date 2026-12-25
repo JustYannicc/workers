@@ -82,6 +82,26 @@ describe('the place of a dictation', () => {
     held.dispose()
   })
 
+  it('waits for the text of a stop in which one sentence failed', () => {
+    const place = placeIn('', '')
+    const controller = { ...dictating(), lastEndDiscarded: () => false }
+    const held = followDictation(controller, { holdPlace: () => place })
+    for (const status of ['starting', 'stopping', 'error'] as const) controller.to(status)
+    vi.advanceTimersByTime(60_000)
+    expect(place.release).not.toHaveBeenCalled()
+    expect(held.take()).toBe(place)
+  })
+
+  it('is given up at once when the dictation is thrown away', () => {
+    const place = placeIn('', '')
+    const controller = { ...dictating(), lastEndDiscarded: () => true }
+    followDictation(controller, { holdPlace: () => place })
+    controller.to('starting')
+    controller.to('idle')
+    vi.advanceTimersByTime(1)
+    expect(place.release).toHaveBeenCalledOnce()
+  })
+
   it('is not marked for who types in another field, or on an old console', () => {
     const holdPlace = vi.fn(() => placeIn('', ''))
     const controller = dictating()

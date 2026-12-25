@@ -68,7 +68,7 @@ import {
 import {
   flushPlaces,
   registerPlaceKeeper,
-  type SavedRange,
+  type SavedPlace,
 } from '@/lib/composer-place'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
@@ -1208,7 +1208,7 @@ export function Composer({
   // `lib/composer-place`.
   useEffect(() => {
     if (!externalInput) return
-    const hold = (saved?: SavedRange) =>
+    const hold = (saved?: SavedPlace | null) =>
       lexicalEditorRef.current
         ? holdLexicalPlace(lexicalEditorRef.current, saved)
         : null
@@ -1217,6 +1217,8 @@ export function Composer({
       element: () => lexicalEditorRef.current?.getRootElement() ?? null,
       hold: () => hold(),
       holdAt: hold,
+      text: () =>
+        lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null,
       subject: () => browseIdRef.current,
     })
   }, [composerId, externalInput, sessionId])

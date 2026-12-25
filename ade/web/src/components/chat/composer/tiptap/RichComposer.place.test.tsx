@@ -52,6 +52,7 @@ const driver: EditorDriver = {
     editor.view.dispatch(editor.state.tr.insertText(text))
   },
   undo: (dom) => editorOf(dom).commands.undo(),
+  selectAll: (dom) => editorOf(dom).commands.selectAll(),
 }
 
 describePlaces(RichComposerFromProps as never, driver)

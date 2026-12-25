@@ -82,11 +82,7 @@ export function placesInDraft(
 }
 
 /** The way back of `serializedMarkdownOffset`, by the same steps. */
-export function savedOffset(
-  text: string,
-  value: string,
-  offset: number,
-): number {
+function savedOffset(text: string, value: string, offset: number): number {
   if (text === value) return offset
   let index = 0
   let mapped = 0
@@ -101,7 +97,7 @@ export function savedOffset(
 }
 
 /** Where an offset in the document's own Markdown is in the document. */
-export function positionAt(map: RichDocMap, offset: number): number {
+function positionAt(map: RichDocMap, offset: number): number {
   return flatToPm(map, markdownToFlat(map, offset))
 }
 

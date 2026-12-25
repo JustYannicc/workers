@@ -9,6 +9,7 @@
  * text comes.
  */
 
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { composerTarget, requestComposerFocus } from './composer-insert'
 
 export interface PlaceAround {
@@ -31,18 +32,27 @@ export interface ComposerPlace {
   release(): void
 }
 
-/** A stretch of the saved draft; empty for a caret. */
-export interface SavedRange {
+/**
+ * A place in the saved draft, as what is written on either side of it once
+ * something stands there. An offset would not do: an empty code block has no
+ * line for one, and beside styled words one offset is two places.
+ */
+export interface SavedPlace {
+  /** The whole draft it is in. */
   text: string
-  from: number
-  to: number
+  /** Around the start of the selection. */
+  start: { before: string; after: string }
+  /** Around its end; the same for a caret. */
+  end: { before: string; after: string }
+  /** The files behind it: the text has no letter for a chip. */
+  behind: ReadonlySet<string>
 }
 
 /** A place in an editor on screen. */
 export interface EditorPlace {
   around(): PlaceAround
   insert(text: string, dictation?: Dictation): void
-  saved(): SavedRange
+  saved(): SavedPlace
   release(): void
 }
 
@@ -52,7 +62,10 @@ export interface PlaceKeeper {
   element(): Element | null
   /** At the caret or selection. Null while there is no editor. */
   hold(): EditorPlace | null
-  holdAt(range: SavedRange): EditorPlace | null
+  /** At a place in the text it holds now; null for its end. */
+  holdAt(place: SavedPlace | null): EditorPlace | null
+  /** The draft in it, as it is saved. */
+  text(): string | null
   /** The queued message in the editor; null for the person's own draft. */
   subject(): string | null
 }
@@ -73,7 +86,8 @@ interface Held {
   chatId?: string
   keeper: PlaceKeeper | null
   here: EditorPlace | null
-  saved: SavedRange | null
+  /** Null for the end of the draft. */
+  saved: SavedPlace | null
   /** What was in the editor: the place is in that, not in the next thing. */
   subject: string | null
   /** Text that came while a queued message was in its editor. */
@@ -91,9 +105,33 @@ export function connectStoredDrafts(next: StoredDrafts): () => void {
   }
 }
 
+/**
+ * The same place in what the draft is now. Text may have come before or behind
+ * the one it was in; in any other the place is not known, and guessing would
+ * put words into somebody's sentence, or in place of it.
+ */
+function placeIn(text: string, saved: SavedPlace | null): SavedPlace | null {
+  if (!saved || saved.text === text) return saved
+  const at = saved.text === '' ? -1 : text.indexOf(saved.text)
+  if (at < 0 || text.indexOf(saved.text, at + 1) >= 0) return null
+  const lead = text.slice(0, at)
+  const tail = text.slice(at + saved.text.length)
+  const within = ({ before, after }: { before: string; after: string }) => ({
+    before: lead + before,
+    after: after + tail,
+  })
+  return {
+    text,
+    start: within(saved.start),
+    end: within(saved.end),
+    behind: saved.behind,
+  }
+}
+
 function takeOver(place: Held, keeper: PlaceKeeper): boolean {
-  if (!place.saved || place.chatId !== keeper.chatId) return false
-  place.here = keeper.holdAt(place.saved)
+  const text = keeper.text()
+  if (text === null || place.chatId !== keeper.chatId) return false
+  place.here = keeper.holdAt(placeIn(text, place.saved))
   if (!place.here) return false
   place.keeper = keeper
   place.saved = null
@@ -122,7 +160,10 @@ export function registerPlaceKeeper(
       place.keeper = null
       if (place.waiting) {
         held.delete(place)
-        writeStored(place, place.waiting.text)
+        // Its chat was deleted: whoever spoke was told it had arrived.
+        if (!writeStored(place, place.waiting.text)) {
+          void copyTextToClipboard(place.waiting.text)
+        }
       }
     }
   }
@@ -141,34 +182,57 @@ export function flushPlaces(composerId: string): void {
   }
 }
 
-/** The stored draft, and where in it the place is. */
-function storedPlace(place: Held): SavedRange | null {
+/** What is on either side of the place in the stored draft; null without one. */
+function storedPlace(
+  place: Held,
+): { text: string; before: string; after: string; found: boolean } | null {
   const text =
     place.chatId === undefined ? null : (drafts?.text(place.chatId) ?? null)
   if (text === null) return null
-  const { saved } = place
-  // Somebody else wrote the draft meanwhile: behind all of it.
-  if (!saved || !text.startsWith(saved.text)) {
-    return { text, from: text.length, to: text.length }
-  }
-  return { text, from: saved.from, to: saved.to }
+  const at = placeIn(text, place.saved)
+  return at
+    ? { text, before: at.start.before, after: at.end.after, found: true }
+    : { text, before: text, after: '', found: false }
 }
+
+/** What a new line starts with to stay in the list or quote `line` is in. */
+function continued(line: string): string {
+  const [, quote, indent, number, dot, space, task] =
+    line.match(
+      /^((?:[ \t]*>[ \t]?)*)([ \t]*)(?:[-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?/,
+    ) ?? []
+  if (space === undefined) return line.match(/^(?:[ \t]*>[ \t]?)*/)?.[0] ?? ''
+  const marker = number
+    ? `${Number(number) + 1}${dot}`
+    : line.slice((quote + indent).length)[0]
+  return `${quote}${indent}${marker}${space}${task ? '[ ] ' : ''}`
+}
+
+const isInCode = (before: string) =>
+  (before.match(/^[ \t]*(```|~~~)/gm)?.length ?? 0) % 2 === 1
 
 function writeStored(place: Held, words: string): boolean {
   const at = storedPlace(place)
   if (!at || place.chatId === undefined || !drafts) return false
-  const { text, from, to } = at
+  const { text, before, after, found } = at
+  const line = before.slice(before.lastIndexOf('\n') + 1)
+  const lines = isInCode(before)
+    ? words
+    : words.replaceAll('\n', `\n${continued(line)}`)
+  const next = before + lines + after
   const moved = [...(drafts.places(place.chatId) ?? [])].map(
     ([id, offset]): [string, number] => [
       id,
-      offset <= from
+      !found
         ? offset
-        : Math.max(offset - (to - from), from) + words.length,
+        : place.saved?.behind.has(id)
+          ? next.length - (text.length - offset)
+          : Math.min(offset, before.length),
     ],
   )
   drafts.write(
     place.chatId,
-    text.slice(0, from) + words + text.slice(to),
+    next,
     moved.length > 0 ? new Map(moved) : undefined,
   )
   return true
@@ -258,13 +322,8 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
           ? { before: '', after: '', code: false }
           : place.here.around()
       }
-      const at = storedPlace(place)
-      const before = at?.text.slice(0, at.from) ?? ''
-      return {
-        before,
-        after: at?.text.slice(at.to) ?? '',
-        code: (before.match(/^[ \t]*(```|~~~)/gm)?.length ?? 0) % 2 === 1,
-      }
+      const { before = '', after = '' } = storedPlace(place) ?? {}
+      return { before, after, code: isInCode(before) }
     },
     insert(text, dictation) {
       if (!held.has(place) || place.waiting) return false

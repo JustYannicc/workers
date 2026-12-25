@@ -27,7 +27,11 @@ export function setPressedMic(mic: EventTarget | null): void {
   pressedMic = typeof Element !== 'undefined' && mic instanceof Element ? mic : null
 }
 
+/** After that nobody comes for the place any more. */
+const TEXT_MAY_COME_MS = 180_000
+
 interface Dictating {
+  lastEndDiscarded?(): boolean
   getState(): Pick<DictationState, 'status'>
   subscribe(listener: () => void): () => void
 }
@@ -48,11 +52,13 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
     over = isOver(controller.getState())
     if (was === over) return
     if (over) {
-      // Whoever takes the text does so before this; one thrown away has no taker.
+      // One sentence that failed says "error" too, and the text of the others
+      // is still on its way: the place waits for longer than a stop can take.
       const ended = place
+      const wait = controller.lastEndDiscarded?.() ? 0 : TEXT_MAY_COME_MS
       setTimeout(() => {
         if (place === ended) drop()
-      })
+      }, wait)
       return
     }
     drop()

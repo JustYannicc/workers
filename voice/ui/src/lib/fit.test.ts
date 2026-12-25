@@ -33,6 +33,20 @@ describe('spaces', () => {
     ['记录|文件', '日志', '记录日志文件'],
     ["C'est l'|", 'avion', "C'est l'avion"],
     ["the dogs'|", 'bowls', "the dogs' bowls"],
+    ['the dogs’|', 'bowls', 'the dogs’ bowls'],
+    ['„|“', 'Ja', '„Ja“'],
+    ['„Ja“|', 'und ging', '„Ja“ und ging'],
+    ['Er sagte „|“ und ging', 'ja', 'Er sagte „ja“ und ging'],
+    ['He said “|”', 'yes', 'He said “yes”'],
+    ['He said “yes”|', 'and left', 'He said “yes” and left'],
+    ['«|»', 'Ja', '«Ja»'],
+    ['Sie sagte «Ja»|', 'und ging', 'Sie sagte «Ja» und ging'],
+    ['»|«', 'Ja', '»Ja«'],
+    ['open the |.env', 'file', 'open the file .env'],
+    ['run `|`', 'npm test', 'run `npm test`'],
+    ['run `npm test`|', 'again', 'run `npm test` again'],
+    ['so **|**', 'bold', 'so **bold**'],
+    ['it costs $|', '50', 'it costs $50'],
   ])('%j and %j read %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)
   })
@@ -67,6 +81,14 @@ describe('capitals', () => {
     ['## |', 'the log', '## The log'],
     ['(It works.) |', 'the log is fine', '(It works.) The log is fine'],
     ['|', 'iPhone first', 'iPhone first'],
+    ['\uFFFC |', 'Look at this.', '\uFFFC Look at this.'],
+    ['one\n\uFFFC \uFFFC |', 'Look at this.', 'one\n\uFFFC \uFFFC Look at this.'],
+    ['Look at \uFFFC |', 'And fix it.', 'Look at \uFFFC and fix it.'],
+    ['He said no. |', 'The log is fine.', 'He said no. The log is fine.'],
+    ['So do I. |', 'The log is fine.', 'So do I. The log is fine.'],
+    ['Ask J. |', 'Smith about the log.', 'Ask J. Smith about the log.'],
+    ['|', 'src/main.ts is broken', 'src/main.ts is broken'],
+    ['Done. |', 'https://example.com is up', 'Done. https://example.com is up'],
   ])('%j and %j read %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)
   })
@@ -74,6 +96,7 @@ describe('capitals', () => {
   it.each([
     ['Bitte schau dir |', 'Das Protokoll an.', 'Bitte schau dir Das Protokoll an.'],
     ['Ich habe den |', 'Hund gesehen.', 'Ich habe den Hund gesehen.'],
+    ['Thomas will an |', 'Ostern kommen.', 'Thomas will an Ostern kommen.'],
   ])('leaves German as it was written: %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)
   })

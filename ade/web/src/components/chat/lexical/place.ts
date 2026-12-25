@@ -18,7 +18,7 @@ import {
 } from 'lexical'
 import {
   type EditorPlace,
-  type SavedRange,
+  type SavedPlace,
   typesOutside,
 } from '@/lib/composer-place'
 import { $isAttachmentNode } from './AttachmentNode'
@@ -96,31 +96,41 @@ function $offsetOf(flat: Flat, point: PointType): number {
   return flat.blocks.find(inside(node))?.start ?? flat.text.length
 }
 
-function $pointAt(flat: Flat, offset: number, point: PointType): void {
+/** `format`: between two styles, the one of the words that are meant. */
+function $pointAt(
+  flat: Flat,
+  offset: number,
+  point: PointType,
+  format?: number,
+): number {
   const block = lastOf(flat.blocks, ({ start }) => start <= offset)
   if (!block) {
     point.set('root', 0, 'element')
-    return
+    return 0
   }
   const leaves = flat.leaves.filter(({ node }) => block.node.isParentOf(node))
   const at = (leaf: Leaf) =>
     leaf.start <= offset && offset <= leaf.start + leaf.length
-  const text = leaves.find(
-    (leaf) => $isTextNode(leaf.node) && leaf.node.isSimpleText() && at(leaf),
+  const texts = leaves.flatMap((leaf) =>
+    $isTextNode(leaf.node) && leaf.node.isSimpleText() && at(leaf)
+      ? [{ node: leaf.node, start: leaf.start }]
+      : [],
   )
+  const text = texts.find(({ node }) => node.getFormat() === format) ?? texts[0]
   if (text) {
     point.set(text.node.getKey(), offset - text.start, 'text')
-    return
+    return text.node.getFormat()
   }
   const leaf = lastOf(leaves, at) ?? leaves.at(-1)
   if (!leaf) {
     point.set(block.node.getKey(), 0, 'element')
-    return
+    return 0
   }
   const parent = leaf.node.getParentOrThrow()
   const index = leaf.node.getIndexWithinParent()
   const before = offset <= leaf.start
   point.set(parent.getKey(), before ? index : index + 1, 'element')
+  return 0
 }
 
 /** Select a stretch counted in letters, as `$flat` counts them. */
@@ -138,31 +148,77 @@ export function $selectedLetters(): [number, number] | null {
   return a < b ? [a, b] : [b, a]
 }
 
-function $select(flat: Flat, from: number, to: number) {
+function $select(flat: Flat, from: number, to: number, format?: number) {
   const selection = $createRangeSelection()
-  $pointAt(flat, from, selection.anchor)
-  $pointAt(flat, to, selection.focus)
+  // Without it Lexical would part the styled words it is in.
+  selection.format = $pointAt(flat, from, selection.anchor, format)
+  $pointAt(flat, to, selection.focus, format)
   $setSelection(selection)
   return selection
 }
 
-/** Where `position` in `before` is in `after`: behind what was put there. */
-function follow(before: string, after: string, position: number): number {
-  const shared = Math.min(before.length, after.length)
-  let prefix = 0
-  while (prefix < shared && before[prefix] === after[prefix]) prefix += 1
-  let suffix = 0
+/** One change of the text: `from` to `to` became `added` letters. */
+interface Change {
+  from: number
+  to: number
+  added: number
+}
+
+/** The change that typing over `from` to `to` makes, if it is the one made. */
+function typedOver(
+  was: string,
+  is: string,
+  from: number,
+  to: number,
+): Change | null {
+  const added = is.length - (was.length - (to - from))
+  const fits =
+    added >= 0 &&
+    was.slice(0, from) === is.slice(0, from) &&
+    was.slice(to) === is.slice(from + added)
+  return fits ? { from, to, added } : null
+}
+
+/**
+ * What changed. The letters alone don't tell which of two like ones is new
+ * (a space typed before a space), so the caret says it where it can.
+ */
+function changeOf(
+  was: string,
+  is: string,
+  caretWas: readonly [number, number] | null,
+  caretIs: readonly [number, number] | null,
+): Change {
+  if (caretWas) {
+    const typed = typedOver(was, is, caretWas[0], caretWas[1])
+    if (typed) return typed
+  }
+  const gone = was.length - is.length
+  if (caretIs && gone > 0) {
+    const deleted = typedOver(was, is, caretIs[0], caretIs[0] + gone)
+    if (deleted) return deleted
+  }
+  const shared = Math.min(was.length, is.length)
+  let from = 0
+  while (from < shared && was[from] === is[from]) from += 1
+  let same = 0
   while (
-    suffix < shared - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+    same < shared - from &&
+    was[was.length - 1 - same] === is[is.length - 1 - same]
   ) {
-    suffix += 1
+    same += 1
   }
-  if (position < prefix) return position
-  if (position >= before.length - suffix) {
-    return position + after.length - before.length
+  return { from, to: was.length - same, added: is.length - same - from }
+}
+
+/** Behind what was put at `position`; `before` it for the end of a selection. */
+function follow(position: number, change: Change, before = false): number {
+  const { from, to, added } = change
+  if (position < from || (before && position === from)) return position
+  if (position > to || (position === to && !(before && from === to))) {
+    return position + added - (to - from)
   }
-  return after.length - suffix
+  return before ? from : from + added
 }
 
 const isCodeAt = (flat: Flat, offset: number) =>
@@ -179,100 +235,103 @@ function copyOf(editor: LexicalEditor): LexicalEditor {
   })
 }
 
-/** Where `offset` in `flat` is in the text the draft is saved as. */
-function savedOffsets(
+/** What is written on either side of `offset` once something stands there. */
+function writtenAround(
   editor: LexicalEditor,
-  text: string,
-  offsets: number[],
-): number[] {
-  try {
-    const state = JSON.stringify(editor.getEditorState().toJSON())
-    return offsets.map((offset) => {
-      const copy = copyOf(editor)
-      copy.setEditorState(copy.parseEditorState(state))
-      copy.update(
-        () => void $select($flat(), offset, offset).insertText(PLACE_MARK),
-        { discrete: true },
-      )
-      const at = copy
-        .getEditorState()
-        .read(() => $exportComposerMarkdown())
-        .indexOf(PLACE_MARK)
-      return at < 0 ? text.length : at
-    })
-  } catch {
-    return offsets.map(() => text.length)
-  }
+  offset: number,
+  format?: number,
+): { before: string; after: string } {
+  const copy = copyOf(editor)
+  copy.setEditorState(
+    copy.parseEditorState(JSON.stringify(editor.getEditorState().toJSON())),
+  )
+  copy.update(
+    () => void $select($flat(), offset, offset, format).insertText(PLACE_MARK),
+    { discrete: true },
+  )
+  const [before, after = ''] = copy
+    .getEditorState()
+    .read(() => $exportComposerMarkdown())
+    .split(PLACE_MARK)
+  return { before, after }
 }
 
 /** And the way back, for the editor that opened that text. */
-function flatOffset(
+function readBack(
   editor: LexicalEditor,
-  flat: string,
-  { text }: SavedRange,
-  offset: number,
-): number {
-  let letters: number
-  try {
-    const copy = copyOf(editor)
-    copy.update(
-      () =>
-        $fillComposerMarkdown(
-          text.slice(0, offset) + PLACE_MARK + text.slice(offset),
-        ),
-      { discrete: true },
+  flat: Flat,
+  { before, after }: { before: string; after: string },
+  behind: ReadonlySet<string>,
+): { at: number; format: number } | null {
+  const copy = copyOf(editor)
+  copy.update(() => $fillComposerMarkdown(before + PLACE_MARK + after), {
+    discrete: true,
+  })
+  const found = copy.getEditorState().read(() => {
+    const { text, leaves } = $flat()
+    const at = text.indexOf(PLACE_MARK)
+    const leaf = leaves.find(
+      ({ start, length }) => start <= at && at < start + length,
     )
-    letters = copy.getEditorState().read(() => $flat().text.indexOf(PLACE_MARK))
-  } catch {
-    letters = -1
+    const format = $isTextNode(leaf?.node) ? leaf.node.getFormat() : 0
+    return at < 0 ? null : { at, format }
+  })
+  if (!found) return null
+  let { at } = found
+  // The saved text has no letter for a chip.
+  for (const { node, start } of flat.leaves) {
+    if (!$isAttachmentNode(node)) continue
+    if (start < at || (start === at && !behind.has(node.getId()))) at += 1
   }
-  if (letters < 0) return flat.length
-  // The saved text has no letter for a chip: the place is behind one there.
-  let at = 0
-  while (at < flat.length && (letters > 0 || flat[at] === CHIP_MARK)) {
-    if (flat[at] !== CHIP_MARK) letters -= 1
-    at += 1
-  }
-  return at
+  return at <= flat.text.length ? { at, format: found.format } : null
 }
 
-/** The caret or selection, or a stretch of the saved text, for text to come. */
+/** The caret or selection, or a place in the saved text, for text to come. */
 export function holdLexicalPlace(
   editor: LexicalEditor,
-  saved?: SavedRange,
+  saved?: SavedPlace | null,
 ): EditorPlace {
   const read = <T>(run: (flat: Flat) => T) =>
     editor.getEditorState().read(() => run($flat()))
-  let { text, from, to } = read((flat) => {
+  const marked = read((flat) => {
     const end = flat.text.length
-    if (saved) {
-      return {
-        text: flat.text,
-        from: flatOffset(editor, flat.text, saved, saved.from),
-        to: flatOffset(editor, flat.text, saved, saved.to),
-      }
+    if (saved !== undefined) {
+      const [start, stop] = saved
+        ? [saved.start, saved.end].map((each) =>
+            readBack(editor, flat, each, saved.behind),
+          )
+        : []
+      return start && stop
+        ? { text: flat.text, from: start.at, to: stop.at, format: start.format }
+        : { text: flat.text, from: end, to: end, format: undefined }
     }
-    const [start, stop] = $selectedLetters() ?? [end, end]
-    return { text: flat.text, from: start, to: stop }
+    const selection = $getSelection()
+    const [from, to] = $selectedLetters() ?? [end, end]
+    const format = $isRangeSelection(selection) ? selection.format : undefined
+    return { text: flat.text, from, to, format }
   })
+  const { format } = marked
+  let { text, from, to } = marked
   // A select-all is mostly left over from a copy: nobody wants it replaced.
   const whole = to > from && from === 0 && to === text.length
   if (whole) from = to
   const taken = text.slice(from, to)
-  const stop = editor.registerUpdateListener(({ editorState }) => {
-    const next = editorState.read(() => $flat().text)
-    if (next === text) return
-    const caret = from === to
-    from = follow(text, next, from)
-    // Typed right behind a selection is no part of it.
-    to = caret
-      ? from
-      : Math.max(
-          from,
-          next.length - follow(mirror(text), mirror(next), text.length - to),
-        )
-    text = next
-  })
+  const stop = editor.registerUpdateListener(
+    ({ editorState, prevEditorState }) => {
+      const next = editorState.read(() => $flat().text)
+      if (next === text) return
+      const change = changeOf(
+        text,
+        next,
+        prevEditorState.read($selectedLetters),
+        editorState.read($selectedLetters),
+      )
+      const caret = from === to
+      from = follow(from, change)
+      to = caret ? from : Math.max(from, follow(to, change, true))
+      text = next
+    },
+  )
   const range = () =>
     text.slice(from, to) === taken ? { from, to } : { from: to, to }
 
@@ -298,13 +357,14 @@ export function holdLexicalPlace(
                 focus: $offsetOf(flat, selection.focus),
               }
             : null
+          const [first, last] = $selectedLetters() ?? [0, 0]
           // The caret goes along only for who left it there.
           const followed =
             !caret ||
-            whole ||
-            (Math.min(caret.anchor, caret.focus) === from &&
-              Math.max(caret.anchor, caret.focus) === to)
-          const place = $select(flat, at.from, at.to)
+            (whole
+              ? first === 0 && last === flat.text.length && last > 0
+              : first === from && last === to)
+          const place = $select(flat, at.from, at.to, format)
           if (isCodeAt(flat, at.from)) place.insertRawText(words)
           else {
             words.split('\n').forEach((line, index) => {
@@ -336,16 +396,20 @@ export function holdLexicalPlace(
     },
     saved() {
       const at = range()
-      const out = editor.getEditorState().read(() => $exportComposerMarkdown())
-      const [start, end] = savedOffsets(
-        editor,
-        out,
-        at.from === at.to ? [at.from] : [at.from, at.to],
-      )
-      return { text: out, from: start, to: end ?? start }
+      return {
+        text: editor.getEditorState().read(() => $exportComposerMarkdown()),
+        start: writtenAround(editor, at.from, format),
+        end: writtenAround(editor, at.to, format),
+        behind: read(
+          (flat) =>
+            new Set(
+              flat.leaves.flatMap(({ node, start }) =>
+                start >= at.to && $isAttachmentNode(node) ? [node.getId()] : [],
+              ),
+            ),
+        ),
+      }
     },
     release: stop,
   }
 }
-
-const mirror = (text: string) => [...text].reverse().join('')

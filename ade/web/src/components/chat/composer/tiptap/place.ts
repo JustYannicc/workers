@@ -1,9 +1,10 @@
 import { type Editor, Extension } from '@tiptap/core'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Mark, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
   type EditorState,
   Plugin,
   PluginKey,
+  Selection,
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
@@ -65,12 +66,25 @@ export const ComposerPlacesExtension = Extension.create({
 const words = (doc: ProseMirrorNode, from: number, to: number) =>
   doc.textBetween(from, to, '\n', '\uFFFC')
 
+/** `pos`, or the nearest place in a line: a place can end up between two. */
+export function inlineAt(doc: ProseMirrorNode, pos: number): number {
+  const $pos = doc.resolve(Math.min(pos, doc.content.size))
+  return $pos.parent.inlineContent ? $pos.pos : Selection.near($pos, -1).from
+}
+
 let numbered = 0
+
+interface Range {
+  from: number
+  to: number
+}
 
 export interface MarkedPlace {
   /** The selection it was marked with is gone or changed: behind it. */
-  range(): { from: number; to: number }
+  range(): Range
   around(): PlaceAround
+  /** The style of what goes there. */
+  marksAt(range: Range): readonly Mark[]
   /** The caret is still where it was marked. */
   followed(): boolean
   release(): void
@@ -78,69 +92,132 @@ export interface MarkedPlace {
 
 export function markPlace(
   editor: Editor,
-  { from, to }: { from: number; to: number } = editor.state.selection,
+  given?: Range & { marks?: readonly Mark[] },
 ): MarkedPlace {
-  const { doc } = editor.state
-  const all = words(doc, 0, doc.content.size)
+  const { doc, selection, storedMarks } = editor.state
+  const { from, to } = given ?? selection
   const taken = words(doc, from, to)
   // A select-all is mostly left over from a copy: nobody wants it replaced.
-  const end = doc.content.size
-  const whole = taken !== '' && taken === all
-  const last = TextSelection.atEnd(doc)
-  const range = whole ? { from: last.from, to: last.from } : { from, to }
+  const whole = taken !== '' && taken === words(doc, 0, doc.content.size)
+  const start = whole ? TextSelection.atEnd(doc).from : inlineAt(doc, from)
+  const range =
+    whole || taken === ''
+      ? { from: start, to: start }
+      : { from: start, to: inlineAt(doc, to) }
+  // Beside styled words one position is two places, told apart by the style.
+  const style =
+    given?.marks ??
+    (whole || !selection.empty
+      ? doc.resolve(range.from).marks()
+      : (storedMarks ?? selection.$from.marks()))
   numbered += 1
   const id = numbered
-  const change = (
-    next: (places: Map<number, { from: number; to: number }>) => void,
-  ) => {
+  const change = (next: (places: Map<number, Range>) => void) => {
     if (editor.isDestroyed) return
     const places = new Map(placesOf(editor.state))
     next(places)
     editor.view.dispatch(setPlaces(editor.state.tr, places))
   }
   change((places) => places.set(id, range))
-  const place = () =>
-    placesOf(editor.state).get(id) ?? {
-      from: Math.min(end, TextSelection.atEnd(editor.state.doc).from),
-      to: TextSelection.atEnd(editor.state.doc).from,
-    }
   const kept = whole ? '' : taken
+  const now = (): Range => {
+    const { doc: current } = editor.state
+    const at = placesOf(editor.state).get(id)
+    if (!at) {
+      const { from: end } = TextSelection.atEnd(current)
+      return { from: end, to: end }
+    }
+    const first = inlineAt(current, at.from)
+    return {
+      from: first,
+      to: at.to === at.from ? first : inlineAt(current, at.to),
+    }
+  }
+  const rangeNow = (): Range => {
+    const at = now()
+    const same = words(editor.state.doc, at.from, at.to) === kept
+    return same ? at : { from: at.to, to: at.to }
+  }
   return {
-    range() {
-      const at = place()
-      const same = words(editor.state.doc, at.from, at.to) === kept
-      return same ? at : { from: at.to, to: at.to }
-    },
+    range: rangeNow,
     around() {
-      const { from: start, to: stop } = this.range()
-      const now = editor.state.doc
+      const { from: before, to: after } = rangeNow()
+      const { doc: current } = editor.state
       return {
-        before: words(now, 0, start),
-        after: words(now, stop, now.content.size),
-        code: now.resolve(start).parent.type.spec.code === true,
+        before: words(current, 0, before),
+        after: words(current, after, current.content.size),
+        code: current.resolve(before).parent.type.spec.code === true,
       }
     },
+    marksAt({ from: at, to: until }) {
+      const { doc: current } = editor.state
+      const $at = current.resolve(at)
+      if (at !== until) return $at.marksAcross(current.resolve(until)) ?? []
+      const beside = [$at.nodeBefore, $at.nodeAfter].some((node) =>
+        Mark.sameSet(node?.marks ?? Mark.none, style),
+      )
+      return beside ? style : $at.marks()
+    },
     followed() {
-      const { selection } = editor.state
-      const at = place()
-      return whole || (selection.from === at.from && selection.to === at.to)
+      const { selection: caret, doc: current } = editor.state
+      if (whole) {
+        const all = words(current, 0, current.content.size)
+        return all !== '' && words(current, caret.from, caret.to) === all
+      }
+      const at = now()
+      return (
+        words(current, 0, caret.from) === words(current, 0, at.from) &&
+        words(current, 0, caret.to) === words(current, 0, at.to)
+      )
     },
     release: () => change((places) => places.delete(id)),
   }
 }
 
-/** One spoken line, in the style of the words it goes into. */
-export function insertLine(
+const itemAt = ({ $from }: Selection) =>
+  $from.depth > 1 && ['listItem', 'taskItem'].includes($from.node(-1).type.name)
+    ? $from.node(-1).type.name
+    : null
+
+/** Lines there are read as a draft is; in a list or quote they go on with it. */
+export function takesLines({ state }: Editor, at: number): boolean {
+  const $at = state.doc.resolve(at)
+  if ($at.parent.type.spec.code) return false
+  for (let { depth } = $at; depth > 0; depth -= 1) {
+    const { name } = $at.node(depth).type
+    if (['listItem', 'taskItem', 'blockquote'].includes(name)) return false
+  }
+  return true
+}
+
+/** Spoken words in the style of the place, a new line as Enter would make it. */
+export function insertLines(
   editor: Editor,
   text: string,
-  { from, to }: { from: number; to: number },
+  { from, to }: Range,
+  marks: readonly Mark[],
   dictation?: Dictation,
 ): void {
-  const tr = markAsClipboardEdit(
-    editor.state.tr.insertText(text, from, to),
-    'paste',
-  )
-  if (dictation) markAsDictation(tr, dictation)
-  tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(to)))
-  editor.view.dispatch(tr.scrollIntoView())
+  const code = editor.state.doc.resolve(from).parent.type.spec.code === true
+  const lines = code ? [text] : text.split('\n')
+  let chain = editor.chain().command(({ tr }) => {
+    markAsClipboardEdit(tr, 'paste')
+    if (dictation) markAsDictation(tr, dictation)
+    tr.setSelection(TextSelection.create(tr.doc, from, to)).deleteSelection()
+    return true
+  })
+  lines.forEach((line, index) => {
+    if (index > 0) {
+      const item = itemAt(TextSelection.create(editor.state.doc, from))
+      chain = item ? chain.splitListItem(item) : chain.splitBlock()
+    }
+    chain = chain.command(({ tr, state }) => {
+      if (line === '') return true
+      const at = tr.selection.from
+      tr.insert(at, state.schema.text(line, code ? [] : marks))
+      tr.setSelection(TextSelection.create(tr.doc, at + line.length))
+      return true
+    })
+  })
+  chain.scrollIntoView().run()
 }
