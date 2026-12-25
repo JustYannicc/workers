@@ -98,7 +98,7 @@ function Account({
                 >
                   {Pace && pace ? (
                     <span title={PACE_WORDS[pace]} className="inline-flex">
-                      <Pace className="size-3.5" />
+                      <Pace className="size-4" />
                     </span>
                   ) : null}
                   <span className="ml-auto shrink-0">
