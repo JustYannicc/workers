@@ -1010,13 +1010,22 @@ async fn without_whole_lists_every_merge_asks() {
             assert!(said.contains(entry), "{said}");
         }
     }
-    // One that went out of use says nothing.
-    let old = json!({ "ask": [], "refuse": [], "merge": [] });
+    // One that went out of use changes nothing, and the log says so once.
+    let old = json!({ "ask": [], "refuse": [], "merge": ["acme/billing"] });
     let (day, start) = a_day(old).await;
-    day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
+    for _ in 0..2 {
+        day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
+    }
+    let said = |day: &Day| {
+        let log = std::fs::read_to_string(day.folder.path().join("log")).unwrap();
+        log.matches("repository_rules.merge is not read any more")
+            .count()
+    };
+    assert_eq!(said(&day), 1);
     // Read anew for each call.
     let (day, start) = a_day(listed()).await;
     day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
+    assert_eq!(said(&day), 0);
     *day.engine.configuration.lock().unwrap() = None;
     let said = day.stays_open(&start, |_| {}, OPEN, &call(json!({}))).await;
     assert!(said.contains("ask_first"), "{said}");

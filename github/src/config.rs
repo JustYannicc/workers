@@ -172,6 +172,11 @@ impl Config {
     pub fn from_json(value: &Value) -> anyhow::Result<Config> {
         let config: Self = serde_json::from_value(value.clone())?;
         config.webhooks.notifications.validate()?;
+        if !value["repository_rules"]["merge"].is_null() {
+            // The entry is read for every call.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!("{OLD_MERGE}"));
+        }
         if !crate::webhooks::valid_watch_days(config.webhooks.max_watch_days) {
             anyhow::bail!(
                 "webhooks.max_watch_days must be 1..=30 (tunnel leases last at most 30 days)"
@@ -183,6 +188,9 @@ impl Config {
         Ok(config)
     }
 }
+
+/// For whoever still has the list of an earlier version.
+const OLD_MERGE: &str = "repository_rules.merge is not read any more and can go: github::pr::merge runs in every repository that nobody but the signed-in account can write to. To be asked about one, put it on repository_rules.ask.";
 
 /// Expand `${NAME}` occurrences against the process environment. An unset
 /// variable expands to empty (with a warning); a `${` without a closing `}`

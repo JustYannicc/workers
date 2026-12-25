@@ -380,7 +380,8 @@ looked for: only who owns the repository can let one in.
 one that these rules are kept in. An entry that GitHub knows by another name, or a
 missing `ask` or `refuse`, mean that a person is asked everywhere. While an entry
 of `refuse` says nothing, neither function merges anything (`rules_unreadable`).
-The list `merge` of earlier versions is not read any more.
+The list `merge` of earlier versions is not read any more: while it is there, the
+worker says so once in its log.
 
 All of this has to hold, looked at right before the merge. What GitHub does not
 say counts as missing:
