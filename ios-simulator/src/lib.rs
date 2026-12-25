@@ -5,7 +5,6 @@
 pub mod bridge;
 pub mod config;
 pub mod configuration;
-pub mod control;
 pub mod events;
 pub mod functions;
 pub mod input;

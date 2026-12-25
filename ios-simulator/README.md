@@ -79,7 +79,7 @@ A person at a console can take control of a simulator
 (`ios-simulator::control`), and touching the live screen takes it while nobody
 else has it. Until it ends, **only they act there**: everybody else's gestures,
 typing, buttons, apps, URLs, `open`, boots, shutdowns, erases and deletes are
-refused at once with `busy: a person has control of this simulator`, be it an
+refused at once with `busy: a person has control of this device`, be it an
 agent, a script or another console. `screenshot`, `recording::start` and
 `recording::stop` are refused alike, since a password can be on the screen, and
 a recording an agent started ends there and is saved. Another person may go on

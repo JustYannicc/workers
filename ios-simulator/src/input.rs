@@ -109,128 +109,9 @@ fn key(usage: u32, phase: &str) -> Value {
     json!({ "op": "key", "usage": usage, "phase": phase })
 }
 
-/// What is down on one simulator: a touch, buttons, keys. Whoever is cut off in
-/// the middle can't lift them any more, so somebody else has to.
-#[derive(Default)]
-pub struct Pressed(Vec<(String, Value)>);
-
-impl Pressed {
-    /// Follow a command on its way to the simulator.
-    pub fn note(&mut self, cmd: &Value) {
-        let what = match cmd["op"].as_str() {
-            Some("touch") => "touch".to_string(),
-            Some("button") => format!("button {}", cmd["button"]),
-            Some("key") => format!("key {}", cmd["usage"]),
-            _ => return,
-        };
-        let known = self.0.iter().position(|(w, _)| *w == what);
-        match (cmd["phase"].as_str(), known) {
-            (Some("up"), Some(i)) => {
-                self.0.remove(i);
-            }
-            // A finger is lifted where it is, not where it came down.
-            (Some("down" | "move"), Some(i)) => self.0[i].1 = cmd.clone(),
-            (Some("down"), None) => self.0.push((what, cmd.clone())),
-            _ => {}
-        }
-    }
-
-    /// The commands that lift everything, the last pressed first.
-    pub fn let_go(&mut self) -> Vec<Value> {
-        let lift = |(_, mut cmd): (String, Value)| {
-            cmd["phase"] = json!("up");
-            cmd
-        };
-        self.0.drain(..).rev().map(lift).collect()
-    }
-}
-
-/// One step of a composed gesture: a bridge command, then a pause.
-pub type Step = (Value, u64);
-
-fn touch(phase: &str, x: f64, y: f64, second: Option<(f64, f64)>) -> Value {
-    let mut v = json!({ "op": "touch", "phase": phase, "x": x, "y": y });
-    if let Some((x2, y2)) = second {
-        v["x2"] = json!(x2);
-        v["y2"] = json!(y2);
-    }
-    v
-}
-
-/// ~60 Hz moves: SimulatorKit drops drags closer than 16 ms apart.
-const MOVE_MS: u64 = 17;
-
-/// Down, ~60 Hz moves, up: finger positions as a function of progress `t`
-/// in 0..=1, with an optional second finger (pinch).
-fn drag(
-    duration_ms: u64,
-    first: impl Fn(f64) -> (f64, f64),
-    second: impl Fn(f64) -> Option<(f64, f64)>,
-) -> Vec<Step> {
-    let steps = (duration_ms / MOVE_MS).clamp(2, 600);
-    let (x0, y0) = first(0.0);
-    let mut out = vec![(touch("down", x0, y0, second(0.0)), MOVE_MS)];
-    for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let (x, y) = first(t);
-        out.push((touch("move", x, y, second(t)), MOVE_MS));
-    }
-    let (x1, y1) = first(1.0);
-    out.push((touch("up", x1, y1, second(1.0)), 0));
-    out
-}
-
-pub fn tap(x: f64, y: f64, hold_ms: u64) -> Vec<Step> {
-    vec![
-        (touch("down", x, y, None), hold_ms.max(40)),
-        (touch("up", x, y, None), 0),
-    ]
-}
-
-pub fn swipe(from: (f64, f64), to: (f64, f64), duration_ms: u64) -> Vec<Step> {
-    drag(
-        duration_ms,
-        |t| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t),
-        |_| None,
-    )
-}
-
-/// Two fingers on a diagonal through `center`, `from`→`to` pixels apart:
-/// `to > from` zooms in, `to < from` zooms out.
-pub fn pinch(center: (f64, f64), from: f64, to: f64, duration_ms: u64) -> Vec<Step> {
-    let half = move |t: f64| (from + (to - from) * t) / 2.0 / std::f64::consts::SQRT_2;
-    drag(
-        duration_ms,
-        move |t| (center.0 - half(t), center.1 - half(t)),
-        move |t| Some((center.0 + half(t), center.1 + half(t))),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_is_down_is_lifted_where_it_is() {
-        let mut pressed = Pressed::default();
-        for cmd in [
-            key(SHIFT, "down"),
-            key(4, "down"),
-            key(4, "up"),
-            touch("down", 1.0, 1.0, None),
-            touch("move", 5.0, 9.0, None),
-        ] {
-            pressed.note(&cmd);
-        }
-        assert_eq!(
-            pressed.let_go(),
-            [touch("up", 5.0, 9.0, None), key(SHIFT, "up")]
-        );
-        assert!(pressed.let_go().is_empty());
-        // The rest of a drag that was cut off presses nothing.
-        pressed.note(&touch("move", 6.0, 9.0, None));
-        assert!(pressed.let_go().is_empty());
-    }
 
     #[test]
     fn letters_digits_and_symbols_map_to_us_usages() {
@@ -277,28 +158,5 @@ mod tests {
             vec![(0xe3, "down"), (0x19, "down"), (0x19, "up"), (0xe3, "up")]
         );
         assert!(chord_commands(&["hyper".into()]).is_err());
-    }
-
-    #[test]
-    fn swipe_starts_and_ends_on_the_endpoints() {
-        let steps = swipe((100.0, 800.0), (100.0, 200.0), 300);
-        assert_eq!(steps.first().unwrap().0["phase"], "down");
-        assert_eq!(steps.first().unwrap().0["y"], 800.0);
-        let last = &steps.last().unwrap().0;
-        assert_eq!(
-            (last["phase"].as_str(), last["y"].as_f64()),
-            (Some("up"), Some(200.0))
-        );
-    }
-
-    #[test]
-    fn pinch_moves_two_fingers_apart_around_the_center() {
-        let steps = pinch((500.0, 1000.0), 100.0, 400.0, 200);
-        let spread = |v: &Value| v["x2"].as_f64().unwrap() - v["x"].as_f64().unwrap();
-        let first = &steps.first().unwrap().0;
-        let last = &steps.last().unwrap().0;
-        assert!(spread(last) > spread(first) * 3.9);
-        let mid = (first["x"].as_f64().unwrap() + first["x2"].as_f64().unwrap()) / 2.0;
-        assert!((mid - 500.0).abs() < 1e-9);
     }
 }

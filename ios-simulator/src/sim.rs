@@ -21,14 +21,14 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine;
+use iii_device_control::{Act, Asked, Controls, called_by_a_chat, now_ms};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{Mutex, Notify};
 
-use crate::bridge::{Bridge, Bridges, now_ms};
+use crate::bridge::{Bridge, Bridges};
 use crate::config::SharedConfig;
-use crate::control::{Act, Asked, Controls, called_by_a_chat};
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, MediaChangedEvent};
 use crate::input;
 use crate::simctl::{Device, Runtime, is_udid};

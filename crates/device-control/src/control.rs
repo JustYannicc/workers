@@ -1,5 +1,5 @@
-//! Who may act on a simulator right now. A person at the console can take
-//! control (`ios-simulator::control`): until they give it back, or stop
+//! Who may act on a device right now. A person at the console can take control
+//! (the worker's `control` function): until they give it back, or stop
 //! renewing it, everybody else is refused at once, and what was under way
 //! ends first. The same rules as the wheel of the `computer` worker.
 //!
@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::bridge::now_ms;
+use crate::now_ms;
 
 /// One hold lasts at most this long: whoever has control renews it, and one
 /// who went away lets go within a minute.
@@ -24,9 +24,10 @@ pub const MAX_SECONDS: u64 = 60;
 /// same: a simulator that hangs is no reason to keep a person from it.
 const ACT_ENDS_WITHIN: Duration = Duration::from_secs(5);
 
-const STOPPED: &str = "stopped: a person took control of this simulator";
-const BUSY: &str = "busy: a person has control of this simulator. Wait until `control` is gone \
-from ios-simulator::devices::list, then take a new screenshot: they may have changed the screen";
+const STOPPED: &str = "stopped: a person took control of this device";
+const BUSY: &str = "busy: a person has control of this device. Wait until `control` is gone \
+from this \
+worker's devices::list, then take a new screenshot: they may have changed the screen";
 
 /// Whether an agent's chat makes this call: the harness names the chat on the
 /// call itself, or in the baggage of its turn. Read it in the handler's own
