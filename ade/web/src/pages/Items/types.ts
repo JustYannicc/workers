@@ -93,6 +93,8 @@ export type ProblemCode =
   | 'base_moved'
   /** The first of two steps was done, the second wasn't; `message` says. */
   | 'half_done'
+  /** The service doesn't know yet whether it can go in: nothing was merged. */
+  | 'merge_unknown'
 
 export interface Problem {
   code: ProblemCode
