@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
   setDraftText: vi.fn(),
   append: vi.fn(),
   updateDir: vi.fn(),
-  stream: vi.fn<ChatBackend['stream']>(async function* () {}),
+  stream: vi.fn<ChatBackend['stream']>(async function* (_text, _model, to) {
+    to?.onSent?.()
+    yield* []
+  }),
   composer: null as null | {
     submitBlocked?: boolean
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
