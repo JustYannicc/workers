@@ -44,7 +44,7 @@ export default function ItemsPage({
 }: ItemsPageProps) {
   const queries = useQueryClient()
   const { workers, isPending, error, refetch } = useItemWorkers()
-  const { sources } = useItemSources(kind, workers)
+  const { sources, failed } = useItemSources(kind, workers)
   useItemsChange(kind, workers, visible)
   const reading = useIsFetching({ queryKey: ['items'] }) > 0
   const [open, setOpen] = usePaneState<ItemRow | null>(
@@ -101,6 +101,7 @@ export default function ItemsPage({
                 kind={kind}
                 workers={workers}
                 sources={sources}
+                sourceProblems={failed}
                 visible={visible && !(open && narrow)}
                 selectedId={open?.id ?? null}
                 onSelect={setOpen}

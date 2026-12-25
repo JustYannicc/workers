@@ -48,9 +48,17 @@ export function mergeLists(pages: readonly ListPage[]): MergedList {
     if (!problems.has(key)) problems.set(key, { ...problem, worker })
   }
 
-  for (const { parts } of pages) {
+  for (const [index, { parts }] of pages.entries()) {
     for (const { worker, answer, failed, kept } of parts) {
-      if (failed) addProblem(worker, failed)
+      // A failed "Load more" stays a page, though a later try went on from
+      // the same place.
+      const wentOn = () =>
+        pages
+          .slice(index + 1)
+          .some((page) =>
+            page.parts.some((part) => part.worker === worker && part.answer),
+          )
+      if (failed && (kept || !wentOn())) addProblem(worker, failed)
       const shown = answer ?? kept
       if (failed && kept)
         late.push({ worker, since: kept.read_at, problem: failed })

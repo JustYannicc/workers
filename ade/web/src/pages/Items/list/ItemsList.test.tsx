@@ -1,0 +1,323 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { WorkerSource } from '../data/queries'
+import type { Item, ListAnswer, ListRequest } from '../types'
+import { ItemsList } from './ItemsList'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+type List = (request: ListRequest) => ListAnswer
+const answers = vi.hoisted(
+  () => ({}) as Record<string, (request: never) => unknown>,
+)
+const calls = vi.hoisted(() => [] as [string, string, object][])
+vi.mock('../data/calls', async (original) => ({
+  ...(await original<typeof import('../data/calls')>()),
+  callWorker: async (worker: string, name: string, input: never) => {
+    calls.push([worker, name, input])
+    if (name !== 'list') throw new Error('no such function')
+    return answers[worker](input)
+  },
+}))
+
+const item = (key: string, more: Partial<Item> = {}): Item => ({
+  id: `pull_request:git.example.com/quay/tide#${key}`,
+  kind: 'pull_request',
+  provider: 'made-up',
+  host: 'git.example.com',
+  scope: 'quay/tide',
+  key,
+  label: `#${key}`,
+  url: `https://git.example.com/quay/tide/pull/${key}`,
+  title: `Change ${key}`,
+  state: { category: 'open' },
+  created_at: '2026-12-01T10:00:00Z',
+  updated_at: '2026-12-02T10:00:00Z',
+  ...more,
+})
+const answer = (more: Partial<ListAnswer> = {}): ListAnswer => ({
+  items: [],
+  problems: [],
+  read_at: '2026-12-02T10:00:00Z',
+  refresh_after_ms: 60_000,
+  ...more,
+})
+const source = (
+  worker: string,
+  name: string,
+  more: Partial<WorkerSource> = {},
+): WorkerSource => ({
+  worker,
+  id: `${worker}:1`,
+  provider: 'made-up',
+  name,
+  host: `${worker}.example.com`,
+  account: 'mira',
+  kinds: ['pull_request'],
+  states: ['open', 'closed', 'merged', 'all'],
+  filters: ['author', 'labels', 'draft'],
+  sorts: ['updated'],
+  ...more,
+})
+
+let root: Root
+let host: HTMLElement
+let queries: QueryClient
+const onSelect = vi.fn()
+
+beforeEach(() => {
+  localStorage.clear()
+  calls.length = 0
+  onSelect.mockClear()
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  queries = new QueryClient()
+})
+afterEach(() => {
+  act(() => root.unmount())
+  queries.clear()
+  host.remove()
+})
+
+const settle = () => act(() => new Promise((done) => setTimeout(done, 20)))
+async function show(
+  lists: Record<string, List>,
+  sources = [source('harbor', 'Harbor')],
+  visible = true,
+) {
+  Object.assign(answers, lists)
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <TooltipProvider>
+          <ItemsList
+            kind="pull_request"
+            workers={Object.keys(lists)}
+            sources={sources}
+            sourceProblems={[]}
+            visible={visible}
+            selectedId={null}
+            onSelect={onSelect}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  )
+  await settle()
+}
+const press = async (text: string) => {
+  const button = [...host.querySelectorAll('button')].find((one) =>
+    one.textContent?.includes(text),
+  )
+  if (!button) throw new Error(`no button "${text}" in: ${host.textContent}`)
+  await act(async () => button.click())
+  await settle()
+}
+const keep = (view: object) =>
+  localStorage.setItem(
+    'iii-items:1:pull_request:last',
+    JSON.stringify({
+      mine: 'any',
+      state: 'open',
+      source: null,
+      places: [],
+      filters: {},
+      query: '',
+      sort: 'ready',
+      ...view,
+    }),
+  )
+const fail =
+  (code: string, message: string, more = {}) =>
+  () => {
+    throw Object.assign(new Error(message), { code, ...more })
+  }
+
+describe('an empty list says why', () => {
+  it('nothing is open', async () => {
+    await show({ harbor: () => answer() })
+    expect(host.textContent).toContain('No open pull requests')
+  })
+
+  it('nothing matches, with a way back', async () => {
+    keep({ filters: { author: 'bo' }, query: 'lamp' })
+    await show({
+      harbor: ({ filters }) =>
+        answer({ items: filters?.author ? [] : [item('1')] }),
+    })
+    expect(host.textContent).toContain('Nothing matches “lamp”')
+    await press('Clear search and filters')
+    await act(() => new Promise((done) => setTimeout(done, 300)))
+    expect(host.textContent).toContain('Change 1')
+  })
+
+  it('nothing could be read', async () => {
+    await show({ harbor: fail('unavailable', 'Harbor does not answer.') })
+    expect(host.textContent).toContain('Nothing could be read')
+    expect(host.textContent).toContain('Harbor does not answer.')
+    expect(host.textContent).not.toContain('No open pull requests')
+  })
+})
+
+describe('what goes wrong stands above the rows', () => {
+  it('shows a good worker’s rows beside one that failed', async () => {
+    const until = new Date(Date.now() + 60 * 60_000).toISOString()
+    await show(
+      {
+        harbor: () => answer({ items: [item('1')] }),
+        pier: fail('rate_limited', 'Too many.', { retry_at: until }),
+      },
+      [source('harbor', 'Harbor'), source('pier', 'Pier')],
+    )
+    expect(host.textContent).toContain('Change 1')
+    expect(host.textContent).toMatch(/Pier allows no more until .*\d\d/)
+  })
+
+  it('folds more than two, and links to where one signs in', async () => {
+    const problem = (place: string) => ({
+      code: 'not_found' as const,
+      message: `Not found, or this account can’t see it.`,
+      place,
+    })
+    await show(
+      {
+        harbor: () =>
+          answer({ items: [item('1')], problems: ['a/a', 'b/b'].map(problem) }),
+      },
+      [
+        source('harbor', 'Harbor'),
+        source('pier', 'Pier', {
+          problem: {
+            code: 'not_signed_in',
+            message: 'Nobody is signed in.',
+            sign_in_url: 'https://pier.example.com/login',
+          },
+        }),
+      ],
+    )
+    expect(host.textContent).toContain('3 problems')
+    expect(host.textContent).not.toContain('a/a')
+    await press('Show')
+    expect(host.textContent).toContain('a/a')
+    expect(host.querySelector('a')?.href).toBe('https://pier.example.com/login')
+  })
+
+  it('names the filters a service can’t apply', async () => {
+    await show({
+      harbor: () => answer({ items: [item('1')], unsupported: ['checks'] }),
+    })
+    expect(host.textContent).toContain('Harbor can’t filter by checks')
+  })
+})
+
+describe('load more', () => {
+  it('keeps the rows when it fails, and goes on from the same place', async () => {
+    let works = false
+    await show({
+      harbor: ({ cursor }) => {
+        if (!cursor) return answer({ items: [item('1')], next: 'two' })
+        if (!works) return fail('timeout', 'Harbor took too long.')() as never
+        return answer({ items: [item('1'), item('2')] })
+      },
+    })
+    await press('Load more')
+    expect(host.textContent).toContain('Change 1')
+    expect(host.textContent).toContain('More could not be loaded')
+    expect(host.textContent).toContain('Harbor took too long.')
+    works = true
+    await press('Try again')
+    expect(host.querySelectorAll('[data-item-id]')).toHaveLength(2)
+    expect(host.textContent).not.toContain('Harbor took too long.')
+    expect(calls.map(([, , input]) => (input as ListRequest).cursor)).toEqual([
+      undefined,
+      'two',
+      'two',
+    ])
+  })
+})
+
+describe('the filter menu', () => {
+  const row = (text: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(
+      (one) => one.textContent?.includes(text),
+    )
+
+  it('keeps what a service can’t do, grey and with the reason', async () => {
+    await show({ harbor: () => answer({ items: [item('1')] }) })
+    await press('Filters')
+    expect(row('Checks')?.textContent).toContain('Harbor can’t do this')
+    expect(row('Checks')?.getAttribute('aria-disabled')).toBe('true')
+    expect(row('Draft')?.getAttribute('aria-disabled')).not.toBe('true')
+  })
+
+  it('says for whom a filter doesn’t count', async () => {
+    const list = () => answer({ items: [item('1')] })
+    await show({ harbor: list, pier: list }, [
+      source('harbor', 'Harbor'),
+      source('pier', 'Pier', { filters: ['author'] }),
+    ])
+    await press('Filters')
+    expect(row('Draft')?.textContent).toContain('Not on Pier')
+  })
+
+  it('offers the names of the rows when the worker has no list of them', async () => {
+    await show({
+      harbor: () =>
+        answer({ items: [item('1', { author: { id: 'bo', name: 'Bo' } })] }),
+    })
+    await press('Filters')
+    await act(async () => row('Author')?.click())
+    await settle()
+    expect(document.body.textContent).toContain('From the rows loaded')
+    await act(async () => row('Bo')?.click())
+    await settle()
+    const lists = calls.filter(([, name]) => name === 'list')
+    expect(lists[lists.length - 1][2]).toMatchObject({
+      filters: { author: 'bo' },
+    })
+  })
+})
+
+it('opens the row a pasted address means, and searches nothing', async () => {
+  await show({ harbor: () => answer({ items: [item('48')] }) })
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.assign(paste, {
+    clipboardData: {
+      getData: () => 'https://git.example.com/quay/tide/pull/48/files',
+    },
+  })
+  await act(async () => host.querySelector('input')?.dispatchEvent(paste))
+  expect(onSelect.mock.calls[0][0].key).toBe('48')
+  expect(paste.defaultPrevented).toBe(true)
+})
+
+it('asks nothing while nobody sees it', async () => {
+  await show({ harbor: () => answer() }, undefined, false)
+  expect(calls).toEqual([])
+})
+
+it('asks for places before it shows everyone’s', async () => {
+  keep({ mine: 'all' })
+  await show({ harbor: () => answer({ items: [item('1')] }) })
+  await act(async () =>
+    (host.querySelector('[role=checkbox]') as HTMLElement).click(),
+  )
+  await press('Show')
+  const last = calls[calls.length - 1][2] as ListRequest
+  expect(last.places).toEqual(['quay/tide'])
+  expect(last.mine).toBeUndefined()
+})
+
+it('shows every one of 500 rows and opens the one that is pressed', async () => {
+  const items = Array.from({ length: 500 }, (_, index) => item(`${index + 1}`))
+  await show({ harbor: () => answer({ items }) })
+  const rows = host.querySelectorAll<HTMLElement>('[data-item-id]')
+  expect(rows).toHaveLength(500)
+  await act(async () => rows[0].click())
+  expect(onSelect.mock.calls[0][0]).toMatchObject({ worker: 'harbor' })
+})
