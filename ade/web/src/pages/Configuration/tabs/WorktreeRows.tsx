@@ -14,6 +14,7 @@ import type { GlobalWorktrees } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { WorktreeListRow } from './WorktreeListRow'
 
 const NEVER = 'never'
 const DAYS = [7, 14, 30, 90]
@@ -28,7 +29,7 @@ const TIDY = 'Remove unused worktrees'
 export function WorktreeRows() {
   const real = getDefaultBackend().id === 'real'
   const settings = useChatSettings(real)
-  const { worktreeSweep } = useChatCapabilities(real)
+  const { worktreeSweep, worktreeUsage } = useChatCapabilities(real)
   const [refused, setRefused] = useState<{
     key: keyof GlobalWorktrees
     message: string
@@ -127,6 +128,7 @@ export function WorktreeRows() {
           }
         />
       ) : null}
+      {worktreeUsage ? <WorktreeListRow /> : null}
     </>
   )
 }

@@ -181,6 +181,7 @@ import {
 import {
   holdMessage,
   holdOn,
+  holdSent,
   releaseMessage,
   returnMessage,
 } from '@/lib/held-message'
@@ -3047,6 +3048,20 @@ export function ChatView({
         !readOnly && backend.id === 'real' && conversation.draft
           ? beginChatStart(conversationId)
           : null
+      // The first message stays held until the harness has it: a reload while
+      // its files upload finds it again. A side chat's own quote rides on it,
+      // so that one is held only until its session exists.
+      const held = begun !== null && !inSideChat
+      const arrived = () => {
+        if (held) releaseMessage(conversationId)
+      }
+      const giveBack = () => {
+        if (begun)
+          returnMessage(conversationId, {
+            text: conversationsCtx?.getDraftText(conversationId),
+            attachments: conversationsCtx?.getDraftAttachments(conversationId),
+          })
+      }
       try {
         if (begun) {
           holdMessage(
@@ -3132,13 +3147,8 @@ export function ChatView({
         goesOn = true
       } finally {
         if (begun) {
-          if (goesOn) releaseMessage(conversationId)
-          else
-            returnMessage(conversationId, {
-              text: conversationsCtx?.getDraftText(conversationId),
-              attachments:
-                conversationsCtx?.getDraftAttachments(conversationId),
-            })
+          if (!goesOn) giveBack()
+          else if (!held) releaseMessage(conversationId)
           begun.end()
         }
       }
@@ -3155,6 +3165,7 @@ export function ChatView({
           // A sub-agent's folder is gone: nothing is sent, the text goes
           // back into the composer, and the person picks where it runs.
           restoreDraft(payload)
+          giveBack()
           onAppendMessage(
             conversationId,
             makeSystemNotice(
@@ -3188,6 +3199,7 @@ export function ChatView({
         createdAt: Date.now(),
         ...(isCompact ? { command: true } : {}),
       }
+      if (held) holdSent(conversationId, userMsg.id)
 
       // Mid-stream sends are queued by the harness (MOT-3837): the message
       // waits above the composer instead of rendering mid-transcript, and pops
@@ -3203,14 +3215,21 @@ export function ChatView({
       // again, it would go out twice. One a Stop took back meanwhile is
       // there already.
       const notSent = async (notice: string) => {
-        const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
-        if (arrived) return false
-        if (backInComposer.has(userMsg.id)) return true
-        const unsure = Boolean(backend.hasMessage) && arrived === undefined
+        const has = await backend.hasMessage?.(sessionId, userMsg.id)
+        if (has) {
+          arrived()
+          return false
+        }
+        if (backInComposer.has(userMsg.id)) {
+          giveBack()
+          return true
+        }
+        const unsure = Boolean(backend.hasMessage) && has === undefined
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
           keepRow: unsure,
         })
         const copy = restoreDraft(payload)
+        giveBack()
         if (unsure && copy) {
           unsureCopies.set(userMsg.id, {
             ...copy,
@@ -3276,11 +3295,13 @@ export function ChatView({
               trimmed,
               messageId,
             )
+            arrived()
           } catch (err) {
             await notSent(`compact failed: ${errText(err)}`)
           }
           return
         }
+        arrived()
         if (!backend.compactSession) {
           onAppendMessage(
             conversationId,
@@ -3537,7 +3558,10 @@ export function ChatView({
       // entry id) arrives via session events and pops it into the chat.
       if (willQueue && backend.queueMessage) {
         // Also a Stop pressed while this send was prepared.
-        if (stopped()) return
+        if (stopped()) {
+          giveBack()
+          return
+        }
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
@@ -3566,6 +3590,7 @@ export function ChatView({
               ? { attachedFiles }
               : {}),
           })
+          arrived()
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3630,6 +3655,7 @@ export function ChatView({
             ...(sideLocked ? { sideChatLocked: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
+            onSent: arrived,
             onSendFailed: (error) =>
               void notSent(`could not send the message — ${error.message}`),
             ...(attachedBlocks && attachedBlocks.length > 0
@@ -3845,6 +3871,7 @@ export function ChatView({
               if (event.code === 'harness_mismatch') {
                 // Nothing was stored: the text goes back so it can be sent again.
                 restoreDraft(payload)
+                giveBack()
                 void harnessSwitch.followMove(event.message ?? '')
                 break
               }
@@ -3968,6 +3995,7 @@ export function ChatView({
       imported,
       conversationsCtx,
       restoreDraft,
+      inSideChat,
       conversation.id,
       conversation.agentProfile,
       conversation.model,
@@ -4675,7 +4703,7 @@ export function ChatView({
       if (readOnly || isChatStarting(conversation.id)) return
       const id = conversation.id
       const prev = conversation.workingDir ?? null
-      // A folder picked for a new chat is the default for the next one.
+      // The next new chat has this folder marked, not "No project".
       if (conversation.draft) saveNewChatNoProject(false)
       workingDirRef.current = next
       // A worktree picked for a new chat is where it works, not where one more
@@ -4733,8 +4761,8 @@ export function ChatView({
   })
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
-  // and so does the next new chat until a folder is picked again. A chat
-  // that has started keeps its folder controls as they are.
+  // and the next new chat that asks has it marked. A chat that has started
+  // keeps its folder controls as they are.
   const chooseNoProject = conversationsCtx?.chooseNoProject
   const workingDirNoProject = useMemo(
     () =>

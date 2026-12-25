@@ -38,4 +38,8 @@ it('says where the chat works, and what the worker had to say', () => {
   expect(
     worktreeNotice({ ...made, note: 'origin could not be reached.' }),
   ).toMatch(/origin could not be reached\.$/)
+  const disk = (shared: boolean) =>
+    worktreeNotice({ ...made, disk: { bytes: 3 * 1024 ** 3, shared } })
+  expect(disk(false)).toContain('Its files take 3.0 GB on the disk')
+  expect(disk(true)).toBe(worktreeNotice(made))
 })

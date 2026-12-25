@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { saveSendKey } from '@/lib/send-key'
 import { Composer } from './Composer'
+import { toggleSendLock } from './composer/send-lock/send-lock-store'
 
 let root: Root | null = null
 const onSubmit = vi.fn()
@@ -124,6 +125,14 @@ it('stands in the sheet on a phone, once something is written', async () => {
   // A chat that has started is not a new one to send off.
   await render({ newChat: false })
   expect(await open()).toBeUndefined()
+  await act(async () => root?.unmount())
+  document.body.innerHTML = ''
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  // Locked, nothing written here goes out.
+  toggleSendLock('locked')
+  await render({ sessionId: 'locked' })
+  expect(await open()).toBeUndefined()
+  toggleSendLock('locked')
   await act(async () => root?.unmount())
   document.body.innerHTML = ''
   root = createRoot(document.body.appendChild(document.createElement('div')))

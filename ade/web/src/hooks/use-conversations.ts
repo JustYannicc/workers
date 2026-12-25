@@ -153,8 +153,8 @@ import {
   loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
+  loadNewChatDraftNoProject,
   loadNewChatDraftOwner,
-  loadNewChatNoProject,
   saveActiveId,
   saveDraftText,
   saveLastModel,
@@ -355,10 +355,7 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
-    // Unless the last new chat was set to "No project": then this one
-    // starts unscoped too, and is never pre-filled.
     workingDir: null,
-    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -2564,11 +2561,10 @@ export function useConversations(
     )
     // Chats whose first message a reload stopped on the way, or that could
     // not start: each with its own words, and what was typed there since.
-    const { noProject: _last, ...plain } = draft
     const held = heldMessages().map(({ chatId, text, choices, returned }) => {
       const since = loadDraftText(chatId)
       return {
-        ...plain,
+        ...draft,
         ...choices,
         id: chatId,
         draftText: returned ? text : [text, since].filter(Boolean).join('\n\n'),
@@ -2577,7 +2573,8 @@ export function useConversations(
     const owner = loadNewChatDraftOwner()
     const another = typed && !held.some((chat) => chat.id === owner)
     if (held.length > 0 && !another) return held
-    return [typed ? { ...draft, draftText: typed } : draft, ...held]
+    const noProject = loadNewChatDraftNoProject() || undefined
+    return [typed ? { ...draft, draftText: typed, noProject } : draft, ...held]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
@@ -2593,6 +2590,11 @@ export function useConversations(
     if (newChatDraftOwnerRef.current !== id) return
     newChatDraftOwnerRef.current = null
     saveNewChatDraft('')
+  }, [])
+  /** The place of the chat whose text is saved changed. */
+  const saveNewChatPlace = useCallback((id: string, noProject: boolean) => {
+    if (newChatDraftOwnerRef.current === id)
+      saveNewChatDraft(loadNewChatDraft(), { chatId: id, noProject })
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
@@ -4585,11 +4587,13 @@ export function useConversations(
       editMeta(id, (c) => {
         const next: Conversation = {
           ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          workingDirPrefilled: undefined,
           keepFolder: opts?.keep || undefined,
         }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
       })
+      if (dir) saveNewChatPlace(id, false)
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       if (dir && serverEnabled && opts?.remember !== false)
@@ -4599,14 +4603,14 @@ export function useConversations(
       // which records the claim before updating the dir).
       void releaseConsoleClaimIfAny(id, { keepPath: dir })
     },
-    [editMeta, serverEnabled],
+    [editMeta, serverEnabled, saveNewChatPlace],
   )
 
   const prefillWorkingDir = useCallback(
     (id: string, dir: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir }
+          ? { ...c, workingDir: dir, workingDirPrefilled: true }
           : c,
       )
     },
@@ -4627,8 +4631,9 @@ export function useConversations(
       patchConversation(id, (c) =>
         c.draft ? { ...c, workingDir: null, noProject: true } : c,
       )
+      saveNewChatPlace(id, true)
     },
-    [setWorkingDir, patchConversation],
+    [setWorkingDir, patchConversation, saveNewChatPlace],
   )
 
   /* The first ask names the chat twice: at once with its opening words
@@ -5074,7 +5079,7 @@ export function useConversations(
         // A held message is kept on its own: it never takes the one slot from
         // what is typed in the new chat.
         if (!isMessageHeld(id) || owner === null || owner === id) {
-          saveNewChatDraft(text, id)
+          saveNewChatDraft(text, { chatId: id, noProject: conv.noProject })
           newChatDraftOwnerRef.current = id
         }
         saveDraftText(id, text)
@@ -5207,10 +5212,10 @@ export function useConversations(
     const shown = loadActiveId() ?? conversationsRef.current[0]?.id
     void forgetOldFiles().catch(() => undefined)
     for (const { chatId, text, returned } of heldMessages()) {
-      const now =
-        conversationsRef.current.find((c) => c.id === chatId)?.draftText ?? text
+      const chat = conversationsRef.current.find((c) => c.id === chatId)
+      const now = chat?.draftText ?? text
       if (!loadNewChatDraft()) {
-        saveNewChatDraft(now, chatId)
+        saveNewChatDraft(now, { chatId, noProject: chat?.noProject })
         newChatDraftOwnerRef.current = chatId
       }
       // Also when its session turns out to exist, with an empty draft.

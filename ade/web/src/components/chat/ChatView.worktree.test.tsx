@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { type ChatStart, isChatStarting } from '@/lib/chat-start'
-import { heldMessages } from '@/lib/held-message'
+import { heldMessages, isMessageHeld } from '@/lib/held-message'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload } from './composer/host'
 
@@ -22,7 +22,10 @@ const mocks = vi.hoisted(() => ({
   append: vi.fn(),
   updateDir: vi.fn(),
   gone: false,
-  stream: vi.fn<ChatBackend['stream']>(async function* () {}),
+  stream: vi.fn<ChatBackend['stream']>(async function* (_text, _model, to) {
+    to?.onSent?.()
+    yield* []
+  }),
   newChatHere: undefined as undefined | (() => void),
   open: vi.fn(),
   composer: null as null | {
@@ -242,7 +245,7 @@ it("sends a new chat's first message in its worktree, made before the session", 
     expect.objectContaining({ content: 'Fetching from origin failed.' }),
   )
   // Sent: it must not come back after the next reload.
-  expect(heldMessages()).toEqual([])
+  expect(isMessageHeld('c-new')).toBe(false)
   expect(isChatStarting('c-new')).toBe(false)
 })
 

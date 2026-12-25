@@ -1,5 +1,6 @@
 import { CornerDownLeft, Maximize2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { NewChatStart } from '@/components/projects/AskProject'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
@@ -7,11 +8,7 @@ import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
-import {
-  loadLastModel,
-  loadLastThinkingLevel,
-  loadNewChatNoProject,
-} from '@/lib/storage'
+import { loadLastModel, loadLastThinkingLevel } from '@/lib/storage'
 import { useExtComposerActions } from '@/lib/ui-slots'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -65,6 +62,8 @@ interface NewChatDialogProps {
   onCreate: (draft: NewChatDraft) => void
   /** Carry the dialog's choices into a blank chat, unsent, to finish there. */
   onOpenFull?: (draft: NewChatDraft) => void
+  /** The project picked before the dialog opened, with what was pasted then. */
+  start?: NewChatStart | null
 }
 
 /** The id an injected composer action (the voice worker's mic) is handed
@@ -99,13 +98,26 @@ export function NewChatDialog({
   catalogLoading,
   onCreate,
   onOpenFull,
+  start,
 }: NewChatDialogProps) {
   const [text, setText] = useState('')
   const sendKey = useSendKey()
   // The send key's modifier caps (⌘, ⌥ or ⇧), shown ahead of the Enter cap.
   const sendModifiers = formatBinding(sendBinding(sendKey)).slice(0, -1)
   const [attachments, setAttachments] = useState<Attachment[]>([])
-  const [model, setModel] = useState<ModelId | null>(null)
+  // Only what the person or a profile picked. Without a pick, or while the
+  // picked one is not offered, it is the starting model of the list as it is.
+  const [pickedModel, setModel] = useState<ModelId | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each opening reads the last model again.
+  const model = useMemo(
+    () =>
+      pickedModel !== null &&
+      (modelOptions.length === 0 ||
+        modelOptions.some((option) => option.id === pickedModel))
+        ? pickedModel
+        : startingModel(modelOptions),
+    [open, pickedModel, modelOptions],
+  )
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(
     DEFAULT_THINKING_LEVEL,
   )
@@ -118,27 +130,38 @@ export function NewChatDialog({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Each opening starts from the user's last choices, not from the
-  // previous dialog's leftovers.
+  // previous dialog's leftovers. Only an opening: a model list that is read
+  // again meanwhile must not empty what is being written.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above.
   useEffect(() => {
     if (!open) {
       // Cleared on close, not on open: the picker's own default pick lands
       // while the dialog opens and must not be wiped behind it.
       setAgentProfile(undefined)
       setSystemPrompt(DEFAULT_SYSTEM_PROMPT_STATE)
+      setModel(null)
       return
     }
-    setText('')
+    setText(start?.text ?? '')
     setAttachments([])
-    setModel(startingModel(modelOptions))
+    let closed = false
+    if (start?.files.length)
+      void attachmentsFromFiles(start.files).then((found) => {
+        if (!closed) setAttachments((current) => [...found, ...current])
+      })
     setThinkingLevel(
       loadLastThinkingLevel(offeredIds(modelOptions)) ?? DEFAULT_THINKING_LEVEL,
     )
-    // A last new chat set to "No project" makes this one start without a
-    // folder too; otherwise the most recent folder.
-    const startUnscoped = loadNewChatNoProject()
-    setNoProject(startUnscoped)
-    setWorkingDir(startUnscoped ? null : (recentFolderPaths()[0] ?? null))
-  }, [open, modelOptions])
+    setNoProject(start?.noProject ?? false)
+    setWorkingDir(
+      start?.workingDir === undefined
+        ? (recentFolderPaths()[0] ?? null)
+        : start.workingDir,
+    )
+    return () => {
+      closed = true
+    }
+  }, [open])
 
   // A profile brings its model and reasoning effort, as it does in the
   // composer; the pickers below still have the last word.
@@ -153,13 +176,6 @@ export function NewChatDialog({
       setThinkingLevel(next.reasoningEffort ?? DEFAULT_THINKING_LEVEL)
     }
   }
-
-  // A catalogue that arrives after the dialog opened fills an empty pick.
-  useEffect(() => {
-    if (open && model === null && modelOptions.length > 0) {
-      setModel(startingModel(modelOptions))
-    }
-  }, [open, model, modelOptions])
 
   // The voice worker's mic (and any other injected composer action), the
   // same component the composer's toolbar mounts. Dictation types into the
