@@ -7,7 +7,7 @@ import {
   refreshHarnessCatalog,
 } from '@/lib/harnesses'
 import { chatFields, type ModelSelection, toSelection } from '@/lib/new-chats'
-import { ModelPicker } from './ModelPicker'
+import { ModelPicker, type ModelPickerProps } from './ModelPicker'
 import type { HarnessChoice, ModelPickerAutomatic } from './model-picker/types'
 
 /** Why the saved model can't start a chat now; null when it can. */
@@ -44,6 +44,7 @@ export function DefaultModelPicker({
   automatic,
   note,
   disabled = false,
+  triggerAppearance,
   className,
 }: {
   selection: ModelSelection | null
@@ -54,6 +55,7 @@ export function DefaultModelPicker({
   /** Why it can't run (`useSelectionNote`): its options are hidden then. */
   note: string | null
   disabled?: boolean
+  triggerAppearance?: ModelPickerProps['triggerAppearance']
   className?: string
 }) {
   const harness = selection?.harness ?? catalog.default
@@ -130,6 +132,7 @@ export function DefaultModelPicker({
       onModelOptionsChange={(modelOptions) => change({ modelOptions })}
       showRefresh={false}
       disabled={disabled}
+      triggerAppearance={triggerAppearance}
       className={className}
     />
   )

@@ -96,6 +96,18 @@ export function chatFields(
   }
 }
 
+/** The same model at the effort an agent profile names. */
+export const atEffort = (
+  selection: ModelSelection,
+  effort: string,
+): ModelSelection => ({
+  ...selection,
+  options: [
+    { id: 'effort', value: effort },
+    ...(selection.options ?? []).filter(({ id }) => id !== 'effort'),
+  ],
+})
+
 /** What was picked, as it is stored. */
 export function toSelection(
   harness: string,

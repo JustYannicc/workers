@@ -17,7 +17,8 @@ export function FallbackModelNotice({
 }: {
   outOfUsage: OutOfUsage
   onUseDefault: () => void
-  onDismiss: () => void
+  /** Absent where the notice goes with what it stands in. */
+  onDismiss?: () => void
 }) {
   useDateTimeFormat()
   // The moment it appeared: "today" and "tomorrow" don't change while it is read.
@@ -40,9 +41,11 @@ export function FallbackModelNotice({
       <Button type="button" variant="ghost" size="sm" onClick={onUseDefault}>
         {`Use ${name}`}
       </Button>
-      <IconButton label="Dismiss fallback model notice" onClick={onDismiss}>
-        <X aria-hidden className="size-4" />
-      </IconButton>
+      {onDismiss ? (
+        <IconButton label="Dismiss fallback model notice" onClick={onDismiss}>
+          <X aria-hidden className="size-4" />
+        </IconButton>
+      ) : null}
     </div>
   )
 }

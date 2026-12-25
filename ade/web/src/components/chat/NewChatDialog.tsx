@@ -1,11 +1,22 @@
 import { CornerDownLeft, Maximize2 } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useNewChatStart } from '@/hooks/use-new-chat-start'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import { getDefaultBackend } from '@/lib/backend'
 import { recentFolderPaths } from '@/lib/backend/folders'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useHarnessCatalog } from '@/lib/harnesses'
 import { formatBinding } from '@/lib/keybindings/bindings'
+import {
+  atEffort,
+  type ModelSelection,
+  type NewChatStart,
+} from '@/lib/new-chats'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
 import {
   loadLastModel,
@@ -26,7 +37,9 @@ import {
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
 import { AttachmentChip } from './AttachmentChip'
+import { DefaultModelPicker, useSelectionNote } from './DefaultModelPicker'
 import { DirectoryPicker } from './DirectoryPicker'
+import { FallbackModelNotice } from './FallbackModelNotice'
 import { ModelPicker } from './ModelPicker'
 import {
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -38,6 +51,11 @@ export interface NewChatDraft {
   text: string
   model: ModelId | null
   thinkingLevel: ThinkingLevel
+  /**
+   * On a harness with a model for new chats: that one, or the one picked in its
+   * place. It counts instead of the two above.
+   */
+  start?: { from: NewChatStart; picked: boolean }
   workingDir: string | null
   /** The chat's name, when it is not to come from its first message. */
   title?: string
@@ -111,6 +129,41 @@ export function NewChatDialog({
     DEFAULT_SYSTEM_PROMPT_STATE,
   )
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // The model new chats start on, in whichever harness, until the person picks
+  // another or an agent profile brings its own.
+  const real = getDefaultBackend().id === 'real'
+  const { newChats } = useChatSettings(real && open)
+  const { projects } = useChatProjects(real && open)
+  const catalog = useHarnessCatalog(useChatCapabilities(real && open).harnesses)
+  const [byDefault, setByDefault] = useState<NewChatStart | null>(null)
+  const [picked, setPicked] = useState<ModelSelection | null>(null)
+  const seat = useCallback(
+    (_: string, next: NewChatStart | null) => setByDefault(next),
+    [],
+  )
+  useNewChatStart({
+    chat:
+      open && newChats && !agentProfile?.model
+        ? { id: 'dialog', root: workingDir ?? undefined }
+        : null,
+    settings: JSON.stringify([
+      newChats,
+      projects.map((project) => project.new_chats),
+    ]),
+    seat,
+  })
+  const level = agentProfile?.reasoningEffort
+  const start: NewChatStart | null = agentProfile?.model
+    ? null
+    : picked
+      ? { selection: picked }
+      : byDefault && {
+          ...byDefault,
+          selection: level
+            ? atEffort(byDefault.selection, level)
+            : byDefault.selection,
+        }
+  const why = useSelectionNote(start?.selection ?? null, catalog)
 
   // Each opening starts from the user's last choices, not from the
   // previous dialog's leftovers.
@@ -120,6 +173,8 @@ export function NewChatDialog({
       // while the dialog opens and must not be wiped behind it.
       setAgentProfile(undefined)
       setSystemPrompt(DEFAULT_SYSTEM_PROMPT_STATE)
+      setPicked(null)
+      setByDefault(null)
       return
     }
     setText('')
@@ -143,6 +198,8 @@ export function NewChatDialog({
   ) => {
     setAgentProfile(next)
     if (!next) return
+    // An explicit pick adopts the profile's effort; what was picked goes.
+    if (!options?.keepThinkingLevel) setPicked(null)
     if (next.model) setModel(next.model)
     if (!options?.keepThinkingLevel || next.reasoningEffort) {
       setThinkingLevel(next.reasoningEffort ?? DEFAULT_THINKING_LEVEL)
@@ -186,6 +243,7 @@ export function NewChatDialog({
     text: text.trim(),
     model,
     thinkingLevel,
+    ...(start ? { start: { from: start, picked: picked !== null } } : {}),
     workingDir,
     ...(noProject && !workingDir ? { noProject: true } : {}),
     agentProfile,
@@ -297,25 +355,47 @@ export function NewChatDialog({
           </ul>
         ) : null}
 
+        {start?.outOfUsage ? (
+          <div className="px-3">
+            <FallbackModelNotice
+              outOfUsage={start.outOfUsage}
+              onUseDefault={() =>
+                setPicked(start.outOfUsage?.selection ?? null)
+              }
+            />
+          </div>
+        ) : null}
+
         {/* How: the model, then the agent profile (the composer's order);
  then the composer's own tools — the mic, attach — and the one
  action. The row is the recording bar's containing block. */}
         <div className="new-chat-dialog-toolbar relative flex h-14 items-center justify-between gap-3 px-3">
           <div className="flex min-w-0 items-center gap-1">
-            <ModelPicker
-              value={model}
-              options={modelOptions}
-              thinkingLevel={thinkingLevel}
-              onChange={(next, level) => {
-                setModel(next)
-                if (level !== undefined) setThinkingLevel(level)
-              }}
-              onThinkingLevelChange={setThinkingLevel}
-              loading={catalogLoading}
-              showRefresh={false}
-              triggerAppearance="subtle"
-              className="min-w-0 max-w-[18rem]"
-            />
+            {start ? (
+              <DefaultModelPicker
+                selection={start.selection}
+                onChange={setPicked}
+                catalog={catalog}
+                note={why}
+                triggerAppearance="subtle"
+                className="min-w-0 max-w-[18rem]"
+              />
+            ) : (
+              <ModelPicker
+                value={model}
+                options={modelOptions}
+                thinkingLevel={thinkingLevel}
+                onChange={(next, level) => {
+                  setModel(next)
+                  if (level !== undefined) setThinkingLevel(level)
+                }}
+                onThinkingLevelChange={setThinkingLevel}
+                loading={catalogLoading}
+                showRefresh={false}
+                triggerAppearance="subtle"
+                className="min-w-0 max-w-[18rem]"
+              />
+            )}
             <AgentProfilePicker
               systemPrompt={systemPrompt}
               onSystemPromptChange={setSystemPrompt}

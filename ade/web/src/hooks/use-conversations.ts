@@ -4464,9 +4464,11 @@ export function useConversations(
       const offered = offeredNow(catalogSig)
       const edit = (c: Conversation): Conversation => {
         if (!c.draft || c.messages.length > 0) return c
-        if (c.seatedBy === 'picked' || c.agentProfile?.model) return c
-        // A profile's own effort counts for more than the default's.
-        const level = c.agentProfile?.reasoningEffort
+        if (!byPerson && (c.seatedBy === 'picked' || c.agentProfile?.model))
+          return c
+        // A profile's own effort counts for more than the default's, and what
+        // the person picked for more than both.
+        const level = byPerson ? undefined : c.agentProfile?.reasoningEffort
         if (!start) {
           return c.seatedBy !== 'default'
             ? c
@@ -4509,6 +4511,7 @@ export function useConversations(
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
+      if (byPerson && start) saveLastModel(start.selection.model)
     },
     [patchConversation, catalogSig, preferredModel, firstCatalogKey],
   )
