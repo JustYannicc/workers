@@ -25,6 +25,10 @@ vi.mock('../api/calls', async (original) => ({
   },
 }))
 
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: async () => ({ views: [] }) }),
+}))
+
 const item = (key: string, more: Partial<Item> = {}): Item => ({
   id: `pull_request:git.example.com/quay/tide#${key}`,
   kind: 'pull_request',
@@ -122,7 +126,11 @@ const keep = (view: object) =>
   localStorage.setItem(
     'iii-items:1:pull_request:last',
     JSON.stringify({
+      mine: 'any',
+      state: 'open',
       source: null,
+      places: [],
+      filters: {},
       query: '',
       sort: 'ready',
       ...view,
@@ -141,12 +149,13 @@ describe('an empty list says why', () => {
   })
 
   it('nothing matches, with a way back', async () => {
-    keep({ query: 'lamp' })
+    keep({ filters: { author: 'bo' }, query: 'lamp' })
     await show({
-      harbor: ({ search }) => answer({ items: search ? [] : [item('1')] }),
+      harbor: ({ filters }) =>
+        answer({ items: filters?.author ? [] : [item('1')] }),
     })
     expect(host.textContent).toContain('Nothing matches “lamp”')
-    await press('Show everything')
+    await press('Clear search and filters')
     // The services are asked once the words stand still.
     await vi.waitFor(async () => {
       await settle()
@@ -227,11 +236,11 @@ describe('what goes wrong stands above the rows', () => {
     expect(host.querySelector('a')?.href).toBe('https://pier.example.com/login')
   })
 
-  it('says when a service can’t search', async () => {
+  it('names the filters a service can’t apply', async () => {
     await show({
-      harbor: () => answer({ items: [item('1')], unsupported: ['search'] }),
+      harbor: () => answer({ items: [item('1')], unsupported: ['checks'] }),
     })
-    expect(host.textContent).toContain('Harbor can’t filter by words')
+    expect(host.textContent).toContain('Harbor can’t filter by checks')
   })
 })
 
@@ -261,6 +270,48 @@ describe('load more', () => {
   })
 })
 
+describe('the filter menu', () => {
+  const row = (text: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(
+      (one) => one.textContent?.includes(text),
+    )
+
+  it('keeps what a service can’t do, grey and with the reason', async () => {
+    await show({ harbor: () => answer({ items: [item('1')] }) })
+    await press('Filters')
+    expect(row('Checks')?.textContent).toContain('Harbor can’t do this')
+    expect(row('Checks')?.getAttribute('aria-disabled')).toBe('true')
+    expect(row('Draft')?.getAttribute('aria-disabled')).not.toBe('true')
+  })
+
+  it('says for whom a filter doesn’t count', async () => {
+    const list = () => answer({ items: [item('1')] })
+    await show({ harbor: list, pier: list }, [
+      source('harbor', 'Harbor'),
+      source('pier', 'Pier', { filters: ['author'] }),
+    ])
+    await press('Filters')
+    expect(row('Draft')?.textContent).toContain('Not on Pier')
+  })
+
+  it('offers the names of the rows when the worker has no list of them', async () => {
+    await show({
+      harbor: () =>
+        answer({ items: [item('1', { author: { id: 'bo', name: 'Bo' } })] }),
+    })
+    await press('Filters')
+    await act(async () => row('Author')?.click())
+    await settle()
+    expect(document.body.textContent).toContain('From the rows loaded')
+    await act(async () => row('Bo')?.click())
+    await settle()
+    const lists = calls.filter(([, name]) => name === 'list')
+    expect(lists[lists.length - 1][2]).toMatchObject({
+      filters: { author: 'bo' },
+    })
+  })
+})
+
 it('lets go of a service that is gone', async () => {
   keep({ source: { worker: 'gone', id: 'gone:1' } })
   await show({ harbor: () => answer({ items: [item('1')] }) })
@@ -279,6 +330,18 @@ it('lets go of a service that is gone', async () => {
 it('asks nothing while nobody sees it', async () => {
   await show({ harbor: () => answer() }, undefined, false)
   expect(calls).toEqual([])
+})
+
+it('asks for places before it shows everyone’s', async () => {
+  keep({ mine: 'all' })
+  await show({ harbor: () => answer({ items: [item('1')] }) })
+  await act(async () =>
+    (host.querySelector('[role=checkbox]') as HTMLElement).click(),
+  )
+  await press('Show')
+  const last = calls[calls.length - 1][2] as ListRequest
+  expect(last.places).toEqual(['quay/tide'])
+  expect(last.mine).toBeUndefined()
 })
 
 it('shows every one of 500 rows and opens the one that is pressed', async () => {
