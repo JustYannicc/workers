@@ -15,6 +15,7 @@ pub mod release;
 pub mod repo;
 pub mod rules;
 pub mod search;
+mod shown;
 mod strict;
 pub mod writes;
 

@@ -488,7 +488,8 @@ Whatever the repository, these ask too:
 - **A title or a text that closes an issue of another repository** with the merge
   of the pull request, in `github::pr::edit` and `github::issue::edit`: a word like
   `Fixes` before it, also at the end of what stands before it in the message of
-  the merge, such as the title.
+  the merge, such as the title. The text is read as it is written and as GitHub
+  shows it: `Fixes acme/engine\#4` is one.
 - **Somebody who is told:** a call that assigns somebody or takes them off, and
   any `@` in a title or a text, also written as `&commat;` or as a number
   (`&#64;`). An e-mail address is one as well, but not in a commit's message: an
@@ -539,8 +540,10 @@ Without that memory GitHub has 0.3 seconds, which is often too short. Then the
 line claims the worst, and that it couldn't look it up in time where that fits.
 Who can wait sends the describer
 `within_ms` (4000 at most) next to `arguments`, as the pages do. `may_start` in
-its answer says the same to a program: `false` only when it is known that the
-write does nothing beyond itself.
+its answer says the same to a program: `false` when it is known that no workflow
+listens and no landing bot takes it as its sign. It does not know about
+auto-merge: the pages look at that themselves for an approval, by what they read
+last.
 
 **Whoever adds a rule:** when it has a write do more than its button says, the
 describer has to answer `may_start: true` for it. The pages go by that alone and
@@ -642,6 +645,9 @@ approval gate is in between.
   the default branch. `github::commit::create` always refuses that branch
   (`default_branch`): a commit to another one closes nothing until it is merged,
   and the merge asks.
+- `Fixes mira#12` is an issue in mira's repository of the same name. A merge sees
+  that in the title and the text, where GitHub says what they close, and not in
+  the message of a commit.
 - A run of gh that is stopped at its time limit may have sent its write already.
   It can still arrive at GitHub then, after the next edit or merge began.
 - The line does not show the content of a commit's files, nor on which lines the

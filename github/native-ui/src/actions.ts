@@ -84,12 +84,14 @@ const whyNot = ({ code, message }: Problem, repo: string): string => {
 interface More {
   lost?: string
   asks?: boolean
+  on?: boolean
   part?: { stays: string; undo: () => unknown }
 }
 /**
  * Calls a write; a failure is a toast that begins with `what`. So is an answer
  * that nothing was done, since somebody was faster: `lost` says what of the
- * person's did not get there. `asks`: whatever may start with it. `part`: of
+ * person's did not get there. `asks`: whatever may start with it. `on`:
+ * whether the worker has its repository rules, when that was asked. `part`: of
  * something that the person said yes to as a whole; what already went stays, and a
  * failure offers to take that back.
  */
@@ -98,9 +100,9 @@ async function act(
   fn: string,
   payload: JsonObject,
   repo: string,
-  { lost = '', asks = false, part }: More = {},
+  { lost = '', asks = false, on: known, part }: More = {},
 ): Promise<JsonObject | null> {
-  const on = !!ASKED[fn] && (await rulesOn())
+  const on = !!ASKED[fn] && (known ?? (await rulesOn()))
   const say = (text: string, kind: 'info' | 'error' = 'info') => {
     if (!part) return toast(text, kind)
     void iii.ui.toast(`${text.replace(/\.$/, '')}. ${part.stays}`, { kind, action: 'Undo' }).then((undo) => {
@@ -195,7 +197,7 @@ async function review(
   sha: string,
   body: string,
   comments: Remark[],
-  asks = event === 'approve' && mayGoIn(r),
+  more: More = { asks: event === 'approve' && mayGoIn(r) },
 ): Promise<boolean> {
   const payload: JsonObject = { ...at(r), event, commit_sha: sha }
   if (body.trim()) payload.body = body.trim()
@@ -206,7 +208,7 @@ async function review(
     'request-changes': [`ask for changes on ${n}`, `You asked for changes on ${n}`],
     comment: [`send your review of ${n}`, 'Your review is there'],
   }[event]
-  if (await act(what, FN.review, payload, r.repo, { asks })) return told(r, done)
+  if (await act(what, FN.review, payload, r.repo, more)) return told(r, done)
   // Somebody pushed, or it went another way: what is there now, before it can be asked again.
   await itemSlot(r).load(true)
   return false
@@ -221,9 +223,9 @@ export const commentReview = (r: Ref, sha: string, body: string, comments: Remar
 /** The same, from a key: one letter is too little to say yes with. */
 export async function approveAsking(r: Ref, sha: string, body = '', comments: Remark[] = []): Promise<boolean> {
   // With the repository rules its own question comes, and not two.
-  if (await rulesOn()) return review('approve', r, sha, body, comments, true)
-  const yes = await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' })
-  return yes ? approve(r, sha, body, comments) : false
+  const on = await rulesOn()
+  if (!on && !(await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' }))) return false
+  return review('approve', r, sha, body, comments, { asks: true, on })
 }
 
 /** One comment on a line, there at once. */

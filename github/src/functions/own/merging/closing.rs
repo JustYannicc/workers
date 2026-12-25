@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 
+use super::super::super::shown::shown;
 use super::look::Seen;
 use crate::repo::Repo;
 
@@ -86,8 +87,13 @@ fn joined(texts: &[&str]) -> String {
 }
 
 /// Whether one of the words stands before an issue of another repository than
-/// `own`, with nothing but signs between the two.
+/// `own`, with nothing but signs between the two: as it is written, or as GitHub
+/// shows it. A text that takes too long to tell counts as one.
 fn closes_another(text: &str, own: &str) -> bool {
+    names_another(text, own) || shown(text).is_none_or(|text| names_another(&text, own))
+}
+
+fn names_another(text: &str, own: &str) -> bool {
     let is_letter = |c: char| c.is_alphanumeric();
     let mut rest = text;
     while let Some(start) = rest.find(is_letter) {
@@ -134,6 +140,13 @@ fn repository_in(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// What GitHub shows is not known for sure: so what stands there counts too.
+    #[test]
+    fn a_text_goes_by_both() {
+        let text = "Fixes <!-- acme/other#1 -->";
+        assert!(closes_another(text, "acme/shop"));
+    }
+
     #[test]
     fn a_word_before_an_issue_of_another_repository_closes_it() {
         let closes = |text: &str| closes_another(text, "Acme/Shop");
@@ -156,6 +169,23 @@ mod tests {
             "auto-fix acme/other#1",
             "Fix fixes acme/other#1",
             "Fixes acme/shop.js#1",
+            // As GitHub reads them, which linked each on 25 December 2026.
+            r"Fixes acme/other\#1",
+            r"Fixes acme\/other#1",
+            "Fixes acme/other&num;1",
+            "Fixes acme&sol;other#1",
+            "Fixes&Tab;acme/other#1",
+            "Fixes&colon; acme/other#1",
+            "Fixes&nbsp;acme/other#1",
+            "Fixes&ensp;acme/other#1",
+            "&#70;ixes acme/other#&#49;",
+            r"Fixes ac&#109;e/ot\-her#1",
+            "Fixes https&colon;//github.com/acme/other/issues/1",
+            "Fixes <!-- the retries -->acme/other#1",
+            "Fixes <b title=\"> it\">acme/other#1</b>",
+            "<b>Fixes</b> acme/other#1",
+            "<p>Fixes&nbspacme/other#1</p>",
+            "Fixes <i>&#97;cme&sol;other&num;1</i>",
         ] {
             assert!(closes(text), "{text}");
         }
@@ -170,6 +200,15 @@ mod tests {
             "Fixes acme/other",
             "Fixes src/a.ts and https://github.com/acme/other",
             "Fixes acme/other#next",
+            // Code, and what GitHub links to an issue of its own.
+            r"Fix the pattern `acme\/.*\#\d+`, like acme/other#1",
+            r"Fixes `s/a\/b/c\/d/` and C:\acme\other",
+            "Fixes Vec<acme>, HashMap<a, b> and R&D",
+            r"Fixes acme\/shop\#1 and <b>ACME/shop&num;2</b>",
+            "Fixes acme/other<b>#1</b>",
+            "Fixes acme/<!-- x -->other#1",
+            "Fixes acme/other&amp;num;1",
+            r"Fixes acme/other\\#1",
         ] {
             assert!(!closes(text), "{text}");
         }

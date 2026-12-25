@@ -314,7 +314,7 @@ pub(crate) fn named(texts: &[Option<&str>]) -> Vec<String> {
 
 /// The first letter a text shows once Markdown is rendered, and how much of
 /// the text it takes: `\/`, `&#64;`, `&#x40;` and `&commat;` are one letter.
-fn rendered(text: &str) -> Option<(char, usize)> {
+pub(crate) fn rendered(text: &str) -> Option<(char, usize)> {
     let first = text.chars().next()?;
     let rest = &text[first.len_utf8()..];
     let other = match first {
@@ -336,15 +336,48 @@ fn rendered(text: &str) -> Option<(char, usize)> {
     Some(other.unwrap_or((first, first.len_utf8())))
 }
 
-/// Those a name can be written with: every number, however long, and the signs
-/// in it. GitHub's Markdown takes up to eight digits, HTML any number.
+/// Every number, however long, and each name of a sign or a blank of ASCII.
+/// GitHub's Markdown takes up to eight digits, HTML any number.
 fn entity(name: &str) -> Option<char> {
-    let number = match name {
-        "commat" => return Some('@'),
-        "sol" => return Some('/'),
-        "lowbar" | "UnderBar" => return Some('_'),
-        _ => name.strip_prefix('#')?,
+    let sign = match name {
+        "Tab" => '\t',
+        "NewLine" => '\n',
+        "excl" => '!',
+        "quot" | "QUOT" => '"',
+        "num" => '#',
+        "dollar" => '$',
+        "percnt" => '%',
+        "amp" | "AMP" => '&',
+        "apos" => '\'',
+        "lpar" => '(',
+        "rpar" => ')',
+        "ast" | "midast" => '*',
+        "plus" => '+',
+        "comma" => ',',
+        "period" => '.',
+        "sol" => '/',
+        "colon" => ':',
+        "semi" => ';',
+        "lt" | "LT" => '<',
+        "equals" => '=',
+        "gt" | "GT" => '>',
+        "quest" => '?',
+        "commat" => '@',
+        "lsqb" | "lbrack" => '[',
+        "bsol" => '\\',
+        "rsqb" | "rbrack" => ']',
+        "Hat" => '^',
+        "lowbar" | "UnderBar" => '_',
+        "grave" | "DiacriticalGrave" => '`',
+        "lcub" | "lbrace" => '{',
+        "verbar" | "vert" | "VerticalLine" => '|',
+        "rcub" | "rbrace" => '}',
+        _ => return numbered(name.strip_prefix('#')?),
     };
+    Some(sign)
+}
+
+fn numbered(number: &str) -> Option<char> {
     let number = match number.strip_prefix(['x', 'X']) {
         Some(hex) => u32::from_str_radix(hex, 16),
         None => number.parse(),

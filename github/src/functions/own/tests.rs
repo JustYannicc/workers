@@ -236,6 +236,7 @@ fn a_text_that_closes_elsewhere_asks() {
     assert!(asks(Some("acme/other#1 is slow"), None, &branch));
     assert!(asks(Some("What it fixes"), None, &text));
     assert!(!asks(None, Some("acme/other#1 is slow"), &same));
+    assert!(asks(None, Some(r"Fixes acme/other\#1"), &same));
     // Nothing merges an issue.
     let issue = |there: &mut Value| there["item"]["__typename"] = json!("Issue");
     assert!(!asks(None, Some("Fixes acme/other#1"), &issue));

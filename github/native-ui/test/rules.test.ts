@@ -173,6 +173,29 @@ it('a key asks once, whatever starts with it', async () => {
   }
 })
 
+it('a key goes by one answer about the rules, also when the worker starts again meanwhile', async () => {
+  const w = world({ rules: true })
+  const file = { repo: 'acme/shop', number: 482, path: 'inventory/src/sync.ts' }
+  const confirm = (q: unknown) => {
+    w.rules = !w.rules
+    return !!asked.push(q as Json)
+  }
+  for (const rules of [true, false]) {
+    w.rules = rules
+    asked = []
+    host = await app(w, { ui: { confirm }, ...WIDE })
+    await host.mount('file', file)
+    await host.settle()
+    await host.shortcut('a')
+    await host.settle()
+    expect(asked).toHaveLength(1)
+    // What it was asked about first is what it calls.
+    const gone = ['github::pr::review-any', 'github::pr::review'][rules ? 0 : 1]
+    expect(called(host, gone)).toHaveLength(1)
+    if (rules) host.dispose()
+  }
+})
+
 it('the sheet of a merge is question enough, but not past a bot that lands there', async () => {
   const merge = async (more: Partial<World>, yes = true) => {
     const w = world({ rules: true, ...more })
