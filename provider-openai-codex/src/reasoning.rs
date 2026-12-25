@@ -111,17 +111,17 @@ pub fn reasoning_effort_for(level: Option<ThinkingLevel>, model: &str) -> Option
 }
 
 /// Effort for the shared word `level`: the nearest one the model's row lists,
-/// and what is known of its name where it lists none. Never `none` for a level:
-/// nobody asked for no reasoning.
+/// and what is known of its name where it lists none. Off is `none`, where
+/// either has it, and no level ever becomes `none`: nobody asked for that.
 pub fn shared_effort(level: ThinkingLevel, row: Option<&Model>, model: &str) -> Option<String> {
     let listed = row.and_then(|row| row.reasoning_efforts.as_deref());
     let has = |effort: &str| {
         let mut own = listed.unwrap_or_default().iter();
-        effort != "none" && own.any(|own| own.effort == effort)
+        own.any(|own| own.effort == effort)
     };
     let near = match level {
-        ThinkingLevel::Off => None,
-        _ => nearest(level_str(level), has),
+        ThinkingLevel::Off => has("none").then_some("none"),
+        _ => nearest(level_str(level), |own| own != "none" && has(own)),
     };
     near.or_else(|| reasoning_effort_for(Some(level), model))
         .map(str::to_string)
@@ -139,8 +139,7 @@ fn nearest(want: &str, has: impl Fn(&'static str) -> bool) -> Option<&'static st
 /// `provider_options` slice. When catalog metadata is available it is the
 /// authority; an absent catalog keeps the option permissive for cold starts. One
 /// the model lacks is left to `level`, the shared word beside it, if there is
-/// one ([`shared_effort`]). `none` is off, which a model that always reasons has
-/// no word for.
+/// one ([`shared_effort`]). `none` and `off` are that Off.
 pub fn native_reasoning_effort(
     level: Option<ThinkingLevel>,
     provider_options: Option<&Value>,
@@ -156,12 +155,13 @@ pub fn native_reasoning_effort(
     else {
         return Err("reasoning_effort must be a non-empty string".into());
     };
-    if let Some(supported) = model_meta.and_then(|model| model.reasoning_efforts.as_ref())
+    if let Some(model) = model_meta
+        && let Some(supported) = &model.reasoning_efforts
         && !supported.iter().any(|option| option.effort == effort)
     {
-        let has = |effort: &str| supported.iter().any(|own| own.effort == effort);
         if ["none", "off"].contains(&effort) {
-            return Ok(has("none").then(|| "none".to_string()));
+            let name = model.id.rsplit('/').next().unwrap_or(&model.id);
+            return Ok(shared_effort(ThinkingLevel::Off, model_meta, name));
         }
         if level.is_some() {
             return Ok(None);
@@ -393,8 +393,13 @@ mod tests {
             let sent = shared_effort(ThinkingLevel::High, row, "gpt-5.2");
             assert_eq!(sent.as_deref(), Some("high"));
         }
-        // Off is the row's own word for it, or the model's default.
+        // Off is what the row says, else what the name does, else the default.
         assert_eq!(ask(None, "off", &sol).as_deref(), Some("none"));
-        assert_eq!(ask(None, "none", &of(&["low", "high"])), None);
+        let mut silent = of(&["low", "high"]);
+        assert_eq!(ask(None, "none", &silent).as_deref(), Some("none"));
+        silent.id = "codex/gpt-6.3-astra".into();
+        assert_eq!(ask(None, "none", &silent), None);
+        let off = shared_effort(ThinkingLevel::Off, Some(&sol), "gpt-6.3-astra");
+        assert_eq!(off.as_deref(), Some("none"));
     }
 }
