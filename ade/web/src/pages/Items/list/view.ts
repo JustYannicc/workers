@@ -189,9 +189,9 @@ const ordered = ({ filters, places, ...view }: View) => [
   Object.entries(filters).sort(([a], [b]) => a.localeCompare(b)),
 ]
 
-/** What a source has to have in `filters`, `states` or `sorts`. */
+/** What a source has to have in `filters` or `states`. */
 export interface Ability {
-  in: 'filters' | 'states' | 'sorts'
+  in: 'filters' | 'states'
   name: string
 }
 

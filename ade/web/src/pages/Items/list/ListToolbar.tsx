@@ -100,12 +100,13 @@ export function ListToolbar({
           onChange={onChange}
         />
         <SavedViewsMenu kind={kind} view={view} onApply={onChange} />
-        {sources.length > 1 ? (
+        {/* One that is gone can still be the chosen one. */}
+        {sources.length > 1 || view.source ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
                 variant="secondary"
-                aria-label={`Service: ${source ? sourceName(source, sources) : 'all'}`}
+                aria-label={`Service: ${source ? sourceName(source, sources) : view.source ? 'not connected' : 'all'}`}
               >
                 {source ? (
                   <ProviderIcon
@@ -116,7 +117,11 @@ export function ListToolbar({
                   <Plug aria-hidden />
                 )}
                 <span className="hidden max-w-40 truncate @3xl/item-list:inline">
-                  {source ? sourceName(source, sources) : 'All services'}
+                  {source
+                    ? sourceName(source, sources)
+                    : view.source
+                      ? 'Not connected'
+                      : 'All services'}
                 </span>
               </Button>
             </DropdownMenuTrigger>

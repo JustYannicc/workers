@@ -110,8 +110,8 @@ export default function ItemsPage({
             ) : (
               <EmptyState
                 icon={Icon}
-                title="No service with this list is connected"
-                description="Install the worker for GitHub, GitLab or another service, and what is open there shows here."
+                title="No service offers this list yet"
+                description="It comes with the worker of a service such as GitHub. Install one, or update the one you have."
               />
             )}
           </PageMain>

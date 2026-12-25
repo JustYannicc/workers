@@ -51,7 +51,7 @@ export function MenuText({
   )
 }
 
-/** Greyed out when no source can do it, never gone (P16). */
+/** Greyed out when no source can do it, never gone. */
 export function abilityNote(
   sources: readonly WorkerSource[],
   ability: Ability | undefined,
