@@ -401,7 +401,10 @@ export function DraftEditor(props: DraftEditorProps) {
           insertDraftText(
             editor,
             inline ? `${joins ? ' ' : ''}${text} ` : text,
-            { chips },
+            {
+              chips,
+              sameLine: inline && Boolean(before) && !text.includes('\n'),
+            },
           )
         }
         if (keepCaret && !inline && !isBlank(editor.state.doc)) {
