@@ -268,9 +268,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   no choice, or one of several that extend the same choice) is a question of its own; before,
   the whole form was not shown.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
-  prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
-  left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
-  itself."; the turn still ends as cancelled.
+  prompt as cancelled with no stop sent to it (omp after an unanswered question) left the
+  chat's "stopped by user." line. The chat now says "The agent stopped the turn itself.",
+  or that it ended the turn after the person's no; the turn still ends as cancelled.
 - **A command's output is shown once.** An agent that sends a tool call's result text and
   the same text again as the next content item (omp, for its shell tool) had the output
   twice in the call's card. A text that only repeats the item before it, give or take the
