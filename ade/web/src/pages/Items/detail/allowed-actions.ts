@@ -77,7 +77,10 @@ export const opensDialog = (action: ItemAction): boolean =>
   !!action.needs?.length ||
   !!action.choices?.length
 
-/** They have a place of their own; reactions aren't offered yet. */
+/**
+ * They have a place of their own; reactions aren't offered yet, and watching
+ * is a chat's.
+ */
 const ELSEWHERE = new Set([
   'comment',
   'review',
@@ -88,6 +91,7 @@ const ELSEWHERE = new Set([
   'reviewers',
   'milestone',
   'react',
+  'watch',
 ])
 
 /** T3's order of the menu, with a line between the groups. */

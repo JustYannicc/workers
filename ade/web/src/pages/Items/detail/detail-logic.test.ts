@@ -55,6 +55,7 @@ describe('the main button', () => {
       merge,
       act('auto_merge'),
       act('revert'),
+      act('watch'),
       act('close'),
       act('comment'),
       act('ready'),
