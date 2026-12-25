@@ -9,6 +9,7 @@ import type { IIIConnectionState, IiiClient } from '@/lib/iii-client'
 const PRESENT = 'harness::notices::present'
 const SHOWN = 'harness::notices::shown'
 const ON_CHANGED = 'harness::notices::on-changed'
+const ON_READY = 'harness::on-ready'
 const WATCH_FN = 'ade::notices-watch'
 const CALL_MS = 10_000
 
@@ -29,9 +30,9 @@ export interface Notice {
 export interface NoticeEvent {
   op: 'show' | 'take-back'
   notice: Notice
-  /** The one device that makes the sound. */
+  /** The one device that shows it and makes the sound. */
   ring?: string
-  /** Every open console shows it. */
+  /** Every open console shows it. With neither: it changed where it is shown. */
   show_on?: 'all'
 }
 
@@ -52,11 +53,20 @@ export interface Presence {
   gone?: true
 }
 
+/** The harness has not read its notices yet: ask again. */
+export class HarnessStarting extends Error {
+  constructor() {
+    super('The harness is starting.')
+  }
+}
+
 export interface NoticesHarness {
   /** Says that this device is there; answers what is open. */
   present: (presence: Presence) => Promise<Notice[]>
   shown: (deviceId: string, notice: Notice) => Promise<void>
   onChanged: (listener: (event: NoticeEvent) => void) => () => void
+  /** It has started, maybe again: then it knows no device. */
+  onReady: (listener: () => void) => () => void
   /** Calls back with every state, the current one first. */
   onConnection: (listener: (state: IIIConnectionState) => void) => () => void
 }
@@ -101,30 +111,36 @@ export function parseNoticeEvent(value: unknown): NoticeEvent | null {
 }
 
 export function noticesHarness(client: IiiClient): NoticesHarness {
-  const options = { timeoutMs: CALL_MS }
+  const ask = async (id: string, payload: Raw): Promise<Raw> => {
+    const answer = await client.call(id, payload, { timeoutMs: CALL_MS })
+    if (record(answer).ok === false) throw new HarnessStarting()
+    return record(answer)
+  }
+  const observe = (source: string, handler: (payload: unknown) => void) => {
+    const fn = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
+    const off = client.on(fn, handler)
+    const stop = client.observe(source, `${fn}::${client.browserId}`)
+    return () => {
+      stop()
+      off()
+    }
+  }
   return {
     present: async (presence) => {
-      const answer = await client.call(PRESENT, { ...presence }, options)
-      const { open } = record(answer)
+      const { open } = await ask(PRESENT, { ...presence })
       return (Array.isArray(open) ? open : [])
         .map(parseNotice)
         .filter((notice) => notice !== null)
     },
     shown: async (device_id, { id, revision }) => {
-      await client.call(SHOWN, { device_id, id, revision }, options)
+      await ask(SHOWN, { device_id, id, revision })
     },
-    onChanged: (listener) => {
-      const fn = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
-      const off = client.on(fn, (payload) => {
+    onChanged: (listener) =>
+      observe(ON_CHANGED, (payload) => {
         const event = parseNoticeEvent(payload)
         if (event) listener(event)
-      })
-      const stop = client.observe(ON_CHANGED, `${fn}::${client.browserId}`)
-      return () => {
-        stop()
-        off()
-      }
-    },
+      }),
+    onReady: (listener) => observe(ON_READY, listener),
     onConnection: (listener) => client.addConnectionStateListener(listener),
   }
 }

@@ -8,13 +8,18 @@ import {
   __resetCompletionBellForTests,
   type CompletionBellKind,
 } from '@/lib/completion-bell'
-import type {
-  Notice,
-  NoticeEvent,
-  NoticesHarness,
-  Presence,
+import {
+  HarnessStarting,
+  type Notice,
+  type NoticeEvent,
+  type NoticesHarness,
+  type Presence,
 } from '@/lib/notices/harness'
-import { noticeDeviceId, resetNoticeSettingsForTests } from './settings'
+import {
+  noticeDeviceId,
+  resetNoticeSettingsForTests,
+  updateNoticeSettings,
+} from './settings'
 import { type Notices, startNotices } from './start'
 
 type Connection = Parameters<Parameters<NoticesHarness['onConnection']>[0]>[0]
@@ -102,6 +107,8 @@ export const harness = {
   shown: [] as string[],
   open: [] as Notice[],
   down: false,
+  /** It answers, but has not read its notices yet. */
+  starting: false,
 }
 
 export class FakeWindow extends EventTarget {
@@ -126,6 +133,7 @@ export class FakeWindow extends EventTarget {
   clearTimeout = (timer: number) => clearTimeout(timer)
   notices!: Notices
   hear: (event: NoticeEvent) => void = () => {}
+  ready: () => void = () => {}
   connection: (state: Connection) => void = () => {}
 
   constructor() {
@@ -140,16 +148,24 @@ export class FakeWindow extends EventTarget {
       present: async (presence) => {
         if (harness.down || (this.closed && !this.leaving))
           throw new Error('not connected')
+        if (harness.starting) throw new HarnessStarting()
         harness.presents.push(presence)
         return harness.open
       },
       shown: async (_device, { id, revision }) => {
+        if (harness.starting) throw new HarnessStarting()
         harness.shown.push(`${id}:${revision}`)
       },
       onChanged: (listener) => {
         this.hear = listener
         return () => {
           this.hear = () => {}
+        }
+      },
+      onReady: (listener) => {
+        this.ready = listener
+        return () => {
+          this.ready = () => {}
         }
       },
       onConnection: (listener) => {
@@ -228,6 +244,11 @@ export class FakeWindow extends EventTarget {
 
 const windows = new Set<FakeWindow>()
 
+/** The harness has started again: it knows no device, and says so. */
+export function harnessIsReady() {
+  for (const window of [...windows]) window.ready()
+}
+
 /** Every window hears it, by its own connection. */
 export function emit(event: NoticeEvent) {
   const { id } = event.notice
@@ -261,8 +282,11 @@ export const show = (
   shown: Notice,
   how: Pick<NoticeEvent, 'ring' | 'show_on'> = { ring: noticeDeviceId() },
 ) => emit({ op: 'show', notice: shown, ...how })
+/** With a revision of its own, as the harness sends it. */
 export const takeBack = (gone: Notice) =>
-  emit({ op: 'take-back', notice: gone })
+  emit({ op: 'take-back', notice: { ...gone, revision: gone.revision + 1 } })
+/** A notice says something else now, and that is no news. */
+export const change = (changed: Notice) => emit({ op: 'show', notice: changed })
 
 export function openBrowser() {
   vi.useFakeTimers({ now: new Date(2026, 11, 25, 12) })
@@ -279,7 +303,13 @@ export function openBrowser() {
   FakeNotification.made = 0
   FakeNotification.tried = 0
   FakeNotification.broken = false
-  Object.assign(harness, { presents: [], shown: [], open: [], down: false })
+  Object.assign(harness, {
+    presents: [],
+    shown: [],
+    open: [],
+    down: false,
+    starting: false,
+  })
   resetNoticeSettingsForTests()
   __resetCompletionBellForTests()
 }
@@ -290,3 +320,25 @@ export function closeBrowser() {
   vi.useRealTimers()
   vi.unstubAllGlobals()
 }
+
+/** Its windows have found each other, and the harness has answered. */
+export const START_MS = 300
+
+/** A console window the person is in. */
+export async function inFront(...chats: string[]) {
+  const window = new FakeWindow()
+  window.chats = chats
+  window.focus()
+  window.touch()
+  await wait(START_MS)
+  return window
+}
+
+export async function behind() {
+  const window = new FakeWindow()
+  await wait(START_MS)
+  return window
+}
+
+export const both = () =>
+  updateNoticeSettings({ mode: 'notifications-and-sound' })
