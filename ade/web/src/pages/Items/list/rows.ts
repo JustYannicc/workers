@@ -35,17 +35,19 @@ const LABELS: Record<ItemKind, Record<GroupKey, string>> = {
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
-/** Whose eyes a row was read with. */
-export function accountOf(
+/** Who the person is where a row comes from, as its people are named there. */
+export function meOf(
   row: ItemRow,
   sources: readonly WorkerSource[],
 ): string | null {
-  if (row.account) return row.account
   const here = sources.filter(
-    ({ worker, host }) => worker === row.worker && same(host, row.host),
+    ({ worker, host, account }) =>
+      worker === row.worker &&
+      same(host, row.host) &&
+      (!row.account || !account || row.account === account),
   )
   // With two accounts on one host nobody knows whose it is.
-  return here.length === 1 ? (here[0].account ?? null) : null
+  return here.length === 1 ? (here[0].me ?? null) : null
 }
 
 const isMe = (person: Person | null | undefined, me: string | null) =>
@@ -64,7 +66,7 @@ export function groupRows(
     others: [],
   }
   for (const row of rows) {
-    const me = accountOf(row, sources)
+    const me = meOf(row, sources)
     if (isMe(row.author, me)) groups.authored.push(row)
     else if (row.review?.wants_me) groups.review.push(row)
     else if (row.assignees?.some((person) => isMe(person, me)))

@@ -127,7 +127,10 @@ export interface Source {
   provider: string
   name: string
   host: string
+  /** The name of the sign-in; at some services not the person's id. */
   account?: string | null
+  /** The `id` this account has as a `Person`: what marks a row as mine. */
+  me?: string | null
   kinds: ItemKind[]
   states: string[]
   /** The names of the filters it can apply. */
@@ -245,6 +248,8 @@ export interface Talk {
   body?: ItemText | null
   /** What happened, or how a review ended. */
   name?: string | null
+  /** Of a commit, whole. */
+  sha?: string | null
   hidden?: string | null
   on?: OnLines | null
   resolved?: boolean | null
@@ -319,6 +324,8 @@ export interface ChangedFile {
   /** It was ticked, and changed afterwards. */
   changed_since?: boolean | null
   open_threads?: number | null
+  /** The file on the service, at this commit. */
+  url?: string | null
   can?: ItemAction[] | null
 }
 

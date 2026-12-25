@@ -20,10 +20,9 @@ export interface Commit {
 /** The commits in the conversation that was read, the newest first. */
 export const commitsOf = ({ talk }: ItemAnswer): Commit[] =>
   talk
-    .flatMap(({ kind, id, name }) => {
-      const sha = kind === 'commit' ? /[\da-f]{7,64}$/i.exec(id)?.[0] : null
-      return sha ? [{ sha, name: name || 'Commit' }] : []
-    })
+    .flatMap(({ kind, sha, name }) =>
+      kind === 'commit' && sha ? [{ sha, name: name || 'Commit' }] : [],
+    )
     .reverse()
 
 const ALL = 'all'

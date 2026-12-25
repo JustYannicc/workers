@@ -381,7 +381,7 @@ it('shows one commit alone, without ticks and comments', async () => {
   const answer = answerAt('aaa')
   await show({
     ...answer,
-    talk: [{ id: `commit:${sha}`, at: '', kind: 'commit', name: 'Lift it' }],
+    talk: [{ id: 'c1', at: '', kind: 'commit', name: 'Lift it', sha }],
   })
   expect(button('Comment on a line')).toBeTruthy()
   await press(/All commits/)

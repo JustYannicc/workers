@@ -43,10 +43,13 @@ describe('groups', () => {
 
   it('has each row once, and what I wrote first', () => {
     expect(
-      groupRows('pull_request', rows, []).map(({ label, rows }) => [
-        label,
-        ...keys(rows),
-      ]),
+      groupRows('pull_request', rows, [
+        {
+          worker: 'harbor',
+          host: 'git.example.com',
+          me: 'mira',
+        } as WorkerSource,
+      ]).map(({ label, rows }) => [label, ...keys(rows)]),
     ).toEqual([
       ['Written by me', '2'],
       ['Waiting for my review', '3'],
@@ -55,9 +58,14 @@ describe('groups', () => {
     ])
   })
 
-  it('takes the account from the source, but not when there are two', () => {
-    const source = (account: string) =>
-      ({ worker: 'harbor', host: 'git.example.com', account }) as WorkerSource
+  it('knows me by the source, not by the name of the sign-in, and not when there are two', () => {
+    const source = (me: string) =>
+      ({
+        worker: 'harbor',
+        host: 'git.example.com',
+        account: `${me} at work`,
+        me,
+      }) as WorkerSource
     const mine = [row('1', { account: null, author: person('mira') })]
     const first = (sources: WorkerSource[]) =>
       groupRows('pull_request', mine, sources)[0].key

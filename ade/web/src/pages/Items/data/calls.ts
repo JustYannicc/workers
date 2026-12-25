@@ -41,20 +41,22 @@ const CODES: readonly ProblemCode[] = [
   'base_moved',
 ]
 
-/** A failed call in the words of an answer's `problems`. */
+const CODE_FIRST = new RegExp(`\\b(${CODES.join('|')}): `)
+
+/**
+ * A failed call in the words of an answer's `problems`. An error on iii
+ * carries no fields, so its message begins with the code.
+ */
 export function problemOf(error: unknown): Problem {
-  const known = error as Partial<Problem> | null
   const message = errorMessage(error)
-  const code =
-    CODES.find((name) => name === known?.code) ??
-    CODES.find((name) => message.includes(name)) ??
-    (/time(d)? ?out/i.test(message) ? 'timeout' : 'unavailable')
-  return {
-    code,
-    message,
-    ...(known?.retry_at ? { retry_at: known.retry_at } : {}),
-    ...(known?.sign_in_url ? { sign_in_url: known.sign_in_url } : {}),
-  }
+  const named = CODE_FIRST.exec(message)
+  if (named)
+    return {
+      code: named[1] as ProblemCode,
+      message: message.slice(named.index + named[0].length),
+    }
+  const isLate = /time(d)? ?out/i.test(message)
+  return { code: isLate ? 'timeout' : 'unavailable', message }
 }
 
 /**

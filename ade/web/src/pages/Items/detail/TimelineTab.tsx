@@ -33,7 +33,6 @@ const Face = ({ who }: { who?: Person | null }) => (
 )
 
 function Happened({ entry, icon: Icon }: { entry: Talk; icon: IconComponent }) {
-  const sha = /[\da-f]{40}/.exec(entry.id)?.[0]
   return (
     <Row mark={<Icon aria-hidden className="size-4" />}>
       <div className="min-w-0 py-1 text-xs">
@@ -50,8 +49,8 @@ function Happened({ entry, icon: Icon }: { entry: Talk; icon: IconComponent }) {
           )}
         </p>
         <MetaLine className="text-meta text-ink-faint">
-          {entry.kind === 'commit' && sha ? (
-            <code>{sha.slice(0, 7)}</code>
+          {entry.kind === 'commit' && entry.sha ? (
+            <code>{entry.sha.slice(0, 7)}</code>
           ) : null}
           {entry.kind === 'commit' && entry.who ? (
             <span className="min-w-0 truncate">{entry.who.name}</span>

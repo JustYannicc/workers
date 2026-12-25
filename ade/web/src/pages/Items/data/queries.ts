@@ -94,25 +94,29 @@ export function useItemList(
           .filter((worker) => pageParam[worker] !== null)
           .map(async (worker): Promise<WorkerPage> => {
             const cursor = pageParam[worker]
+            // What it had for this very place, not just any older answer.
+            const at = before?.pageParams.findIndex(
+              (cursors) => (cursors as Cursors)[worker] === cursor,
+            )
+            const had = before?.pages[at ?? -1]?.parts.find(
+              (part) => part.worker === worker,
+            )
+            const kept = had?.answer ?? had?.kept
             try {
               const answer = await callWorker<ListAnswer>(worker, 'list', {
                 ...request,
                 ...(cursor ? { cursor } : {}),
               })
+              // Nothing but problems: what was there is still the better news.
+              if (
+                answer.items.length === 0 &&
+                answer.problems.length > 0 &&
+                kept?.items.length
+              )
+                return { worker, failed: answer.problems[0], kept }
               return { worker, answer }
             } catch (error) {
-              // The page it had for this very place, not just any older one.
-              const at = before?.pageParams.findIndex(
-                (cursors) => (cursors as Cursors)[worker] === cursor,
-              )
-              const part = before?.pages[at ?? -1]?.parts.find(
-                (candidate) => candidate.worker === worker,
-              )
-              return {
-                worker,
-                failed: problemOf(error),
-                kept: part?.answer ?? part?.kept,
-              }
+              return { worker, failed: problemOf(error), kept }
             }
           }),
       )

@@ -58,6 +58,7 @@ const source = (
   name,
   host: `${worker}.example.com`,
   account: 'mira',
+  me: 'mira',
   kinds: ['pull_request'],
   states: ['open', 'closed', 'merged', 'all'],
   filters: ['author', 'labels', 'draft'],
@@ -170,12 +171,34 @@ describe('what goes wrong stands above the rows', () => {
     await show(
       {
         harbor: () => answer({ items: [item('1')] }),
-        pier: fail('rate_limited', 'Too many.', { retry_at: until }),
+        pier: () =>
+          answer({
+            problems: [
+              { code: 'rate_limited', message: 'Too many.', retry_at: until },
+            ],
+          }),
       },
       [source('harbor', 'Harbor'), source('pier', 'Pier')],
     )
     expect(host.textContent).toContain('Change 1')
     expect(host.textContent).toMatch(/Pier allows no more until .*\d\d/)
+  })
+
+  it('keeps the rows when a worker comes back with nothing but a problem', async () => {
+    let limited = false
+    await show({
+      harbor: () =>
+        limited
+          ? answer({
+              problems: [{ code: 'rate_limited', message: 'Too many.' }],
+            })
+          : answer({ items: [item('1')] }),
+    })
+    limited = true
+    await act(() => queries.invalidateQueries({ queryKey: ['items'] }))
+    await settle()
+    expect(host.textContent).toContain('Change 1')
+    expect(host.querySelector('[role="status"]')).not.toBeNull()
   })
 
   it('folds more than two, and links to where one signs in', async () => {

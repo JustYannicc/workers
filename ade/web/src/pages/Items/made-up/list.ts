@@ -25,6 +25,7 @@ const source = (host: string, name: string, more: Partial<Source>): Source => ({
   name,
   host,
   account: me[host].id,
+  me: me[host].id,
   kinds: ['pull_request', 'issue'],
   states: ['open', 'closed', 'merged', 'all'],
   filters: FILTERS,

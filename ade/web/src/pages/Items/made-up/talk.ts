@@ -54,7 +54,7 @@ export const commit = (
   minutes: number,
   sha: string,
   name: string,
-) => entry('commit', sha, who, minutes, { name })
+) => entry('commit', sha, who, minutes, { name, sha })
 
 export const reply = (
   who: Person,

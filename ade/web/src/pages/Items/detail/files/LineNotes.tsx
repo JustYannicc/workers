@@ -47,7 +47,7 @@ function NoPatch({ why, item }: { why: string; item: CodeItem }) {
           {item.loading ? 'Reading…' : 'Read it'}
         </Button>
       ) : null}
-      <OpenThere />
+      <OpenThere file={item.file} />
     </div>
   )
 }
