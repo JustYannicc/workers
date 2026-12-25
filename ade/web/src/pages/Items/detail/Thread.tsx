@@ -7,6 +7,7 @@ import type { Talk } from '../types'
 import { findAction } from './allowed-actions'
 import { clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
+import { readDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { SaidBody, SaidHead } from './Said'
 import { ServiceLink } from './ServiceLink'
@@ -56,7 +57,10 @@ function AnswerForm({ thread }: { thread: Talk }) {
   }
   const send = async () => {
     if (!text.trim() || busy || why) return
-    await run(answer, { [textField(answer)]: text.trim() }, thread.id, () => {
+    const extra = { [textField(answer)]: text.trim() }
+    const still = () =>
+      readDrafts(drafts).answers[thread.id] === text ? extra : null
+    await run(answer, still, thread.id, () => {
       clearDraft(drafts, thread.id, text)
       setOpened(false)
     })

@@ -58,7 +58,9 @@ export function TitleEditor() {
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           event.stopPropagation()
-          setDraft(null)
+          // What was written stays; "Cancel" throws it away.
+          if (draft === answer.item.title) setDraft(null)
+          else event.currentTarget.blur()
         }}
       />
       <Button

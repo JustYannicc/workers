@@ -35,7 +35,6 @@ import {
   type ReadDiff,
   useDrafts,
 } from './review-drafts'
-import { useAct } from './use-act'
 import { useCodeFiles } from './use-code-files'
 import { useCodeItems } from './use-code-items'
 import { useTicks } from './use-ticks'
@@ -77,7 +76,6 @@ export function FilesTab({
   // One that a force-push took away counts as all of them.
   const commit = commits.find(({ sha }) => sha === chosen)
 
-  const { act, dialog } = useAct(worker, item)
   const { isViewed, hasChanged, tick } = useTicks(worker, item.id, setNotice)
   const code = useCodeFiles(worker, item.id, head, commit?.sha, visible)
   const { query, files, problem, first, whole, said, large, load } = code
@@ -181,7 +179,6 @@ export function FilesTab({
       flushSync(() => fold(path, false))
       view.current?.choose(path)
     },
-    act,
     next: {
       more: query.hasNextPage,
       loading: query.isFetchingNextPage,
@@ -301,7 +298,6 @@ export function FilesTab({
           writingIsLost={writingIsLost || (!!commit && !!written.writing)}
         />
       </div>
-      {dialog}
     </CodeContext>
   )
 }

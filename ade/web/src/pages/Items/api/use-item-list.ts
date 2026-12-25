@@ -7,9 +7,10 @@ import {
 } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ListRequest } from '../types'
-import { takeFresh } from './fresh'
+import { reading } from './fresh'
 import { keepLastList, readLastList } from './last-list'
 import { type ListPage, mergeLists } from './merge-lists'
+import { type SourcesAnswer, sourcesKey } from './queries'
 import {
   type Cursors,
   cursorsAfter,
@@ -44,11 +45,17 @@ export function useItemList(
     return {
       queryKey,
       queryFn: () =>
-        readPage(
-          { ...asked, limit: LIMIT, ...takeFresh(queryKey) },
-          workers,
-          cursors,
-          queries.getQueryData<ListPage>(queryKey),
+        reading(queryKey, (how) =>
+          readPage({
+            request: { ...asked, limit: LIMIT, ...how },
+            workers,
+            cursors,
+            before: queries.getQueryData<ListPage>(queryKey),
+            sourceOf: (worker, id) =>
+              queries
+                .getQueryData<SourcesAnswer>(sourcesKey(worker))
+                ?.sources.find((source) => source.id === id),
+          }),
         ),
       enabled,
       retry: false,
@@ -97,7 +104,9 @@ export function useItemList(
   }, [list, rows, queries])
 
   // Only what a service has answered: not the rows kept over a failure.
-  const fresh = first.isPlaceholderData ? undefined : first.data
+  const { dataUpdatedAt } = first
+  const fresh =
+    first.isPlaceholderData || dataUpdatedAt === 0 ? undefined : first.data
   useEffect(() => {
     if (fresh?.parts.length && fresh.parts.every(({ failed }) => !failed))
       keepLastList(kind, list, fresh)

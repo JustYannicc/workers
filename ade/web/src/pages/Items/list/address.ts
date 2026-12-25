@@ -11,7 +11,7 @@ export interface OpenItem {
 /** Where a number stands in an address: GitLab's have `/-/`, GitHub's not. */
 const PATHS: readonly [RegExp, ItemKind][] = [
   [/^\/(.+?)\/-\/merge_requests\/(\d+)(?=\/|$)/, 'pull_request'],
-  [/^\/(.+?)\/-\/issues\/(\d+)(?=\/|$)/, 'issue'],
+  [/^\/(.+?)\/-\/(?:issues|work_items)\/(\d+)(?=\/|$)/, 'issue'],
   [/^\/([^/]+\/[^/]+)\/pull\/(\d+)(?=\/|$)/, 'pull_request'],
   [/^\/([^/]+\/[^/]+)\/issues\/(\d+)(?=\/|$)/, 'issue'],
 ]

@@ -17,7 +17,7 @@ import type {
   Source,
 } from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
-import { takeFresh, wantFresh } from './fresh'
+import { reading, wantFresh } from './fresh'
 import type { ListPage } from './merge-lists'
 import { idsOf } from './read-list'
 
@@ -45,7 +45,9 @@ export interface WorkerSource extends Source {
   worker: string
 }
 
-interface SourcesAnswer {
+export const sourcesKey = (worker: string) => [ROOT, 'sources', worker]
+
+export interface SourcesAnswer {
   sources: Source[]
 }
 
@@ -65,7 +67,7 @@ export function useItemSources(
 ) {
   return useQueries({
     queries: workers.map((worker) => ({
-      queryKey: [ROOT, 'sources', worker],
+      queryKey: sourcesKey(worker),
       queryFn: () => callWorker<SourcesAnswer>(worker, 'sources'),
       staleTime: 5 * 60_000,
       // Somebody signs in elsewhere and comes back: the page has to notice.
@@ -106,14 +108,18 @@ export function useItem(worker: string, id: string, visible: boolean) {
   return useQuery({
     queryKey,
     queryFn: () =>
-      callWorker<ItemAnswer>(worker, 'read', { id, ...takeFresh(queryKey) }),
+      reading(queryKey, (how) =>
+        callWorker<ItemAnswer>(worker, 'read', { id, ...how }),
+      ),
     enabled: visible,
     refetchInterval: ({ state }) =>
       visible && state.data && LIVE_STATES.has(state.data.item.state.category)
         ? Math.max(state.data.refresh_after_ms, 15_000)
         : false,
     refetchOnWindowFocus: ({ state }) =>
-      !state.data || LIVE_STATES.has(state.data.item.state.category),
+      !state.data ||
+      state.isInvalidated ||
+      LIVE_STATES.has(state.data.item.state.category),
     staleTime: 15_000,
     retry: false,
   })
@@ -165,14 +171,18 @@ export function useItemThreads(
   return useQuery({
     queryKey,
     queryFn: () =>
-      callWorker<FilesAnswer>(worker, 'files', {
-        id,
-        ...(headSha ? { head_sha: headSha } : {}),
-        ...takeFresh(queryKey),
-      }),
+      reading(queryKey, (how) =>
+        callWorker<FilesAnswer>(worker, 'files', {
+          id,
+          ...(headSha ? { head_sha: headSha } : {}),
+          ...how,
+        }),
+      ),
     initialData: first,
     enabled: visible && first !== undefined,
-    staleTime: Number.POSITIVE_INFINITY,
+    // Said by others, and an event may have come while nobody looked.
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
     retry: false,
   })
 }

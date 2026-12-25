@@ -144,6 +144,32 @@ it('keeps the rows of a place that can’t be read, and says every problem', asy
   ])
 })
 
+it('keeps the rows of an account that fails, and only those', async () => {
+  sources = [
+    { id: 's1', kinds: ['pull_request'], host: 'code.example' },
+    { id: 's2', kinds: ['pull_request'], host: 'other.example' },
+  ]
+  const other = { ...item('7'), id: 'other', host: 'other.example' }
+  first = answer({ items: [item('1'), item('2'), other] })
+  await show()
+  const down: Problem = {
+    code: 'unavailable',
+    message: 'Down.',
+    source: 's2',
+  }
+  // One of the first account was merged, the second doesn't answer.
+  first = answer({ items: [item('1')], problems: [down] })
+  await pass(60_000)
+  expect(keys()).toEqual(['1', '7'])
+  // An end of what the service lists is no failure.
+  first = answer({
+    items: [item('1')],
+    problems: [{ ...down, code: 'unsupported' }],
+  })
+  await pass(60_000)
+  expect(keys()).toEqual(['1'])
+})
+
 it('reads nothing on an event while nobody sees it, and does on coming back', async () => {
   await show()
   mocks.callWorker.mockClear()
@@ -206,4 +232,20 @@ it('says how old the last rows are when the service is away after a restart', as
   await show()
   expect(keys()).toEqual(['1'])
   expect(list.late).toMatchObject([{ since: '2026-12-02T00:00:00Z' }])
+})
+
+it('forgets the last rows after a week, however often they were shown', async () => {
+  await show()
+  const startLater = async (days: number) => {
+    await act(async () => root.unmount())
+    queries.clear()
+    vi.setSystemTime(Date.now() + days * 24 * 60 * 60_000)
+    root = createRoot(document.createElement('div'))
+    await show()
+  }
+  mocks.callWorker.mockRejectedValue(new Error('unavailable: Not there.'))
+  await startLater(4)
+  expect(keys()).toEqual(['1'])
+  await startLater(4)
+  expect(keys()).toEqual([])
 })

@@ -35,7 +35,7 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
  * counts for this commit and this base only.
  */
 export function ActionDialog({
-  question: { action, filled, about, onDone },
+  question: { action, filled, still, about, onDone },
   onClose,
 }: {
   question: Question
@@ -54,7 +54,7 @@ export function ActionDialog({
       ? `the branch ${item.branch?.head} of ${item.label}`
       : item.label
   const confirms =
-    danger || action.action === 'approve'
+    danger || action.asks || action.action === 'approve'
       ? `${label.split(' ')[0]} ${what} in ${item.scope}`
       : undefined
 
@@ -84,7 +84,11 @@ export function ActionDialog({
         .map(({ field }) => [field, values[field]] as const)
         .filter(([, value]) => !isEmpty(value)),
     )
-    const { became, note } = await run(action, extra, about, onDone)
+    const send = () => {
+      const now = still ? still() : {}
+      return now && { ...extra, ...now }
+    }
+    const { became, note } = await run(action, send, about, onDone)
     // It is there already: sending it once more would say it twice.
     if (note === 'posted') setValues((now) => ({ ...now, [NOTE]: '' }))
     if (became === 'done') onClose()

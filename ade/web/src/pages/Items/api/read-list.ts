@@ -1,4 +1,4 @@
-import type { Item, ListAnswer, ListRequest, Problem } from '../types'
+import type { Item, ListAnswer, ListRequest, Problem, Source } from '../types'
 import { callWorker, problemOf } from './calls'
 import type { ListPage, WorkerPage } from './merge-lists'
 
@@ -7,13 +7,21 @@ export type Cursors = Record<string, string | null>
 
 const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
-/** Whether a problem is about the place, or the account, of a row. */
-function isAbout({ place, account }: Problem, item: Item): boolean {
+type SourceOf = (worker: string, id: string) => Source | undefined
+
+/** Whether a problem is why a row couldn't be read. */
+function isAbout(problem: Problem, item: Item, source?: Source): boolean {
+  const { code, place, account } = problem
+  // The service has said all it says: what isn't there may be gone.
+  if (code === 'unsupported' || code === 'invalid') return false
   if (place)
     return [item.scope, `${item.host}/${item.scope}`].some((name) =>
       sameWord(name, place),
     )
-  return !!account && !!item.account && sameWord(account, item.account)
+  if (source && !sameWord(source.host, item.host)) return false
+  const whose = account ?? source?.account
+  if (whose && item.account) return sameWord(whose, item.account)
+  return !!source
 }
 
 /**
@@ -24,6 +32,7 @@ function withKept(
   worker: string,
   answer: ListAnswer,
   kept: ListAnswer | undefined,
+  sourceOf: SourceOf,
 ): WorkerPage {
   const { items, problems } = answer
   if (!kept || problems.length === 0) return { worker, answer }
@@ -32,7 +41,14 @@ function withKept(
   const known = new Set(items.map(({ id }) => id))
   const unread = kept.items.filter(
     (item) =>
-      !known.has(item.id) && problems.some((problem) => isAbout(problem, item)),
+      !known.has(item.id) &&
+      problems.some((problem) =>
+        isAbout(
+          problem,
+          item,
+          problem.source ? sourceOf(worker, problem.source) : undefined,
+        ),
+      ),
   )
   if (unread.length === 0) return { worker, answer }
   return {
@@ -49,12 +65,20 @@ function withKept(
 }
 
 /** One page of the list from every worker that has more. */
-export async function readPage(
-  request: ListRequest,
-  workers: readonly string[],
-  cursors: Cursors,
-  before: ListPage | undefined,
-): Promise<ListPage> {
+export async function readPage({
+  request,
+  workers,
+  cursors,
+  before,
+  sourceOf,
+}: {
+  request: ListRequest
+  workers: readonly string[]
+  cursors: Cursors
+  /** The same page as it was read last. */
+  before: ListPage | undefined
+  sourceOf: SourceOf
+}): Promise<ListPage> {
   const parts = await Promise.all(
     workers
       .filter((worker) => cursors[worker] !== null)
@@ -67,7 +91,7 @@ export async function readPage(
             ...request,
             ...(cursor ? { cursor } : {}),
           })
-          return withKept(worker, answer, kept)
+          return withKept(worker, answer, kept, sourceOf)
         } catch (error) {
           return { worker, failed: [problemOf(error)], kept }
         }

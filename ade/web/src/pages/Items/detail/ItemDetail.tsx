@@ -133,7 +133,10 @@ export function ItemDetail({
     failed,
     reading: isFetching,
     visible,
-    onRefresh: () => void lookAgain(queries, itemKey(worker, id)),
+    onRefresh: () => {
+      void lookAgain(queries, itemKey(worker, id))
+      void lookAgain(queries, ['items', 'threads', worker, id])
+    },
     onLoad: load,
     onClose,
   }

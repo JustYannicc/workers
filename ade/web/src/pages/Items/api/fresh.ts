@@ -1,15 +1,24 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import { hashKey } from '@tanstack/react-query'
 
-/** The readings somebody asked for by hand, until they start. */
+/** The readings somebody asked for by hand. */
 const wanted = new Set<string>()
 
 /**
- * Whether this reading asks the service itself. A worker otherwise answers
- * with what it read a moment ago.
+ * A reading that asks the service itself when somebody wanted that. A worker
+ * otherwise answers with what it read a moment ago. The wish holds until it
+ * is met: a reading can be broken off by the next one.
  */
-export const takeFresh = (key: QueryKey): { fresh?: true } =>
-  wanted.delete(hashKey(key)) ? { fresh: true } : {}
+export async function reading<Answer>(
+  key: QueryKey,
+  read: (how: { fresh?: true }) => Promise<Answer>,
+): Promise<Answer> {
+  const hash = hashKey(key)
+  if (!wanted.has(hash)) return read({})
+  const answer = await read({ fresh: true })
+  wanted.delete(hash)
+  return answer
+}
 
 /** The next reading of this one asks the service. */
 export const wantFresh = (queryHash: string) => wanted.add(queryHash)

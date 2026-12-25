@@ -187,7 +187,7 @@ it('keeps a comment the answer says was not sent', async () => {
   await press('with a comment')
   expect(outcome).toMatchObject({
     note: 'missing',
-    text: 'Nothing had to be changed. It was closed already. Your comment was not sent.',
+    text: 'Nothing had to be changed. It was closed already. What you wrote was not sent.',
   })
 })
 

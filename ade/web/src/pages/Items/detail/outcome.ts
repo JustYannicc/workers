@@ -1,13 +1,22 @@
 import { gotNoAnswer, problemOf } from '../api/calls'
-import type { ItemAction, ItemAnswer, Problem, Talk } from '../types'
+import type {
+  ItemAction,
+  ItemAnswer,
+  LineComment,
+  OnLines,
+  Problem,
+  Talk,
+  TalkReply,
+} from '../types'
 import { wordsOf } from './allowed-actions'
+import { textField } from './files/actions'
 
 export interface Outcome {
   /** `unsure`: no answer came, and the item doesn't show it. */
   became: 'done' | 'moved' | 'unsure' | 'refused'
   text: string
   problem?: Problem
-  /** What became of the comment that went along with closing or reopening. */
+  /** What became of the words that went along. */
   note?: 'posted' | 'missing'
 }
 
@@ -19,23 +28,71 @@ const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const said = (talk: readonly Talk[]) =>
   talk.flatMap((entry) => [entry, ...(entry.replies ?? [])])
 
-/** Whether somebody has said this since. */
-function isNew(body: string, before: ItemAnswer, after: ItemAnswer): boolean {
-  const known = new Set(said(before.talk).map(({ id }) => id))
-  return said(after.talk).some(
-    (one) => !known.has(one.id) && one.body?.value.trim() === body,
+const isLines = (value: unknown): value is LineComment[] =>
+  Array.isArray(value) && value.some((one) => one?.on && one.body)
+
+const isTalk = (one: Talk | TalkReply): one is Talk => 'kind' in one
+
+/** Everything a write says to others: its own words, and those on lines. */
+function saidWith(
+  action: ItemAction,
+  extra: Record<string, unknown>,
+): { body: string; on?: OnLines }[] {
+  const isWords = action.action === 'comment' || action.action === 'review'
+  const own = text(extra[isWords ? textField(action) : NOTE])
+  const on = Object.values(extra).find(
+    (value): value is OnLines =>
+      !!value && typeof value === 'object' && 'path' in value,
   )
+  return [
+    ...(own ? [{ body: own, on }] : []),
+    ...Object.values(extra)
+      .filter(isLines)
+      .flat()
+      .map((line) => ({ body: line.body.trim(), on: line.on })),
+  ]
+}
+
+const isAt = (one: OnLines, other: OnLines | null | undefined) =>
+  other?.path === one.path &&
+  (other.new_line == null || one.new_line == null
+    ? other.old_line === one.old_line
+    : other.new_line === one.new_line)
+
+/**
+ * Whether all of it is there since; `null` when that can't be told, because
+ * what is new comes in another markup than it was written in.
+ */
+function areNew(
+  words: readonly { body: string; on?: OnLines }[],
+  before: ItemAnswer,
+  after: ItemAnswer,
+): boolean | null {
+  const known = new Set(said(before.talk).map(({ id }) => id))
+  const fresh = said(after.talk).filter(({ id }) => !known.has(id))
+  const all = words.every(({ body, on }) =>
+    fresh.some(
+      (one) =>
+        one.body?.value.trim() === body &&
+        (!on || !isTalk(one) || isAt(on, one.on)),
+    ),
+  )
+  if (all) return true
+  return fresh.some(({ body }) => body && body.markup !== 'markdown')
+    ? null
+    : false
 }
 
 /** Whether the item shows it now; `null` when it can't be told from it. */
 export function showsIt(
-  { action, input }: ItemAction,
+  whole: ItemAction,
   extra: Record<string, unknown>,
   before: ItemAnswer,
   after: ItemAnswer,
   /** The entry of the conversation it was about. */
   about?: string,
 ): boolean | null {
+  const { action, input } = whole
   const { category } = after.item.state
   const entry = said(after.talk).find(({ id }) => id === about)
   switch (action) {
@@ -56,8 +113,13 @@ export function showsIt(
       return after.item.branch?.head_sha !== before.item.branch?.head_sha
     case 'comment':
     case 'review': {
-      const body = text(extra.body)
-      return body ? isNew(body, before, after) : null
+      const words = saidWith(whole, extra)
+      return words.length > 0 ? areNew(words, before, after) : null
+    }
+    case 'approve': {
+      const has = ({ can }: ItemAnswer) =>
+        can.some((one) => one.action === 'unapprove')
+      return has(after) && !has(before) ? true : null
     }
     case 'edit': {
       if (about) return entry?.body?.value.trim() === text(extra.body)
@@ -117,17 +179,18 @@ export function outcomeOf({
   if (failure === null) {
     const { note, unchanged } = (said ?? {}) as WriteAnswer
     if (!note && !unchanged) return { became: 'done', text: done }
-    const comment = text(extra[NOTE])
-    // Of two steps one can fail, or both were no longer needed.
+    const words = saidWith(action, extra)
+    // Only what is sure: a wrong "not sent" would have it sent once more.
     const isMissing =
-      !!comment &&
-      (unchanged === true || (!!after && !isNew(comment, before, after)))
+      words.length > 0 &&
+      (unchanged === true ||
+        (after !== null && areNew(words, before, after) === false))
     return {
       became: 'done',
       text: [
         unchanged ? 'Nothing had to be changed.' : done,
         note,
-        isMissing ? 'Your comment was not sent.' : '',
+        isMissing ? 'What you wrote was not sent.' : '',
       ]
         .filter(Boolean)
         .join(' '),
@@ -136,9 +199,10 @@ export function outcomeOf({
   }
   const problem = problemOf(failure)
   const shows = after && showsIt(action, extra, before, after, about)
-  const comment = text(extra[NOTE])
-  if (after && comment && shows !== null) {
-    const posted = isNew(comment, before, after)
+  const isAlong = text(extra[NOTE]) !== '' && shows !== null
+  const posted =
+    after && isAlong ? areNew(saidWith(action, extra), before, after) : null
+  if (posted !== null) {
     if (shows && !posted)
       return {
         became: 'done',

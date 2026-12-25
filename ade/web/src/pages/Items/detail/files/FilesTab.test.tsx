@@ -88,7 +88,7 @@ it('sends several comments as one review, each with its lines', async () => {
       },
     ],
   ])
-  expect(place.textContent).toContain('2 comments sent.')
+  expect(place.textContent).toContain('The review is sent.')
 })
 
 it('sends one after the other where a review takes none, and keeps the rest', async () => {
@@ -104,7 +104,6 @@ it('sends one after the other where a review takes none, and keeps the rest', as
   await press('Finish review')
   await press('Send 2 comments')
   expect(calls.runAction.mock.calls[0][1]).toMatchObject({ text: 'First' })
-  expect(place.textContent).toContain('1 of 2 were sent')
   expect(place.textContent).toContain('1 comment not sent')
   expect(place.textContent).toContain('Second')
 })
@@ -153,7 +152,7 @@ it('answers a conversation once, and keeps the text when it fails', async () => 
   await write('It is')
   await press('Answer')
   expect(calls.runAction).toHaveBeenCalledTimes(1)
-  expect(place.textContent).toContain('it may have arrived')
+  expect(place.textContent).toContain('may have been done')
   expect(place.querySelector('textarea')?.value).toBe('It is')
 })
 

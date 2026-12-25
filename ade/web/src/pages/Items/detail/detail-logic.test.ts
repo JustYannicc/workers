@@ -123,6 +123,26 @@ describe('what became of a write', () => {
     expect(became(closed, refusal).became).toBe('done')
   })
 
+  it('says what was not sent only when that is sure', () => {
+    const review = act('review', {
+      needs: [{ field: 'body', name: 'Review', required: false }],
+    })
+    const answered = (said: object, after = before) =>
+      outcomeOf({
+        action: review,
+        extra: { body: 'Good' },
+        before,
+        after,
+        failure: null,
+        said,
+      })
+    expect(answered({ unchanged: true }).note).toBe('missing')
+    // Written in one markup, given back in another: it can't be compared.
+    const adf = { markup: 'adf', value: '{}' }
+    const there = answerWith({ talk: [said('mine', { body: adf })] })
+    expect(answered({ note: 'It was slow.' }, there).note).toBeUndefined()
+  })
+
   it('never takes half of it for done', () => {
     const half = new Error(
       'half_done: It is a draft now, the label is not set.',

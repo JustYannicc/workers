@@ -106,7 +106,7 @@ it('says that nothing was sent when another window is sending', async () => {
   await press('Send 1 comment')
   expect(calls.runAction).not.toHaveBeenCalled()
   expect(place.textContent).toContain(
-    'Something else is still being sent. Nothing was sent.',
+    'Something else is still on its way, here or in another window. Nothing was sent.',
   )
   expect(place.textContent).toContain('1 comment not sent')
 })
@@ -118,12 +118,16 @@ it('doesn’t send again what another window has sent meanwhile', async () => {
   await commentOn('a.ts', 3, 'Second')
   await press('Finish review')
   lockAfter(() =>
-    elsewhere((drafts) => ({ ...drafts, comments: drafts.comments.slice(1) })),
+    elsewhere((drafts) => ({
+      ...drafts,
+      comments: drafts.comments.filter(({ body }) => body !== 'First'),
+    })),
   )
   await press('Send 2 comments')
   expect(calls.runAction).toHaveBeenCalledTimes(1)
   expect(calls.runAction.mock.calls[0][1]).toMatchObject({ text: 'Second' })
-  expect(place.textContent).toContain('1 comment sent.')
+  expect(place.textContent).toContain('The comment is posted.')
+  expect(readDrafts(KEY).comments).toHaveLength(0)
 })
 
 it('doesn’t post an answer again that another window has posted', async () => {
@@ -152,7 +156,7 @@ it('keeps what is written on while the review is on its way', async () => {
   await write('Good, but')
   await sending.end()
   await settle()
-  expect(place.textContent).toContain('1 comment sent.')
+  expect(place.textContent).toContain('The review is sent.')
   expect(readDrafts(KEY).answers[SUMMARY]).toBe('Good, but')
 })
 
@@ -260,4 +264,68 @@ it('says why something can’t be pressed, also to a screen reader', async () =>
     document.getElementById(tick?.getAttribute('aria-describedby') ?? '')
       ?.textContent,
   ).toBe('No view_file here')
+})
+
+const LOST = Object.assign(new Error('No answer.'), { code: 'TIMEOUT' })
+const arrived = (body: string, new_line: number): Talk =>
+  thread({
+    id: `new ${body}`,
+    body: { markup: 'markdown', value: body },
+    on: { path: 'a.ts', new_line, head_sha: 'aaa' },
+  })
+
+it('takes a comment that arrived without an answer off the list', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  const answer = answerAt('aaa')
+  await show(answer)
+  await commentOn('a.ts', 2, 'Why?')
+  await press('Finish review')
+  calls.runAction.mockRejectedValueOnce(LOST)
+  await press('Send 1 comment')
+  expect(place.textContent).toContain('may have been done')
+  expect(readDrafts(KEY).comments).toHaveLength(1)
+
+  // The same words on another line are somebody else's.
+  await show({ ...answer, talk: [arrived('Why?', 3)] })
+  expect(readDrafts(KEY).comments).toHaveLength(1)
+  await show({ ...answer, talk: [arrived('Why?', 2)] })
+  expect(readDrafts(KEY).comments).toHaveLength(0)
+  expect(place.textContent).not.toContain('not sent')
+})
+
+it('still warns after another item was open', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa'))
+  await commentOn('a.ts', 2, 'Why?')
+  await press('Finish review')
+  calls.runAction.mockRejectedValueOnce(LOST)
+  await press('Send 1 comment')
+  await reload()
+  await show(answerAt('aaa'))
+  expect(place.textContent).toContain('may have been done')
+})
+
+it('sends nothing twice from behind a question', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa', [{ ...REVIEW, asks: true }]))
+  await commentOn('a.ts', 2, 'First')
+  await commentOn('a.ts', 3, 'Second')
+  await press('Finish review')
+  await press('Send 2 comments')
+  const confirm = () =>
+    act(async () =>
+      document
+        .querySelector<HTMLElement>('[role=dialog] [type=submit]')
+        ?.click(),
+    )
+  expect(calls.runAction).not.toHaveBeenCalled()
+  // Meanwhile another window sends the first one.
+  elsewhere((drafts) => ({ ...drafts, comments: drafts.comments.slice(1) }))
+  await confirm()
+  await settle()
+  expect(
+    calls.runAction.mock.calls.map(([, { comments }]) =>
+      comments.map(({ body }: { body: string }) => body),
+    ),
+  ).toEqual([['Second']])
 })

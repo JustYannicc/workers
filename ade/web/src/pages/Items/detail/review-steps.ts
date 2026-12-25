@@ -64,24 +64,24 @@ const plain = ({ on, body }: DraftComment): LineComment => ({ on, body })
 const linesField = ({ needs }: ItemAction) =>
   needs?.find((need) => need.of === 'line_comments')?.field
 
-function alone(
+/** The comments on lines, with a summary where the service takes both. */
+export function commentSteps(
   { together, action, field }: Way,
   comments: readonly DraftComment[],
-  verdicts: readonly Verdict[],
+  /** The verdict and the summary, for a service that takes all at once. */
+  along: Record<string, unknown> = {},
 ): Step[] {
+  if (comments.length === 0) return []
   if (!together)
     return comments.map((comment) => ({
       action,
       extra: { [field]: comment.on, [textField(action)]: comment.body },
       sent: [comment.id],
     }))
-  const only =
-    verdicts.find(({ id }) => id === 'comment') ??
-    verdicts.find((verdict) => verdict.action.action === action.action)
   return [
     {
       action,
-      extra: { ...only?.fixed, [field]: comments.map(plain) },
+      extra: { ...along, [field]: comments.map(plain) },
       sent: comments.map(({ id }) => id),
     },
   ]
@@ -109,7 +109,11 @@ export function reviewSteps(
       },
     ]
   const way = wayToComment(can)
-  const before = way ? alone(way, comments, verdictsOf(can)) : []
+  const verdicts = verdictsOf(can)
+  const only =
+    verdicts.find(({ id }) => id === 'comment') ??
+    verdicts.find(({ action: one }) => one.action === way?.action.action)
+  const before = way ? commentSteps(way, comments, only?.fixed) : []
   // A plain comment without a word has nothing left to send.
   const last =
     text || action.action === 'approve' ? [{ action, extra, sent: [] }] : []

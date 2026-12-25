@@ -47,9 +47,13 @@ export function SetPicker({
     const removed = ids(false)
     setPicks(new Map())
     if (changed.length === 0) return
-    void run(action, {
+    const extra = {
       ...(add && added.length > 0 ? { [add.field]: added } : {}),
       ...(remove && removed.length > 0 ? { [remove.field]: removed } : {}),
+    }
+    void run(action, extra).then(({ became }) => {
+      // Still chosen when somebody looks again, instead of chosen anew.
+      if (became === 'refused') setPicks(picks)
     })
   }
   return (

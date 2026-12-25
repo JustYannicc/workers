@@ -1,6 +1,6 @@
 import type { CodeViewDiffItem } from '@pierre/diffs'
 import { createContext, use } from 'react'
-import type { ChangedFile, ItemAction, ItemAnswer, OnLines } from '../../types'
+import type { ChangedFile, ItemAnswer, OnLines } from '../../types'
 import type { ReadDiff } from './review-drafts'
 import type { Notes } from './threads'
 
@@ -30,12 +30,6 @@ export interface Code {
   load: (path: string) => void
   /** Starts to choose lines with the keyboard. */
   choose: (path: string) => void
-  /** One write, see `use-act.tsx`. */
-  act: (
-    action: ItemAction,
-    title: string,
-    work: () => Promise<void>,
-  ) => Promise<boolean>
   next: {
     more: boolean
     loading: boolean
