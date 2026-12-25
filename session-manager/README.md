@@ -185,7 +185,11 @@ session::changes { since: "….812" }    -> { cursor: "….815", reset: false, s
 A row can arrive that the client already has, never the other way round. The
 worker keeps in memory which sessions changed, nothing more; a bridged instance
 asks its main (`session::store::changes`), and answers `reset` without a cursor
-when that one is older.
+when that one is older or can't say.
+
+It covers all sessions, also after a `session::list` that was filtered: a client
+that lists only some of them checks the rows itself and ignores ids in `deleted`
+that it doesn't know.
 
 `session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
