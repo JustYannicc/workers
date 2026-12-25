@@ -49,11 +49,32 @@ pub(super) fn failure(record: &TurnRecord) -> (GoalWhy, String) {
 /// Pause the goal if it still runs, and say why. Tried again for a while: a
 /// goal that nobody drives must not go on saying that it runs.
 pub(super) async fn pause(deps: &Deps, goal: &Goal, why: GoalWhy, message: String) {
+    pause_with(deps, goal, None, why, message).await;
+}
+
+/// The turn failed, and the goal with it. The goal keeps which one that was:
+/// only running that one again lets it go on ([`super::after_retry`]).
+pub(super) async fn pause_failed(deps: &Deps, goal: &Goal, record: &TurnRecord) {
+    let (why, message) = failure(record);
+    pause_with(deps, goal, Some(&record.turn_id), why, message).await;
+}
+
+async fn pause_with(
+    deps: &Deps,
+    goal: &Goal,
+    failed_turn: Option<&str>,
+    why: GoalWhy,
+    message: String,
+) {
     for delay in PAUSE_AGAIN_S {
         tokio::time::sleep(Duration::from_secs(delay)).await;
         let done = update(deps, &goal.session_id, |now| match now {
             Some(now) if now.id == goal.id && now.run == goal.run && now.is_live() => {
-                Step::put(now.because(GoalStatus::Paused, why, message.clone()))
+                let paused = now.because(GoalStatus::Paused, why, message.clone());
+                Step::put(Goal {
+                    ended_turn: failed_turn.map(str::to_string).or(paused.ended_turn),
+                    ..paused
+                })
             }
             _ => Step::Keep,
         });

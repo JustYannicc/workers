@@ -868,12 +868,19 @@ async fn a_retry_goes_before_the_pause_it_answers() {
     let stack = chat().await;
     types(&stack, "/goal All tests pass").await.unwrap();
     let before = stored(&stack).await;
-    after_retry(&stack.deps, "s1", stack.deps.cancels.tick(None)).await;
+    let failed_turn = turn(&stack).await.turn_id;
+    let asked_at = stack.deps.cancels.tick(None);
+    let stopped_at = stack.deps.cancels.tick(None);
+    after_retry(&stack.deps, "s1", &failed_turn, asked_at).await;
     let late = "The goal is paused because the turn failed.".to_string();
     super::ends::pause(&stack.deps, &before, GoalWhy::TurnFailed, late).await;
     assert_eq!(stored(&stack).await.status, GoalStatus::Active);
     // Setting it is all the chat was told.
     assert_eq!(said(&stack).len(), 1);
+
+    // A stop pressed while the new turn was being started.
+    assert!(stop(&stack.deps, "s1", stopped_at, None).await);
+    assert!(read(&stack.deps, "s1").await.unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -918,10 +925,13 @@ async fn a_failed_turn_pauses_it_and_says_why() {
 
         // The person's "Try again" lets it go on with that turn.
         let asked_at = stack.deps.cancels.tick(None);
-        after_retry(&stack.deps, "s1", asked_at).await;
+        // Another one that failed since is none of the goal's.
+        after_retry(&stack.deps, "s1", "t_later", asked_at).await;
+        assert_eq!(stored(&stack).await.status, GoalStatus::Paused);
+        after_retry(&stack.deps, "s1", &failed.turn_id, asked_at).await;
         assert_eq!(stored(&stack).await.status, GoalStatus::Active);
         types(&stack, "/goal pause").await.unwrap();
-        after_retry(&stack.deps, "s1", asked_at).await;
+        after_retry(&stack.deps, "s1", &failed.turn_id, asked_at).await;
         assert_eq!(stored(&stack).await.status, GoalStatus::Paused);
     }
 }

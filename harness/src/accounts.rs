@@ -1032,7 +1032,7 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
             .await?;
     }
     if resume_goal {
-        crate::goal::after_retry(deps, session_id, asked_at).await;
+        crate::goal::after_retry(deps, session_id, &failed.turn_id, asked_at).await;
     }
     Ok(RetryResponse {
         turn_id: started.turn_id,

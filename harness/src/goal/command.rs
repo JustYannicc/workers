@@ -393,13 +393,17 @@ async fn resume(
     tell_change(deps, done).await
 }
 
-/// The person ran the turn again that failed (`harness::retry` with
-/// `resume_goal`): a goal that paused because of it goes on with that turn,
-/// and one that is about to pause doesn't.
-pub(crate) async fn after_retry(deps: &Deps, session_id: &str, asked_at: i64) {
+/// The turn `failed_turn` runs again: a goal that paused because of it goes on
+/// with that, and one that is about to pause doesn't. One that paused earlier
+/// stays as it is, whoever started the turn since.
+///
+/// `asked_at`: a tick from before the new turn was started, so that a stop
+/// pressed meanwhile is later and ends the goal.
+pub(crate) async fn after_retry(deps: &Deps, session_id: &str, failed_turn: &str, asked_at: i64) {
     let done = update(deps, session_id, |now| match now {
         Some(now)
             if now.status == GoalStatus::Paused
+                && now.ended_turn.as_deref() == Some(failed_turn)
                 && matches!(
                     now.why,
                     Some(GoalWhy::UsageLimit | GoalWhy::Budget | GoalWhy::TurnFailed)

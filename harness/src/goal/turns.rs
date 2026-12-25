@@ -8,7 +8,7 @@ use serde_json::json;
 use super::ORIGIN_KEY;
 use super::check::{check, reply, scope};
 use super::ends::{
-    failure, is_from_before_restart, not_started, pause, pause_after_restart, say, stop,
+    is_from_before_restart, not_started, pause, pause_after_restart, pause_failed, say, stop,
 };
 use super::record::{Goal, GoalStatus, GoalWhy, head, sentence};
 use super::store::{Step, mirror, read, update};
@@ -69,8 +69,7 @@ pub(super) async fn turn_ended(deps: &Deps, record: &TurnRecord, terminal: bool)
         return pause_after_restart(deps, &goal).await;
     }
     if record.status != TurnStatus::Completed {
-        let (why, message) = failure(record);
-        return pause(deps, &goal, why, message).await;
+        return pause_failed(deps, &goal, record).await;
     }
     let _working = deps.goals.working.enter(session_id);
     let went_on = async {
