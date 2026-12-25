@@ -101,6 +101,7 @@ type NewChat = Pick<
   | 'projectId'
   | 'workingDir'
   | 'keepFolder'
+  | 'ownWorktree'
   | 'noProject'
 >
 
@@ -164,7 +165,11 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   const project = chat.projectId
     ? list.projects.find((p) => p.id === chat.projectId)
     : projectOf(dir, list.projects)
-  const from = worktreeStart(parseGlobalWorktrees(settings), project)
+  const from = worktreeStart(
+    parseGlobalWorktrees(settings),
+    project,
+    chat.ownWorktree,
+  )
   if (!from) return plain
   // Without this it would run wherever the harness was started.
   if (!dir) throw new Error('no folder is known yet. Pick one and send again')

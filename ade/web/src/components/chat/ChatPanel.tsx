@@ -475,7 +475,11 @@ export function ChatPanel({
       if (draft.workingDir) {
         // A folder it only goes on in is not the next new chat's default.
         const keep = draft.keepFolder === true
-        setWorkingDir(id, draft.workingDir, { keep, remember: !keep })
+        setWorkingDir(id, draft.workingDir, {
+          keep,
+          remember: !keep && !draft.ownWorktree,
+          ownWorktree: draft.ownWorktree,
+        })
         if (draft.projectId) void moveToProject(id, draft.projectId)
         saveNewChatNoProject(false)
       } else if (draft.noProject) {

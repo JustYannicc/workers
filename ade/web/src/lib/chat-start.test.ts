@@ -90,6 +90,14 @@ it("makes one worktree for a new chat, from its folder and its project's base", 
   expect(created()).toHaveLength(2)
 })
 
+it('makes one for a chat that asks for its own, whatever the settings say', async () => {
+  settings = { worktrees: { new_chats: false, from_remote: true } }
+  expect(await startNewChat(chat())).toEqual(plain)
+  expect(await startNewChat(chat({ ownWorktree: true }))).toMatchObject({
+    worktree: made,
+  })
+})
+
 it('decides again when the folder, the project or the setting changed', async () => {
   project.worktree = { mode: 'off' }
   const first = chat()

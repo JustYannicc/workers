@@ -1945,12 +1945,13 @@ export interface ConversationsApi {
   /** Per-session working directory; null clears a scope that is no longer usable. */
   /**
    * `remember: false` keeps `dir` out of the recent folders: a worktree is
-   * one chat's. `keep` starts a draft in `dir` as it is (`keepFolder`).
+   * one chat's. `keep` starts a draft in `dir` as it is (`keepFolder`),
+   * `ownWorktree` in a worktree made from it.
    */
   setWorkingDir: (
     id: string,
     dir: string | null,
-    opts?: { remember?: boolean; keep?: boolean },
+    opts?: { remember?: boolean; keep?: boolean; ownWorktree?: boolean },
   ) => void
   /**
    * Seed a draft's working dir with the stack default: patches state only
@@ -3875,12 +3876,16 @@ export function useConversations(
         // (a setup wizard example that never got to go) is void.
         claimDraftSend(pending.id)
         // Left in another chat's folder: a plain new chat starts in its own.
-        if (pending.keepFolder && pending.id !== activeId)
+        if (
+          (pending.keepFolder || pending.ownWorktree) &&
+          pending.id !== activeId
+        )
           patchConversation(pending.id, (c) => ({
             ...c,
             workingDir: null,
             projectId: undefined,
             keepFolder: undefined,
+            ownWorktree: undefined,
           }))
         setActiveId(pending.id)
         requestComposerFocus()
@@ -4431,7 +4436,7 @@ export function useConversations(
     (
       id: string,
       dir: string | null,
-      opts?: { remember?: boolean; keep?: boolean },
+      opts?: { remember?: boolean; keep?: boolean; ownWorktree?: boolean },
     ) => {
       if (
         conversationsRef.current.find((c) => c.id === id)?.sessionMetadata
@@ -4442,6 +4447,7 @@ export function useConversations(
         const next: Conversation = {
           ...applyConversationMetadataPatch(c, { workingDir: dir }),
           keepFolder: opts?.keep || undefined,
+          ownWorktree: opts?.ownWorktree || undefined,
         }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next

@@ -95,11 +95,13 @@ export interface WorktreeStart {
 export function worktreeStart(
   global: GlobalWorktrees | null,
   project: Pick<ChatProject, 'worktree'> | null | undefined,
+  /** The chat asks for one, whatever the settings say. */
+  asked = false,
 ): WorktreeStart | null {
   if (!global) return null
   const own = parseProjectWorktree(project?.worktree)
   const on = own.mode === 'inherit' ? global.newChats : own.mode === 'on'
-  if (!on) return null
+  if (!on && !asked) return null
   return {
     fromRemote: own.from_remote ?? global.fromRemote,
     ...(own.base ? { base: own.base } : {}),

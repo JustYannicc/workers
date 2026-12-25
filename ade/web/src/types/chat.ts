@@ -730,6 +730,8 @@ export interface Conversation {
    * one. Picking another folder clears it.
    */
   keepFolder?: boolean
+  /** A draft that gets a worktree of its own, whatever the settings say. */
+  ownWorktree?: boolean
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
