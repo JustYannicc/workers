@@ -24,6 +24,7 @@ let off: (() => void)[] = []
 /** The chats an event told of since the list that is on its way was asked for. */
 let told = new Set<string>()
 let lists = 0
+let again: ReturnType<typeof setTimeout> | undefined
 const listeners = new Set<() => void>()
 
 /** When a chat carries on by itself. In the past, something holds it still. */
@@ -54,7 +55,11 @@ function set(next: ReadonlyMap<string, LimitWait>): void {
   for (const listener of listeners) listener()
 }
 
-async function list(client: IiiClient): Promise<void> {
+const AGAIN_MS = 5_000
+const AGAIN_AT_MOST_MS = 60_000
+
+async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
+  clearTimeout(again)
   lists += 1
   const read = lists
   told = new Set()
@@ -71,8 +76,17 @@ async function list(client: IiiClient): Promise<void> {
     }
     set(next)
   } catch {
-    // Keep the last answer: the next connection lists again.
+    // Keep the last answer, and ask again: nothing else would before the next
+    // connection.
+    if (read !== lists || !active) return
+    const next = Math.min(pause * 2, AGAIN_AT_MOST_MS)
+    again = setTimeout(() => void list(client, next), pause)
   }
+}
+
+/** Ask the harness how the chats stand, where an event can't be relied on. */
+export async function readLimitWaitsAgain(): Promise<void> {
+  if (active) await list(await getIiiClient())
 }
 
 function changed(payload: unknown): void {
@@ -116,6 +130,7 @@ function start(): void {
 function stop(): void {
   if (!active) return
   active = false
+  clearTimeout(again)
   for (const dispose of off) dispose()
   off = []
   set(new Map())
@@ -164,14 +179,22 @@ export function useWordsNow(wait: LimitWait | null): number {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!wait) return
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
     const tick = () => {
+      clearTimeout(timer)
       const at = Date.now()
       setNow(at)
       timer = setTimeout(tick, nextWordsChange(wait, at) - at)
     }
     tick()
-    return () => clearTimeout(timer)
+    // A timer stands still while the computer sleeps.
+    window.addEventListener('focus', tick)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', tick)
+      document.removeEventListener('visibilitychange', tick)
+    }
   }, [wait])
   return now
 }
