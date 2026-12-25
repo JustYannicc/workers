@@ -8,7 +8,9 @@ import {
   useRef,
   useState,
 } from 'react'
+import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
@@ -84,6 +86,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const menuRef = useRef<ComposerMenuHandle>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
+    'settings',
+  )
+  const openSettings = (page: 'settings' | 'permissions') => {
+    setSettingsPage(page)
+    setSettingsOpen(true)
+  }
   // The narrowest panes keep the model picker in the settings sheet only: a
   // request to open it opens that.
   const { openRequest } = models
@@ -93,6 +102,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     answered.current = openRequest
     const picker = shellRef.current?.querySelector('.composer-mobile-model')
     if (picker && getComputedStyle(picker).display === 'none') {
+      setSettingsPage('settings')
       setSettingsOpen(true)
     }
   }, [openRequest])
@@ -225,16 +235,32 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       onStop={send.stop}
     />
   )
-  const settingsButton = (
-    <Button
-      variant="secondary"
-      size={oneRow ? 'icon-touch' : 'icon-lg'}
-      onPointerDown={keepCaret}
-      onClick={() => setSettingsOpen(true)}
-      aria-label="attach files, model and settings"
-    >
-      <Plus aria-hidden />
-    </Button>
+  // What holds where the mode doesn't decide stands in the mode's place.
+  const permissionNote = options.permissions.note ?? null
+  const phoneButtons = (
+    <>
+      <Button
+        variant="secondary"
+        size={oneRow ? 'icon-touch' : 'icon-lg'}
+        onPointerDown={keepCaret}
+        onClick={() => openSettings('settings')}
+        aria-label="attach files, model and settings"
+      >
+        <Plus aria-hidden />
+      </Button>
+      {permissionNote || options.permissions.shown ? (
+        <span className="flex" onPointerDown={keepCaret}>
+          <PermissionButton
+            note={permissionNote}
+            mode={options.permissions.loading ? null : options.permissions.mode}
+            // A note is explained in the sheet; a mode is picked on its page.
+            onOpen={() =>
+              openSettings(permissionNote ? 'settings' : 'permissions')
+            }
+          />
+        </span>
+      ) : null}
+    </>
   )
   const modelPicker = (
     <ComposerModelPicker
@@ -327,7 +353,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           {/* The editor keeps its place in both layouts, or it would start
               over when a phone is turned. */}
           <div className={oneRow ? 'flex items-end gap-1 p-1' : undefined}>
-            {oneRow ? settingsButton : null}
+            {oneRow ? phoneButtons : null}
             <div
               ref={slotRef}
               className={cn('composer-editor-slot', oneRow && 'min-w-0 flex-1')}
@@ -357,7 +383,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 onPointerDown={phone ? keepCaret : undefined}
               >
                 {phone ? (
-                  settingsButton
+                  phoneButtons
                 ) : capabilities.attachments ? (
                   <AttachmentButton
                     onAttach={state.attach}
@@ -389,7 +415,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     />
                   </Fold>
                 ) : null}
-                {!phone && options.permissions.shown ? (
+                {phone ? null : permissionNote ? (
+                  <Fold name="permission-note">
+                    <PermissionNotePill note={permissionNote} />
+                  </Fold>
+                ) : options.permissions.shown ? (
                   <Fold name="permissions">
                     <PermissionModePicker
                       value={options.permissions.mode}
@@ -430,6 +460,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       {phone ? (
         <ChatSettingsSheet
           open={settingsOpen}
+          openAt={settingsPage}
           onOpenChange={setSettingsOpen}
           model={models.selected}
           modelOptions={models.options}
@@ -440,6 +471,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           modelProviders={models.providers}
           showReasoningEffort={capabilities.effort}
           catalogLoading={models.loading}
+          permissionNote={permissionNote}
           permissionMode={options.permissions.mode}
           permissionModeLoading={options.permissions.loading}
           showPermissionMode={options.permissions.shown}

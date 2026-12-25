@@ -97,6 +97,7 @@ export function RichComposerFromProps(props: Props) {
     options: {
       permissions: {
         shown: props.showPermissionMode ?? true,
+        note: props.permissionNote,
         mode: props.permissionMode,
         loading: props.permissionModeLoading ?? false,
         onChange: props.onPermissionModeChange,
