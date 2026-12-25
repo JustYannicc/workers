@@ -73,6 +73,43 @@ it('moves to the editor that replaced the one it was marked in', () => {
   expect(next.text).toBe('Check now')
 })
 
+it('keeps a file at its words when the numbers behind the place grow', () => {
+  const written = vi.fn()
+  const drafts = { text: '8. Check now \n9. b' }
+  undo.push(
+    connectStoredDrafts({
+      text: () => drafts.text,
+      places: () => new Map([['a1', 13]]),
+      write: written,
+    }),
+  )
+  const { leave, keeper } = box('b', 'one', drafts.text)
+  const hold = keeper.hold
+  keeper.hold = () => {
+    const at = hold()
+    return (
+      at && {
+        ...at,
+        saved: () => {
+          const around = { before: '8. Check ', after: 'now \n9. b' }
+          return {
+            text: drafts.text,
+            start: around,
+            end: around,
+            behind: new Set(['a1']),
+          }
+        },
+      }
+    )
+  }
+  const place = holdComposerPlace()
+  leave()
+  expect(place?.insert('one\ntwo ')).toBe(true)
+  const [, text, places] = written.mock.calls[0]
+  expect(text).toBe('8. Check one\n9. two now \n10. b')
+  expect(text.slice(0, places.get('a1'))).toBe('8. Check one\n9. two now ')
+})
+
 it('says so when words waited in a chat that was deleted', () => {
   undo.push(
     connectStoredDrafts({

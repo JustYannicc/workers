@@ -41,8 +41,9 @@ const TITLE = /^(?:Mr|Mrs|Ms|Dr|Prof|St)\.?$/
 const ALWAYS_CAPITAL =
   /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|June|July|August|September|October|November|December|Christmas|Easter|English|German|French|Italian|Spanish|Swiss|European|American|British|Chinese|Japanese)(?:['’]?s)?$/
 
+/** None that Dutch, French, Spanish or Italian has too: `is`, `on`, `me`, `he`, `of`, `we`, `do`, `as`, `or`, `be`. */
 const ENGLISH = new Set(
-  'the and is are were to of it that this with for you i not have has would can could should do does did what when where which who how then there they we he she be been but if on at from by or as please let'.split(' '),
+  'the and are were to it that this with for you i not have has would can could should does did what when where which who how then there they she been but if at from by please let my your their him need want get just about into some because after before again here know think take make'.split(' '),
 )
 const GERMAN = new Set(
   'der die das den dem des beim und ist sind war nicht ein eine einen einem einer zu mit auf für von ich du er sie es wir ihr auch noch aber oder wenn dann dass wie wer wo schon mal bitte habe hat haben wird werden kann soll muss im zum zur bei nach über mir mich dir dich'.split(' '),
@@ -147,7 +148,8 @@ function withCase(text: string, { before, after }: Around): string {
 
 function withoutStop(text: string, { before, after }: Around): string {
   const next = /^[ \t]*(.)/u.exec(after)?.[1] ?? ''
-  if (/[.!?]/.test(next)) return text.replace(/(?<![.!?…])[.!?]$/u, '')
+  // The mark that stands there ends the sentence; a question or a shout stays one.
+  if (/[.!?]/.test(next) && (text.endsWith('.') || text.endsWith(next))) return text.replace(/(?<![.!?…])[.!?]$/u, '')
   if (!/[\p{Ll},;:)]/u.test(next) || SHORT.test(text)) return text
   // A sentence of its own in brackets keeps its stop.
   if (next === ')' && begins(before) !== 'in one') return text

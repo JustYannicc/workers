@@ -8,6 +8,7 @@ import {
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
+import type { Mapping } from '@tiptap/pm/transform'
 import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
@@ -197,24 +198,53 @@ export function markPlace(
   }
 }
 
+/**
+ * Where `range` is once `mapping` wrote into it. A step can put lines in with
+ * the start or the end of the block they go to; a position in there would jump
+ * to one side of all of it, so each end keeps its distance to that side.
+ */
+function writtenRange(mapping: Mapping, { from, to }: Range): Range {
+  let [start, end] = [from, to]
+  for (const map of mapping.maps) {
+    const next = { start: map.map(start, -1), end: map.map(end, 1) }
+    map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (oldStart <= start && start <= oldEnd) {
+        next.start = Math.min(newStart + start - oldStart, newEnd)
+      }
+      if (oldStart <= end && end <= oldEnd) {
+        next.end = Math.max(newEnd - (oldEnd - end), newStart)
+      }
+    })
+    start = next.start
+    end = next.end
+  }
+  return { from: start, to: end }
+}
+
 /** Run `write`, which puts words at `over`, and follow them from then on. */
 export function followWords(editor: Editor, over: Range, write: () => void) {
   numbered += 1
   const id = numbered
   let [start, end] = [over.from, over.to]
+  let written = false
   const widen = ({
     transaction,
     appendedTransactions,
   }: EditorEvents['transaction']) => {
-    for (const { mapping, before, doc } of [
+    for (const { mapping, docChanged } of [
       transaction,
       ...appendedTransactions,
     ]) {
-      start = mapping.map(start, -1)
-      // Lines can replace the end of theirs too, where a position stays before
-      // them; what is behind them is as long as it was.
-      const behind = before.content.size - end
-      end = Math.max(mapping.map(end), doc.content.size - behind)
+      if (docChanged && !written) {
+        written = true
+        const range = writtenRange(mapping, { from: start, to: end })
+        start = range.from
+        end = range.to
+        continue
+      }
+      // Markdown that is shown beside them is not theirs.
+      start = mapping.map(start, 1)
+      end = Math.max(start, mapping.map(end, -1))
     }
   }
   editor.on('transaction', widen)
@@ -257,6 +287,12 @@ export function blocksOf(
   const [$from, $to] = [doc.resolve(from), doc.resolve(to)]
   const first = $from.node(1)
   const last = $to.node(1)
+  // Lines in front of a block end where it begins, and are blocks of their own.
+  const infront =
+    $to.depth === 1 && $to.parentOffset === 0 && $from.before(1) < $to.before(1)
+  if (infront && words(doc, $from.start(1), from) === '') {
+    return { from: $from.before(1), to: $to.before(1) }
+  }
   const only =
     words(doc, $from.start(1), from) === '' &&
     words(doc, to, $to.end(1)) === '' &&
@@ -301,6 +337,36 @@ function breakLine(tr: Transaction): void {
   }
 }
 
+/** The style all the words there have. */
+export function sharedMarks(
+  doc: ProseMirrorNode,
+  { from, to }: Range,
+): readonly Mark[] {
+  let shared: readonly Mark[] | null = null
+  doc.nodesBetween(from, to, (node, pos) => {
+    // A space at the edge was often left out when they were styled.
+    const there = node.text?.slice(Math.max(0, from - pos), to - pos)
+    if (!there?.trim()) return
+    shared = shared
+      ? shared.filter((mark) => mark.isInSet(node.marks))
+      : node.marks
+  })
+  return shared ?? []
+}
+
+/**
+ * Lines that were items became one: it is the first one again, done or not,
+ * and what follows counts on from it.
+ */
+function restoreItem(tr: Transaction, was: ProseMirrorNode | null): void {
+  const { $from } = tr.selection
+  if (!was || itemAt(tr.selection) !== was.type.name) return
+  tr.setNodeMarkup($from.before(-1), undefined, was.attrs)
+  const { marker } = was.attrs
+  if ($from.node(-2).type.name === 'orderedList' && typeof marker === 'string')
+    renumberFollowingItems(tr, $from.before(-2), $from.index(-2), marker)
+}
+
 /** Spoken words in the style of the place; its lines stay in the list or quote. */
 export function insertLines(
   editor: Editor,
@@ -308,6 +374,8 @@ export function insertLines(
   { from, to }: Range,
   marks: readonly Mark[],
   dictation?: Dictation,
+  /** Blocks in front of the line at `from`, which go in the same step. */
+  drop?: Range,
 ): void {
   const code = editor.state.doc.resolve(from).parent.type.spec.code === true
   // An empty item would end the list, as Enter in one does.
@@ -318,7 +386,15 @@ export function insertLines(
     .command(({ tr }) => {
       markAsClipboardEdit(tr, 'paste')
       if (dictation) markAsDictation(tr, dictation)
-      tr.setSelection(TextSelection.create(tr.doc, from, to)).deleteSelection()
+      if (drop) tr.delete(drop.from, drop.to)
+      tr.setSelection(
+        TextSelection.create(tr.doc, tr.mapping.map(from), tr.mapping.map(to)),
+      )
+      const { $from, $to } = tr.selection
+      const joined = itemAt(tr.selection) !== null && !$from.sameParent($to)
+      const item = joined ? $from.node(-1) : null
+      tr.deleteSelection()
+      restoreItem(tr, item)
       return true
     })
     // Shown Markdown is read first, or each line would keep one delimiter.
