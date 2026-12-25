@@ -260,6 +260,17 @@ sessions and the asking session left out) and `session::mention::get`
 returns the pill, preview card and agent summary — never the parked
 draft — and declares the provider, whose details call is `session::get`.
 
+**A draft stays a draft until it is sent.** What a person has typed or attached
+in the composer is parked with `session::set-draft`. A call made for an agent,
+one with the harness's `__harness_session` in its metadata or one through `fp`,
+`code-runner`, `sandbox-code-runner` or `mcp-server`, reads a session without
+`draft` and `draft_attachments`, and a file that is parked and in no message is
+not there for it: `session::list-attachments` and the `@attachment` search leave
+it out, and reading it by its id answers `null`. Apps, the CLI and other workers
+read all of it, the harness itself included. Once a message holds the file, an
+agent reads it like any other. A file that was uploaded and never parked is not
+known to be a draft and is listed.
+
 A file attached to a chat is mentioned as `@attachment(id="a_…")`, its
 stored attachment id. `session::attachments::mention::search` lists only the
 asking chat's attachments (`context.session_id`), newest first, then by name;
