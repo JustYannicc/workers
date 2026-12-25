@@ -143,6 +143,7 @@ import type {
   TranscriptItem,
 } from '@/lib/sessions/types'
 import { withoutGoalCommand } from '@/lib/slash-commands'
+import { nextStatusSince, withoutStatusSince } from '@/lib/status-since'
 import {
   loadActiveId,
   loadDraftText,
@@ -1573,6 +1574,7 @@ export function applyConversationStatusEvent(
     status: event.status,
     awaitedTurn: undefined,
     statusReason: event.status_reason,
+    statusSince: nextStatusSince(conversation.statusSince, event, Date.now()),
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
       event.timestamp,
@@ -1797,6 +1799,7 @@ export function mergeConversationMeta(
     merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
+  if (existing.statusSince) merged.statusSince = existing.statusSince
   return reconcileLegacySkillMigration(existing, merged)
 }
 
@@ -3162,6 +3165,7 @@ export function useConversations(
         if (state !== 'connected') {
           // Invalidate reads from the old socket, even before reconnect.
           directoryRefreshGenerationRef.current += 1
+          setConversations(withoutStatusSince)
           return
         }
         setConversationsLoading(true)
