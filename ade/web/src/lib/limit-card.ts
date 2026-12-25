@@ -10,6 +10,10 @@
  * The X puts it away until the reading changes, as the tmux card's key does.
  * A failed card whose window has reset since stays, `reset`: "The limit has
  * reset" and "Try again"; a reading's card goes once its reset passed.
+ *
+ * Where the end of the chat already says when the limit is back and offers to
+ * try again (`told`, a harness with `harness::limits::*`), a failed card keeps
+ * to what only it can do, the other accounts, and goes once the limit is back.
  */
 import { createContext } from 'react'
 import {
@@ -51,6 +55,8 @@ export interface LimitCardModel {
   resetsAtMs: number | null
   /** A failed card whose `resetsAtMs` has passed: the same account can run again. */
   reset: boolean
+  /** The chat itself says when the limit is back: the card doesn't. */
+  told: boolean
   /** What the X puts away: the card for this reading. */
   key: string
 }
@@ -66,8 +72,10 @@ export function limitCardModel(input: {
   account: (id: string | null | undefined) => ClaudeAccount | null
   /** The clock the reset is read against. */
   now: number
+  /** The end of the chat says when the limit is back, and offers to try again. */
+  told?: boolean
 }): LimitCardModel | null {
-  const { sessionId, failure } = input
+  const { sessionId, failure, told = false } = input
   // A turn on its way (the retry "Continue in" started) puts it away.
   if (!input.idle) return null
   // Another provider's limit (the turn before a switch to Claude Code) is no
@@ -83,12 +91,15 @@ export function limitCardModel(input: {
     const hit = limitHit(input.account(account))
     const window = usage.window ?? hit?.window ?? null
     const resetsAtMs = usage.resetsAtMs ?? hit?.limit.resetsAtMs ?? null
+    const reset = resetsAtMs !== null && resetsAtMs <= input.now
+    if (told && reset) return null
     return {
       kind: 'failed',
       account,
       window,
       resetsAtMs,
-      reset: resetsAtMs !== null && resetsAtMs <= input.now,
+      reset,
+      told,
       key: [
         sessionId,
         failure?.id,
@@ -106,6 +117,7 @@ export function limitCardModel(input: {
       window: null,
       resetsAtMs: null,
       reset: false,
+      told: false,
       key: [sessionId, failure?.id, gone].join('|'),
     }
   }
@@ -122,6 +134,7 @@ export function limitCardModel(input: {
     window: hit.window,
     resetsAtMs: hit.limit.resetsAtMs,
     reset: false,
+    told: false,
     key: [
       sessionId,
       input.resolved,

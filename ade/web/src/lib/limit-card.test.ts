@@ -113,6 +113,27 @@ describe('limitCardModel', () => {
     })
   })
 
+  it('leaves the time to the chat where that says it, and goes once the limit is back', () => {
+    const at = (resetsAtMs: number, told: boolean) =>
+      limitCardModel({
+        ...base,
+        told,
+        failure: failure({
+          usageLimit: { window: 'week', resetsAtMs, account: 'personal' },
+        }),
+      })
+    expect(at(NOW + HOUR, true)).toMatchObject({ kind: 'failed', told: true })
+    expect(at(NOW, true)).toBeNull()
+    expect(at(NOW, false)).toMatchObject({ reset: true, told: false })
+    // A full reading of an idle chat is no failure the chat tells of.
+    const reading = limitCardModel({
+      ...base,
+      resolved: 'personal',
+      told: true,
+    })
+    expect(reading).toMatchObject({ kind: 'reading', told: false })
+  })
+
   it('shows when idle on an account at 100 %, and not below it', () => {
     expect(limitCardModel({ ...base, resolved: 'personal' })).toMatchObject({
       kind: 'reading',

@@ -1840,6 +1840,7 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
+        told: limitWait !== null,
       })
     : null
   const limitCard =
