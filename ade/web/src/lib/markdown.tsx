@@ -26,6 +26,7 @@ import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
 import {
@@ -53,6 +54,7 @@ import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
+  parseMarkdownFolderLink,
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
@@ -380,6 +382,7 @@ function MarkdownLink({
 }
 
 function openFileTitle({ path, range }: FileMentionRef): string {
+  if (path.endsWith('/')) return `open ${path} in the IDE`
   const lines = !range
     ? ''
     : range.to === range.from
@@ -405,7 +408,9 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const ref = href ? parseMarkdownFileLink(href) : null
+  const ref = href
+    ? (parseMarkdownFileLink(href) ?? parseMarkdownFolderLink(href))
+    : null
   const problem = href ? markdownFileLinkError(href) : null
   if (openFile && (ref || problem)) {
     return (
@@ -506,7 +511,7 @@ function InlineCode({
       </a>
     )
   }
-  if (kind.kind === 'file') {
+  if (kind.kind === 'folder' || kind.kind === 'file') {
     const code = (
       <code
         // Laid out here, not in `.chat-prose`: worker pages (skill reader,
@@ -519,11 +524,19 @@ function InlineCode({
         )}
         {...rest}
       >
-        <InlineFileMark icon={kind.icon} />
+        {kind.kind === 'folder' ? (
+          <FolderGlyph />
+        ) : (
+          <InlineFileMark icon={kind.icon} />
+        )}
         {children}
       </code>
     )
-    const ref = text ? parseMarkdownFileLink(text) : null
+    const ref = !text
+      ? null
+      : kind.kind === 'folder'
+        ? parseMarkdownFolderLink(text)
+        : parseMarkdownFileLink(text)
     if (openFile && ref && !insideLink) {
       return (
         <FileReferenceButton
@@ -544,16 +557,16 @@ function InlineCode({
   )
 }
 
-/** Make transcript file mentions actionable without turning folder pills into file opens. */
+/** Make transcript file and folder mentions actionable. */
 function MarkdownFileMention({ path, range }: FileMentionRef) {
   const openFile = useOpenMessageFile()
   const pill = <FileMentionPill path={path} range={range} />
-  if (!openFile || path.endsWith('/')) return pill
+  if (!openFile) return pill
   return (
     <FileReferenceButton
       reference={{ path, range }}
       look="mention"
-      title={`open ${path} in the IDE (current file on disk)`}
+      title={openFileTitle({ path, range })}
     >
       {pill}
     </FileReferenceButton>
@@ -995,6 +1008,7 @@ const urlTransform: UrlTransform = (url, key) =>
   key === 'href' &&
   (parseStorageLink(url) ||
     parseMarkdownFileLink(url) ||
+    parseMarkdownFolderLink(url) ||
     markdownFileLinkError(url))
     ? url
     : defaultUrlTransform(url)
