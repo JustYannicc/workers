@@ -12,6 +12,7 @@ use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
+use crate::cli::link::{self, way::Way};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
@@ -43,7 +44,7 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
-const CANCEL_GRACE_MS: u64 = 8_000;
+pub(crate) const CANCEL_GRACE_MS: u64 = 8_000;
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -239,7 +240,7 @@ impl Worker {
     // -----------------------------------------------------------------------
     // The background session
 
-    fn launch_flags(
+    pub(crate) fn launch_flags(
         &self,
         id: &str,
         target: &crate::cli::config::Config,
@@ -478,6 +479,18 @@ impl Worker {
                     return Err(EnsureError::SignInEnded(end.into_failure()));
                 }
             }
+        }
+        if self.settle_way(id).await == Way::Stream {
+            let start = link::start::Start {
+                want,
+                owner,
+                asking: asking.as_deref(),
+                restart,
+                folder: wanted,
+                account: on_account,
+                label: sign_in_label,
+            };
+            return self.ensure_link(id, start).await;
         }
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
@@ -988,14 +1001,8 @@ impl Worker {
         // The mode the remaining rules give, after a removed mode rule:
         // never beside a mode the flags name already, nor beside the skip
         // flag (Claude Code then runs in bypass whatever the mode says).
-        if !fits_mode
-            && !crate::cli::skip::in_flags(&flags)
-            && !flags
-                .iter()
-                .any(|f| f == "--permission-mode" || f.starts_with("--permission-mode="))
-            && let Some(mode) = self.restart_mode(id)
-        {
-            flags.extend(["--permission-mode".to_string(), mode]);
+        if !fits_mode {
+            flags = self.with_mode(id, flags);
         }
         // With no flag only while a daemon holds what its start recorded:
         // one forgot it since, and the start that was to follow did not
@@ -1721,12 +1728,16 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
-        let typed = match self.pane(id) {
-            Some(pane) => pane
+        let typed = match (self.links.get(id), self.pane(id)) {
+            (Some(open), _) => open
+                .say(Some(&turn_id), &prompt)
+                .map(|()| true)
+                .map_err(|_| "it just ended".to_string()),
+            (None, Some(pane)) => pane
                 .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
                 .await
                 .map_err(|e| e.to_string()),
-            None => Err("no terminal attached".to_string()),
+            (None, None) => Err("no terminal attached".to_string()),
         };
         match typed {
             Ok(true) => {
@@ -2249,7 +2260,11 @@ impl Worker {
     /// turn was stopped or replaced (`Stopped`), nor when the proxy
     /// saw a limit or an account failure for it meanwhile, which the turn
     /// ends on (`SignInEnded`).
-    fn restart_still_wanted(&self, id: &str, restart: &SignInRestart) -> Result<(), EnsureError> {
+    pub(crate) fn restart_still_wanted(
+        &self,
+        id: &str,
+        restart: &SignInRestart,
+    ) -> Result<(), EnsureError> {
         if !self.turn_runs(id, &restart.turn_id) {
             tracing::info!(session = %id, turn = %restart.turn_id, "the turn stopped before Claude Code restarted on its sign-in: nothing restarts");
             return Err(EnsureError::Stopped);
@@ -2275,7 +2290,7 @@ impl Worker {
     /// `asking` meanwhile, ends it cancelled at once: nothing of it reached
     /// Claude Code yet, and the Stop's grace would take seconds. With
     /// whether it ended it, after which the launch starts nothing.
-    async fn watching_stop<T>(
+    pub(crate) async fn watching_stop<T>(
         self: &Arc<Self>,
         id: &str,
         asking: Option<&str>,
@@ -2305,7 +2320,7 @@ impl Worker {
     /// next one starts Claude Code as any. For no turn ([`Owner::Wake`]), a
     /// turn that runs and is not the wake (a message's) starts Claude Code
     /// with its own `want` instead.
-    fn launch_still_wanted(
+    pub(crate) fn launch_still_wanted(
         &self,
         id: &str,
         owner: Owner<'_>,
@@ -2746,6 +2761,7 @@ impl Worker {
         // Never into a held message's dialog, which it would decline.
         let pressed = match self.pane(&id).map(|pane| pane.escape()) {
             Some(Ok(pressed)) => pressed,
+            _ if self.stop_link(&id) => true,
             // No terminal to press it in.
             _ => {
                 self.with(&id, |s| {
@@ -2961,6 +2977,10 @@ impl Worker {
     /// copied into the Chat, and closed. One that shows nothing ends once the
     /// session sits idle.
     fn watch_slash(self: &Arc<Self>, id: &str, turn_id: &str) {
+        // Over the stream there is no screen, and every command says its end.
+        if self.links.get(id).is_some() {
+            return;
+        }
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
             let started = now_ms();
@@ -3051,6 +3071,10 @@ impl Worker {
             // session it stopped to restart is not listed meanwhile, and no
             // pane shows, which is not Claude Code exiting.
             if self.with(&id, |s| s.launching.try_lock().is_err()) == Some(true) {
+                continue;
+            }
+            // It says itself when its turn ends, or it does.
+            if self.links.get(&id).is_some() {
                 continue;
             }
             let pane = match self.pane(&id) {
@@ -3319,6 +3343,7 @@ impl Worker {
             }
             Some((running, config, cwd, launching)) => {
                 self.set_pane(id, None);
+                self.end_link(id).await;
                 if let Some(session) = running {
                     let b = &session.bg;
                     let _ = bg::stop(&config, b).await;

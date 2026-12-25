@@ -38,6 +38,7 @@ use serde_json::json;
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
+use crate::cli::link::way::Way;
 use crate::cli::sess::{Deleted, Left, Sess};
 use crate::cli::worker::{Worker, World};
 
@@ -77,13 +78,19 @@ impl Worker {
         id: &str,
         waits_ms: Option<u64>,
     ) -> Result<()> {
-        let delegated = self
-            .with(id, |s| s.delegated)
+        let (delegated, way) = self
+            .with(id, |s| (s.delegated, s.way))
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms)
+        self.write_settings_of(id, delegated, way, waits_ms)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
+    fn write_settings_of(
+        &self,
+        id: &str,
+        delegated: bool,
+        way: Way,
+        waits_ms: Option<u64>,
+    ) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -93,6 +100,9 @@ impl Worker {
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
+        }
+        if way == Way::Stream {
+            crate::cli::link::asked::without_hooks(&mut settings);
         }
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
     }
@@ -109,7 +119,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>)> = {
+        let own: Vec<(String, bool, Way, Option<u64>)> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -123,12 +133,13 @@ impl Worker {
             // The deadline its start recorded: the cards say when a message
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None)))
+            live.map(|s| (s.session_id.clone(), s.delegated, s.way, waits(s)))
+                // Only a background session outlives its conversation.
+                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, Way::Background, None)))
                 .collect()
         };
-        for (id, delegated, waits_ms) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
+        for (id, delegated, way, waits_ms) in own {
+            if let Err(error) = self.write_settings_of(&id, delegated, way, waits_ms) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }

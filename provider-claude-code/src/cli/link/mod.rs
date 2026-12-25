@@ -1,7 +1,6 @@
 //! Claude Code over its input and output: the messages Anthropic's Agent SDK
 //! exchanges with the `claude` program, one JSON object per line. The other way
-//! to run a conversation beside the background sessions (`bg.rs`, `pane.rs`);
-//! nothing starts it yet.
+//! to run a conversation beside the background sessions (`bg.rs`, `pane.rs`).
 //!
 //! - `message.rs`: the lines, read and written.
 //! - `args.rs`: what `claude` is started with.
@@ -11,6 +10,10 @@
 //! - `process.rs`: the program itself, from the start to the end of its group.
 //! - `turns.rs`: whose turn a message belongs to, when one begins and ends.
 //! - `failure.rs`: what went wrong in one.
+//! - `open.rs`: a conversation's connection: what was sent, for which turn.
+//! - `start.rs`: starts it for a turn, or moves a conversation over.
+//! - `follow.rs`: what comes back, for the Chat.
+//! - `asked.rs`: what Claude Code asks the person, on the Chat's cards.
 //! - `way.rs`: whether a conversation runs this way or as a background session.
 //! - `skill.rs`: a skill of the person's, handed over as Claude Code's own.
 //!
@@ -20,11 +23,18 @@
 //! start, so a conversation can stay with its background session.
 
 pub mod args;
+pub(crate) mod asked;
 pub mod connection;
 pub mod failure;
+mod follow;
 pub mod message;
+pub mod open;
 pub mod process;
 pub mod skill;
+pub(crate) mod start;
 pub mod trust;
 pub mod turns;
 pub mod way;
+
+#[cfg(test)]
+mod run_tests;

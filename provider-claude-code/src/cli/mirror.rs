@@ -680,44 +680,47 @@ impl Worker {
         }
     }
 
+    /// Claude Code ended its turn: the Chat's ends with it, unless a message
+    /// sent into it is still to come.
+    pub(crate) async fn on_idle(self: &Arc<Self>, id: &str) {
+        // What a Stop was owed for ended (`Worker::gate`).
+        let stopped = self.with(id, |s| {
+            let stopped =
+                s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
+            if stopped {
+                crate::cli::steer::turn_ended(s);
+            }
+            stopped
+        });
+        if stopped == Some(true) {
+            return self.end_turn(id, "cancelled", json!({}), false).await;
+        }
+        // No Chat turn: the one for this (a typed prompt, a wake) has not
+        // started yet, and ends as soon as it does.
+        match self
+            .with(id, crate::cli::steer::idle)
+            .unwrap_or(crate::cli::steer::Idle::NoTurn)
+        {
+            crate::cli::steer::Idle::NoTurn => {}
+            crate::cli::steer::Idle::Before => {
+                tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
+            }
+            crate::cli::steer::Idle::End => self.end_turn(id, "completed", json!({}), false).await,
+            crate::cli::steer::Idle::Hold => {
+                tracing::info!(session = %id, "Claude Code ended its turn before a message sent into it; the turn goes on with it")
+            }
+            crate::cli::steer::Idle::Lost(count) => {
+                tracing::warn!(session = %id, count, "messages sent into the turn never reached Claude Code");
+                self.notice(id, crate::cli::steer::LOST).await;
+                self.end_turn(id, "completed", json!({}), false).await;
+            }
+        }
+    }
+
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
-            // What a Stop was owed for ended (`Worker::gate`).
-            let stopped = self.with(id, |s| {
-                let stopped =
-                    s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
-                if stopped {
-                    crate::cli::steer::turn_ended(s);
-                }
-                stopped
-            });
-            if stopped == Some(true) {
-                return self.end_turn(id, "cancelled", json!({}), false).await;
-            }
-            // No Chat turn: the one for this (a typed prompt, a wake) has not
-            // started yet, and ends as soon as it does.
-            match self
-                .with(id, crate::cli::steer::idle)
-                .unwrap_or(crate::cli::steer::Idle::NoTurn)
-            {
-                crate::cli::steer::Idle::NoTurn => {}
-                crate::cli::steer::Idle::Before => {
-                    tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
-                }
-                crate::cli::steer::Idle::End => {
-                    self.end_turn(id, "completed", json!({}), false).await
-                }
-                crate::cli::steer::Idle::Hold => {
-                    tracing::info!(session = %id, "Claude Code ended its turn before a message sent into it; the turn goes on with it")
-                }
-                crate::cli::steer::Idle::Lost(count) => {
-                    tracing::warn!(session = %id, count, "messages sent into the turn never reached Claude Code");
-                    self.notice(id, crate::cli::steer::LOST).await;
-                    self.end_turn(id, "completed", json!({}), false).await;
-                }
-            }
-            return;
+            return self.on_idle(id).await;
         }
         // What became of a message from another session.
         if self.on_told(id, entry) {

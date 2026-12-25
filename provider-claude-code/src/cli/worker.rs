@@ -66,6 +66,8 @@ pub struct Worker {
     world: Mutex<World>,
     /// The attach client of each conversation's background session.
     panes: Mutex<HashMap<String, Arc<Pane>>>,
+    /// The Claude Code of each conversation that runs over the stream.
+    pub(crate) links: crate::cli::link::open::Links,
     pub hooks_on: AtomicBool,
     pub stream_on: AtomicBool,
     /// Resolved once the turns the harness still runs are picked up again.
@@ -676,6 +678,7 @@ impl Worker {
             config,
             world: Mutex::new(World::default()),
             panes: Mutex::new(HashMap::new()),
+            links: Default::default(),
             hooks_on: AtomicBool::new(false),
             stream_on: AtomicBool::new(false),
             resumed,
@@ -843,8 +846,9 @@ impl Worker {
     }
 
     /// The worker stops: the background sessions keep running; only the
-    /// attach clients go.
+    /// attach clients go. A Claude Code over the stream ends with its worker.
     pub fn stop(&self) {
+        self.links.kill();
         for (_, pane) in self.panes.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             pane.close();
         }

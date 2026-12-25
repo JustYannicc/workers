@@ -97,6 +97,7 @@ impl Worker {
             return refuse("Claude Code waits on a card: answer it, or stop the turn");
         }
         match self.pane(&id).filter(|p| p.alive()) {
+            _ if self.links.get(&id).is_some() => {}
             Some(p) if pane::shows_dialog(&p.screen()) => {
                 return refuse("Claude Code shows a dialog");
             }
@@ -174,13 +175,17 @@ impl Worker {
                     || s.stop_owed.is_some() && s.turn.as_ref().is_none_or(|t| t.stopping)
             }) != Some(false)
         };
-        let typed = match self.pane(id).filter(|p| p.alive()) {
-            Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
-            Some(p) => p
+        let typed = match (self.links.get(id), self.pane(id).filter(|p| p.alive())) {
+            (Some(open), _) => open
+                .say(None, &text)
+                .map(|()| true)
+                .map_err(|_| "Claude Code just ended".to_string()),
+            (None, Some(p)) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
+            (None, Some(p)) => p
                 .paste_and_enter(&text, given_up)
                 .await
                 .map_err(|e| e.to_string()),
-            None => Err("no terminal is attached to Claude Code".to_string()),
+            (None, None) => Err("no terminal is attached to Claude Code".to_string()),
         };
         let error = match typed {
             Ok(true) => {

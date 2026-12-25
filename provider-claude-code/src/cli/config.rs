@@ -169,6 +169,12 @@ impl Config {
         }))
     }
 
+    /// Claude Code's own state for the account: the folders it trusts.
+    pub fn claude_state(&self) -> PathBuf {
+        let folder = self.config_dir_env.clone().or_else(home_dir);
+        folder.unwrap_or_default().join(".claude.json")
+    }
+
     pub fn state_file(&self) -> PathBuf {
         self.state_dir.join("sessions.json")
     }

@@ -1,0 +1,168 @@
+//! A conversation over the stream from its message to its end, with a stand-in
+//! for Claude Code that keeps a transcript as Claude Code does.
+
+use super::way::Way;
+use crate::cli::owner::tests::fake_worker_with;
+use crate::cli::sess::{Turn, Want};
+use crate::cli::worker::{Worker, slug_for, tests_support::calls};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Answers every message with "ok", and one that says `wait` only once it is
+/// stopped. Knows the background session until it is told to stop it.
+const CLAUDE: &str = r##"#!/bin/bash
+root=ROOT
+echo "$*" >> "$root/calls"
+case "$1" in
+agents)
+  if [ -e "$root/stopped" ]; then echo '[]'; else
+    echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]'
+  fi ;;
+stop) touch "$root/stopped" ;;
+--output-format*)
+  for arg in "$@"; do case "$arg" in --session-id=*|--resume=*) session=${arg#*=} ;; esac; done
+  file="PROJECT/$session.jsonl"
+  field() { printf '%s' "$line" | sed "s/.*\"$1\":\"\([^\"]*\)\".*/\1/"; }
+  answered() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$(field request_id)"; }
+  while read -r line; do
+    case "$line" in
+    *'"subtype":"initialize"'*) answered ;;
+    *'"subtype":"interrupt"'*)
+      answered
+      printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
+    *'"type":"user"'*)
+      uuid=$(field uuid)
+      printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
+      printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
+      case "$line" in *wait*) continue ;; esac
+      said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
+      echo "$said" >> "$file"
+      echo "$said"
+      printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
+    esac
+  done ;;
+esac
+"##;
+
+/// A worker set to the stream, whose conversation `c1` ran in the background.
+fn worker(root: &Path) -> Arc<Worker> {
+    let folder = root.join("app");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let folder = folder.to_str().unwrap();
+    let account = root.join("slot");
+    let project = account.join("projects").join(slug_for(folder));
+    std::fs::create_dir_all(&project).unwrap();
+    let before = "{\"type\":\"user\",\"uuid\":\"old\"}\n";
+    std::fs::write(project.join("u1.jsonl"), before).unwrap();
+    let trusts = json!({ "projects": { folder: { "hasTrustDialogAccepted": true } } });
+    std::fs::write(account.join(".claude.json"), trusts.to_string()).unwrap();
+
+    let script = CLAUDE
+        .replace("ROOT", root.to_str().unwrap())
+        .replace("PROJECT", project.to_str().unwrap());
+    let mut w = fake_worker_with(root, &script);
+    let own = Arc::get_mut(&mut w).expect("nothing else holds it yet");
+    own.config.connection = Way::Stream;
+    own.config.config_dir_env = Some(account);
+    w.with("c1", |s| {
+        s.cwd = folder.into();
+        s.offset = before.len() as u64;
+        s.last_ts = None;
+    });
+    w
+}
+
+async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
+    let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
+    w.with("c1", |s| s.turn = Some(Turn::new(turn, 0)));
+    w.run_turn("c1", turn, &message, None, Want::default(), None)
+        .await;
+}
+
+/// How the turn ended, as the harness is told.
+async fn end_of(w: &Arc<Worker>, turn: &str) -> Value {
+    for _ in 0..200 {
+        let end = calls(w).into_iter().find(|(function, payload)| {
+            function == "harness::turn::report"
+                && payload["turn_id"] == turn
+                && payload["kind"] == "completed"
+        });
+        if let Some((_, payload)) = end {
+            return payload;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{turn} never ended: {:?}", calls(w));
+}
+
+fn starts(root: &Path) -> Vec<String> {
+    let ran = std::fs::read_to_string(root.join("calls")).unwrap();
+    let starts = ran.lines().filter(|call| call.starts_with("--output"));
+    starts.map(str::to_string).collect()
+}
+
+#[tokio::test]
+async fn a_background_conversation_goes_on_over_the_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    for turn in ["t1", "t2"] {
+        send(&w, turn, "bake").await;
+        assert_eq!(end_of(&w, turn).await["status"], "completed");
+    }
+    // The same session, once its background session let go, in one process.
+    assert!(root.join("stopped").exists());
+    let starts = starts(&root);
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert!(starts[0].contains("--resume=u1"), "{starts:?}");
+    assert!(starts[0].contains("--permission-mode auto"), "{starts:?}");
+    let (way, bg) = w.with("c1", |s| (s.way, s.bg.clone())).unwrap();
+    assert_eq!((way, bg), (Way::Stream, None));
+
+    // Each answer once, though the transcript and the stream both have it.
+    let answers = calls(&w).into_iter().filter(|(function, payload)| {
+        function == "session::append" && payload["message"]["role"] == "assistant"
+    });
+    let answers: Vec<_> = answers.map(|(_, payload)| payload).collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["message"]["content"][0]["text"], "ok");
+    w.stop();
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_and_the_next_message_goes_to_the_same_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "wait").await;
+    let stop = json!({ "session_id": "c1", "turn_id": "t1" });
+    assert_eq!(w.on_cancel(stop).await["cancelling"], true);
+    let began = std::time::Instant::now();
+    assert_eq!(end_of(&w, "t1").await["status"], "cancelled");
+    assert!(began.elapsed() < Duration::from_secs(5), "waited it out");
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 1);
+    w.stop();
+}
+
+// Prevents: a conversation that says it works for ever after its Claude Code
+// crashed.
+#[tokio::test]
+async fn a_claude_that_dies_fails_the_turn_and_the_next_message_starts_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "wait").await;
+    w.links.get("c1").expect("it runs").end().await;
+    let end = end_of(&w, "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert_eq!(end["error_kind"], "agent_exited");
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 2);
+    w.stop();
+}

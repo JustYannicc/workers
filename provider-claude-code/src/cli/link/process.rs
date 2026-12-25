@@ -53,7 +53,8 @@ pub enum NotStarted {
 #[derive(Debug)]
 pub struct Running {
     pub link: Link,
-    pub events: mpsc::UnboundedReceiver<Event>,
+    /// What it says, until somebody listens.
+    pub events: Option<mpsc::UnboundedReceiver<Event>>,
     /// The handshake's answer: models, commands, account, version.
     pub about: Value,
     group: Group,
@@ -88,7 +89,7 @@ pub async fn start(launch: &Launch) -> Result<Running, NotStarted> {
     match initialize(&link, launch.limit).await {
         Ok(about) => Ok(Running {
             link,
-            events,
+            events: Some(events),
             about,
             group,
             child,
@@ -234,11 +235,7 @@ printf '{"type":"control_response","response":{"subtype":"success","request_id":
             state,
             options: Options {
                 session: Session::New("1".into()),
-                permission_mode: "auto".into(),
-                model: None,
-                effort: None,
-                settings: None,
-                note: None,
+                flags: Vec::new(),
             },
             limit: Duration::from_secs(20),
         };
