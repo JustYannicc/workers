@@ -57,12 +57,10 @@ async function show(view: View) {
   await settle()
 }
 async function openMenu() {
-  const button = document.querySelector('button[aria-label^="Saved views"]')
-  await act(async () => {
-    button?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-    )
-  })
+  const button = document.querySelector<HTMLElement>(
+    'button[aria-label^="Saved views"]',
+  )
+  await act(async () => button?.click())
   await settle()
 }
 async function pick(words: string) {
