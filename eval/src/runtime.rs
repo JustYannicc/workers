@@ -318,11 +318,8 @@ async fn validate_against_catalog(deps: &Deps, model: &MonitorModelV1) -> Result
         })?;
     if let Some(level) = model.thinking_level {
         // The levels themselves say it too, also where the row has no yes.
-        let lists = |level: ThinkingLevel| {
-            let own = entry["reasoning_efforts"].as_array();
-            own.is_some_and(|own| own.iter().any(|own| own["effort"] == json!(level)))
-        };
-        if lists(level) {
+        let mut own = entry["reasoning_efforts"].as_array().into_iter().flatten();
+        if own.any(|own| own["effort"] == json!(level)) {
             return Ok(());
         }
         if entry["supports_thinking"] != true {

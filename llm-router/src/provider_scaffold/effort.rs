@@ -31,9 +31,9 @@ pub fn takes(word: &str, row: Option<&Model>) -> bool {
 
 /// The exact level of `provider_options.<provider>.reasoning_effort`. `None`
 /// leaves it to `level`, the shared word: none was named, it is off and the row
-/// has no word for that, or the model lacks it and the shared word says how near to come. `Err` for one the
-/// model lacks with nothing else to go by: it must not run, and bill, at
-/// another level.
+/// has no word for that, or the model lacks it and the shared word says how near
+/// to come. `Err` for one the model lacks with nothing else to go by: it must
+/// not run, and bill, at another level.
 pub fn exact(
     level: Option<ThinkingLevel>,
     options: Option<&Value>,
