@@ -5,7 +5,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useLayoutEffect, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import {
@@ -71,6 +71,8 @@ const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
 
 interface ChatSettingsSheetProps {
   open: boolean
+  /** The page it opens on; the permissions have a button of their own. */
+  openAt?: 'settings' | 'permissions'
   onOpenChange: (open: boolean) => void
   model: ModelId | null
   modelOptions: ModelOption[]
@@ -171,6 +173,7 @@ function directoryName(path: string | null | undefined): string {
  */
 export function ChatSettingsSheet({
   open,
+  openAt = 'settings',
   onOpenChange,
   model,
   modelOptions,
@@ -214,6 +217,10 @@ export function ChatSettingsSheet({
   agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
+  const { push } = navigation
+  useLayoutEffect(() => {
+    if (open && openAt === 'permissions') push('permissions')
+  }, [open, openAt, push])
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
@@ -512,7 +519,9 @@ export function ChatSettingsSheet({
               onRequestFull={() => navigation.push('full-permissions')}
               onChange={(next) => {
                 onPermissionModeChange(next)
-                navigation.back()
+                // Opened for this choice alone: done with it.
+                if (openAt === 'permissions') handleOpenChange(false)
+                else navigation.back()
               }}
             />
           </SheetPage>
@@ -529,7 +538,8 @@ export function ChatSettingsSheet({
               onCancel={navigation.back}
               onConfirm={() => {
                 onPermissionModeChange('full')
-                navigation.reset()
+                if (openAt === 'permissions') handleOpenChange(false)
+                else navigation.reset()
               }}
             />
           </SheetPage>
