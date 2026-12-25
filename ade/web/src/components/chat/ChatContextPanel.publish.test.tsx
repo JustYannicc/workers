@@ -610,7 +610,7 @@ describe('a run', () => {
     expect(published()).toHaveLength(1)
   })
 
-  it('says what was done with the link, and goes', async () => {
+  it('says what was done with the link, links it to the chat, and goes', async () => {
     await render()
     await status(run())
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -637,8 +637,41 @@ describe('a run', () => {
     expect(
       project()?.querySelector(`a[href="${PR.url}"]`)?.textContent,
     ).toContain('#12 Fix it')
+    expect(called('harness::link')).toEqual([
+      { session_id: 'main', items: [{ url: PR.url }], source: 'created' },
+    ])
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
     expect(text()).not.toContain('Committed')
+  })
+
+  it('links what was opened while the page was closed, once', async () => {
+    ide.status = run({
+      state: 'done',
+      open: 'created',
+      pull_request: PR,
+      ended_at_ms: 1,
+    })
+    await render()
+    expect(text()).not.toContain('#12')
+    expect(called('harness::link')).toHaveLength(1)
+    act(() => root?.unmount())
+    root = null
+    await render()
+    expect(called('harness::link')).toHaveLength(1)
+  })
+
+  it("does not link another chat's, nor one that was there before", async () => {
+    ide.status = run({
+      state: 'done',
+      open: 'created',
+      pull_request: PR,
+      session_id: 'other',
+    })
+    await render()
+    await status(
+      run({ id: 'b', state: 'done', open: 'existing', pull_request: PR }),
+    )
+    expect(called('harness::link')).toEqual([])
   })
 
   it('keeps the reason of a failure, with what was done, until it is closed', async () => {

@@ -264,12 +264,16 @@ export function linkedExtra(
 }
 
 /** A person links it: an earlier unlink no longer holds. */
-export async function linkItem(sessionId: string, url: string): Promise<void> {
+export async function linkItem(
+  sessionId: string,
+  url: string,
+  source: 'manual' | 'created' = 'manual',
+): Promise<void> {
   const client = await getIiiClient()
   await client.call(LINK_FUNCTION_ID, {
     session_id: sessionId,
     items: [{ url }],
-    source: 'manual',
+    source,
   })
 }
 

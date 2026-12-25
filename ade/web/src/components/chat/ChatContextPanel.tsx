@@ -82,6 +82,7 @@ import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
+import { useLinkOpened } from '@/hooks/use-link-opened'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
 import { usePublish } from '@/hooks/use-publish'
@@ -888,7 +889,10 @@ export function ChatContextPanel({
   // Auto-fix: the side panel reads the PR with gh while this chat is open
   // and tells the agent what changed (lib/auto-fix). Turning it on records
   // where it starts.
-  const { publish: canPublish } = useKnownChatCapabilities()
+  const { publish: canPublish, links: canWriteLinks } =
+    useKnownChatCapabilities()
+  // Links can be written once the chat is on the server.
+  const canLink = canWriteLinks && !conversation.draft
   const autoFixing = useMemo(
     () => autoFixState({ sessionMetadata }),
     [sessionMetadata],
@@ -1094,6 +1098,7 @@ export function ChatContextPanel({
       hold: working,
     },
   )
+  useLinkOpened(publish.last, canLink ? conversation.id : null, rereadPrs)
   const serversKnown = order.some(({ id }) => id === 'servers')
   const limits = useChatLimits(
     conversation,
@@ -1259,8 +1264,6 @@ export function ChatContextPanel({
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
   const linkedRows = capRows(otherLinked, SECTION_CAP, !!expanded.linked)
-  // Links can be written once the chat is on the server.
-  const canLink = useKnownChatCapabilities().links && !conversation.draft
   // The newest one: it adds to what was dismissed when it is called.
   const dismiss = useRef(onDismissPullRequest)
   useEffect(() => {
