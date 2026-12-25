@@ -13,7 +13,7 @@ import { Facts, Ties } from './Facts'
 import { HeaderActions } from './HeaderActions'
 import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
-import { Notices } from './Notices'
+import { News, Notices } from './Notices'
 import type { DetailProps } from './PullRequestDetail'
 import { Section } from './Section'
 import { TitleEditor } from './TitleEditor'
@@ -45,9 +45,10 @@ export function IssueDetail({
           onClose={onClose}
         />
       </header>
+      <News onLoad={onLoad} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <HeaderFacts item={item} title={<TitleEditor />} />
-        <Notices failed={failed} onRefresh={onRefresh} onLoad={onLoad} />
+        <Notices failed={failed} onRefresh={onRefresh} />
         <Description />
         <Facts />
         <Ties />

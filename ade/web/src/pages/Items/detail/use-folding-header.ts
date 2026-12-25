@@ -8,6 +8,8 @@ import { type UIEvent, useLayoutEffect, useRef, useState } from 'react'
 export function useFoldingHeader() {
   const [folded, setFolded] = useState(false)
   const facts = useRef<HTMLDivElement>(null)
+  /** Folded for the room at the top already: only a way back up unfolds it. */
+  const wasBelow = useRef(false)
   const target = useRef<{ scroller: HTMLElement; top: number } | null>(null)
 
   useLayoutEffect(() => {
@@ -23,11 +25,17 @@ export function useFoldingHeader() {
     if (!scroller.hasAttribute('data-item-scroll')) return
     const height = facts.current?.scrollHeight ?? 0
     if (folded) {
-      if (scroller.scrollTop < 4) setFolded(false)
+      if (scroller.scrollTop >= 4) wasBelow.current = true
+      else if (wasBelow.current) setFolded(false)
     } else if (height > 0 && scroller.scrollTop > height + 32) {
       target.current = { scroller, top: scroller.scrollTop - height }
+      wasBelow.current = true
       setFolded(true)
     }
   }
-  return { folded, facts, onScroll, unfold: () => setFolded(false) }
+  const fold = (next: boolean) => {
+    wasBelow.current = false
+    setFolded(next)
+  }
+  return { folded, facts, onScroll, fold }
 }

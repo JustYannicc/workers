@@ -2,6 +2,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
+import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
 import type { Problem } from '../types'
 import { ChecksList, ChecksPopover } from './ChecksList'
@@ -15,7 +16,7 @@ import { useDrafts } from './files/review-drafts'
 import { HeaderActions } from './HeaderActions'
 import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
-import { Notices } from './Notices'
+import { News, Notices } from './Notices'
 import { Section } from './Section'
 import { TimelineTab } from './TimelineTab'
 import { TitleEditor } from './TitleEditor'
@@ -37,6 +38,9 @@ export interface DetailProps {
   onClose: () => void
 }
 
+/** Below this the facts would take half of the screen from the code. */
+const NARROW = 560
+
 export function PullRequestDetail({
   failed,
   reading,
@@ -54,7 +58,8 @@ export function PullRequestDetail({
   const [composer, setComposer] = useState<ComposerMode | null>(null)
   const [order, setOrder] = useState<Order>('oldest')
   const talk = useEarlierTalk(worker, answer)
-  const { folded, facts, onScroll, unfold } = useFoldingHeader()
+  const { folded, facts, onScroll, fold } = useFoldingHeader()
+  const [frame, narrow] = useContainerNarrow(NARROW)
   const files = item.size?.files
 
   return (
@@ -63,11 +68,16 @@ export function PullRequestDetail({
       onValueChange={(next: Tab) => {
         setTab(next)
         if (!opened.includes(next)) setOpened([...opened, next])
-        unfold()
+        // In a narrow place the code needs the room more than the facts do;
+        // scrolling to the top brings them back.
+        fold(next === 'code' && narrow)
       }}
       className="min-h-0 flex-1"
     >
-      <div className="@container/item relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={frame}
+        className="@container/item relative flex min-h-0 flex-1 flex-col"
+      >
         <header className="shrink-0 border-b border-border pt-2">
           <div className="flex min-w-0 items-center gap-2 pr-3 pl-4">
             <Crumbs item={item} condensed={folded} />
@@ -92,9 +102,15 @@ export function PullRequestDetail({
           >
             <div ref={facts} className="min-h-0 overflow-hidden">
               <HeaderFacts item={item} title={<TitleEditor />} />
+              <Notices
+                failed={failed}
+                // The code says itself which conversations are missing.
+                without={tab === 'code' ? 'threads' : undefined}
+                onRefresh={onRefresh}
+              />
             </div>
           </div>
-          <Notices failed={failed} onRefresh={onRefresh} onLoad={onLoad} />
+          <News onLoad={onLoad} />
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4">
             <TabsList>
               <TabsTrigger value="summary" icon={false}>

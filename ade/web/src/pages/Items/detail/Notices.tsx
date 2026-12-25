@@ -50,22 +50,15 @@ const OUTCOMES = {
   refused: 'bad',
 } as const
 
-/** Above the tabs: what became of an action, what is new, old or missing. */
-export function Notices({
-  failed,
-  onRefresh,
+/** What became of an action, and what is new: it stays above the tabs. */
+export function News({
   onLoad,
 }: {
-  failed: Problem | null
-  onRefresh: () => void
-  /** Loads the newer commits. */
-  onLoad: () => void
+  /** Loads the newer commits. */ onLoad: () => void
 }) {
-  const { answer, service, moved, outcome, dismiss } = useItemActions()
-  const now = useNow()
+  const { answer, moved, outcome, dismiss } = useItemActions()
   const { branch } = answer.item
-  const notices = noticesOf(answer, failed, service, now)
-  if (!outcome && !moved && notices.length === 0) return null
+  if (!outcome && !moved) return null
   return (
     <div className="space-y-1.5 px-4 pb-2">
       {outcome ? (
@@ -95,6 +88,28 @@ export function Notices({
             : `It goes into another branch now, no longer into ${branch.base}.`}
         </Strip>
       ) : null}
+    </div>
+  )
+}
+
+/** What is old or missing. It scrolls away with the facts above the tabs. */
+export function Notices({
+  failed,
+  without,
+  onRefresh,
+}: {
+  failed: Problem | null
+  /** A part of `unread` that is said elsewhere. */
+  without?: string
+  onRefresh: () => void
+}) {
+  const { answer, service } = useItemActions()
+  const now = useNow()
+  const unread = answer.unread.filter((part) => part !== without)
+  const notices = noticesOf({ ...answer, unread }, failed, service, now)
+  if (notices.length === 0) return null
+  return (
+    <div className="space-y-1.5 px-4 pb-2">
       {notices.map(({ key, text, signInUrl, help }) => (
         <Strip
           key={key}
