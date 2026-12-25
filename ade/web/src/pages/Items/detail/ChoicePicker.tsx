@@ -36,7 +36,7 @@ function useChoices(
   const { id, kind } = answer.item
   const [settled, setSettled] = useState('')
   useEffect(() => {
-    const timer = setTimeout(() => setSettled(search.trim()), 250)
+    const timer = setTimeout(() => setSettled(search.trim()), 300)
     return () => clearTimeout(timer)
   }, [search])
   const read = (words: string) => ({

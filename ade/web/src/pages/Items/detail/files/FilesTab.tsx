@@ -10,7 +10,12 @@ import { Skeleton } from '@/components/shadcn/skeleton'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { callWorker } from '../../data/calls'
-import type { ChangedFile, FileAnswer, ItemAnswer } from '../../types'
+import type {
+  ChangedFile,
+  FileAnswer,
+  FilesAnswer,
+  ItemAnswer,
+} from '../../types'
 import { findAction } from '../allowed-actions'
 import { wayToComment } from './actions'
 import { CodeToolbar } from './CodeToolbar'
@@ -31,6 +36,13 @@ import { useTicks } from './use-ticks'
 
 /** Below this the tree would leave no room for the code. */
 const TREE_MIN_WIDTH = 860
+
+/** `null` while a later part has to say it. */
+function knownTotal(pages: readonly FilesAnswer[], read: number) {
+  const total = pages.at(-1)?.total ?? pages[0]?.total
+  if (total != null) return Math.max(total, read)
+  return pages.at(-1)?.next ? null : read
+}
 
 /** The code of a pull request: its files, their diffs, what is said on lines. */
 export function FilesTab({
@@ -215,7 +227,7 @@ export function FilesTab({
         <CodeToolbar
           tree={tree}
           commits={commitMenu}
-          total={Math.max(first.total, files.length)}
+          total={knownTotal(query.data?.pages ?? [], files.length)}
           size={(commit ? null : item.size) ?? sizeOf(files)}
           viewed={hasTicks ? files.filter(isViewed).length : null}
           narrow={narrow}

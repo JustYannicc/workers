@@ -184,6 +184,7 @@ export interface Need {
   of?:
     | 'text'
     | 'boolean'
+    | 'number'
     | 'line'
     | 'line_comments'
     | 'people'
@@ -346,7 +347,8 @@ export interface FilesAnswer {
   /** Which diff of this head it is, where a service has several. */
   version?: string | null
   files: ChangedFile[]
-  total: number
+  /** Of one commit only known with its last part. */
+  total?: number | null
   next?: string | null
   /** All of them in the first part, none in later ones. */
   threads: Talk[]

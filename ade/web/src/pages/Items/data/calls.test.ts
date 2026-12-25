@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { problemOf } from './calls'
+import { gotNoAnswer, problemOf } from './calls'
 
 it('reads the code a message begins with, also behind the engine’s own words', () => {
   expect(
@@ -19,4 +19,21 @@ it('tells a call without an answer from a refused one', () => {
   expect(problemOf(new Error('Call timed out after 30000 ms')).code).toBe(
     'timeout',
   )
+})
+
+it('takes a refusal with a code it doesn’t know for a refusal', () => {
+  const refused = Object.assign(new Error('Not mergeable.'), {
+    code: 'not_mergeable',
+  })
+  expect(gotNoAnswer(refused)).toBe(false)
+  expect(gotNoAnswer(new Error('The connection closed.'))).toBe(true)
+  const late = Object.assign(new Error('Too long.'), { code: 'TIMEOUT' })
+  expect(gotNoAnswer(late)).toBe(true)
+})
+
+it('takes the code an error has as a field', () => {
+  const error = Object.assign(new Error('Somebody pushed.'), {
+    code: 'head_moved',
+  })
+  expect(problemOf(error).code).toBe('head_moved')
 })

@@ -1,4 +1,4 @@
-import { problemOf } from '../data/calls'
+import { gotNoAnswer, problemOf } from '../data/calls'
 import type { ItemAction, ItemAnswer, Problem, Talk } from '../types'
 import { wordsOf } from './allowed-actions'
 
@@ -79,13 +79,6 @@ export function showsIt(
   }
 }
 
-/** The answer got lost, or the worker didn't get one itself. */
-function lost(error: unknown, problem: Problem): boolean {
-  if (problem.code === 'timeout') return true
-  const code = (error as { code?: unknown } | null)?.code
-  return !code || code === 'unavailable'
-}
-
 /**
  * What became of a write, from its failure and from the item as it is now.
  * A write is never done twice, so this has to be plain about what isn't known.
@@ -140,7 +133,7 @@ export function outcomeOf({
       text: 'It goes into another branch now, so nothing was done. Look at it, then decide again.',
       problem,
     }
-  if (lost(failure, problem))
+  if (gotNoAnswer(failure))
     return shows
       ? { became: 'done', text: `${done} The answer got lost on the way.` }
       : {

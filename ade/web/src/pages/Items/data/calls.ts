@@ -43,20 +43,40 @@ const CODES: readonly ProblemCode[] = [
 
 const CODE_FIRST = new RegExp(`\\b(${CODES.join('|')}): `)
 
+const codeOf = (error: unknown): string | null => {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : null
+}
+
 /**
- * A failed call in the words of an answer's `problems`. An error on iii
- * carries no fields, so its message begins with the code.
+ * A failed call in the words of an answer's `problems`. Some workers' errors
+ * have a code of their own; iii's Node SDK drops it, so there the message
+ * begins with it.
  */
 export function problemOf(error: unknown): Problem {
   const message = errorMessage(error)
   const named = CODE_FIRST.exec(message)
-  if (named)
-    return {
-      code: named[1] as ProblemCode,
-      message: message.slice(named.index + named[0].length),
-    }
-  const isLate = /time(d)? ?out/i.test(message)
-  return { code: isLate ? 'timeout' : 'unavailable', message }
+  const words = named ? message.slice(named.index + named[0].length) : message
+  const own = codeOf(error)
+  const code =
+    CODES.find((name) => name === own) ??
+    (named?.[1] as ProblemCode | undefined) ??
+    (own === 'TIMEOUT' || /time(d)? ?out/i.test(message)
+      ? 'timeout'
+      : 'unavailable')
+  return { code, message: words }
+}
+
+/**
+ * No answer came back, or the worker got none itself: a write may have been
+ * done all the same. Any other code is a refusal, also one not known here.
+ */
+export function gotNoAnswer(error: unknown): boolean {
+  const { code } = problemOf(error)
+  if (code === 'timeout') return true
+  if (code !== 'unavailable') return false
+  const own = codeOf(error)
+  return own === null || own === 'unavailable' || own === 'STREAM_CLOSED'
 }
 
 /**

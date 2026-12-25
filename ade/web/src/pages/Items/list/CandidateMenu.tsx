@@ -95,7 +95,7 @@ export function CandidateMenu({
 }) {
   const [open, setOpen] = useState(false)
   const [typed, setTyped] = useState('')
-  const search = useSettled(typed.trim().slice(0, 100), 250)
+  const search = useSettled(typed.trim().slice(0, 100), 300)
   const { choices, more, problems, missing, isPending } = useChoices(
     workers,
     {

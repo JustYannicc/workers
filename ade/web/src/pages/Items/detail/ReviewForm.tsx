@@ -35,7 +35,8 @@ export function ReviewForm({
   const ready =
     !busy &&
     !why &&
-    (verdict.id === 'approve' || !!words || comments.length > 0)
+    (!!words ||
+      (!verdict.needsText && (verdict.id === 'approve' || comments.length > 0)))
 
   const submit = async () => {
     if (!ready) return

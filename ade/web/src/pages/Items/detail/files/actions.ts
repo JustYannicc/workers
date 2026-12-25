@@ -1,4 +1,4 @@
-import { problemOf, runAction } from '../../data/calls'
+import { gotNoAnswer, problemOf, runAction } from '../../data/calls'
 import type { ItemAction, LineComment } from '../../types'
 import { findAction } from '../allowed-actions'
 import type { DraftComment } from './review-drafts'
@@ -56,7 +56,7 @@ export async function sendComments(
 /** What went wrong with a write. Without an answer nobody knows if it did. */
 export function failureOf(error: unknown): string {
   const { code, message } = problemOf(error)
-  if (code === 'timeout' || code === 'unavailable')
+  if (gotNoAnswer(error))
     return `No clear answer came, so it may have arrived. Look before you send it again. (${message})`
   if (code === 'head_moved' || code === 'base_moved')
     return 'The code has moved on since it was read, so nothing was sent.'

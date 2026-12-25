@@ -7,9 +7,17 @@ export interface Verdict {
   id: string
   name: string
   action: ItemAction
+  /** It can't be sent without words of its own. */
+  needsText: boolean
   /** The verdict as a field of the action. */
   fixed: Record<string, unknown>
 }
+
+const needsText = ({ needs }: ItemAction) =>
+  !!needs?.some(
+    ({ of, values, required }) =>
+      required && !values && (of ?? 'text') === 'text',
+  )
 
 /** What a review can come to: the choices of `review`, and `approve`. */
 export function verdictsOf(can: readonly ItemAction[]): Verdict[] {
@@ -17,14 +25,29 @@ export function verdictsOf(can: readonly ItemAction[]): Verdict[] {
   const approve = findAction(can, 'approve')
   const field = review?.needs?.find(({ values }) => !!values)?.field
   return [
-    ...(review?.choices ?? []).map(({ id, name }) => ({
-      id,
-      name,
-      action: review as ItemAction,
-      fixed: field ? { [field]: id } : {},
-    })),
+    ...(review?.choices ?? []).map(({ id, name, needs }) => {
+      const action = {
+        ...(review as ItemAction),
+        needs: [...(review?.needs ?? []), ...(needs ?? [])],
+      }
+      return {
+        id,
+        name,
+        action,
+        needsText: needsText(action),
+        fixed: field ? { [field]: id } : {},
+      }
+    }),
     ...(approve
-      ? [{ id: 'approve', name: 'Approve', action: approve, fixed: {} }]
+      ? [
+          {
+            id: 'approve',
+            name: 'Approve',
+            action: approve,
+            needsText: needsText(approve),
+            fixed: {},
+          },
+        ]
       : []),
   ]
 }
@@ -54,7 +77,7 @@ function alone(
     }))
   const only =
     verdicts.find(({ id }) => id === 'comment') ??
-    verdicts.find((verdict) => verdict.action === action)
+    verdicts.find((verdict) => verdict.action.action === action.action)
   return [
     {
       action,

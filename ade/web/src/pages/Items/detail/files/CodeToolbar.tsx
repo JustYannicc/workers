@@ -54,7 +54,8 @@ export function CodeToolbar({
   /** Which commit is shown. */
   commits: ReactNode
   /** All files, also those not read yet. */
-  total: number
+  /** Not known before the last part of one commit. */
+  total: number | null
   size: { additions: number; deletions: number }
   /** `null` where the service has no ticks. */
   viewed: number | null
@@ -70,21 +71,21 @@ export function CodeToolbar({
 }) {
   const [{ diffLayout }, setPrefs] = useDiffPrefs()
   const { files } = tree
-  const all = files.length >= total
   return (
     <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-3 text-xs text-ink-faint">
       {commits}
       <MetaLine className="mr-auto overflow-hidden">
         <span className="shrink-0 tabular-nums">
-          {all ? '' : `${files.length} of `}
-          {total} {total === 1 ? 'file' : 'files'}
+          {total === null
+            ? `${files.length} files so far`
+            : `${files.length < total ? `${files.length} of ` : ''}${total} ${total === 1 ? 'file' : 'files'}`}
         </span>
         <Hint label={<ChangeBreakdownGrid files={files} />}>
           <SizeStat size={size} />
         </Hint>
         {viewed === null ? null : (
           <span className="truncate tabular-nums">
-            {viewed} / {total} viewed
+            {viewed} / {total ?? files.length} viewed
           </span>
         )}
       </MetaLine>
@@ -124,7 +125,7 @@ export function CodeToolbar({
         {allFolded ? <ChevronsUpDown /> : <ChevronsDownUp />}
       </IconButton>
       {narrow ? (
-        <FileMenu tree={tree} all={all} />
+        <FileMenu tree={tree} all={total !== null && files.length >= total} />
       ) : (
         <IconButton
           size="sm"

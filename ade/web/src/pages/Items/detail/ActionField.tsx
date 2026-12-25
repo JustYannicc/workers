@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import { Checkbox } from '@/components/shadcn/checkbox'
+import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import {
   Select,
@@ -98,6 +99,23 @@ export function ActionField({
       </div>
     )
   }
+  if (of === 'number')
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={id}>{label}</Label>
+        <Input
+          id={id}
+          type="number"
+          required={required}
+          value={(value as number | undefined) ?? ''}
+          onChange={(event) =>
+            onChange(
+              event.target.value ? Number(event.target.value) : undefined,
+            )
+          }
+        />
+      </div>
+    )
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id}>{label}</Label>
