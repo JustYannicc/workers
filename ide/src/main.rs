@@ -658,8 +658,8 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
 }
 
 /// Register the Commit panel's `shell::scm::*` functions. Console-only: the
-/// page prepares the diff, this worker owns the prompt and the model call, and
-/// both read `commit_messages` from the LIVE config on every call.
+/// page prepares the diff, this worker has the message written, and both read
+/// `commit_messages` from the LIVE config on every call.
 fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
     {
         let st = state.clone();
@@ -675,8 +675,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: the live `commit_messages` settings behind the Commit panel's \
                  Generate button. Returns { model: string|null, thinking: string, instructions: \
-                 string }; `model` is null when unset (the panel then passes the chat's default \
-                 model as `fallback_model`).",
+                 string }; `model` is null when unset: the `writing` worker then writes the \
+                 message.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
@@ -698,14 +698,16 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             })
             .description(
                 "Console-only: write a git commit message for the diff text `changes` (stat + \
-                 unified diff, capped at 60000 chars) with an LLM through router::complete. \
-                 Optional `recent_subjects` give the repository's style; `fallback_model` \
-                 (provider::model) is used when commit_messages.model is unset. Returns \
-                 { message, model }. Errors return { code, message }: NO_MODEL no model \
-                 configured or passed, EMPTY_CHANGES blank diff, ROUTER_FAILED the model call \
-                 failed, EMPTY_MESSAGE the model returned no text.",
+                 unified diff; of a long one, 60000 chars are read). The model set in \
+                 commit_messages.model writes it; when that is unset, writing::draft does, or \
+                 `fallback_model` (provider::model) when no `writing` worker runs. Optional \
+                 `recent_subjects` give the repository's style; `previous` is a message to \
+                 change and `change` says how: shorter, or again for another version. Returns \
+                 { message, model }. Errors return { code, message }: NO_MODEL no model is set \
+                 up or can write now, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \
+                 EMPTY_MESSAGE the model returned no usable text.",
             )
-            .metadata(serde_json::json!({ "internal": true })),
+            .metadata(functions::commit_draft::metadata()),
         );
     }
 }
