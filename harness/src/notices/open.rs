@@ -1,0 +1,325 @@
+//! The notices that are open, from the moment something is worth one until it is
+//! settled. How each of them is told is [`super::route`]'s.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State, told_as};
+use super::route::REACTION_MS;
+use super::{Kind, Notice};
+
+/// A device was asked to ring and has not said yet that it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Asked {
+    pub device: String,
+    pub until: i64,
+}
+
+/// A notice, and what was shown where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Open {
+    pub notice: Notice,
+    /// Consoles were told of it, so they have to be told when it goes. One that
+    /// was on screen all along is not.
+    pub out: bool,
+    /// Somebody made the sound, or is asked to.
+    pub rang: bool,
+    pub asked: Option<Asked>,
+    /// The devices that were asked and never said that they showed it.
+    pub tried: BTreeSet<String>,
+    /// How often each was asked in vain, or is asked now.
+    pub asks: BTreeMap<String, u32>,
+    /// Where it was before somebody's eyes, and since when.
+    pub shown: BTreeMap<String, i64>,
+    /// One of those was used after that: the person knows.
+    pub noticed: bool,
+    /// The phone was asked for this revision.
+    pub phoned: bool,
+    /// When the phone gets it too, if nobody reacts.
+    pub phone_at: Option<i64>,
+    /// It is on screen: when to look whether anybody was there.
+    pub look_at: Option<i64>,
+}
+
+impl Open {
+    fn new(notice: Notice) -> Self {
+        Self {
+            notice,
+            out: false,
+            rang: false,
+            asked: None,
+            tried: BTreeSet::new(),
+            asks: BTreeMap::new(),
+            shown: BTreeMap::new(),
+            noticed: false,
+            phoned: false,
+            phone_at: None,
+            look_at: None,
+        }
+    }
+
+    /// The clock was set back by `by`.
+    pub(super) fn set_back(&mut self, by: i64) {
+        let asked = self.asked.as_mut().map(|asked| &mut asked.until);
+        let waits = [asked, self.phone_at.as_mut(), self.look_at.as_mut()];
+        self.notice.at_ms -= by;
+        for at in waits.into_iter().flatten().chain(self.shown.values_mut()) {
+            *at -= by;
+        }
+    }
+}
+
+impl State {
+    pub(super) fn what_is_due(&mut self, now: i64, actions: &mut Vec<Action>) {
+        let due: Vec<(String, i64)> = self
+            .patience
+            .iter()
+            .filter(|(_, due)| **due <= now)
+            .map(|(chat, due)| (chat.clone(), *due))
+            .collect();
+        for (chat, due) in due {
+            self.patience.remove(&chat);
+            self.tell_items(&chat, now);
+            let open = self.open_for(&chat, Kind::NeedsYou, due - PATIENCE_MS, now, actions);
+            self.tell(open, now, actions);
+        }
+        // Nobody said how the run ended: in doubt it is a finding.
+        for ended in self.ended.values_mut().filter(|ended| ended.due <= now) {
+            ended.schedule = None;
+        }
+        self.tell_ended(now, actions);
+        self.tell_done(now, actions);
+        self.go_on(now, actions);
+        self.call_phone(now, actions);
+    }
+
+    fn tell_items(&mut self, chat: &str, now: i64) {
+        for (id, waiting) in self.waits.get(chat).into_iter().flatten() {
+            self.told.insert(told_as(id, waiting), now);
+        }
+    }
+
+    /// The turns that failed or stand at a limit, each by itself. Where something
+    /// waits, not before that is settled.
+    fn tell_ended(&mut self, now: i64, actions: &mut Vec<Action>) {
+        let due: Vec<(String, Ended)> = self
+            .ended
+            .iter()
+            .filter(|(_, ended)| ended.kind != Kind::Done && ended.due <= now)
+            .filter(|(chat, ended)| !self.is_held(chat, ended))
+            .map(|(chat, ended)| (chat.clone(), ended.clone()))
+            .collect();
+        for (chat, ended) in due {
+            self.ended.remove(&chat);
+            // After a day it is no news any more.
+            if ended.at + DAY_MS > now {
+                let open = self.open_for(&chat, ended.kind, ended.at, now, actions);
+                self.tell(open, now, actions);
+            }
+        }
+    }
+
+    /// The turns that are done, together, with those of an earlier notice that
+    /// nobody has noticed yet: one line in the morning, not twenty.
+    fn tell_done(&mut self, now: i64, actions: &mut Vec<Action>) {
+        let done = |ended: &Ended| ended.kind == Kind::Done && ended.schedule.is_none();
+        if !self
+            .ended
+            .values()
+            .any(|ended| done(ended) && ended.due <= now)
+        {
+            return;
+        }
+        let (ready, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.ended)
+            .into_iter()
+            .partition(|(_, ended)| done(ended));
+        self.ended = rest;
+        let mut chats = Vec::new();
+        let mut at = 0;
+        for (chat, ended) in ready {
+            if self.waits.contains_key(&chat) {
+                continue;
+            }
+            if self.is_on_screen(&chat, now) {
+                self.seen(&chat, i64::MAX, now, actions);
+                continue;
+            }
+            at = at.max(ended.at);
+            chats.push(chat);
+        }
+        let Some(first) = chats.first().cloned() else {
+            return;
+        };
+        let unnoticed = self
+            .open
+            .iter()
+            .position(|open| open.notice.kind == Kind::Done && !open.noticed);
+        let Some(joined) = unnoticed else {
+            let open = self.open_for(&first, Kind::Done, at, now, actions);
+            self.add_chats(open, &chats);
+            // Their own earlier notices are replaced by this one.
+            let id = self.open[open].notice.id.clone();
+            for chat in &chats {
+                self.leave(chat, i64::MAX, Some(&id), now, actions);
+            }
+            let open = self.position(&id);
+            return self.tell(open, now, actions);
+        };
+        let id = self.open[joined].notice.id.clone();
+        for chat in &chats {
+            self.leave(chat, i64::MAX, Some(&id), now, actions);
+        }
+        let joined = self.position(&id);
+        self.renew(joined, Kind::Done, at, now);
+        self.add_chats(joined, &chats);
+        self.tell(joined, now, actions);
+    }
+
+    fn add_chats(&mut self, open: usize, chats: &[String]) {
+        let notice = &mut self.open[open].notice;
+        let mut all = notice.members().to_vec();
+        for chat in chats {
+            if !all.contains(chat) {
+                all.push(chat.clone());
+            }
+        }
+        notice.set_members(all);
+    }
+
+    fn position(&self, id: &str) -> usize {
+        self.open
+            .iter()
+            .position(|open| open.notice.id == id)
+            .expect("only the notices of others were closed")
+    }
+
+    pub(super) fn needs_you(&self, chat: &str) -> Option<usize> {
+        self.open
+            .iter()
+            .position(|open| open.notice.kind == Kind::NeedsYou && open.notice.session_id == chat)
+    }
+
+    /// The notice of `chat`, now of `kind`: its own one replaced, with its id,
+    /// or a new one.
+    fn open_for(
+        &mut self,
+        chat: &str,
+        kind: Kind,
+        at: i64,
+        now: i64,
+        actions: &mut Vec<Action>,
+    ) -> usize {
+        let own = |open: &Open| open.notice.members() == [chat.to_owned()];
+        if let Some(open) = self.open.iter().position(own) {
+            self.renew(open, kind, at, now);
+            return open;
+        }
+        self.leave(chat, i64::MAX, None, now, actions);
+        let revision = self.bump(now);
+        self.open.push(Open::new(Notice {
+            id: format!("n{revision}"),
+            session_id: chat.to_owned(),
+            kind,
+            revision,
+            at_ms: at,
+            chats: Vec::new(),
+        }));
+        self.open.len() - 1
+    }
+
+    /// Something new in a notice that is there: the same id, and nobody was
+    /// told of this revision.
+    fn renew(&mut self, open: usize, kind: Kind, at: i64, now: i64) {
+        let revision = self.bump(now);
+        let open = &mut self.open[open];
+        let (mut notice, out) = (open.notice.clone(), open.out);
+        notice.kind = kind;
+        notice.revision = revision;
+        notice.at_ms = at;
+        *open = Open::new(notice);
+        open.out = out;
+        if let Some(line) = self.phone.get_mut(&open.notice.id) {
+            line.not_needed();
+        }
+    }
+
+    /// What waited, was told and seemed settled is back: a gate that went away
+    /// for a moment, say. It shows again, silently, and the phone gets it if
+    /// nobody reacts.
+    pub(super) fn come_back(&mut self, chat: String, now: i64, actions: &mut Vec<Action>) {
+        let open = self.open_for(&chat, Kind::NeedsYou, now, now, actions);
+        let open = &mut self.open[open];
+        open.out = true;
+        open.rang = true;
+        open.phone_at = Some(now + REACTION_MS);
+        actions.push(Action::Show {
+            notice: open.notice.clone(),
+            ring: None,
+            all: true,
+        });
+    }
+
+    /// The person has seen how `chat` ended up to `at`.
+    pub(super) fn seen(&mut self, chat: &str, at: i64, now: i64, actions: &mut Vec<Action>) {
+        self.leave(chat, at, None, now, actions);
+    }
+
+    /// `chat` leaves every notice of how a turn ended by `at`, but `keep`. What
+    /// waits on the person goes only when it is settled.
+    fn leave(
+        &mut self,
+        chat: &str,
+        at: i64,
+        keep: Option<&str>,
+        now: i64,
+        actions: &mut Vec<Action>,
+    ) {
+        for open in (0..self.open.len()).rev() {
+            let notice = &self.open[open].notice;
+            if notice.kind == Kind::NeedsYou
+                || notice.at_ms > at
+                || keep == Some(notice.id.as_str())
+                || !notice.members().iter().any(|member| member == chat)
+            {
+                continue;
+            }
+            let rest: Vec<String> = notice
+                .members()
+                .iter()
+                .filter(|member| *member != chat)
+                .cloned()
+                .collect();
+            if rest.is_empty() {
+                self.close(open, now, actions);
+                continue;
+            }
+            let revision = self.bump(now);
+            let open = &mut self.open[open];
+            open.notice.revision = revision;
+            open.notice.set_members(rest);
+            if open.out {
+                actions.push(Action::Show {
+                    notice: open.notice.clone(),
+                    ring: None,
+                    all: false,
+                });
+            }
+        }
+    }
+
+    /// Settled: it goes everywhere it was.
+    pub(super) fn close(&mut self, open: usize, now: i64, actions: &mut Vec<Action>) {
+        let revision = self.bump(now);
+        let Open {
+            mut notice, out, ..
+        } = self.open.remove(open);
+        notice.revision = revision;
+        if let Some(line) = self.phone.get_mut(&notice.id) {
+            line.take_back(revision, now);
+        }
+        if out {
+            actions.push(Action::TakeBack { notice });
+        }
+    }
+}
