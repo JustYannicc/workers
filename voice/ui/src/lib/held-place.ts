@@ -9,10 +9,20 @@ import type { DictationState } from './dictation'
 import type { Around } from './fit'
 import { deepActiveElement, editableTarget, isChatComposer } from './focus-target'
 
+/** Dictated words in a chat's box, which the console follows until they are changed. */
+export interface PlacedWords {
+  element(): Element | null
+  /** The wording that stands there, also after an undo; null once it was changed, sent or left. */
+  text(): string | null
+  /** Another wording in its place, in one undo step. */
+  replace(text: string): boolean
+  release(): void
+}
+
 export interface DraftPlace {
   around(): Around
   /** False when the chat is gone: nothing was written. */
-  insert(text: string, dictation?: { heard: string; lost?(): void }): boolean
+  insert(text: string, dictation?: { heard: string; lost?(): void; placed?(words: PlacedWords): void }): boolean
   release(): void
 }
 

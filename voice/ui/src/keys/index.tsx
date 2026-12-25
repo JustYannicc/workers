@@ -89,14 +89,20 @@ export function installDictationKeys(host: Host, controller: DictationController
       host,
       text,
       field,
-      (where, typedInto, around) => {
-        if (!said) return
-        if (!around) return asSaid.begin(said, where, typedInto)
-        const [tidied, raw] = [said.text, said.raw].map((words) => fit(words, around).trim())
-        // The clean-up may have changed only what the sentence around it does.
-        if (tidied !== raw) asSaid.begin({ text: tidied, raw }, where, typedInto, around.before)
+      (where, typedInto) => {
+        if (said) asSaid.begin(said, where, typedInto)
       },
-      place && { place, heard: said?.raw ?? text, lost: () => void copyText(text).then(tell) },
+      place && {
+        place,
+        heard: said?.raw ?? text,
+        lost: () => void copyText(text).then(tell),
+        ...(said
+          ? {
+              placed: (words, around) =>
+                asSaid.beginPlaced({ text: fit(said.text, around), raw: fit(said.raw, around) }, words),
+            }
+          : {}),
+      },
     ).then((delivered) => {
       if (place && delivered !== 'composer') tell(delivered === 'clipboard')
     })

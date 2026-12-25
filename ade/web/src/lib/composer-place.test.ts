@@ -28,6 +28,7 @@ function box(id: string, chatId: string, start: string) {
     insert: (words) => {
       if (!state.alive) throw new Error('written into a dead editor')
       state.text = state.text.slice(0, index) + words + state.text.slice(index)
+      return { text: () => words, replace: vi.fn(), release: vi.fn() }
     },
     saved: (): SavedPlace => {
       const around = {

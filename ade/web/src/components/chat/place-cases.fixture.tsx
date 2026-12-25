@@ -6,6 +6,7 @@ import {
   type ComposerPlace,
   connectStoredDrafts,
   holdComposerPlace,
+  type PlacedWords,
 } from '@/lib/composer-place'
 import type { Attachment } from '@/types/chat'
 import type { Composer as ComposerType } from './Composer'
@@ -718,6 +719,167 @@ export function describePlaces(
       await put(await hold(), ' good')
       expect(box().textContent).toBe('queued good text')
       expect(draft()).toBe('')
+    })
+  })
+
+  describe('as I said it: the words that were put in', () => {
+    const dictate = async (text: string, id?: string) => {
+      const place = await hold(
+        id
+          ? (document.querySelector(`[data-chat="${id}"]`) ?? undefined)
+          : undefined,
+      )
+      const got: PlacedWords[] = []
+      await run(() => {
+        place.insert(text, { heard: text, placed: (words) => got.push(words) })
+      })
+      expect(got).toHaveLength(1)
+      return got[0]
+    }
+    const swap = async (words: PlacedWords, text: string) => {
+      let done = false
+      await run(() => {
+        done = words.replace(text)
+      })
+      return done
+    }
+
+    it('swaps them and back, among the same words', async () => {
+      await open('the log, and the log')
+      await select(8)
+      const words = await dictate(' the log')
+      expect(words.element()).toBe(box())
+      expect(await swap(words, ' uh the log')).toBe(true)
+      expect(draft()).toBe('the log, uh the log and the log')
+      expect(words.text()).toBe(' uh the log')
+      expect(await swap(words, ' the log')).toBe(true)
+      expect(draft()).toBe('the log, the log and the log')
+    })
+
+    it('one undo brings the other wording back, and it can be swapped again', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await swap(words, 'uh the log ')
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('Check the log now')
+      expect(words.text()).toBe('the log ')
+      await swap(words, 'uh the log ')
+      expect(draft()).toBe('Check uh the log now')
+    })
+
+    it('stays while more is typed around them, with the caret behind', async () => {
+      await open('')
+      await select(0)
+      const words = await dictate('The log.')
+      await type(' And more')
+      expect(words.text()).toBe('The log.')
+      await swap(words, 'uh the log')
+      expect(draft()).toBe('uh the log And more')
+      await type('!')
+      expect(draft()).toBe('uh the log And more!')
+      await select(0)
+      await type('So: ')
+      expect(words.text()).toBe('uh the log')
+    })
+
+    it('the caret right behind them stays there', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await swap(words, 'uh the log ')
+      await type('X')
+      expect(draft()).toBe('Check uh the log Xnow')
+    })
+
+    it('is over once they are changed, cleared or undone', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await select(8)
+      await type('X')
+      expect(words.text()).toBeNull()
+      expect(await swap(words, 'no')).toBe(false)
+      expect(draft()).toBe('Check thXe log now')
+
+      await open('Check now')
+      await select(6)
+      const undone = await dictate('a log ')
+      await run(() => driver.undo(box()))
+      expect(undone.text()).toBeNull()
+    })
+
+    it('a list: back to the sentence it was, and to the list again', async () => {
+      for (const before of ['', 'Buy this\n\n']) {
+        await show()
+        await open(before)
+        await select((await lettersNow()).length)
+        const list = '- milk\n- bread'
+        const words = await dictate(list)
+        const tidied = draft()
+        expect(tidied).toContain(list)
+        expect(words.text()).toBe(list)
+        await swap(words, 'uh milk and bread')
+        expect(draft()).toBe(`${before}uh milk and bread`)
+        await swap(words, list)
+        expect(draft()).toBe(tidied)
+        await run(() => driver.undo(box()))
+        expect(draft()).toBe(`${before}uh milk and bread`)
+        expect(words.text()).toBe('uh milk and bread')
+      }
+    })
+
+    it('a code block, and a sentence with a list below it', async () => {
+      for (const text of ['```\nnpm test\n```', 'Buy:\n\n- milk\n- bread']) {
+        await show()
+        await open('')
+        const words = await dictate(text)
+        const tidied = draft()
+        expect(words.text()).toBe(text)
+        await swap(words, 'as it was said')
+        expect(draft()).toBe('as it was said')
+        await swap(words, text)
+        expect(draft()).toBe(tidied)
+      }
+    })
+
+    it('a list behind words of the line, and in front of some', async () => {
+      await open('Buy now')
+      await select(4)
+      const words = await dictate('- milk\n- bread')
+      expect(words.text()).toBe('- milk\n- bread')
+      await swap(words, 'uh milk and bread ')
+      expect(draft()).toBe('Buy uh milk and bread now')
+    })
+
+    it('in a list: lines become one item, and lines again', async () => {
+      await open('- one')
+      await select((await lettersNow()).length)
+      const words = await dictate(' and\ntwo')
+      const lines = draft()
+      await swap(words, ' and uh two')
+      expect(draft()).toBe('- one and uh two')
+      await swap(words, ' and\ntwo')
+      expect(draft()).toBe(lines)
+    })
+
+    it('another chat with the same words keeps its own', async () => {
+      drafts.set('one', 'the log')
+      drafts.set('two', '')
+      await show(chat('one'), chat('two'))
+      const words = await dictate('the log', 'two')
+      expect(words.element()).toBe(box('two'))
+      await swap(words, 'uh the log')
+      expect([draft('one'), draft('two')]).toEqual(['the log', 'uh the log'])
+    })
+
+    it('is over when the chat is left', async () => {
+      await open('Check now')
+      const words = await dictate('the log ')
+      await show()
+      expect(words.text()).toBeNull()
+      expect(words.replace('no')).toBe(false)
+      expect(() => words.release()).not.toThrow()
     })
   })
 }

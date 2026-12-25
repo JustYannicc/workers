@@ -20,6 +20,7 @@ import {
 } from 'lexical'
 import {
   type EditorPlace,
+  type EditorWords,
   markFor,
   type SavedPlace,
   typesOutside,
@@ -310,6 +311,138 @@ function readBack(
   return at <= flat.text.length ? { at, format: found.format } : null
 }
 
+/** Where words that were put in are after `change`: with what replaces them whole. */
+function followWords({ from, to }: Range, change: Change): Range {
+  // Words that begin the same or end the same are only changed in between.
+  const start = change.to > from ? Math.min(from, change.from) : null
+  const end = follow(to, change, change.from === change.to)
+  return {
+    from: start ?? follow(from, change),
+    to: change.from < to && change.to >= to ? change.from + change.added : end,
+  }
+}
+
+interface Range {
+  from: number
+  to: number
+}
+
+/**
+ * Writes spoken words over a stretch and answers where they end. `follows`:
+ * whether the caret, from its first letter to its last, goes behind them.
+ */
+type Write = (
+  words: string,
+  at: Range,
+  follows: (first: number, last: number, length: number) => boolean,
+) => number
+
+function writer(editor: LexicalEditor, format?: number): Write {
+  return (words, at, follows) => {
+    const elsewhere = typesOutside(editor.getRootElement())
+    let end = at.from
+    editor.update(
+      () => {
+        const root = $getRoot()
+        if (root.isEmpty()) root.append($createParagraphNode())
+        const flat = $flat()
+        const selection = $getSelection()
+        const caret = $isRangeSelection(selection)
+          ? {
+              anchor: $offsetOf(flat, selection.anchor),
+              focus: $offsetOf(flat, selection.focus),
+            }
+          : null
+        const [first, last] = $selectedLetters() ?? [0, 0]
+        const followed = !caret || follows(first, last, flat.text.length)
+        const place = $select(flat, at.from, at.to, format)
+        if (isCodeAt(flat, at.from)) place.insertRawText(words)
+        else {
+          const block = lastOf(flat.blocks, ({ start }) => start <= at.from)
+          const listed = $isListItemNode(block?.node)
+          // A quote is plain text here, so each line needs its mark.
+          const lead = listed
+            ? ''
+            : (/^(?:[ \t]*>[ \t]?)+/.exec(
+                flat.text.slice(block?.start ?? 0, at.from),
+              )?.[0] ?? '')
+          // An empty item or quoted line would end the list.
+          const lines = words.split(listed || lead ? /\n+/ : '\n')
+          lines.forEach((line, index) => {
+            const current = $getSelection()
+            if (!$isRangeSelection(current)) return
+            if (index > 0) current.insertParagraph()
+            const next = $getSelection()
+            const text = index > 0 ? lead + line : line
+            if (text && $isRangeSelection(next)) next.insertText(text)
+          })
+        }
+        const now = $flat()
+        const added = now.text.length - flat.text.length
+        end = at.to + added
+        if (followed || !caret) return
+        const moved = (offset: number) =>
+          offset <= at.from ? offset : Math.max(offset, at.to) + added
+        const back = $createRangeSelection()
+        $pointAt(now, moved(caret.anchor), back.anchor)
+        $pointAt(now, moved(caret.focus), back.focus)
+        $setSelection(back)
+      },
+      {
+        discrete: true,
+        // Drawing the caret would take the keyboard from another field.
+        tag: elsewhere
+          ? [HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG]
+          : HISTORY_PUSH_TAG,
+      },
+    )
+    return end
+  }
+}
+
+/** Follow words that were put in, and swap them, until they are changed. */
+function putWords(
+  editor: LexicalEditor,
+  write: Write,
+  text: string,
+  range: Range,
+): EditorWords {
+  let at = range
+  const read = () => editor.getEditorState().read(() => $flat().text)
+  let whole = read()
+  const shown = () => whole.slice(at.from, at.to)
+  const wordings = new Map([[shown(), text]])
+  const now = () => (at.to > at.from ? (wordings.get(shown()) ?? null) : null)
+  const listen = () =>
+    editor.registerUpdateListener(({ editorState, prevEditorState }) => {
+      const next = editorState.read(() => $flat().text)
+      if (next === whole) return
+      const change = changeOf(
+        whole,
+        next,
+        prevEditorState.read($selectedLetters),
+        editorState.read($selectedLetters),
+      )
+      at = followWords(at, change)
+      whole = next
+    })
+  let stop = listen()
+  return {
+    text: now,
+    replace(next) {
+      if (now() === null) return
+      stop()
+      const { from, to } = at
+      const end = write(next, at, (first, last) => first >= from && last <= to)
+      at = { from, to: end }
+      whole = read()
+      wordings.set(shown(), next)
+      stop = listen()
+    },
+    release: () => stop(),
+  }
+}
+
 /** The caret or selection, or a place in the saved text, for text to come. */
 export function holdLexicalPlace(
   editor: LexicalEditor,
@@ -377,66 +510,14 @@ export function holdLexicalPlace(
     },
     insert(words) {
       const at = range()
-      const elsewhere = typesOutside(editor.getRootElement())
-      editor.update(
-        () => {
-          const root = $getRoot()
-          if (root.isEmpty()) root.append($createParagraphNode())
-          const flat = $flat()
-          const selection = $getSelection()
-          const caret = $isRangeSelection(selection)
-            ? {
-                anchor: $offsetOf(flat, selection.anchor),
-                focus: $offsetOf(flat, selection.focus),
-              }
-            : null
-          const [first, last] = $selectedLetters() ?? [0, 0]
-          // The caret goes along only for who left it there.
-          const followed =
-            !caret ||
-            (whole
-              ? first === 0 && last === flat.text.length && last > 0
-              : first === from && last === to)
-          const place = $select(flat, at.from, at.to, format)
-          if (isCodeAt(flat, at.from)) place.insertRawText(words)
-          else {
-            const block = lastOf(flat.blocks, ({ start }) => start <= at.from)
-            const listed = $isListItemNode(block?.node)
-            // A quote is plain text here, so each line needs its mark.
-            const lead = listed
-              ? ''
-              : (/^(?:[ \t]*>[ \t]?)+/.exec(
-                  flat.text.slice(block?.start ?? 0, at.from),
-                )?.[0] ?? '')
-            // An empty item or quoted line would end the list.
-            const lines = words.split(listed || lead ? /\n+/ : '\n')
-            lines.forEach((line, index) => {
-              const current = $getSelection()
-              if (!$isRangeSelection(current)) return
-              if (index > 0) current.insertParagraph()
-              const next = $getSelection()
-              const text = index > 0 ? lead + line : line
-              if (text && $isRangeSelection(next)) next.insertText(text)
-            })
-          }
-          if (followed || !caret) return
-          const now = $flat()
-          const added = now.text.length - flat.text.length
-          const moved = (offset: number) =>
-            offset <= at.from ? offset : Math.max(offset, at.to) + added
-          const back = $createRangeSelection()
-          $pointAt(now, moved(caret.anchor), back.anchor)
-          $pointAt(now, moved(caret.focus), back.focus)
-          $setSelection(back)
-        },
-        {
-          discrete: true,
-          // Drawing the caret would take the keyboard from another field.
-          tag: elsewhere
-            ? [HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG]
-            : HISTORY_PUSH_TAG,
-        },
+      const put = writer(editor, format)
+      // The caret goes along only for who left it there.
+      const end = put(words, at, (first, last, length) =>
+        whole
+          ? first === 0 && last === length && last > 0
+          : first === from && last === to,
       )
+      return putWords(editor, put, words, { from: at.from, to: end })
     },
     saved() {
       const at = range()

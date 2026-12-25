@@ -19,7 +19,7 @@ import { useDictation } from './dictation'
 import { startOrExplain } from './mic-help'
 import { releaseEndsPushToTalk } from './press'
 import { type Around, fit } from './fit'
-import { type DraftPlace, setPressedMic } from './held-place'
+import { type DraftPlace, type PlacedWords, setPressedMic } from './held-place'
 import {
   deepActiveElement,
   editableTarget,
@@ -234,17 +234,26 @@ export async function deliverTranscript(
   text: string,
   target?: HTMLElement | null,
   /** Told where the text stands now, for what may still be done with it there. */
-  onTyped?: (where: 'field' | 'composer', field: HTMLElement | null, around?: Around) => void,
-  draft?: { place: DraftPlace; heard: string; lost?(): void } | null,
+  onTyped?: (where: 'field' | 'composer', field: HTMLElement | null) => void,
+  draft?: {
+    place: DraftPlace
+    heard: string
+    lost?(): void
+    /** Told once the words stand in a box, and what was around them. */
+    placed?(words: PlacedWords, around: Around): void
+  } | null,
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
   if (draft) {
     const around = draft.place.around()
-    const { heard, lost } = draft
-    if (draft.place.insert(fit(text, around), { heard, ...(lost ? { lost } : {}) })) {
-      onTyped?.('composer', null, around)
+    const { heard, lost, placed } = draft
+    if (draft.place.insert(fit(text, around), {
+      heard,
+      ...(lost ? { lost } : {}),
+      ...(placed ? { placed: (words: PlacedWords) => placed(words, around) } : {}),
+    })) {
       if (touch) releaseComposerFocus()
       return 'composer'
     }

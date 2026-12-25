@@ -30,6 +30,27 @@ export interface Dictation {
    * message to leave the box, and the chat was deleted.
    */
   lost?(): void
+  /** Told where the words stand, once they are in a box on screen. */
+  placed?(words: PlacedWords): void
+}
+
+/** Words that were put into a draft, for as long as nobody changes them. */
+export interface PlacedWords {
+  /** The box they are in. */
+  element(): Element | null
+  /**
+   * The wording that stands there: the one put in, or one it was swapped for;
+   * after an undo the one before. Null once it was changed, sent or left.
+   */
+  text(): string | null
+  /** Another wording in its place, as one undo step. False when `text` is null. */
+  replace(text: string): boolean
+  release(): void
+}
+
+/** The same, as an editor keeps it. */
+export type EditorWords = Omit<PlacedWords, 'element' | 'replace'> & {
+  replace(text: string): void
 }
 
 /**
@@ -71,7 +92,8 @@ export interface EditorPlace {
   /** False once its editor was replaced by another one. */
   alive(): boolean
   around(): PlaceAround
-  insert(text: string, dictation?: Dictation): void
+  /** What was put there is followed until it is released. */
+  insert(text: string, dictation?: Dictation): EditorWords
   saved(): SavedPlace
   release(): void
 }
@@ -212,12 +234,42 @@ function putInEditor(
   text: string,
   dictation?: Dictation,
 ): boolean {
+  const { here, keeper } = place
+  if (!here || !keeper) return false
   try {
-    place.here?.insert(text, dictation)
-    return place.here !== null
+    const words = here.insert(text, dictation)
+    if (dictation?.placed) dictation.placed(placedIn(keeper, here, words))
+    else words.release()
+    return true
   } catch (error) {
     console.error('the text did not go into the draft', error)
     return false
+  }
+}
+
+function placedIn(
+  keeper: PlaceKeeper,
+  here: EditorPlace,
+  words: EditorWords,
+): PlacedWords {
+  // A queued message taken into the box is another text.
+  const subject = keeper.subject()
+  const text = () =>
+    here.alive() &&
+    keeper.element()?.isConnected &&
+    keeper.subject() === subject
+      ? words.text()
+      : null
+  return {
+    element: () => keeper.element(),
+    text,
+    replace(next) {
+      if (text() === null) return false
+      words.replace(next)
+      if (!typesOutside(keeper.element())) keeper.focus()
+      return true
+    },
+    release: () => words.release(),
   }
 }
 

@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AsSaid, replace } from './as-said'
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
+import { AsSaid } from './as-said'
 import type { DictationStatus } from './dictation'
-import { type DraftPlace, followDictation } from './held-place'
+import { type DraftPlace, followDictation, type PlacedWords } from './held-place'
 import { deliverTranscript } from './mic'
 
 vi.mock('@iii-dev/console-ui', () => ({ IconButton: 'button' }))
@@ -41,7 +41,7 @@ function dictating() {
 const placeIn = (before: string, after: string) => {
   const place = {
     around: () => ({ before, after, code: false }),
-    insert: vi.fn((_text: string, _dictation?: { heard: string }) => true),
+    insert: vi.fn((_text: string, _dictation?: { heard: string; placed?(words: PlacedWords): void }) => true),
     release: vi.fn(),
   }
   return place satisfies DraftPlace
@@ -127,10 +127,8 @@ describe('the text', () => {
     const compose = vi.fn()
     const place = placeIn('Please check ', 'and go home')
     focus(new Field(false))
-    const onTyped = vi.fn()
-    expect(await deliverTranscript({ chat: { compose } }, 'The log.', null, onTyped, { place, heard: 'uh the log' })).toBe('composer')
+    expect(await deliverTranscript({ chat: { compose } }, 'The log.', null, undefined, { place, heard: 'uh the log' })).toBe('composer')
     expect(place.insert).toHaveBeenCalledWith('the log ', { heard: 'uh the log' })
-    expect(onTyped).toHaveBeenCalledWith('composer', null, place.around())
     expect(compose).not.toHaveBeenCalled()
   })
 
@@ -150,21 +148,68 @@ describe('the text', () => {
   })
 })
 
-it('swaps the dictation, not the same words behind it', () => {
-  const field = Object.assign(new Field(false), {
-    value: 'the log, the log and the log',
-    focus: () => {},
-    setSelectionRange: () => {},
-    setRangeText(next: string, from: number, to: number) { this.value = this.value.slice(0, from) + next + this.value.slice(to) },
-    dispatchEvent: () => true,
+/** The dictated words in a box, as the console follows them. */
+function wordsIn(box: { text: string | null }): PlacedWords & { release: Mock<() => void> } {
+  return {
+    element: () => new Field(true) as unknown as Element,
+    text: () => box.text,
+    replace: (next) => {
+      if (box.text === null) return false
+      box.text = next
+      return true
+    },
+    release: vi.fn<() => void>(),
+  }
+}
+
+describe('as I said it, in a box that follows the words', () => {
+  const said = { text: 'the log ', raw: 'uh the log ' }
+
+  it('gets the words from the box they went to, with what is around them', async () => {
+    const box = { text: 'the log ' }
+    const words = wordsIn(box)
+    const place = placeIn('Please check ', 'and go home')
+    place.insert.mockImplementation((_text, dictation) => {
+      dictation?.placed?.(words)
+      return true
+    })
+    const placed = vi.fn()
+    const onTyped = vi.fn()
+    await deliverTranscript({}, 'The log.', null, onTyped, { place, heard: 'uh the log', placed })
+    expect(placed).toHaveBeenCalledWith(words, place.around())
+    // Nobody searches the page for them.
+    expect(onTyped).not.toHaveBeenCalled()
   })
-  vi.stubGlobal('document', {})
-  vi.stubGlobal('InputEvent', class {})
-  const element = field as unknown as HTMLElement
-  expect(replace(element, 'the log', 'uh the log', 1)).toBe(true)
-  expect(field.value).toBe('the log, uh the log and the log')
-  // Gone by now: the last one, as without a count.
-  expect(replace(element, 'the log', 'X', 7)).toBe(true)
-  expect(field.value).toBe('the log, uh the log and X')
-  expect(new AsSaid().get()).toBeNull()
+
+  it('swaps there and back, and follows an undo', () => {
+    const box: { text: string | null } = { text: said.text }
+    const asSaid = new AsSaid()
+    vi.stubGlobal('window', globalThis)
+    asSaid.beginPlaced(said, wordsIn(box))
+    asSaid.swap()
+    expect([box.text, asSaid.get()?.shown]).toEqual([said.raw, 'raw'])
+    box.text = said.text
+    vi.advanceTimersByTime(500)
+    expect(asSaid.get()?.shown).toBe('text')
+    // Undone, and pressed before the next look.
+    asSaid.swap()
+    box.text = said.text
+    asSaid.swap()
+    expect([box.text, asSaid.get()?.shown]).toEqual([said.raw, 'raw'])
+  })
+
+  it('is over once they were changed, and gives them back', () => {
+    const box: { text: string | null } = { text: said.text }
+    const words = wordsIn(box)
+    const asSaid = new AsSaid()
+    vi.stubGlobal('window', globalThis)
+    asSaid.beginPlaced(said, words)
+    box.text = null
+    vi.advanceTimersByTime(500)
+    expect(asSaid.get()).toBeNull()
+    expect(words.release).toHaveBeenCalledOnce()
+    const same = wordsIn({ text: 'the log ' })
+    asSaid.beginPlaced({ text: 'the log ', raw: 'the log ' }, same)
+    expect([asSaid.get(), same.release.mock.calls.length]).toEqual([null, 1])
+  })
 })
