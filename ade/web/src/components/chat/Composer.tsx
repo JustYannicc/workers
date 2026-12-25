@@ -282,6 +282,8 @@ interface ComposerProps {
    * value here. While loading, the picker disables.
    */
   permissionMode: PermissionMode
+  /** Why this console may not change it, when it may not. */
+  permissionModeLocked?: string | null
   permissionModeLoading?: boolean
   /**
    * Whether to render the manual/auto/full permission-mode picker. Hidden when
@@ -624,6 +626,7 @@ export function Composer({
   modelLocked,
   lockedModel,
   permissionMode,
+  permissionModeLocked,
   permissionModeLoading,
   showPermissionMode = true,
   permissionNote,
@@ -2086,6 +2089,7 @@ export function Composer({
                   <PermissionModePicker
                     value={permissionMode}
                     onChange={onPermissionModeChange}
+                    lockedReason={permissionModeLocked}
                     disabled={optionsDisabled}
                     loading={permissionModeLoading}
                   />
@@ -2130,6 +2134,7 @@ export function Composer({
         showReasoningEffort={harnessControls.effort}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
+        permissionModeLocked={permissionModeLocked}
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
         permissionNote={permissionNote}

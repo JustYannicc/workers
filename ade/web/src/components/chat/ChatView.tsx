@@ -4966,6 +4966,25 @@ export function ChatView({
       />
     ) : null
 
+  const permissionModePanel = approvalSettings.modeError ? (
+    <StatusPanel
+      role="alert"
+      variant="alert"
+      className="mb-2"
+      headline="Permission mode not changed"
+      detail={approvalSettings.modeError}
+      action={
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={approvalSettings.dismissModeError}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  ) : null
+
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
@@ -5855,6 +5874,7 @@ export function ChatView({
         shown: approvalEnabled,
         mode: approvalSettings.settings.mode,
         loading: !approvalSettings.loaded,
+        lockedReason: approvalSettings.lockedReason,
         note: permissionNote,
         onChange: (next) => void approvalSettings.setMode(next),
       },
@@ -6320,6 +6340,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -6344,6 +6365,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"

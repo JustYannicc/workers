@@ -380,6 +380,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       catalogLoading={models.loading}
       permissionMode={permissions.mode}
       permissionModeLoading={permissions.loading}
+      permissionModeLocked={permissions.lockedReason}
       // A desktop has a button for these beside the menu, always.
       showPermissionMode={phone && permissions.shown}
       permissionNote={phone ? permissions.note : null}
@@ -660,6 +661,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     <PermissionModePicker
                       value={permissions.mode}
                       onChange={permissions.onChange}
+                      lockedReason={permissions.lockedReason}
                       disabled={locked}
                       loading={permissions.loading}
                     />
