@@ -152,6 +152,7 @@ async fn run_stream_call(
         input.thinking_level,
         input.provider_options.as_ref(),
         model_meta.as_ref(),
+        &cfg.model,
     ) {
         Ok(effort) => effort,
         Err(message) => {

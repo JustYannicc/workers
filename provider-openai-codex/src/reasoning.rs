@@ -139,11 +139,13 @@ fn nearest(want: &str, has: impl Fn(&'static str) -> bool) -> Option<&'static st
 /// `provider_options` slice. When catalog metadata is available it is the
 /// authority; an absent catalog keeps the option permissive for cold starts. One
 /// the model lacks is left to `level`, the shared word beside it, if there is
-/// one ([`shared_effort`]). `none` and `off` are that Off.
+/// one ([`shared_effort`]). `none` and `off` are that Off, by the row or by the
+/// name `model`, so a cold start sends no word the model refuses.
 pub fn native_reasoning_effort(
     level: Option<ThinkingLevel>,
     provider_options: Option<&Value>,
     model_meta: Option<&Model>,
+    model: &str,
 ) -> Result<Option<String>, String> {
     let Some(value) = provider_options.and_then(|options| options.get("reasoning_effort")) else {
         return Ok(None);
@@ -155,14 +157,12 @@ pub fn native_reasoning_effort(
     else {
         return Err("reasoning_effort must be a non-empty string".into());
     };
-    if let Some(model) = model_meta
-        && let Some(supported) = &model.reasoning_efforts
+    if ["none", "off"].contains(&effort) {
+        return Ok(shared_effort(ThinkingLevel::Off, model_meta, model));
+    }
+    if let Some(supported) = model_meta.and_then(|row| row.reasoning_efforts.as_ref())
         && !supported.iter().any(|option| option.effort == effort)
     {
-        if ["none", "off"].contains(&effort) {
-            let name = model.id.rsplit('/').next().unwrap_or(&model.id);
-            return Ok(shared_effort(ThinkingLevel::Off, model_meta, name));
-        }
         if level.is_some() {
             return Ok(None);
         }
@@ -351,12 +351,13 @@ mod tests {
                 None,
                 Some(&serde_json::json!({ "reasoning_effort": "ultra" })),
                 Some(&model),
+                "gpt-5.6-sol",
             ),
             Ok(Some("ultra".into()))
         );
         let minimal = serde_json::json!({ "reasoning_effort": "minimal" });
         assert!(
-            native_reasoning_effort(None, Some(&minimal), Some(&model))
+            native_reasoning_effort(None, Some(&minimal), Some(&model), "gpt-5.6-sol")
                 .unwrap_err()
                 .contains("choose one of: ultra")
         );
@@ -373,10 +374,11 @@ mod tests {
                 ..model.clone()
             }
         };
-        let ask = |level, word: &str, model: &Model| {
+        let named = |level, word: &str, row: Option<&Model>, name: &str| {
             let options = serde_json::json!({ "reasoning_effort": word });
-            native_reasoning_effort(level, Some(&options), Some(model)).unwrap()
+            native_reasoning_effort(level, Some(&options), row, name).unwrap()
         };
+        let ask = |level, word: &str, row: &Model| named(level, word, Some(row), "gpt-6-sol");
         let sol = of(&["none", "low", "medium", "high", "max"]);
         assert_eq!(ask(Some(ThinkingLevel::Minimal), "minimal", &sol), None);
         for (level, near) in [
@@ -395,10 +397,14 @@ mod tests {
         }
         // Off is what the row says, else what the name does, else the default.
         assert_eq!(ask(None, "off", &sol).as_deref(), Some("none"));
-        let mut silent = of(&["low", "high"]);
+        let silent = of(&["low", "high"]);
         assert_eq!(ask(None, "none", &silent).as_deref(), Some("none"));
-        silent.id = "codex/gpt-6.3-astra".into();
-        assert_eq!(ask(None, "none", &silent), None);
+        // Prevents: a cold start that sends a word the model refuses.
+        for row in [None, Some(&silent)] {
+            assert_eq!(named(None, "none", row, "gpt-6.3-astra"), None);
+            let sent = named(None, "off", row, "gpt-6-sol");
+            assert_eq!(sent.as_deref(), Some("none"));
+        }
         let off = shared_effort(ThinkingLevel::Off, Some(&sol), "gpt-6.3-astra");
         assert_eq!(off.as_deref(), Some("none"));
     }
