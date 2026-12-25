@@ -20,6 +20,12 @@
 
 ### Added
 
+- **A handover to another agent says how it stands.** The chat's line reads "Handing over" until the
+  new agent has read the earlier messages, then "Handed over", or "Handover failed" with the reason
+  and who has the chat. It names both agents with their model, and the account where there are
+  several. It opens to how many messages and calls the new agent got, what was left out for size,
+  what stayed behind, and the text itself on demand. A handover from before, and an unfinished one
+  in a copied chat, reads "Switched from … to …" as until now. The line is T3 Code's.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

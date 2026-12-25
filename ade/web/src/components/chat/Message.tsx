@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { HandoffRow } from './HandoffRow'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -299,10 +300,20 @@ function MessageBody({
     }
     case 'system':
       return message.kind === 'harness-switch' && message.harnessSwitch ? (
-        <HarnessSwitchDivider
-          from={message.harnessSwitch.from}
-          to={message.harnessSwitch.to}
-        />
+        message.harnessSwitch.handover ? (
+          <HandoffRow
+            from={message.harnessSwitch.from}
+            to={message.harnessSwitch.to}
+            handover={message.harnessSwitch.handover}
+            sentence={message.content}
+            sessionId={sessionId}
+          />
+        ) : (
+          <HarnessSwitchDivider
+            from={message.harnessSwitch.from}
+            to={message.harnessSwitch.to}
+          />
+        )
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
@@ -376,8 +387,9 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
   )
 }
 
-/** Where a conversation moved to another harness, named from the catalogue
- * (a harness it lacks reads as its id). */
+/** Where a conversation moved to another harness and more isn't known: an old
+ * entry, or an unfinished one in a copied chat. Named from the catalogue (a harness it lacks reads
+ * as its id). */
 function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
   const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
   const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
