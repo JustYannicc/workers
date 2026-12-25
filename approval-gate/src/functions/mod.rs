@@ -11,6 +11,7 @@ pub mod gate;
 pub mod get_pending;
 pub mod get_settings;
 pub mod list_pending;
+pub mod on_call_ended;
 pub mod on_session_deleted;
 pub mod on_turn_completed;
 pub mod purge;
@@ -86,6 +87,9 @@ pub const ON_SESSION_DELETED_DESC: &str =
 pub const ON_TURN_COMPLETED_ID: &str = "approval::on-turn-completed";
 pub const ON_TURN_COMPLETED_DESC: &str =
     "Internal: observer of harness::on-turn-completed (purge the turn's pending records).";
+
+pub const ON_CALL_ENDED_ID: &str = "approval::on-call-ended";
+pub const ON_CALL_ENDED_DESC: &str = "Internal: called by the harness when a held call ended without a decision (purge its pending record).";
 
 /// Everything a function handler needs.
 pub struct Deps {
@@ -253,6 +257,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         ON_TURN_COMPLETED_DESC,
         |d, r| async move { on_turn_completed::handle_delivered(&d, r).await },
     );
+    register(
+        iii,
+        deps,
+        ON_CALL_ENDED_ID,
+        ON_CALL_ENDED_DESC,
+        |d, r| async move { on_call_ended::handle(&d, r).await },
+    );
 
     tracing::info!("all approval::* functions registered");
 }
@@ -304,6 +315,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ListPendingRequest, ListPendingResponse, ResolveRequest, ResolveResponse, SetModeRequest,
         SettingsResponse,
     };
+    use on_call_ended::CallEndedRequest;
     use on_session_deleted::SessionDeletedEvent;
     use on_turn_completed::TurnCompletedEvent;
 
@@ -334,6 +346,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             ON_TURN_COMPLETED_ID,
             ON_TURN_COMPLETED_DESC,
         ),
+        spec::<CallEndedRequest, EventAck>(ON_CALL_ENDED_ID, ON_CALL_ENDED_DESC),
     ]
 }
 
