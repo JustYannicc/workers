@@ -186,6 +186,9 @@ fn question(lets: Option<Lets>, workflows: bool, needs: &Needs) -> String {
         if lets.is_some() && needs.words.is_some() {
             more.push_str(" headRefName body");
         }
+        if matches!(needs.bot, Some(ForBot::Words)) {
+            more.push_str(" labels(first: 100) { totalCount nodes { name } }");
+        }
         if workflows && matches!(needs.acts.also, Some(Also::Pull(_))) {
             more.push_str(&format!(
                 " headRefOid commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }} baseRef {{ target {OF_COMMIT} }}"
@@ -265,6 +268,7 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
     let edit = Needs {
         merges: true,
         words: Some([None, None]),
+        bot: Some(ForBot::Words),
         ..item(Some(Also::Pull(Some(""))))
     };
     let start = Needs {
@@ -536,19 +540,28 @@ fn tells<W: Write>(call: &W) -> Option<&'static str> {
 
 /// Why a person is asked in a repository where a bot lands: `github::pr::merge`
 /// tells it, once nothing is left open, and nobody else does so by the way. The
-/// label may still be on from before, so any text could.
+/// label may still be on from before, so any text could. `on`: the labels of the
+/// pull request.
 async fn tells_a_bot(
     iii: &IIIClient,
     cfg: &Config,
     to: &Repo,
     told: ForBot<'_>,
+    on: Option<Vec<String>>,
 ) -> Result<Option<String>, Error> {
+    if told.tells(None, on.as_deref()) == Some(false) {
+        return Ok(None);
+    }
     let bots = match rules::bots(iii, cfg, to).await? {
         Ok(bots) => bots,
         Err(why) => return Ok(Some(format!("a bot may land there: {why}"))),
     };
-    Ok(told.tells(&bots).then(|| {
-        "a bot lands there, and this may tell it something: only github::pr::merge does".into()
+    let tells = told.tells(Some(&bots), on.as_deref()) != Some(false);
+    Ok(tells.then(|| match told {
+        ForBot::Words => {
+            "a bot lands there, and its label is on, or GitHub does not say: it would merge with the new words".into()
+        }
+        _ => "a bot lands there, and this may tell it something: only github::pr::merge does".into(),
     }))
 }
 
@@ -703,7 +716,7 @@ async fn write<W: Write>(
         let mut why = why.or_else(|| judge(lets, &needs, &seen));
         if let (None, Some(told)) = (&why, needs.bot) {
             let to = now.as_ref().unwrap_or(&written);
-            why = tells_a_bot(iii, cfg, to, told).await?;
+            why = tells_a_bot(iii, cfg, to, told, labels(&there["item"])).await?;
         }
         if let Some(why) = why {
             // The person is asked next, and reads what was seen here.
@@ -736,6 +749,20 @@ async fn write<W: Write>(
 /// The gate waits half a second for a line, its own lookups included.
 const WITHIN_MS: u64 = 300;
 
+/// The labels that are on a pull request, when GitHub gave all of them. An issue
+/// has none that a bot goes by.
+fn labels(item: &Value) -> Option<Vec<String>> {
+    if item["__typename"] == "Issue" {
+        return Some(Vec::new());
+    }
+    let nodes = item["labels"]["nodes"].as_array()?;
+    let names = nodes
+        .iter()
+        .map(|one| one["name"].as_str().map(str::to_string));
+    let names: Option<Vec<_>> = names.collect();
+    names.filter(|names| item["labels"]["totalCount"] == names.len())
+}
+
 /// What a look has for the line. What GitHub left out of the workflows counts as
 /// one that listens: `start` says so itself.
 fn heard(seen: &Seen, needs: &Needs) -> Heard {
@@ -744,6 +771,7 @@ fn heard(seen: &Seen, needs: &Needs) -> Heard {
     Heard {
         title: text(&there["item"]["title"]).or_else(|| text(&seen.run["name"])),
         event: text(&seen.run["event"]),
+        labels: labels(&there["item"]),
         listens: needs
             .acts
             .any()
@@ -832,13 +860,14 @@ async fn describe<W: Write>(iii: &IIIClient, cfg: &Config, held: Held) -> (Strin
     let said = says(&call);
     let to = call.repo().clone();
     let needs = call.needs();
-    let bot = async {
-        let told = needs.bot?;
+    let bots = async {
+        needs.bot?;
         let bots = tokio::time::timeout(within, rules::bots_by_name(iii, &to)).await;
-        Some(told.tells(&bots.ok()??))
+        bots.ok()?
     };
-    let (mut heard, bot) = tokio::join!(hear(cfg, &to, row.id, &needs, within), bot);
-    heard.bot = bot;
+    let (mut heard, bots) = tokio::join!(hear(cfg, &to, row.id, &needs, within), bots);
+    let told = needs.bot;
+    heard.bot = told.and_then(|told| told.tells(bots.as_deref(), heard.labels.as_deref()));
     let changes_workflows = row.id == commits::COMMIT_ID && needs.asks.is_some();
     let closes = |words| !merging::closing::says(&to, words).is_empty();
     // The pages take a person's second click by this alone: whatever has a write

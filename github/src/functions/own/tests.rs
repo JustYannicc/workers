@@ -236,10 +236,31 @@ fn a_text_that_closes_elsewhere_asks() {
     assert!(asks(Some("acme/other#1 is slow"), None, &branch));
     assert!(asks(Some("What it fixes"), None, &text));
     assert!(!asks(None, Some("acme/other#1 is slow"), &same));
-    assert!(asks(None, Some(r"Fixes acme/other\#1"), &same));
     // Nothing merges an issue.
     let issue = |there: &mut Value| there["item"]["__typename"] = json!("Issue");
     assert!(!asks(None, Some("Fixes acme/other#1"), &issue));
+}
+
+#[test]
+fn labels_count_when_github_gave_them_all() {
+    let on = |list: Value| labels(&json!({ "__typename": "PullRequest", "labels": list }));
+    let one = json!([{ "name": "ship" }]);
+    let told = on(json!({ "totalCount": 1, "nodes": one }));
+    assert_eq!(told, Some(vec!["ship".to_string()]));
+    let none = on(json!({ "totalCount": 0, "nodes": [] }));
+    assert_eq!(none, Some(Vec::new()));
+    for part in [
+        json!({ "totalCount": 101, "nodes": one }),
+        json!({ "nodes": one }),
+        json!({ "totalCount": 1, "nodes": [{ "name": null }] }),
+        json!({ "totalCount": 1, "nodes": [null] }),
+        Value::Null,
+    ] {
+        assert_eq!(on(part.clone()), None, "{part}");
+    }
+    assert_eq!(labels(&Value::Null), None);
+    // Nothing lands an issue.
+    assert_eq!(labels(&json!({ "__typename": "Issue" })), Some(Vec::new()));
 }
 
 #[test]

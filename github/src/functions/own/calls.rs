@@ -55,7 +55,6 @@ impl Names<'_> {
     /// gh reads each text as a row of a table: `bug,land` is two labels. To it
     /// letters are the same when any of their forms are, as `ſ` and `s`.
     pub(super) fn has(&self, bot: &Landing) -> bool {
-        let fold = |name: &str| name.trim().to_uppercase().to_lowercase();
         let label = fold(&bot.label);
         let texts = self.0.iter().flatten();
         let mut names = texts.flat_map(|text| text.split([',', '"', '\n', '\r']));
@@ -63,15 +62,29 @@ impl Names<'_> {
     }
 }
 
+fn fold(name: &str) -> String {
+    name.trim().to_uppercase().to_lowercase()
+}
+
 impl ForBot<'_> {
-    /// Whether one of `bots`, which land there, takes it for its sign.
-    pub(super) fn tells(&self, bots: &[Landing]) -> bool {
+    /// Whether one of `bots`, which land there, takes it for its sign. `on`: the
+    /// labels of the pull request. Without the two it may not be known.
+    pub(super) fn tells(&self, bots: Option<&[Landing]>, on: Option<&[String]>) -> Option<bool> {
+        if matches!(self, Self::Words) && on.is_some_and(<[String]>::is_empty) {
+            return Some(false);
+        }
+        let bots = bots?;
         match self {
-            Self::Text => !bots.is_empty(),
+            _ if bots.is_empty() => Some(false),
+            Self::Text => Some(true),
             Self::Labels(names) => {
                 let has = |bot: &Landing| names.iter().any(|name| name.has(bot));
-                bots.iter().any(has)
+                Some(bots.iter().any(has))
             }
+            Self::Words => on.map(|on| {
+                let is_on = |bot: &Landing| on.iter().any(|name| fold(name) == fold(&bot.label));
+                bots.iter().any(is_on)
+            }),
         }
     }
 }
@@ -82,6 +95,9 @@ pub(super) enum ForBot<'a> {
     Text,
     /// Labels that are put on, and those that are taken off.
     Labels([Names<'a>; 2]),
+    /// A new title or a new text. While its label is on, the bot merges with what
+    /// they say by then, and nobody looks at that again.
+    Words,
 }
 
 pub(super) trait Write: DeserializeOwned + JsonSchema + Send + Sync + 'static {
@@ -248,6 +264,10 @@ fn words<'a>(title: &'a Option<String>, body: &'a Option<String>) -> [Option<&'a
     [title.as_deref(), body.as_deref()]
 }
 
+fn for_words(title: &Option<String>, body: &Option<String>) -> Option<ForBot<'static>> {
+    (title.is_some() || body.is_some()).then_some(ForBot::Words)
+}
+
 /// An empty text is not seen on the line, and takes away the one there is.
 fn emptied(body: &Option<String>) -> &'static str {
     match body {
@@ -282,7 +302,10 @@ by_gh! {
         words: (r.title.is_some() || r.body.is_some()).then(|| words(&r.title, &r.body)),
         merges: true,
         // One that waits for the bot would be landed there, with the same commit.
-        bot: r.base.is_some().then_some(ForBot::Text),
+        bot: match r.base {
+            Some(_) => Some(ForBot::Text),
+            None => for_words(&r.title, &r.body),
+        },
         ..about_pull(r.number, EDIT, r.base.as_deref())
     };
 
@@ -353,6 +376,7 @@ by_gh! {
         words: (r.title.is_some() || r.body.is_some()).then(|| words(&r.title, &r.body)),
         merges: true,
         asks: (some(&r.add_assignees) || some(&r.remove_assignees)).then_some(ASSIGNS),
+        bot: for_words(&r.title, &r.body),
         ..about_pull(r.number, EDIT_OF_EITHER, None)
     };
 
@@ -602,6 +626,29 @@ impl Write for CommitRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_words_are_a_sign_while_the_label_is_on() {
+        let bots = [Landing {
+            repository: "acme/shop".into(),
+            label: "Ship".into(),
+            comment: "{head}".into(),
+        }];
+        let tells = |bots: Option<&[Landing]>, on: Option<&[&str]>| {
+            let on = on.map(|on| on.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+            ForBot::Words.tells(bots, on.as_deref())
+        };
+        let there = Some(&bots[..]);
+        assert_eq!(tells(there, Some(&["bug", "SHIP"])), Some(true));
+        assert_eq!(tells(there, Some(&["shipped", "bug,ship"])), Some(false));
+        assert_eq!(tells(there, Some(&[])), Some(false));
+        assert_eq!(tells(there, None), None);
+        assert_eq!(tells(Some(&[]), None), Some(false));
+        // The lists can't be read: without any label it is no sign of anybody's.
+        assert_eq!(tells(None, Some(&["bug"])), None);
+        assert_eq!(tells(None, Some(&[])), Some(false));
+        assert_eq!(ForBot::Text.tells(None, Some(&[])), None);
+    }
 
     /// As gh compares them, which takes its label for any of these.
     #[test]

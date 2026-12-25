@@ -488,8 +488,10 @@ Whatever the repository, these ask too:
 - **A title or a text that closes an issue of another repository** with the merge
   of the pull request, in `github::pr::edit` and `github::issue::edit`: a word like
   `Fixes` before it, also at the end of what stands before it in the message of
-  the merge, such as the title. The text is read as it is written and as GitHub
-  shows it: `Fixes acme/engine\#4` is one.
+  the merge, such as the title.
+- **A new title or a new text while a landing bot's label is on** the pull request,
+  in the same two functions and in any capitals: the bot merges later, with what
+  they say by then. It asks too when GitHub does not give all of the labels.
 - **Somebody who is told:** a call that assigns somebody or takes them off, and
   any `@` in a title or a text, also written as `&commat;` or as a number
   (`&#64;`). An e-mail address is one as well, but not in a commit's message: an
@@ -528,8 +530,8 @@ first text or, for a commit, with room for its message and its paths, the call i
 refused with `too_long`. A commit is shown by its first 16 letters.
 
 Of a call that a landing bot may take for its sign (its label put on or taken off,
-another base, any comment, answer or review) the line says so, also when nobody can
-tell whether one lands there.
+another base, any comment, answer or review, and a new title or text while its
+label is on) the line says so, also when nobody can tell whether one lands there.
 
 The line also has the title of the pull request or the issue, the name of a run
 and what started it, and it leaves the warning out when no workflow listens. The
@@ -541,9 +543,9 @@ line claims the worst, and that it couldn't look it up in time where that fits.
 Who can wait sends the describer
 `within_ms` (4000 at most) next to `arguments`, as the pages do. `may_start` in
 its answer says the same to a program: `false` when it is known that no workflow
-listens and no landing bot takes it as its sign. It does not know about
-auto-merge: the pages look at that themselves for an approval, by what they read
-last.
+listens and no landing bot takes it as its sign, and for a call that is refused
+whatever a person answers. It does not know about auto-merge: the pages look at
+that themselves for an approval, by what they read last.
 
 **Whoever adds a rule:** when it has a write do more than its button says, the
 describer has to answer `may_start: true` for it. The pages go by that alone and
@@ -586,7 +588,8 @@ approval gate is in between.
   `half_queued` the label can be on while the comment names an old one. When the
   label was on already, GitHub tells nobody that it is put on.
 - `github::pr::edit` and `github::issue::edit` can change the title and the text of
-  a pull request there without a question, so a bot must not go by them.
+  a pull request there without a question before its label is on, so a bot must not
+  take them for its sign.
 - `github::pr::merge-any` with `delete_branch` does not say whether other pull
   requests need the branch.
 - Between the last look and the merge there is a moment. GitHub refuses another
@@ -646,8 +649,13 @@ approval gate is in between.
   (`default_branch`): a commit to another one closes nothing until it is merged,
   and the merge asks.
 - `Fixes mira#12` is an issue in mira's repository of the same name. A merge sees
-  that in the title and the text, where GitHub says what they close, and not in
-  the message of a commit.
+  that in the text, where GitHub says what it closes, and not in the title or in
+  the message of a commit. The two edits don't see it.
+- The words are read as they are written. GitHub also links `acme/engine\#4`, and
+  has more spellings than anybody can list. A merge asks GitHub itself what the
+  text closes. An edit in such a spelling, or a link with other words, is not seen:
+  between the line of a `github::pr::merge-any` and its yes it can add an issue
+  elsewhere.
 - A run of gh that is stopped at its time limit may have sent its write already.
   It can still arrive at GitHub then, after the next edit or merge began.
 - The line does not show the content of a commit's files, nor on which lines the

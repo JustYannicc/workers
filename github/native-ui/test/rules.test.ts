@@ -173,25 +173,30 @@ it('a key asks once, whatever starts with it', async () => {
   }
 })
 
-it('a key goes by one answer about the rules, also when the worker starts again meanwhile', async () => {
-  const w = world({ rules: true })
+it('a key goes by the first answer about the rules, also when another page asks anew meanwhile', async () => {
   const file = { repo: 'acme/shop', number: 482, path: 'inventory/src/sync.ts' }
-  const confirm = (q: unknown) => {
-    w.rules = !w.rules
-    return !!asked.push(q as Json)
-  }
   for (const rules of [true, false]) {
-    w.rules = rules
-    asked = []
+    const w = world({ rules })
+    let yes: (is: boolean) => void = () => {}
+    let questions = 0
+    const confirm = () =>
+      new Promise<boolean>((done) => {
+        questions += 1
+        yes = done
+      })
     host = await app(w, { ui: { confirm }, ...WIDE })
     await host.mount('file', file)
     await host.settle()
     await host.shortcut('a')
     await host.settle()
-    expect(asked).toHaveLength(1)
-    // What it was asked about first is what it calls.
-    const gone = ['github::pr::review-any', 'github::pr::review'][rules ? 0 : 1]
-    expect(called(host, gone)).toHaveLength(1)
+    expect(questions).toBe(1)
+    w.rules = !rules
+    await host.mount('item', { repo: 'acme/shop', number: 477 })
+    await host.settle()
+    yes(true)
+    await host.settle()
+    expect(questions).toBe(1)
+    expect(called(host, rules ? 'github::pr::review-any' : 'github::pr::review')).toHaveLength(1)
     if (rules) host.dispose()
   }
 })

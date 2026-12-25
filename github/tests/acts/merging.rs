@@ -867,6 +867,77 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     assert!(said.contains(", maybe past a landing bot"), "{said}");
 }
 
+/// The bot merges later, with the title and the text as they are by then. So they
+/// are left to a person from the moment its label is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_words_ask_while_the_label_of_the_bot_is_on() {
+    let (day, start) = a_day(with_a_bot()).await;
+    let many: Vec<String> = (0..101).map(|n| format!("label-{n}")).collect();
+    let edits = ["github::pr::edit", "github::issue::edit"];
+    for id in edits {
+        let row = the_row(id);
+        for more in [json!({ "title": "Other" }), json!({ "body": "Other" })] {
+            let call = on_shop(json!({ "number": 482 }), more);
+            let held = json!({ "arguments": call, "within_ms": 4_000 });
+            for (labels, is_sign, words) in [
+                (json!(["inventory-land"]), true, "be its landing bot's sign"),
+                (
+                    json!(["bug", "Inventory-LAND"]),
+                    true,
+                    "be its landing bot's sign",
+                ),
+                // GitHub gives a hundred of them.
+                (json!(many), true, "maybe be a landing bot's sign"),
+                (json!(["inventory"]), false, ""),
+                (json!([]), false, ""),
+            ] {
+                let with = but("labels", labels.clone());
+                if is_sign {
+                    day.asks(&start, with, row, &call).await;
+                } else {
+                    day.runs_it(&start, with, id, &call).await;
+                }
+                day.change(|s| {
+                    *s = start.clone();
+                    the(s, 482)["labels"] = labels.clone();
+                });
+                let said = day.call(&format!("{id}-any::describe"), held.clone()).await;
+                let line = said["summary"].as_str().unwrap();
+                assert_eq!(said["may_start"], is_sign, "{labels}: {line}");
+                assert!(line.contains(words), "{line}");
+                assert_eq!(line.contains("landing bot"), is_sign, "{line}");
+            }
+            let on = but("labels", json!(["inventory-land"]));
+            day.runs_it(&start, on, row.any, &call).await;
+        }
+    }
+    // What says nothing in the merge, and an issue, which nothing lands.
+    let on =
+        |number: u64| move |s: &mut Value| the(s, number)["labels"] = json!(["inventory-land"]);
+    for (number, more) in [
+        (482, json!({ "milestone": "January" })),
+        (478, json!({ "title": "Other" })),
+    ] {
+        let call = on_shop(json!({ "number": number }), more);
+        day.runs_it(&start, on(number), "github::issue::edit", &call)
+            .await;
+    }
+    // Where no bot is listed GitHub is asked nothing more for it.
+    let (day, start) = a_day(listed()).await;
+    let mut runs = Vec::new();
+    for more in [
+        json!({ "milestone": "January" }),
+        json!({ "title": "Other" }),
+    ] {
+        let call = on_shop(json!({ "number": 482 }), more);
+        day.change(|s| *s = start.clone());
+        let before = day.runs().len();
+        day.call("github::issue::edit", call).await;
+        runs.push(day.runs().len() - before);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
 /// Only `github::pr::merge` tells the bot, once nothing is left open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_else_tells_the_bot_by_the_way() {
@@ -917,8 +988,8 @@ async fn nothing_else_tells_the_bot_by_the_way() {
     // The bot would land it there, with the same commit.
     let edit = "github::pr::edit";
     asks(edit, json!({ "base": "mira/477" })).await;
-    let titled = on(json!({ "title": "Other" }));
-    day.runs_it(&start, |_| {}, edit, &titled).await;
+    // It would merge with the new words, which nobody looks at again.
+    asks(edit, json!({ "title": "Other" })).await;
     let bug = on(json!({ "add_labels": ["bug"], "remove_labels": ["inventory"] }));
     day.runs_it(&start, |_| {}, label, &bug).await;
     // The person reads that, and a program that it may start something.
@@ -935,6 +1006,8 @@ async fn nothing_else_tells_the_bot_by_the_way() {
         (label, json!({ "add_labels": ["Inventory-land"] })),
         (label, json!({ "remove_labels": ["inventory-land"] })),
         (edit, json!({ "base": "mira/477" })),
+        (edit, json!({ "title": "Other" })),
+        ("github::issue::edit", json!({ "body": "Other" })),
     ];
     let signs: Vec<_> = signs.into_iter().chain(texts.clone()).collect();
     for (id, more) in &signs {
@@ -942,14 +1015,8 @@ async fn nothing_else_tells_the_bot_by_the_way() {
         assert!(said.contains("be its landing bot's sign"), "{id}: {said}");
         assert_eq!(may_start, true, "{id}");
     }
-    for (id, more) in [
-        (label, json!({ "add_labels": ["bug"] })),
-        (edit, json!({ "title": "Other" })),
-    ] {
-        let (said, may_start) = line(id, more).await;
-        assert!(!said.contains("bot"), "{id}: {said}");
-        assert_eq!(may_start, false, "{id}");
-    }
+    let (said, may_start) = line(label, json!({ "add_labels": ["bug"] })).await;
+    assert!(!said.contains("bot") && may_start == false, "{said}");
     // These take no pull request, so they can't tell it anything.
     for (id, more) in [
         (
@@ -985,6 +1052,11 @@ async fn nothing_else_tells_the_bot_by_the_way() {
         }
         asks(label, json!({ "add_labels": ["bug"] })).await;
         asks(edit, json!({ "base": "mira/477" })).await;
+        asks(edit, json!({ "body": "Other" })).await;
+        // Nothing lands an issue, whatever the lists say.
+        let issue = on_shop(json!({ "number": 478, "title": "Other" }), json!({}));
+        day.runs_it(&start, |_| {}, "github::issue::edit", &issue)
+            .await;
         for (id, more) in &signs {
             let (said, may_start) = line(id, more.clone()).await;
             assert!(

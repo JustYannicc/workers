@@ -5,7 +5,7 @@ query($owner: String!, $name: String!, $number: Int!, $onto: String!) {
     item: issueOrPullRequest(number: $number) {
       __typename
       ... on Issue { title repository { id nameWithOwner } }
-      ... on PullRequest { title repository { id nameWithOwner } author { ... on User { id } ... on Bot { id } } autoMergeRequest(includeStack: true) { enabledAt } headRefName body headRefOid commits(last: 1) { nodes { commit { ... on Commit {
+      ... on PullRequest { title repository { id nameWithOwner } author { ... on User { id } ... on Bot { id } } autoMergeRequest(includeStack: true) { enabledAt } headRefName body labels(first: 100) { totalCount nodes { name } } headRefOid commits(last: 1) { nodes { commit { ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
       workflows: file(path: ".github/workflows") {

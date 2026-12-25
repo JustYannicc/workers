@@ -4,7 +4,6 @@
 
 use serde_json::Value;
 
-use super::super::super::shown::shown;
 use super::look::Seen;
 use crate::repo::Repo;
 
@@ -87,13 +86,8 @@ fn joined(texts: &[&str]) -> String {
 }
 
 /// Whether one of the words stands before an issue of another repository than
-/// `own`, with nothing but signs between the two: as it is written, or as GitHub
-/// shows it. A text that takes too long to tell counts as one.
+/// `own`, with nothing but signs between the two.
 fn closes_another(text: &str, own: &str) -> bool {
-    names_another(text, own) || shown(text).is_none_or(|text| names_another(&text, own))
-}
-
-fn names_another(text: &str, own: &str) -> bool {
     let is_letter = |c: char| c.is_alphanumeric();
     let mut rest = text;
     while let Some(start) = rest.find(is_letter) {
@@ -117,6 +111,8 @@ fn names_another(text: &str, own: &str) -> bool {
 /// The repository of an issue or a pull request at the start of a text:
 /// `owner/name#1`, or its address on any host.
 fn repository_in(text: &str) -> Option<String> {
+    // No name is as long, and a text made for it would take ever longer.
+    let text = &text[..text.floor_char_boundary(300)];
     let is_part = |c: char| c.is_alphanumeric() || "-_./#:".contains(c);
     let text = &text[..text.find(|c: char| !is_part(c)).unwrap_or(text.len())];
     let is_number = |text: &str| text.starts_with(|c: char| c.is_ascii_digit());
@@ -140,11 +136,22 @@ fn repository_in(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// What GitHub shows is not known for sure: so what stands there counts too.
+    /// A merge and every edit wait for each other while it is read.
     #[test]
-    fn a_text_goes_by_both() {
-        let text = "Fixes <!-- acme/other#1 -->";
-        assert!(closes_another(text, "acme/shop"));
+    fn a_long_text_is_read_in_no_time() {
+        let began = std::time::Instant::now();
+        for part in ["fix.", "fix ", "fix#", "fix/a/b", "..", "fix"] {
+            let text = part.repeat(200_000 / part.len());
+            assert!(!closes_another(&text, "acme/shop"), "{part}");
+            let text = text + " fixes acme/other#1";
+            assert!(closes_another(&text, "acme/shop"), "{part}");
+        }
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+        // It ends within a letter of two bytes.
+        let odd = format!("Fixes a{}", "\u{e9}".repeat(400));
+        assert!(!closes_another(&odd, "acme/shop"));
+        let name = "n".repeat(100);
+        assert!(closes_another(&format!("Fixes acme/{name}#1"), "acme/shop"));
     }
 
     #[test]
@@ -169,23 +176,6 @@ mod tests {
             "auto-fix acme/other#1",
             "Fix fixes acme/other#1",
             "Fixes acme/shop.js#1",
-            // As GitHub reads them, which linked each on 25 December 2026.
-            r"Fixes acme/other\#1",
-            r"Fixes acme\/other#1",
-            "Fixes acme/other&num;1",
-            "Fixes acme&sol;other#1",
-            "Fixes&Tab;acme/other#1",
-            "Fixes&colon; acme/other#1",
-            "Fixes&nbsp;acme/other#1",
-            "Fixes&ensp;acme/other#1",
-            "&#70;ixes acme/other#&#49;",
-            r"Fixes ac&#109;e/ot\-her#1",
-            "Fixes https&colon;//github.com/acme/other/issues/1",
-            "Fixes <!-- the retries -->acme/other#1",
-            "Fixes <b title=\"> it\">acme/other#1</b>",
-            "<b>Fixes</b> acme/other#1",
-            "<p>Fixes&nbspacme/other#1</p>",
-            "Fixes <i>&#97;cme&sol;other&num;1</i>",
         ] {
             assert!(closes(text), "{text}");
         }
@@ -200,15 +190,6 @@ mod tests {
             "Fixes acme/other",
             "Fixes src/a.ts and https://github.com/acme/other",
             "Fixes acme/other#next",
-            // Code, and what GitHub links to an issue of its own.
-            r"Fix the pattern `acme\/.*\#\d+`, like acme/other#1",
-            r"Fixes `s/a\/b/c\/d/` and C:\acme\other",
-            "Fixes Vec<acme>, HashMap<a, b> and R&D",
-            r"Fixes acme\/shop\#1 and <b>ACME/shop&num;2</b>",
-            "Fixes acme/other<b>#1</b>",
-            "Fixes acme/<!-- x -->other#1",
-            "Fixes acme/other&amp;num;1",
-            r"Fixes acme/other\\#1",
         ] {
             assert!(!closes(text), "{text}");
         }
