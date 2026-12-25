@@ -1884,6 +1884,14 @@ export function Composer({
               }
             : undefined
         }
+        onStartInBackground={
+          background && newChat && (hasText || attachments.length > 0)
+            ? () => {
+                setMobileSettingsOpen(false)
+                background.submit()
+              }
+            : undefined
+        }
       />
     </div>
   )

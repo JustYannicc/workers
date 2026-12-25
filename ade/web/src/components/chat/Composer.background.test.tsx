@@ -90,6 +90,44 @@ it('waits for a chat that cannot send yet, and then goes there', async () => {
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it('stands in the sheet on a phone, once something is written', async () => {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: true,
+    media,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  const open = async () => {
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>(
+          '[aria-label="attach files, model and settings"]',
+        )
+        ?.click(),
+    )
+    return [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Start in background'),
+    )
+  }
+  await render({ initialText: '' })
+  expect(await open()).toBeUndefined()
+  await act(async () => root?.unmount())
+  document.body.innerHTML = ''
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  // A chat that has started is not a new one to send off.
+  await render({ newChat: false })
+  expect(await open()).toBeUndefined()
+  await act(async () => root?.unmount())
+  document.body.innerHTML = ''
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await render()
+  const row = await open()
+  await act(async () => row?.click())
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message)
+  expect(onSubmit).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+})
+
 it('is plain sending where it is not offered', async () => {
   await render({ onSubmitInBackground: undefined })
   await enter(mod)
