@@ -394,3 +394,99 @@ def test_sdk_docs_alone_rebuild_no_worker(
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["changed_workers"] == []
+
+
+def selection(
+    files: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> dict:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
+    assert discover.main(["--base", "main"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_a_page_change_leaves_clippy_and_the_other_tests_out(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chosen = selection(
+        ["packages/console-ui/format.mjs", "eval/ui/page.tsx", "eval/CHANGELOG.md"], monkeypatch, capsys
+    )
+    rust = set(chosen["by_language"]["rust"])
+    assert {"eval", "database", "github"} <= rust
+    assert set(chosen["page_only"]) == rust
+    assert {"eval", "database"} <= set(chosen["page_tests"]) < rust
+    # Tests outside the embedding modules read these pages.
+    assert not {"github", "iii-cloud", "iii-directory"} & set(chosen["page_tests"])
+
+
+def test_a_readme_change_keeps_the_tests(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chosen = selection(["cron/README.md", "cron/ui/page.tsx"], monkeypatch, capsys)
+    assert chosen["page_only"] == ["cron"]
+    assert chosen["page_tests"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "eval/src/main.rs",
+        "eval/Cargo.lock",
+        "eval/build.rs",
+        "crates/console-ui/src/lib.rs",
+        "rust-toolchain.toml",
+        "harness/src/main.rs",
+        ".github/workflows/ci.yml",
+        ".deploy/workers.yaml",
+    ],
+)
+def test_any_rust_input_in_the_change_runs_everything(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(discover, "catalog_deltas", lambda base, head: (set(), set(), False))
+    chosen = selection(["eval/ui/page.tsx", path], monkeypatch, capsys)
+    assert "eval" in chosen["by_language"]["rust"]
+    assert chosen["page_only"] == chosen["page_tests"] == []
+
+
+@pytest.mark.parametrize("path", ["eval/iii.worker.yaml", "eval/skills/SKILL.md", "eval/tests/cases.json"])
+def test_another_file_of_the_worker_runs_everything_there(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chosen = selection(["eval/ui/page.tsx", "database/ui/page.tsx", path], monkeypatch, capsys)
+    assert chosen["page_only"] == ["database"]
+
+
+def test_shared_test_support_runs_everything_in_the_workers_that_read_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chosen = selection(
+        ["packages/console-ui/format.mjs", "iii-permissions.yaml"], monkeypatch, capsys
+    )
+    assert "workflow" in chosen["by_language"]["rust"]
+    assert "workflow" not in chosen["page_only"]
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ('include_str!("../ui/dist/page.js")', True),
+        ('concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/test/day.json")', True),
+        ('root.join("ui").join("styles.css")', True),
+        ('"ui/styles.css"', True),
+        ('"build/x.js" // ui/', False),
+        ('"gui/x"', False),
+    ],
+)
+def test_which_rust_names_a_page(text: str, names: bool) -> None:
+    assert bool(discover.NAMES_A_PAGE.search(text)) is names
+
+
+def test_only_the_embedding_modules_of_a_page_tests_worker_name_its_page() -> None:
+    """`cargo test ui::` runs all that can tell: the modules are called so."""
+    root = SCRIPTS.parents[1]
+    for module in root.glob("*/src/*ui.rs"):
+        rel = module.relative_to(module.parents[1]).as_posix()
+        if "dist/" in module.read_text() and not discover.reads_its_page_elsewhere(root, module.parents[1].name):
+            assert rel in discover.PAGE_MODULES, module

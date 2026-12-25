@@ -88,6 +88,8 @@ jobs:
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
+      page_only: ${{ steps.bucket.outputs.page_only }}
+      page_tests: ${{ steps.bucket.outputs.page_tests }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -187,6 +189,12 @@ jobs:
       fail-fast: false
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.rust) }}
+    # A pull request that changed no Rust: no Clippy, and only the page's own
+    # tests where no other test looks at the page (discover_changed_workers.py).
+    # Only against main, whose Rust has run in full.
+    env:
+      SKIP_CLIPPY: ${{ github.base_ref == 'main' && contains(fromJSON(needs.discover.outputs.page_only), matrix.worker) }}
+      PAGE_TESTS: ${{ github.base_ref == 'main' && contains(fromJSON(needs.discover.outputs.page_tests), matrix.worker) }}
     defaults:
       run:
         working-directory: ${{ matrix.worker }}
@@ -373,11 +381,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
       - name: Run clippy
-        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
+        if: env.SKIP_CLIPPY != 'true' && matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run clippy (default features)
-        if: matrix.worker == 'browser'
+        if: env.SKIP_CLIPPY != 'true' && matrix.worker == 'browser'
         run: cargo clippy --locked --all-targets -- -D warnings
 
       # The state worker's Redis adapter tests skip when no server answers:
@@ -414,13 +422,18 @@ jobs:
       # browser (tests/measure.rs), and skipped where there is none. The one
       # without a window is enough. Node is there for the native-ui bundle.
       - name: Install Chromium for the canvas tests
-        if: matrix.worker == 'canvas'
+        if: env.PAGE_TESTS != 'true' && matrix.worker == 'canvas'
         run: |
           npx --yes playwright@1.61.1 install --with-deps --only-shell chromium
           echo "CANVAS_TEST_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
 
+      # The modules that embed the page are called ui and native_ui.
+      - name: Run the page's tests
+        if: env.PAGE_TESTS == 'true'
+        run: 'cargo test --locked --all-features --lib --bins ui::'
+
       - name: Run tests
-        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
+        if: env.PAGE_TESTS != 'true' && matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
         run: cargo test --locked --all-features
 
       # `cargo test` runs one test binary at a time, and the harness's mostly
@@ -462,7 +475,7 @@ jobs:
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
       - name: Install pinned iii engine and build State (cron)
-        if: matrix.worker == 'cron'
+        if: env.PAGE_TESTS != 'true' && matrix.worker == 'cron'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -483,7 +496,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Saved schedules end to end (cron)
-        if: matrix.worker == 'cron'
+        if: env.PAGE_TESTS != 'true' && matrix.worker == 'cron'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
@@ -522,11 +535,11 @@ jobs:
       # tests run here. The musl build is the guard for "no system C library
       # on Linux": any -l<system lib> fails to link there.
       - name: Vendored xa11y-linux tests (computer)
-        if: matrix.worker == 'computer'
+        if: env.PAGE_TESTS != 'true' && matrix.worker == 'computer'
         run: cargo test --locked --manifest-path vendor/xa11y-linux/Cargo.toml --lib
 
       - name: Pure-Rust Linux build (computer, musl)
-        if: matrix.worker == 'computer'
+        if: env.PAGE_TESTS != 'true' && matrix.worker == 'computer'
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl

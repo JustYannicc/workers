@@ -13,6 +13,8 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     traces_ui                     : bool, must the traces-ui package job run
     native_ui_docs                : bool, must the native-ui web host + docs site job run
     ade_web                       : bool, must the ADE console's vitest job run
+    page_only                     : rust workers of which only the page changed
+    page_tests                    : those of them where no other test can tell
     any                           : bool, any worker or crate change
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ import fnmatch
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -174,6 +177,35 @@ BUNDLED_PACKAGES = (
     "editor-prefs",
     "terminal-font",
     "agent-terminal-ui",
+)
+
+# A Rust worker embeds its page (ui/, web/, native-ui/) in its binary, so a
+# page change runs its rust job. A change without any Rust can't change what
+# Clippy says, so a pull request skips Clippy there (`page_only`). It can't
+# change a test that never looks at the page either: where only the embedding
+# modules name a page file, just their tests run (`page_tests`). The page is
+# always built into the worker, which is started. The push to main runs all.
+PAGE_DIRS = ("ui/", "web/", "native-ui/")
+PAGE_DOCS = ("README.md", "CHANGELOG.md", "AGENTS.md", "AGENTS-*.md", "screenshots/*")
+# Of these, what tests read (cron's scheduler tests its README).
+TESTED_DOCS = ("README.md", "AGENTS.md", "AGENTS-*.md")
+# The modules that embed a page. `cargo test ui::` runs their tests, by name.
+PAGE_MODULES = {"src/ui.rs", "src/native_ui.rs", "build.rs"}
+# A string that names a page's file: "ui/dist/page.js", "/native-ui/x", "ui".
+NAMES_A_PAGE = re.compile(r'"(?:[^"\n]*/)?(?:ui|web|native-ui)["/]')
+# What can change a Rust build or this CI itself. With one of these in the
+# change, every job runs in full.
+RUST_INPUTS = (
+    "*.rs",
+    "*Cargo.toml",
+    "*Cargo.lock",
+    "rust-toolchain*",
+    "*clippy.toml",
+    ".cargo/*",
+    "*/.cargo/*",
+    f"{CRATES_DIR}/*",
+    ".github/*",
+    ".deploy/*",
 )
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
@@ -421,6 +453,33 @@ def package_dependents(repo_root: pathlib.Path, package: str, workers: set[str])
     return out
 
 
+def reads_its_page_elsewhere(repo_root: pathlib.Path, worker: str) -> bool:
+    """Whether Rust outside the embedding modules names a page's file: a test
+    there can depend on the page, so all of the worker's tests run. Loose on
+    purpose: a false positive only runs more."""
+    root = repo_root / worker
+    return any(
+        NAMES_A_PAGE.search(path.read_text(errors="replace"))
+        for path in root.rglob("*.rs")
+        if (rel := path.relative_to(root)).as_posix() not in PAGE_MODULES
+        and rel.parts[0] not in ("target", "ui", "web", "native-ui")
+    )
+
+
+def page_only_workers(files: list[str], touched: dict[str, list[str]], candidates: list[str]) -> list[str]:
+    """Of `candidates`, the workers that run because of their page and nothing else."""
+    if any(fnmatch.fnmatch(f, glob) for f in files for glob in RUST_INPUTS):
+        return []
+    return [
+        worker
+        for worker in candidates
+        if all(
+            rel.startswith(PAGE_DIRS) or any(fnmatch.fnmatch(rel, glob) for glob in PAGE_DOCS)
+            for rel in touched.get(worker, [])
+        )
+    ]
+
+
 def native_ui_changed(files: list[str]) -> bool:
     return any(
         f in NATIVE_UI_INFRA_PATHS
@@ -523,6 +582,8 @@ def main(argv: list[str] | None = None) -> int:
     for prefix, dependents in SHARED_TEST_SUPPORT.items():
         if any(f.startswith(prefix) for f in files):
             forced.update(set(dependents) & workers)
+    # From here on, workers join for their page alone.
+    not_for_the_page = forced | catalog_changed
     for package in BUNDLED_PACKAGES:
         prefix = f"{PACKAGES_DIR}/{package}/"
         if any(f.startswith(prefix) and not is_crate_metadata(f[len(prefix):]) for f in files):
@@ -562,6 +623,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"::warning::{w} has unknown language={lang}", file=sys.stderr)
 
+    page_only = page_only_workers(
+        files, touched, [w for w in by_language["rust"] if w not in not_for_the_page]
+    )
+    page_tests = [
+        w for w in page_only
+        if not any(fnmatch.fnmatch(rel, glob) for rel in touched.get(w, []) for glob in TESTED_DOCS)
+        and not reads_its_page_elsewhere(repo_root, w)
+    ]
+
     payload = {
         "changed_workers": changed,
         "source_changed": source_changed,
@@ -574,6 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         "traces_ui": traces_ui,
         "native_ui_docs": native_ui_docs,
         "ade_web": ade_web,
+        "page_only": page_only,
+        "page_tests": page_tests,
     }
     print(json.dumps(payload))
 
@@ -601,6 +673,8 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"traces_ui={'true' if traces_ui else 'false'}\n")
             f.write(f"native_ui_docs={'true' if native_ui_docs else 'false'}\n")
             f.write(f"ade_web={'true' if ade_web else 'false'}\n")
+            f.write(f"page_only={json.dumps(page_only)}\n")
+            f.write(f"page_tests={json.dumps(page_tests)}\n")
             f.write(f"any={'true' if any_change else 'false'}\n")
 
     return 0

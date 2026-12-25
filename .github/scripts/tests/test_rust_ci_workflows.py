@@ -141,6 +141,20 @@ def test_the_compile_cache_is_written_by_main_alone() -> None:
     assert exported and not any("KEY" in line or "SECRET" in line for line in exported)
 
 
+def test_only_pull_requests_skip_what_a_page_cannot_change() -> None:
+    job = workflow("ci.yml")["jobs"]["rust"]
+    assert set(job["env"]) == {"SKIP_CLIPPY", "PAGE_TESTS"}
+    assert all("github.base_ref == 'main' && contains(" in value for value in job["env"].values())
+    steps = job["steps"]
+    assert "env.SKIP_CLIPPY != 'true'" in named_step(steps, "Run clippy")["if"]
+    assert "env.PAGE_TESTS != 'true'" in named_step(steps, "Run tests")["if"]
+    page = named_step(steps, "Run the page's tests")
+    assert page["if"] == "env.PAGE_TESTS == 'true'"
+    # The page is built and the worker started, whatever is left out.
+    for name in ("Pre-build frontend bundle (web/, ui/ and/or native-ui/)", "Interface boot smoke"):
+        assert "env." not in named_step(steps, name)["if"]
+
+
 def test_release_builds_never_read_the_ci_cache() -> None:
     for name in ("_deploy-build.yml", "build.yml"):
         body = (WORKFLOWS / name).read_text()
