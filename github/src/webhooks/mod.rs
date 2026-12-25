@@ -63,6 +63,11 @@ pub enum Failure {
     /// The stored watches cannot be reached: why, and what to do about it.
     #[error("{0}")]
     Unopened(String),
+    /// Only for a worker without webhooks: why it cannot open a store at all.
+    #[error(
+        "the github worker cannot use its webhook settings, so it looks at no pull request ({0}). It reads them only when it starts: correct them, then restart it"
+    )]
+    Settings(String),
     /// Somebody holds the lock of the store, whose path this is.
     #[error(
         "another github worker has {0} open, where this one keeps its watches too, so this one looks at no pull request. Stop the other worker, or give this one another webhooks.storage_path and restart it"

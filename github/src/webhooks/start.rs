@@ -32,7 +32,7 @@ pub(super) async fn store_at_start(config: &WebhookConfig) -> (OnceLock<Store>, 
 /// Opens the store of a worker without webhooks. The error of one that is there
 /// says what to do about it.
 pub(super) fn open(config: &WebhookConfig) -> Result<Store> {
-    validate_config(config)?;
+    validate_config(config).map_err(|e| Failure::Settings(e.to_string()))?;
     let path = &config.storage_path;
     let stored = Path::new(path).try_exists().unwrap_or(true);
     Store::open(Path::new(path)).map_err(|e| match e {
