@@ -44,7 +44,11 @@ export function SendButton({
   onStop,
 }: SendButtonProps) {
   const sendKey = useSendKey()
-  const { stopClicked, isForStop } = useStopLanded(streaming)
+  const { stopClicked, isForStop } = useStopLanded({
+    running: streaming,
+    resumable: !!resume && !streaming,
+    hasText: hasContent,
+  })
   if (streaming && !(queues && hasContent)) {
     return (
       <Action
@@ -75,7 +79,7 @@ export function SendButton({
           variant="default"
           disabled={disabled || resuming === true}
           onClick={() => {
-            if (!isForStop()) resume()
+            if (!isForStop(true)) resume()
           }}
         >
           {resuming ? (
@@ -105,7 +109,7 @@ export function SendButton({
         variant={hasContent ? 'default' : 'secondary'}
         disabled={disabled || lock?.on === true}
         onClick={() => {
-          if (!isForStop()) onSend()
+          if (!isForStop(false)) onSend()
         }}
       >
         {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}

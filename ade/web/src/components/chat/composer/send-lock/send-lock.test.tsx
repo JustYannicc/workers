@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { saveSendKey } from '@/lib/send-key'
 import { Composer } from '../../Composer'
+import { stopPutsTextBack } from '../../use-stop-landed'
 import { RichComposerFromProps } from '../tiptap/like-classic/props.fixture'
 import { LONG_PRESS_MS, SHIFT_PREVIEW_DELAY_MS } from './SendLockLatch'
 import {
@@ -299,6 +300,8 @@ describe.each([
   })
 
   it('an empty box resumes by its button, locked or not, never by Enter', async () => {
+    let now = 100_000
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
     const onResume = vi.fn()
     const resume = () =>
       document.querySelector<HTMLButtonElement>('[aria-label="resume"]')
@@ -311,6 +314,7 @@ describe.each([
       expect(resume()?.querySelectorAll('svg')).toHaveLength(1)
       await key('Enter')
       expect(onResume).not.toHaveBeenCalled()
+      now += 500
       await act(async () => resume()?.click())
       expect(onResume).toHaveBeenCalledOnce()
       onResume.mockClear()
@@ -325,26 +329,45 @@ describe.each([
         '[aria-label="sending is locked"]',
       )?.disabled,
     ).toBe(true)
+    clock.mockRestore()
   })
 
   it('a second click on Stop neither resumes nor sends', async () => {
-    let now = 1_000
+    let now = 200_000
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
     const onResume = vi.fn()
     const click = (label: string) =>
       act(async () =>
         document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click(),
       )
-    const props = { initialText: '', onResume, onStop: vi.fn() }
+    const props = { initialText: '', onStop: vi.fn() }
     await render({ ...props, isStreaming: true })
     await click('stop generating')
     await render(props)
+    // The server offers it once the turn has ended.
+    now += 2_000
+    await render({ ...props, onResume })
     now += 400
     await click('resume')
     expect(onResume).not.toHaveBeenCalled()
     now += 200
     await click('resume')
     expect(onResume).toHaveBeenCalledOnce()
+
+    // The text a Stop takes out of the queue comes with a new composer.
+    await render({ ...props, isStreaming: true })
+    await click('stop generating')
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    now += 2_000
+    stopPutsTextBack()
+    await render({ ...props, initialText: 'Queued' })
+    now += 400
+    await click('send message')
+    expect(onSubmit).not.toHaveBeenCalled()
+    now += 200
+    await click('send message')
+    expect(onSubmit).toHaveBeenCalledOnce()
     clock.mockRestore()
   })
 
