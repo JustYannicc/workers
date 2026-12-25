@@ -27,6 +27,26 @@ export interface Device {
   recording: boolean
   /** Absent while nobody has control. */
   control?: Control
+  /** The chat whose agent uses it; other chats' agents wait. */
+  used_by?: { chat: { id: string; name?: string }; last_ms: number }
+}
+
+/** What the simulators take on the disk. */
+export interface Storage {
+  devices: { udid: string; name: string; bytes: number; media_bytes: number; ours: boolean }[]
+  media_bytes: number
+  /** 0 without a limit. */
+  media_limit_bytes: number
+  free_bytes?: number
+}
+
+/** How a refusal for lack of memory or disk begins (`src/room.rs`). */
+const NO_ROOM = 'not enough room:'
+
+/** What a start lacks, in words, or null when it failed for another reason. */
+export function missingRoom(message: string): string | null {
+  const at = message.indexOf(NO_ROOM)
+  return at < 0 ? null : message.slice(at + NO_ROOM.length).trim()
 }
 
 export interface DeviceType {
@@ -112,7 +132,7 @@ export class SimApi {
   create = (name: string, device_type: string, runtime?: string) =>
     this.call<{ device: Device }>('devices::create', { name, device_type, runtime }, 60_000)
   /** The page shows the phone itself: no live preview for this boot. */
-  boot = (udid: string) => this.call('devices::boot', { udid, preview: false }, 180_000)
+  boot = (udid: string, anyway = false) => this.call('devices::boot', { udid, preview: false, anyway }, 180_000)
   shutdown = (udid: string) => this.call('devices::shutdown', { udid }, 120_000)
   erase = (udid: string) => this.call('devices::erase', { udid }, 180_000)
   remove = (udid: string) => this.call('devices::delete', { udid }, 120_000)
@@ -120,13 +140,16 @@ export class SimApi {
     this.call<{ details: { media: Media } }>('screenshot', { udid, include_image: false }, 30_000)
   recordStart = (udid: string) => this.call<{ name: string }>('recording::start', { udid }, 30_000)
   recordStop = (udid: string) => this.call<{ media?: Media }>('recording::stop', { udid }, 60_000)
+  /** Reads every file's entry of every device: only when somebody asks. */
+  storage = () => this.call<Storage>('storage', {}, 120_000)
   media = (udid?: string) => this.call<{ media: Media[] }>('media::list', { udid }).then((r) => r.media)
   deleteMedia = (name: string) => this.call('media::delete', { name })
   /** Take or renew control, from nobody else with `ifFree`, or give it back (0 seconds). */
   control = (udid: string, seconds: number, ifFree = false) =>
     this.call<{ control?: Control }>('control', { udid, seconds, if_free: ifFree }).then((r) => r.control)
-  watch = (udid: string) =>
-    this.call<{ device_width: number; device_height: number; lease_ms: number }>('watch', { udid }, 60_000)
+  /** `preview`: the small one that comes up by itself, which keeps no device running. */
+  watch = (udid: string, preview = false) =>
+    this.call<{ device_width: number; device_height: number; lease_ms: number }>('watch', { udid, preview }, 60_000)
   frame = (udid: string) =>
     this.call<{ frame?: string; width: number; height: number; device_width: number; device_height: number; seq: number }>(
       'frame',

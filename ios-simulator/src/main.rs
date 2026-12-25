@@ -10,6 +10,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use ios_simulator::bridge::Bridges;
+use ios_simulator::chat::Chats;
 use ios_simulator::config::WorkerConfig;
 use ios_simulator::events::Events;
 use ios_simulator::sim::Sim;
@@ -116,6 +117,7 @@ async fn main() -> Result<()> {
         developer_dir,
         Bridges::new(events.clone()),
         events,
+        Chats::new(iii.clone()),
     );
     functions::register_all(&iii, &sim);
     iii_console_ui::register_configuration_identity(

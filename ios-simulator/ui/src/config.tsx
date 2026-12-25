@@ -18,6 +18,10 @@ const DEFAULTS = {
   max_booted: 3,
   max_booted_per_tenant: 2,
   max_devices_per_tenant: 10,
+  idle_shutdown_minutes: 30,
+  memory_per_device_mb: 1500,
+  min_free_disk_gb: 5,
+  max_media_gb: 5,
   stream_fps: 30,
   stream_max_dimension: 1000,
   stream_quality: 70,
@@ -170,6 +174,12 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
             1, 64,
           ])}
           {number('max_devices_per_tenant', 'Simulators per tenant', 'Created through this worker.', [1, 500])}
+          {number('idle_shutdown_minutes', 'Shut down unused ones after', 'Minutes, and only what an agent booted. 0 never.', [
+            0, 10080,
+          ])}
+          {number('memory_per_device_mb', 'Free memory to boot', 'MB. 0 doesn’t look.', [0, 65536])}
+          {number('min_free_disk_gb', 'Room to keep on the disk', 'GB. 0 doesn’t look.', [0, 1024])}
+          {number('max_media_gb', 'Screenshots and recordings', 'GB together. 0 has no limit.', [0, 1024])}
         </SettingsList>
       </SettingsSection>
 

@@ -20,19 +20,9 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatDuration } from '@iii-dev/console-ui/format'
-import {
-  Camera,
-  ChevronLeft,
-  Circle,
-  CircleStop,
-  Ellipsis,
-  House,
-  Lock,
-  Power,
-  Smartphone,
-} from '@iii-workers/icons'
+import { Camera, ChevronLeft, Circle, CircleStop, Ellipsis, House, Lock, Power, Smartphone } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { type Device, isBooted, runtimeLabel, type SimApi } from '../lib/api'
+import { type Device, isBooted, missingRoom, runtimeLabel, type SimApi } from '../lib/api'
 import { claimOnPage } from '../overlay/store'
 import { useAgentAtWork, useControl } from './control'
 import { createInputQueue, useLiveScreen } from './live'
@@ -57,6 +47,7 @@ export function Stage({
   onDeleted: () => void
 }) {
   const booted = isBooted(device)
+  const user = device.used_by?.chat
   const [tab, setTab] = useState('live')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -106,6 +97,25 @@ export function Stage({
     }
   }
 
+  const start = async (anyway = false): Promise<void> => {
+    let lacking: string | null = null
+    await act('Boot', async () => {
+      try {
+        await api.boot(device.udid, anyway)
+        announce(`${device.name} booted`)
+      } catch (err) {
+        lacking = anyway ? null : missingRoom(errorMessage(err))
+        if (!lacking) throw err
+      }
+    })
+    if (!lacking) return
+    const ok = await confirm({
+      title: 'Boot it although there is little room?',
+      description: `Booting ${device.name}: ${lacking}. The Mac can become slow.`,
+      confirmLabel: 'Boot anyway',
+    })
+    if (ok) await start(true)
+  }
   const press = (button: string) => driven?.run(() => api.button(device.udid, button))
   const takeControl = async () => {
     if (control === 'theirs') {
@@ -209,9 +219,7 @@ export function Stage({
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void remove()}>
-                  Delete simulator
-                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void remove()}>Delete simulator</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -242,18 +250,25 @@ export function Stage({
         />
       ) : null}
 
-      {control !== 'free' || (booted && agentAtWork) ? (
+      {control !== 'free' || (booted && (agentAtWork || user)) ? (
         <div className="ios-ui-control" data-state={control} role="status">
           <span>
             {control === 'theirs'
               ? 'Somebody else has control. You can watch.'
               : control === 'free'
-                ? 'An agent is working here.'
+                ? user
+                  ? `The agent of “${user.name ?? 'another chat'}” uses this simulator.`
+                  : 'An agent is working here.'
                 : kept
-                  ? 'You have control. Agents wait until you give it back.'
+                  ? 'You have control. Agents wait until you give it back or leave this tab.'
                   : 'You have control until a minute after your last touch.'}
           </span>
           <span className="ios-ui-control-actions">
+            {control === 'free' && user && host.chat?.selectConversation ? (
+              <Button variant="ghost" size="sm" onClick={() => host.chat?.selectConversation?.(user.id)}>
+                Open its chat
+              </Button>
+            ) : null}
             {control === 'mine' && kept ? null : (
               <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => void takeControl()}>
                 {control === 'theirs' ? 'Take over' : control === 'mine' ? 'Keep control' : 'Take control'}
@@ -301,7 +316,7 @@ export function Stage({
                 device.state === 'Shutdown'
                   ? {
                       label: busy === 'Boot' ? 'Booting…' : 'Boot',
-                      onClick: () => void act('Boot', () => api.boot(device.udid), `${device.name} booted`),
+                      onClick: () => void start(),
                     }
                   : undefined
               }

@@ -86,8 +86,8 @@ pub struct DeviceChangedEvent {
     pub state: String,
     /// The state before this change; empty when the simulator is new.
     pub previous_state: String,
-    /// `added`, `removed`, `updated`, or `control`: a person took control of
-    /// it or gave it back.
+    /// `added`, `removed`, `updated`; `control` when a person took control of
+    /// it or gave it back; `use` when another chat's agent began to use it.
     pub change: String,
     /// False when the boot came from a surface already showing the
     /// simulator (the console page), so live previews skip it.
@@ -147,7 +147,8 @@ impl Events {
             RegisterFunction::new(|event: DeviceChangedEvent| Ok::<_, Error>(event))
                 .description(
                     "A simulator was added, removed, booted or shut down (by this worker, Xcode or simctl), \
-                     or a person took control of it or gave it back (`change`: `control`). \
+                     a person took control of it or gave it back (`change`: `control`), or a chat \
+                     began to use it (`change`: `use`). \
                      No args; filter on input.tenant and input.udid.",
                 )
                 .private(),
