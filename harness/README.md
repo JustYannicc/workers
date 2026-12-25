@@ -2743,8 +2743,8 @@ A conversation the person snoozed (`session::snooze`) is back as soon as it
 needs them: each item that appears ends the snooze of its main conversation
 with `session::unsnooze { session_id, since }`, `since` being the time the item
 waits from, so a question that was open before stays asleep with it. So does a
-message the person sends into it, and a turn that fails with nothing after it,
-whichever harness ran it. Turns that end well or were stopped leave it alone,
+message the person sends into it, and a turn that fails with no queued message
+after it, whichever harness ran it, even if an observer may start another later. Turns that end well or were stopped leave it alone,
 and so do those of schedules, observers and other agents until one of them
 needs the person.
 

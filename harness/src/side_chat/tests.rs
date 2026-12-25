@@ -425,6 +425,17 @@ impl Fake {
         fake
     }
 
+    /// The conversation can be written in: its last turn had no budget, so no
+    /// ledger is missing.
+    async fn with_open_conversation() -> Self {
+        let fake = Self::with_conversation().await;
+        let mut last = main_record();
+        last.options.max_total_tokens = None;
+        last.options.budget_root_session_id = None;
+        fake.put_turn(&last).await;
+        fake
+    }
+
     async fn put_turn(&self, record: &TurnRecord) {
         crate::state::put_turn(&self.deps.iii, record, TIMEOUT)
             .await
@@ -2218,7 +2229,7 @@ async fn what_waits_on_the_person_wakes_the_main_conversation() {
 /// The person writing in it wakes it, and nobody else does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_message_wakes_a_snoozed_conversation() {
-    let fake = Fake::with_conversation().await;
+    let fake = Fake::with_open_conversation().await;
     let say = |key: Option<&str>| {
         let mut req = json!({ "session_id": MAIN, "message": "One more thing." });
         if let Some(key) = key {
@@ -2243,7 +2254,7 @@ async fn a_persons_message_wakes_a_snoozed_conversation() {
 /// which writes the old failure again, does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_wakes_the_conversation_once() {
-    let fake = Fake::with_conversation().await;
+    let fake = Fake::with_open_conversation().await;
     fake.send(MAIN, json!({ "message": "Refund it." }))
         .await
         .unwrap();
@@ -2266,7 +2277,7 @@ async fn a_failed_turn_wakes_the_conversation_once() {
 /// the failure needs the person all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
-    let fake = Fake::with_conversation().await;
+    let fake = Fake::with_open_conversation().await;
     fake.send(MAIN, json!({ "message": "Refund it." }))
         .await
         .unwrap();
