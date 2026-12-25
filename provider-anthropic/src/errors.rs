@@ -37,6 +37,10 @@ pub fn classify_bus_error(err: &Error) -> ErrorKind {
 }
 
 fn classify_anthropic_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
+    // A gateway's cap on what its key may spend: a retry cannot fix it.
+    if v.pointer("/error/code").and_then(Value::as_str) == Some("cap_reached") {
+        return Some(ErrorKind::Permanent);
+    }
     let err_type = v
         .pointer("/error/type")
         .and_then(Value::as_str)

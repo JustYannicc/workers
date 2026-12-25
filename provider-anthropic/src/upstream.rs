@@ -3,7 +3,7 @@
 //! which drops the reqwest response mid-body and closes the connection.
 use crate::PROVIDER_ID;
 use crate::errors::{USAGE_LIMIT_REACHED, classify};
-use crate::limits::usage_limit_details;
+use crate::limits::{is_usage_limit, limit_details};
 use crate::sse::{
     PartialState, build_partial, handle_sse_event, synthetic_error_event,
     synthetic_error_event_from_state,
@@ -91,10 +91,14 @@ fn failure_event(
     text: String,
     model: &str,
 ) -> AssistantMessageEvent {
+    let own = classify(Some(status.as_u16()), &text);
+    // A cap of the caller's own is no limit of the account, whatever pause
+    // comes with it.
+    let details = details.filter(|_| own != ErrorKind::Permanent);
     let kind = if details.is_some() {
         ErrorKind::RateLimited
     } else {
-        classify(Some(status.as_u16()), &text)
+        own
     };
     let msg = if details.is_some() {
         usage_limit_message(&text)
@@ -157,12 +161,14 @@ async fn run_upstream(
         && let Some(fallback) = &args.standard_fallback
     {
         // Headers first: reading the body consumes the response.
-        let details = usage_limit_details(status.as_u16(), resp.headers());
+        let details = limit_details(status.as_u16(), resp.headers(), crate::now_ms());
+        let plan_used_up = is_usage_limit(status.as_u16(), resp.headers());
         let text = resp.text().await.unwrap_or_default();
         // A usage limit is not about the speed: it is not retried at standard
-        // speed, as in provider-claude-code.
-        let reason = llm_router::chat::speed::refused_fast(status.as_u16(), &text)
-            .filter(|_| details.is_none());
+        // speed, as in provider-claude-code. A long pause alone may be: fast
+        // mode has a rate limit of its own.
+        let reason =
+            llm_router::chat::speed::refused_fast(status.as_u16(), &text).filter(|_| !plan_used_up);
         match reason {
             Some(reason) => {
                 tracing::warn!(
@@ -197,7 +203,7 @@ async fn run_upstream(
     args.warnings.extend(refused);
 
     if !status.is_success() {
-        let details = usage_limit_details(status.as_u16(), resp.headers());
+        let details = limit_details(status.as_u16(), resp.headers(), crate::now_ms());
         let text = resp.text().await.unwrap_or_default();
         let event = failure_event(status, details, text, &args.model);
         let _ = tx.send(event).await;
@@ -465,7 +471,7 @@ mod tests {
 
     /// A subscription account's usage limit, as a gateway forwards it:
     /// Anthropic's 429 with the unified headers saying `rejected`.
-    const USAGE_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nanthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-representative-claim: five_hour\r\nanthropic-ratelimit-unified-reset: 1800000000\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"This request would exceed your account's rate limit. Please try again later.\"}}";
+    const USAGE_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nanthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-representative-claim: five_hour\r\nanthropic-ratelimit-unified-reset: 1800000000\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"This request would exceed your account's rate limit. Please try again later.\"}}";
     /// A busy 429: the unified status still allows requests.
     const BUSY_WITH_UNIFIED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nanthropic-ratelimit-unified-status: allowed_warning\r\nanthropic-ratelimit-unified-reset: 1800000000\r\nretry-after: 5\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit\"}}";
 
@@ -524,6 +530,51 @@ mod tests {
         assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
         assert!(error.error_details.as_ref().is_some_and(|d| d.usage_limit));
         assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    /// A gateway with no account left.
+    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"All credentials are cooling down\"}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_gateway_with_no_account_left_is_a_usage_limit_with_its_time() {
+        let before = crate::now_ms() as u64;
+        let events = drain(spawn_upstream(
+            reqwest::Client::new(),
+            args(stub(NONE_LEFT).await),
+        ))
+        .await;
+        let error = the_error(&events);
+        assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+        let details = error.error_details.as_ref().unwrap();
+        assert!(details.usage_limit);
+        let back_at = details.resets_at_ms.unwrap();
+        assert!(back_at >= before + 3_600_000, "{back_at}");
+    }
+
+    /// A gateway's daily cap on what its key may spend.
+    const OWN_CAP: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"cap_reached\"}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cap_of_the_callers_own_is_no_limit_of_the_account() {
+        let events = drain(spawn_upstream(
+            reqwest::Client::new(),
+            args(stub(OWN_CAP).await),
+        ))
+        .await;
+        let error = the_error(&events);
+        assert_eq!(error.error_kind, Some(ErrorKind::Permanent));
+        assert_eq!(error.error_details, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_pause_of_fast_mode_still_goes_on_at_standard_speed() {
+        let (url, bodies) = stub_seq(vec![NONE_LEFT, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        assert!(
+            matches!(events.last(), Some(AssistantMessageEvent::Done { .. })),
+            "{events:?}"
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 2);
     }
 
     const FAST_NOT_ALLOWED: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"speed: fast mode is not available for this account\"}}";
