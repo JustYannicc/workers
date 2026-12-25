@@ -301,6 +301,7 @@ async function buildSendRequest(
       ...toSkillOptions(opts?.skills),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
+      ...(opts?.modelOptions ? { model_options: [...opts.modelOptions] } : {}),
       ...(reasoning ? { reasoning } : {}),
       hold_on_restart: true,
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
@@ -660,38 +661,6 @@ async function realConnected(): Promise<void> {
 }
 
 /**
- * The queue first, then the transcript: a message only ever moves that way,
- * so one that moves in between is still found.
- */
-async function realHasMessage(
-  sessionId: string,
-  entryId: string,
-): Promise<boolean | undefined> {
-  const timeoutMs = 5_000
-  try {
-    const client = await getIiiClient()
-    const status = await client.call<HarnessStatusReport | null>(
-      'harness::status',
-      { session_id: sessionId, verbose: true },
-      { timeoutMs },
-    )
-    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
-    await fetchTranscriptRange(
-      sessionId,
-      { entryIds: [entryId] },
-      { timeoutMs },
-    )
-    return true
-  } catch (err) {
-    const reason = errText(err)
-    // Nobody wrote it; on another branch, somebody did.
-    if (reason.includes('session/entry_not_found')) return false
-    if (reason.includes('session/invalid_cursor')) return true
-    return undefined
-  }
-}
-
-/**
  * `harness::status` → `context`: what the last request actually cost, the
  * input budget it was fit into, and what was left, from the harness's own
  * accounting. `null` before the first generate (or without a turn record).
@@ -808,6 +777,38 @@ async function realRemoveQueued(
     if (there && parked === false) return false
   }
   throw failure
+}
+
+/**
+ * The queue first, then the transcript: a message only ever moves that way,
+ * so one that moves in between is still found.
+ */
+async function realHasMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<boolean | undefined> {
+  const timeoutMs = 5_000
+  try {
+    const client = await getIiiClient()
+    const status = await client.call<HarnessStatusReport | null>(
+      'harness::status',
+      { session_id: sessionId, verbose: true },
+      { timeoutMs },
+    )
+    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
+    await fetchTranscriptRange(
+      sessionId,
+      { entryIds: [entryId] },
+      { timeoutMs },
+    )
+    return true
+  } catch (err) {
+    const reason = errText(err)
+    // Nobody wrote it; on another branch, somebody did.
+    if (reason.includes('session/entry_not_found')) return false
+    if (reason.includes('session/invalid_cursor')) return true
+    return undefined
+  }
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another

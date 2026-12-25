@@ -76,6 +76,17 @@ export default defineConfig({
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What the start needs and a part loaded later uses too, in one file.
+        // Without it every such part splits the start into more of them.
+        codeSplitting: {
+          groups: [{ name: 'app', tags: ['$initial'], minShareCount: 2 }],
+        },
+      },
+    },
+  },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined
@@ -124,6 +135,15 @@ export default defineConfig({
       '/ui': {
         target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
         changeOrigin: true,
+        // The ADE lets a browser keep these for good. Not here: an override
+        // added later answers under the same `?v=`, and must be asked for.
+        configure: (proxy) => {
+          proxy.on('proxyRes', (response, request) => {
+            // This entry also serves `/ui-files/`, which no override answers.
+            if (request.url?.startsWith('/ui/'))
+              response.headers['cache-control'] = 'no-cache'
+          })
+        },
       },
       '/runtime': {
         target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
