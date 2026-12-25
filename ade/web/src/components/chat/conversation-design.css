@@ -928,19 +928,43 @@
   }
 }
 
+/* Until they fold, a long agent or mode is cut before the model's name is. */
+@container (min-width: 44.01rem) {
+  .composer-shell[data-composer="rich"]
+    .composer-fold[data-fold="agent-options"] {
+    flex-shrink: 100;
+    min-width: 4.5rem;
+  }
+}
+
+@container (min-width: 40.01rem) {
+  .composer-shell[data-composer="rich"]
+    .composer-fold[data-fold="agent"]:has(.composer-agent-trigger) {
+    flex-shrink: 100;
+    min-width: 4.5rem;
+  }
+}
+
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
 @container (max-width: 36rem) {
-  .composer-desktop-toolbar [data-composer-secondary-trait] {
+  .composer-desktop-toolbar [data-composer-secondary-trait],
+  .composer-fold[data-fold="permission-note"] .composer-fold-label {
     display: none;
   }
 }
 
-/* Two chats side by side: only icons are left, so they close up. (The rich
-   composer has its icons in the row itself, which can only ask how wide the
-   pane is.) */
+/* Two chats side by side: only icons are left, so they close up. */
 @container (max-width: 30rem) {
-  .composer-shell .composer-desktop-toolbar > *,
-  .composer-shell[data-composer="rich"] .composer-desktop-toolbar {
+  .composer-shell .composer-desktop-toolbar > * {
     gap: 0;
+  }
+
+  /* The rich composer has its icons in the row itself, which can't ask for its
+     own width: they take its gap back. The last one stands at the far end. */
+  .composer-shell[data-composer="rich"] .composer-desktop-toolbar
+    > :not(:first-child, :last-child) {
+    margin-inline-start: -0.25rem;
   }
 
   /* The effort gives way before the model's name: a squeezed row read
@@ -1024,14 +1048,6 @@
    dictate; the toolbar is its containing block, inset by its padding. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
-}
-
-/* What holds for permissions, where iii's mode does not decide, keeps its word
-   longer than the pickers; its icon tells "asks nothing" from the rest. */
-@container (max-width: 30rem) {
-  .composer-fold[data-fold="permission-note"] .composer-fold-label {
-    display: none;
-  }
 }
 
 .composer-shell
