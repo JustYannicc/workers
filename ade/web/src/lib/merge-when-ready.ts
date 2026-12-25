@@ -1,14 +1,20 @@
 /**
- * "Merge when ready": GitHub merges a pull request by itself once nothing is
- * missing any more. The person is asked first, about the pull request as it
- * is at that moment, and only the commit they were shown is handed over.
+ * Merging a pull request, now or "when ready", which GitHub does by itself
+ * once nothing is missing any more. The person is asked first, about the pull
+ * request as it is at that moment, and only the commit they were shown is
+ * handed over.
  */
+import { getChatCapabilities } from '@/lib/chat-capabilities'
+import { getIiiClient } from '@/lib/iii-client'
+import { newerCommit, whyNoMerge } from '@/lib/pull-request-button'
 import {
   type GhPullRequest,
   type GhRunner,
   type PullRequestRef,
   runGh,
 } from './chat-aside'
+
+export type MergeMethod = 'squash' | 'merge' | 'rebase'
 
 /** What the question is about. */
 export interface MergeSubject {
@@ -21,6 +27,8 @@ export interface MergeSubject {
   branch: string
   /** Null when GitHub did not say. */
   checks: MergeChecks | null
+  /** Why it can't be merged now; null when it can. */
+  blocked: string | null
 }
 
 interface MergeChecks {
@@ -38,7 +46,7 @@ interface MergeFields extends GhPullRequest {
 }
 
 const FIELDS =
-  'number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner'
+  'number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,mergeable,mergeStateStatus,reviewDecision'
 
 /** The pull request as GitHub has it now, or why it can't be merged. */
 export async function readMergeSubject(
@@ -65,13 +73,67 @@ export async function readMergeSubject(
   if (now.isDraft) return { problem: 'It is a draft.' }
   const owner = now.isCrossRepository && now.headRepositoryOwner?.login
   const branch = now.headRefName ?? ''
+  const counted = countChecks(checks)
   return {
     title: now.title,
     head: now.headRefOid,
     base: now.baseRefName,
     branch: owner ? `${owner}:${branch}` : branch,
-    checks: countChecks(checks),
+    checks: counted,
+    blocked: whyNotNow(now, counted),
   }
+}
+
+function whyNotNow(
+  now: MergeFields,
+  checks: MergeChecks | null,
+): string | null {
+  if (!checks) return 'Its checks could not be read.'
+  return whyNoMerge(
+    {
+      mergeable: now.mergeable ?? '',
+      status: now.mergeStateStatus ?? '',
+      review: now.reviewDecision ?? '',
+      base: now.baseRefName ?? '',
+    },
+    checks.failed > 0 ? 'fail' : checks.running > 0 ? 'pending' : null,
+  )
+}
+
+/** How the repository lets it in, or why this account can't merge it. */
+export async function readMergeRules(
+  pr: PullRequestRef,
+): Promise<{ method: MergeMethod } | { problem: string }> {
+  // Without the function GitHub's own refusal has to say it.
+  const usual = { method: 'squash' } as const
+  if (!getChatCapabilities().pullRequestItem) return usual
+  const client = await getIiiClient()
+  const item = await client
+    .call<{
+      pull: { base: string; methods: string[]; queue: boolean } | null
+      can: { merge: boolean }
+    }>(
+      'github::item',
+      { repo: pr.repo, number: pr.number, fresh: true },
+      { timeoutMs: 20_000 },
+    )
+    .catch(() => null)
+  if (!item?.pull) return usual
+  if (!item.can.merge) return { problem: 'This account may not merge there.' }
+  if (item.pull.queue)
+    return {
+      problem: `${item.pull.base} takes pull requests through a merge queue. "Merge when ready" in the row's menu puts it in.`,
+    }
+  const method = item.pull.methods.find((name): name is MergeMethod =>
+    Object.hasOwn(IN_WORDS, name),
+  )
+  return method ? { method } : usual
+}
+
+const IN_WORDS: Record<MergeMethod, string> = {
+  squash: 'squashed into one commit',
+  merge: 'with a merge commit',
+  rebase: 'its commits rebased onto it',
 }
 
 /**
@@ -109,14 +171,54 @@ function checksInWords(checks: MergeChecks | null) {
   return parts.length > 0 ? `Checks: ${parts.join(', ')}.` : 'No checks ran.'
 }
 
+const from = ({ title, head, base, branch }: MergeSubject) =>
+  `“${title}”, commit ${head.slice(0, 7)}, goes from ${branch} into ${base}`
+
+/** The question before a merge now. */
+export function mergeNowQuestion(
+  pr: PullRequestRef,
+  subject: MergeSubject,
+  method: MergeMethod,
+) {
+  return {
+    title: `Merge ${pr.repo}#${pr.number}?`,
+    description: `${from(subject)}, ${IN_WORDS[method]}. ${checksInWords(subject.checks)}`,
+  }
+}
+
+/**
+ * Merge it now, if it still is what the question showed; the error text, or
+ * null when it went through. GitHub refuses a newer commit as well.
+ */
+export async function mergeNow(
+  gh: GhRunner,
+  pr: PullRequestRef,
+  { head }: Pick<MergeSubject, 'head'>,
+  method: MergeMethod,
+): Promise<string | null> {
+  const now = await readMergeSubject(gh, pr)
+  if ('problem' in now) return now.problem
+  if (now.head !== head) return newerCommit(now.head)
+  if (now.blocked) return `${now.blocked} Nothing was merged.`
+  return runGh(gh, [
+    'pr',
+    'merge',
+    String(pr.number),
+    '-R',
+    pr.repo,
+    `--${method}`,
+    '--match-head-commit',
+    head,
+  ])
+}
+
 /** The question, with everything the answer stands for. */
 export function mergeQuestion(pr: PullRequestRef, subject: MergeSubject) {
-  const { title, head, base, branch, checks } = subject
   return {
     title: `Merge ${pr.repo}#${pr.number} when it is ready?`,
     description: [
-      `“${title}”, commit ${head.slice(0, 7)}, goes from ${branch} into ${base}, squashed into one commit unless a merge queue there does it its own way.`,
-      checksInWords(checks),
+      `${from(subject)}, squashed into one commit unless a merge queue there does it its own way.`,
+      checksInWords(subject.checks),
       'GitHub merges it by itself as soon as nothing it requires is missing, which can be right now. What people with write access push until then goes in too.',
     ].join(' '),
   }

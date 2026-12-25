@@ -785,7 +785,9 @@ describe('ChatContextPanel', () => {
     /** GitHub's answer when "Merge when ready" is clicked. */
     const mergeAnswers = (now: object) =>
       mocks.call.mockImplementation((fn: string, payload) =>
-        fn === 'github::exec' && payload.args?.at(-1)?.includes('headRefOid')
+        fn === 'github::exec' &&
+        payload.args?.[1] === 'view' &&
+        payload.args.at(-1)?.includes('headRefOid')
           ? Promise.resolve({
               value: { exit_code: 0, stdout: JSON.stringify(now) },
             })
@@ -846,7 +848,9 @@ describe('ChatContextPanel', () => {
       const heads = ['1111111aaa', '2222222bbb']
       const waiting: (() => void)[] = []
       mocks.call.mockImplementation((fn: string, payload) =>
-        fn === 'github::exec' && payload.args?.at(-1)?.includes('headRefOid')
+        fn === 'github::exec' &&
+        payload.args?.[1] === 'view' &&
+        payload.args.at(-1)?.includes('headRefOid')
           ? new Promise((resolve) => {
               const headRefOid = heads.shift()
               const stdout = JSON.stringify({ ...subject, headRefOid })

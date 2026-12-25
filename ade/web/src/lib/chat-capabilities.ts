@@ -27,6 +27,8 @@
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `servers`        | `shell::servers::list`      | no Servers in the chat's side panel          |
  * | `accountUsage`   | `harness::accounts::usage::read` | no Limits in the chat's side panel      |
+ * | `pullRequestItem` | `github::item`             | a merge is always squashed, and only GitHub says who may |
+ * | `failedLog`      | `github::run::failed-log`   | "Fix" names the checks without their logs     |
  * | `browser`        | `browser::sessions::start`  | a server opens in the person's own browser   |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
@@ -93,6 +95,10 @@ export interface ChatCapabilities {
   servers: boolean
   /** `harness::accounts::usage::read`: every harness's limits in one shape. */
   accountUsage: boolean
+  /** `github::item`: who may merge a pull request, and how. */
+  pullRequestItem: boolean
+  /** `github::run::failed-log`: the end of a failed check's log. */
+  failedLog: boolean
   /** `browser::sessions::start`: iii's own browser, which runs beside the engine. */
   browser: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
@@ -148,6 +154,8 @@ export const CAPABILITY_FUNCTIONS = {
   agentSignIn: 'acp-client::sign_in::start',
   servers: 'shell::servers::list',
   accountUsage: 'harness::accounts::usage::read',
+  pullRequestItem: 'github::item',
+  failedLog: 'github::run::failed-log',
   browser: 'browser::sessions::start',
 } as const satisfies Record<FunctionCapability, string>
 
@@ -174,6 +182,8 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   agentSignIn: false,
   servers: false,
   accountUsage: false,
+  pullRequestItem: false,
+  failedLog: false,
   browser: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
@@ -273,6 +283,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     servers: ids.has(CAPABILITY_FUNCTIONS.servers),
     accountUsage: ids.has(CAPABILITY_FUNCTIONS.accountUsage),
+    pullRequestItem: ids.has(CAPABILITY_FUNCTIONS.pullRequestItem),
+    failedLog: ids.has(CAPABILITY_FUNCTIONS.failedLog),
     browser: ids.has(CAPABILITY_FUNCTIONS.browser),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),

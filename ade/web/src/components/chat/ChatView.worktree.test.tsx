@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   gone: false,
   stream: vi.fn<ChatBackend['stream']>(async function* () {}),
   newChatHere: undefined as undefined | (() => void),
+  newChatWith: undefined as undefined | ((text: string) => void),
   open: vi.fn(),
   composer: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
@@ -97,8 +98,12 @@ vi.mock('./Composer', () => ({
 }))
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  ChatAside: (props: { onNewChatHere?: () => void }) => {
+  ChatAside: (props: {
+    onNewChatHere?: () => void
+    onNewChatWith?: (text: string) => void
+  }) => {
     mocks.newChatHere = props.onNewChatHere
+    mocks.newChatWith = props.onNewChatWith
     return null
   },
 }))
@@ -329,6 +334,20 @@ it('opens another chat in this folder as it is, in the same project', async () =
       text: '',
     }),
   )
+})
+
+it('writes a task into a new chat that gets a worktree of its own', async () => {
+  await show({ ...draft, draft: undefined, projectId: 'prj_a' })
+  await act(async () => mocks.newChatWith?.('Fix it'))
+  const opened = mocks.open.mock.calls.at(-1)?.[0]
+  expect(opened).toMatchObject({
+    text: 'Fix it',
+    workingDir: '/w/acme',
+    projectId: 'prj_a',
+    ownWorktree: true,
+  })
+  expect(opened).not.toHaveProperty('keepFolder')
+  expect(mocks.stream).not.toHaveBeenCalled()
 })
 
 it('stays where it was when its worktree is gone, and says so at the next message', async () => {

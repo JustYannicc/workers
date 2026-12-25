@@ -221,6 +221,8 @@ interface ChatAsideProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** The Claude Code account the chat runs on (see ChatContextPanel). */
   claudeAccount?: string
+  /** Open a new chat with a task written into it (see ChatContextPanel). */
+  onNewChatWith?: (text: string) => void
   /** Open a new chat in this chat's folder (see ChatContextPanel). */
   onNewChatHere?: () => void
   /** Move this chat into a new worktree (see ChatContextPanel). */
@@ -272,6 +274,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   onNewChatHere,
+  onNewChatWith,
   claudeAccount,
   onMoveToWorktree,
   contextItems = null,
@@ -1017,6 +1020,7 @@ export function ChatAside({
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
       onNewChatHere={onNewChatHere}
+      onNewChatWith={onNewChatWith}
       claudeAccount={claudeAccount}
       onMoveToWorktree={onMoveToWorktree}
       onAutoFixChange={(key, seen) => {

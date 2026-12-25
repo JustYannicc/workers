@@ -3,6 +3,7 @@ import { createContext, type RefObject, useEffect } from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
+import type { MergeFacts } from '@/lib/pull-request-button'
 import {
   type CheckBucket,
   type CheckCounts,
@@ -1071,13 +1072,15 @@ export interface PullRequestRow extends PullRequestRef {
   checks: ChecksState | null
   /** How many checks run, passed and failed; null when they were not read. */
   counts: CheckCounts | null
-  /** False when this read asked for the checks and got no answer. */
+  /** False when the last read got no answer: what is shown may be old. */
   checksRead?: false
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
   autoMerge: boolean
   headRefName: string | null
+  /** How it stands for a merge; absent when nobody read it. */
+  merge?: MergeFacts
   /** Named in the conversation rather than found by the branch. */
   mentioned: boolean
 }
@@ -1092,6 +1095,11 @@ export interface GhPullRequest {
   additions?: number
   deletions?: number
   autoMergeRequest?: unknown
+  mergeable?: string
+  mergeStateStatus?: string
+  reviewDecision?: string
+  baseRefName?: string
+  headRefOid?: string
 }
 
 /**
@@ -1180,7 +1188,7 @@ export interface PullRequestSource {
 }
 
 const PR_FIELDS =
-  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest'
+  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid'
 
 /**
  * Pull requests read with `gh`, through either runner. A failure (no `gh`,
@@ -1326,7 +1334,14 @@ export function keepUnread(
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return [...rows, ...kept.map(([, row]) => row)]
+  return [
+    ...rows,
+    ...kept.map(([, row]) =>
+      row.state === 'open' || row.state === 'draft'
+        ? { ...row, checksRead: false as const }
+        : row,
+    ),
+  ]
 }
 
 /** The rows with the counts a later read of their checks brought. */
@@ -1338,7 +1353,12 @@ export function withCounts(
     const fresh = counts[pullRequestKey(row)]
     return fresh === undefined
       ? row
-      : { ...row, counts: fresh, checks: fresh && checksState(fresh) }
+      : {
+          ...row,
+          counts: fresh,
+          checks: fresh && checksState(fresh),
+          checksRead: undefined,
+        }
   })
 }
 
@@ -1383,6 +1403,17 @@ export async function readPullRequests(
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
       autoMerge: Boolean(pr.autoMergeRequest),
       headRefName: pr.headRefName ?? null,
+      ...(pr.mergeable && pr.headRefOid
+        ? {
+            merge: {
+              mergeable: pr.mergeable,
+              status: pr.mergeStateStatus ?? '',
+              review: pr.reviewDecision ?? '',
+              base: pr.baseRefName ?? '',
+              head: pr.headRefOid,
+            },
+          }
+        : {}),
       mentioned,
     })
   }

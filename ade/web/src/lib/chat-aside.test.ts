@@ -392,7 +392,11 @@ describe('pull requests', () => {
     down = ['checks']
     expect((await read(first))[0].counts?.running).toBe(1)
     down = ['list', 'view', 'checks']
-    expect(await read(first)).toEqual(first)
+    // Nobody knows how the open one stands now; the merged one stays merged.
+    expect(await read(first)).toEqual([
+      { ...first[0], checksRead: false },
+      first[1],
+    ])
     // Another branch: its own pull request goes, a mentioned one stays.
     expect((await read(first, false)).map((row) => row.number)).toEqual([4])
     // One no longer asked for goes, although another could not be read.
@@ -773,7 +777,7 @@ describe('pull requests through gh in the folder', () => {
       '--limit',
       '5',
       '--json',
-      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest',
+      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid',
     ])
   })
 

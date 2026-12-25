@@ -157,6 +157,11 @@ import {
   unlinkItem,
 } from '@/lib/linked-items'
 import { requestPanelOpen } from '@/lib/panel-context'
+import {
+  builtOn,
+  pullRequestButton,
+  whyNoLonger,
+} from '@/lib/pull-request-button'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { useRunningServers } from '@/lib/running-servers'
 import { isRunning } from '@/lib/script-runs'
@@ -219,12 +224,14 @@ import {
   ObserverStatus,
   observerTrigger,
 } from './ObserverDetailDialog'
+import { PullRequestButton } from './PullRequestButton'
 import type { ReorderTarget } from './ReorderHandle'
 import { ScriptMenuItems } from './ScriptMenuItems'
 import { ScriptsRow } from './ScriptsRow'
 import { ServersSection, serversOfChat } from './ServersSection'
 import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { useMergeWhenReady } from './use-merge-when-ready'
+import { usePullRequestTasks } from './use-pull-request-tasks'
 import { WorktreeOf } from './WorktreeOf'
 
 /** Sub-agents are what people come here for; every other section shows less. */
@@ -267,6 +274,8 @@ interface ChatContextPanelProps {
   onNewChatHere?: () => void
   /** Move this chat into a worktree made from its last commit. */
   onMoveToWorktree?: () => void
+  /** Open a new chat, in a worktree of its own, with `text` left unsent. */
+  onNewChatWith?: (text: string) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -410,6 +419,7 @@ export function ChatContextPanel({
   active = true,
   onAskAgent,
   onNewChatHere,
+  onNewChatWith,
   onMoveToWorktree,
   onDismissPullRequest,
   onAutoFixChange,
@@ -834,16 +844,20 @@ export function ChatContextPanel({
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
   const rereadPrs = () => setPrTick((tick) => tick + 1)
-  const { ask: askToMerge, dialog: mergeDialog } = useMergeWhenReady(rereadPrs)
-  const actOnPr = async (pr: PullRequestRow, action: MenuAction) => {
+  const { write: writeTask, notice: taskNotice } = usePullRequestTasks({
+    withGh,
+    onAskAgent,
+    onNewChatWith,
+  })
+  const actOnPr = async (pr: PullRequestRow, action: PrAction) => {
     const gh = await withGh()
     if (!gh) return
     busy(pr, true)
     setPrError(null)
     try {
-      const asks = action === 'merge-when-ready'
+      const asks = action === 'merge-when-ready' || action === 'merge'
       const error = asks
-        ? await askToMerge(gh, pr)
+        ? await askToMerge(gh, pr, action === 'merge')
         : await runPullRequestAction(gh, pr, action)
       if (error) setPrError(`#${pr.number}: ${error}`)
       else if (!asks) rereadPrs()
@@ -858,6 +872,33 @@ export function ChatContextPanel({
     () => autoFixState({ sessionMetadata }),
     [sessionMetadata],
   )
+  const buttonOf = (pr: PullRequestRow) =>
+    pullRequestButton(pr, {
+      autoFix: pullRequestKey(pr) in autoFixing,
+      onTopOf: builtOn(pr, listedPrs),
+    })
+  // The question stays as it was asked; what the rows learn meanwhile can
+  // only take the answer away.
+  const { ask: askToMerge, dialog: mergeDialog } = useMergeWhenReady(
+    rereadPrs,
+    (asked, head) => {
+      const key = pullRequestKey(asked)
+      const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
+      return whyNoLonger(row, head, row && builtOn(row, listedPrs))
+    },
+  )
+  const writePrTask = async (
+    pr: PullRequestRow,
+    kind: 'fix' | 'resolve',
+    newChat = false,
+  ) => {
+    busy(pr, true)
+    try {
+      await writeTask(pr, kind, newChat)
+    } finally {
+      busy(pr, false)
+    }
+  }
   const setAutoFix = async (pr: PullRequestRow, on: boolean) => {
     if (!onAutoFixChange) return
     if (!on) {
@@ -1183,8 +1224,9 @@ export function ChatContextPanel({
     !!expanded.files,
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
-  const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
-  const runningPrs = listedPrs.filter((pr) => pr.checks === 'pending')
+  const readPrs = listedPrs.filter((pr) => pr.checksRead !== false)
+  const failingPrs = readPrs.filter((pr) => pr.checks === 'fail').length
+  const runningPrs = readPrs.filter((pr) => pr.checks === 'pending')
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -1634,6 +1676,11 @@ export function ChatContextPanel({
         >
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
+            const next = buttonOf(pr)
+            const task =
+              next?.kind === 'fix' || next?.kind === 'resolve'
+                ? next.kind
+                : null
             return (
               <Row
                 key={`${pr.repo}#${pr.number}`}
@@ -1651,8 +1698,7 @@ export function ChatContextPanel({
                 ariaLabel={[
                   `#${pr.number} ${pr.title}`,
                   stateRead && PR_STATE_LABEL[pr.state],
-                  pr.checks &&
-                    checksText(pr).replace(/^(?!checks )/, 'checks: '),
+                  checksText(pr)?.replace(/^(?!checks )/i, 'checks: '),
                 ]
                   .filter(Boolean)
                   .join(', ')}
@@ -1675,8 +1721,23 @@ export function ChatContextPanel({
                     </span>
                   )
                 }
+                button={
+                  next && (!task || onAskAgent) ? (
+                    <PullRequestButton
+                      state={next}
+                      number={pr.number}
+                      busy={!!prBusy[pullRequestKey(pr)]}
+                      onAct={(kind) =>
+                        void (kind === 'fix' || kind === 'resolve'
+                          ? writePrTask(pr, kind)
+                          : actOnPr(pr, kind))
+                      }
+                    />
+                  ) : null
+                }
+                // The line below says it too: with a button there is no room.
                 meta={
-                  stateRead ? (
+                  stateRead && !next ? (
                     <span
                       data-pr-state={pr.state}
                       className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint"
@@ -1693,6 +1754,17 @@ export function ChatContextPanel({
                         ? () => {
                             const origin = prOrigin(pr)
                             if (origin) show(origin)
+                          }
+                        : undefined
+                    }
+                    newChatTask={
+                      task && onNewChatWith
+                        ? {
+                            label:
+                              task === 'fix'
+                                ? 'Fix in a new chat'
+                                : 'Resolve in a new chat',
+                            onSelect: () => void writePrTask(pr, task, true),
                           }
                         : undefined
                     }
@@ -2449,6 +2521,7 @@ export function ChatContextPanel({
           }}
         />
         {mergeDialog}
+        {taskNotice}
         <LiveRegion announcement={announcement} />
       </div>
     </SectionMover.Provider>
@@ -2599,8 +2672,15 @@ function ticketTouchText(row: TicketRow): string {
 }
 
 /** The counts, or one word where only the state is known. */
-function checksText({ counts, checks }: PullRequestRow): string {
+function checksText({
+  counts,
+  checks,
+  checksRead,
+}: PullRequestRow): string | null {
+  // Neither "none" nor what they were: nobody knows.
+  if (checksRead === false) return 'Checks unavailable'
   if (counts) return checksLabel(counts)
+  if (!checks) return null
   return checks === 'fail'
     ? 'checks failing'
     : checks === 'pending'
@@ -2618,7 +2698,9 @@ function PullRequestFacts({
   return (
     <>
       {/* First: the line is cut at its end, and this is what changes. */}
-      {pr.checks ? (
+      {pr.checksRead === false ? (
+        <span className="text-ink">{checksText(pr)}</span>
+      ) : pr.checks ? (
         <>
           <StatusDot
             tone={
@@ -2651,6 +2733,7 @@ function PullRequestFacts({
 }
 
 type MenuAction = PullRequestAction | 'merge-when-ready'
+type PrAction = MenuAction | 'merge'
 
 /**
  * A pull request's actions. Auto-fix and merge when ready show their state
@@ -2668,7 +2751,10 @@ function PullRequestMenu({
   linked,
   onDismiss,
   onShow,
+  newChatTask,
 }: {
+  /** The button's task, in a chat of its own. */
+  newChatTask?: { label: string; onSelect: () => void }
   /** Linked to the chat, rather than found by its branch or a mention. */
   linked: boolean
   /** "Show in conversation", when the PR was named in a loaded row or entry. */
@@ -2737,6 +2823,12 @@ function PullRequestMenu({
         {live ? (
           <>
             <DropdownMenuSeparator />
+            {newChatTask ? (
+              <DropdownMenuItem onSelect={newChatTask.onSelect}>
+                <MessagesSquare aria-hidden className="size-4 text-ink-faint" />
+                {newChatTask.label}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuCheckboxItem
               box
               checked={autoFix}

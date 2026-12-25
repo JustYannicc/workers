@@ -189,6 +189,7 @@ import {
 } from '@/lib/onboarding/open'
 import { projectOfChat } from '@/lib/project-scripts'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
+import { appendTask } from '@/lib/pull-request-task'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
@@ -3869,11 +3870,10 @@ export function ChatView({
         void handleSubmit({ text, attachments: [] })
         return
       }
-      const typed = conversationsCtx?.getDraftText(conversation.id)?.trim()
-      conversationsCtx?.setDraftText(
-        conversation.id,
-        typed ? `${typed}\n\n${text}` : text,
-      )
+      const typed = conversationsCtx?.getDraftText(conversation.id) ?? ''
+      const next = appendTask(typed, text)
+      if (next === typed) return
+      conversationsCtx?.setDraftText(conversation.id, next)
       setComposerGeneration((generation) => generation + 1)
     },
     [handleSubmit, conversationsCtx, conversation.id],
@@ -4903,6 +4903,21 @@ export function ChatView({
             attachments: [],
           })
       : undefined
+  // The same with a worktree of its own, for a task written beforehand.
+  const newChatWith =
+    onOpenNewChat && conversation.workingDir
+      ? (text: string) =>
+          onOpenNewChat({
+            text,
+            model: conversation.model ?? null,
+            thinkingLevel,
+            workingDir: conversation.workingDir ?? null,
+            ownWorktree: true,
+            projectId: conversation.projectId,
+            systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+            attachments: [],
+          })
+      : undefined
   const handoffDialog = (
     <ConfirmDialog
       open={handoffProfile !== null}
@@ -5735,6 +5750,7 @@ export function ChatView({
               }}
               onAskAgent={askAgent}
               onNewChatHere={newChatHere}
+              onNewChatWith={newChatWith}
               claudeAccount={accountResolution?.account ?? undefined}
               onMoveToWorktree={mover.move}
             />

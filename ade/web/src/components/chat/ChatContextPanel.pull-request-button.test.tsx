@@ -1,0 +1,423 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  type ChatCapabilities,
+  setChatCapabilitiesForTests,
+} from '@/lib/chat-capabilities'
+import { resetFoldedGroups } from '@/lib/context-groups'
+import type { Conversation } from '@/types/chat'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/** A made-up GitHub: nothing here reaches the real one. */
+const github = vi.hoisted(() => ({
+  pr: {} as Record<string, unknown>,
+  /** Null: the read fails. */
+  checks: [] as Record<string, unknown>[] | null,
+  item: null as unknown,
+  steps: [] as unknown[],
+  refuse: null as string | null,
+  calls: [] as string[],
+}))
+
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    call: async (fn: string, payload: { args?: string[] }) => {
+      const args = payload.args ?? []
+      if (fn === 'ade::context::list') return { items: [] }
+      if (fn === 'shell::exec')
+        return {
+          exit_code: 0,
+          stdout: args.includes('status')
+            ? '## fix/till...origin/fix/till\n'
+            : args.includes('remote')
+              ? 'git@github.com:o/r.git\n'
+              : '',
+        }
+      github.calls.push(fn === 'github::exec' ? args.join(' ') : fn)
+      if (fn === 'github::item') return github.item
+      if (fn === 'github::run::failed-log') return { steps: github.steps }
+      if (fn !== 'github::exec') throw new Error(fn)
+      const said = (value: unknown) => ({
+        value: { exit_code: 0, stdout: JSON.stringify(value), stderr: '' },
+      })
+      if (args[1] === 'list') return said([github.pr])
+      if (args[1] === 'view') return said(github.pr)
+      if (args[1] === 'checks') {
+        if (!github.checks) throw new Error('no network')
+        return github.checks.length > 0
+          ? said(github.checks)
+          : {
+              value: {
+                exit_code: 1,
+                stdout: '',
+                stderr: 'no checks reported on the branch',
+              },
+            }
+      }
+      return {
+        value: {
+          exit_code: github.refuse ? 1 : 0,
+          stdout: '',
+          stderr: github.refuse ?? '',
+        },
+      }
+    },
+  }),
+}))
+vi.mock('@/lib/panel-context', () => ({ requestPanelOpen: vi.fn() }))
+
+import { ChatContextPanel } from './ChatContextPanel'
+
+const ask = vi.fn()
+const newChat = vi.fn()
+let root: Root | null = null
+let view: HTMLElement
+
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i += 1)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+async function render({
+  metadata,
+  capabilities = {},
+}: {
+  metadata?: Record<string, unknown>
+  capabilities?: Partial<ChatCapabilities>
+} = {}) {
+  await act(async () => setChatCapabilitiesForTests(capabilities))
+  if (!root) {
+    view = document.body.appendChild(document.createElement('div'))
+    root = createRoot(view)
+  }
+  const conversation: Conversation = {
+    id: 'main',
+    title: 'main',
+    model: null,
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    workingDir: '/work/repo',
+    sessionMetadata: metadata,
+  }
+  await act(async () =>
+    root?.render(
+      <TooltipProvider delay={0}>
+        <ChatContextPanel
+          conversation={conversation}
+          conversations={[conversation]}
+          connectionState="connected"
+          observers={[]}
+          onDisposeObserver={() => {}}
+          onOpenConversation={() => {}}
+          shellAvailable
+          githubAvailable
+          onAskAgent={ask}
+          onNewChatWith={newChat}
+          onDismissPullRequest={() => {}}
+          onAutoFixChange={() => {}}
+        />
+      </TooltipProvider>,
+    ),
+  )
+  await settle()
+}
+/** The panel reads its pull requests again, as it does when the window does. */
+const reread = async () => {
+  await act(async () => void window.dispatchEvent(new Event('focus')))
+  await settle()
+}
+
+const section = () =>
+  view.querySelector<HTMLElement>(
+    'section[aria-label="Pull requests and issues"]',
+  )
+const button = (name: string) =>
+  [...document.querySelectorAll('button')].find(
+    (el) => (el.getAttribute('aria-label') ?? el.textContent)?.trim() === name,
+  )
+const press = async (name: string) => {
+  const target = button(name)
+  expect(target, name).toBeDefined()
+  await act(async () => target?.click())
+  await settle()
+}
+const next = () =>
+  [...(section()?.querySelectorAll('button') ?? [])]
+    .map((el) => el.getAttribute('aria-label') ?? '')
+    .filter((name) => /^(Resolve|Ready|Fix|Merge) #/.test(name))
+const question = () =>
+  document.querySelector<HTMLElement>('[role="alertdialog"]')
+const confirm = () =>
+  [...(question()?.querySelectorAll('button') ?? [])].find((el) =>
+    /^(Merge|Retry merge)$/.test(el.textContent ?? ''),
+  )
+const wrote = () =>
+  github.calls.filter((call) => /^pr (merge|ready)/.test(call))
+
+const PASSED = [{ name: 'test', bucket: 'pass' }]
+const FAILED = [
+  { name: 'test', bucket: 'pass' },
+  {
+    name: 'lint',
+    bucket: 'fail',
+    link: 'https://github.com/o/r/actions/runs/7/job/70',
+  },
+]
+
+beforeEach(() => {
+  window.localStorage.clear()
+  resetFoldedGroups()
+  ask.mockReset()
+  newChat.mockReset()
+  Object.assign(github, {
+    pr: {
+      number: 9,
+      title: 'Fix the till',
+      url: 'https://github.com/o/r/pull/9',
+      state: 'OPEN',
+      isDraft: false,
+      headRefName: 'fix/till',
+      headRefOid: 'c0ffee1234567890',
+      baseRefName: 'main',
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      reviewDecision: 'APPROVED',
+    },
+    checks: PASSED,
+    item: null,
+    steps: [],
+    refuse: null,
+    calls: [],
+  })
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  root = null
+  document.body.innerHTML = ''
+  setChatCapabilitiesForTests(null)
+})
+
+describe("the button on a pull request's row", () => {
+  it('is one, for what comes next, with no read of its own', async () => {
+    await render()
+    expect(next()).toEqual(['Merge #9'])
+    expect(github.calls.map((call) => call.split(' ')[1])).toEqual([
+      'list',
+      'checks',
+    ])
+    github.checks = FAILED
+    await reread()
+    expect(next()).toEqual(['Fix #9'])
+    github.checks = [{ bucket: 'pending' }]
+    await reread()
+    expect(next()).toEqual([])
+    Object.assign(github.pr, { isDraft: true })
+    await reread()
+    expect(next()).toEqual(['Ready #9'])
+    Object.assign(github.pr, { mergeable: 'CONFLICTING' })
+    await reread()
+    expect(next()).toEqual(['Resolve #9'])
+    Object.assign(github.pr, { state: 'MERGED' })
+    await reread()
+    expect(next()).toEqual([])
+  })
+
+  it('says that the checks are unavailable, and offers nothing', async () => {
+    await render()
+    github.checks = null
+    await reread()
+    expect(section()?.textContent).toContain('Checks unavailable')
+    expect(section()?.textContent).not.toContain('1 passed')
+    expect(next()).toEqual([])
+    github.checks = PASSED
+    await reread()
+    expect(section()?.textContent).toContain('1 passed')
+    expect(next()).toEqual(['Merge #9'])
+  })
+
+  it('is grey with its reason when something is in the way', async () => {
+    Object.assign(github.pr, {
+      mergeStateStatus: 'BLOCKED',
+      reviewDecision: 'REVIEW_REQUIRED',
+    })
+    await render()
+    const merge = button('Merge #9')
+    expect(merge?.getAttribute('aria-disabled')).toBe('true')
+    const reason = merge?.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(reason)?.textContent).toBe(
+      'A review is missing.',
+    )
+    await press('Merge #9')
+    expect(question()).toBeNull()
+    expect(wrote()).toEqual([])
+  })
+
+  it('marks a draft as ready at once', async () => {
+    Object.assign(github.pr, { isDraft: true })
+    await render()
+    await press('Ready #9')
+    expect(question()).toBeNull()
+    expect(wrote()).toEqual(['pr ready 9 -R o/r'])
+  })
+
+  it('leaves the work to Auto-fix while that is on', async () => {
+    github.checks = FAILED
+    await render({
+      metadata: {
+        context_autofix: { 'o/r#9': { url: 'https://github.com/o/r/pull/9' } },
+      },
+    })
+    expect(next()).toEqual([])
+    expect(section()?.textContent).toContain('Auto-fix is on')
+  })
+})
+
+describe('Fix and Resolve', () => {
+  it('write into the composer, with the log, and send nothing', async () => {
+    github.checks = FAILED
+    github.steps = [{ job: 'lint', lines: ['unused import'], left_out: 0 }]
+    await render({ capabilities: { failedLog: true } })
+    await press('Fix #9')
+    expect(ask).toHaveBeenCalledOnce()
+    const [task, send] = ask.mock.calls[0] ?? []
+    expect(send).toBe(false)
+    expect(task).toContain('- `lint`')
+    expect(task).not.toContain('- `test`')
+    expect(task).toContain('```text\nunused import\n```')
+    expect(document.body.textContent).toContain("It's in the composer.")
+    expect(wrote()).toEqual([])
+  })
+
+  it('name the branches of a conflict', async () => {
+    Object.assign(github.pr, { mergeable: 'CONFLICTING' })
+    await render()
+    await press('Resolve #9')
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/conflicts[\s\S]*`fix\/till`[\s\S]*`main`/),
+      false,
+    )
+  })
+
+  it('can go into a chat of their own, from the menu', async () => {
+    github.checks = FAILED
+    await render()
+    await press('Actions for o/r#9')
+    const item = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((el) => el.textContent === 'Fix in a new chat')
+    await act(async () => item?.click())
+    await settle()
+    expect(newChat).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('- `lint`'),
+    )
+    expect(ask).not.toHaveBeenCalled()
+  })
+})
+
+describe('Merge', () => {
+  it('always asks, and merges the commit the question named', async () => {
+    await render()
+    await press('Merge #9')
+    expect(wrote()).toEqual([])
+    for (const part of [
+      'Merge o/r#9?',
+      'Fix the till',
+      'c0ffee1',
+      'from fix/till into main',
+      'squashed',
+      'Checks: 1 passed.',
+    ])
+      expect(question()?.textContent).toContain(part)
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(wrote()).toEqual([
+      'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+    ])
+    expect(question()).toBeNull()
+  })
+
+  it('says when no checks ran', async () => {
+    github.checks = []
+    await render()
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('No checks ran.')
+  })
+
+  it('merges the way the repository does, where the worker knows it', async () => {
+    github.item = {
+      pull: { base: 'main', methods: ['rebase', 'squash'], queue: false },
+      can: { merge: true },
+    }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('rebased')
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(wrote()[0]).toContain('--rebase --match-head-commit')
+  })
+
+  it.each([
+    [{ can: { merge: false } }, 'This account may not merge there.'],
+    [{ queue: true }, 'main takes pull requests through a merge queue.'],
+  ])('asks nothing where it could not go in: %o', async (over, words) => {
+    github.item = {
+      pull: { base: 'main', methods: ['squash'], queue: false, ...over },
+      can: { merge: true },
+      ...('can' in over ? over : {}),
+    }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    expect(question()).toBeNull()
+    expect(section()?.textContent).toContain(words)
+  })
+
+  it('does not merge a commit pushed since, and says so', async () => {
+    await render()
+    await press('Merge #9')
+    // The panel hasn't read it again yet.
+    Object.assign(github.pr, { headRefOid: 'badcafe123' })
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(wrote()).toEqual([])
+    expect(question()?.textContent).toContain('A newer commit, badcafe')
+  })
+
+  it('takes the answer away once it is no longer right', async () => {
+    await render()
+    await press('Merge #9')
+    expect(confirm()?.disabled).toBe(false)
+    github.checks = [{ bucket: 'pending' }]
+    await reread()
+    // The question itself never changes.
+    expect(question()?.textContent).toContain('Checks: 1 passed.')
+    expect(question()?.textContent).toContain('Its checks are running.')
+    expect(confirm()?.disabled).toBe(true)
+    github.checks = null
+    await reread()
+    expect(question()?.textContent).toContain("GitHub doesn't answer now")
+    expect(confirm()?.disabled).toBe(true)
+    github.checks = PASSED
+    Object.assign(github.pr, { headRefOid: 'badcafe123' })
+    await reread()
+    expect(question()?.textContent).toContain('A newer commit, badcafe')
+    expect(confirm()?.disabled).toBe(true)
+  })
+
+  it("shows GitHub's refusal in the question", async () => {
+    github.refuse = 'GraphQL: Base branch was modified'
+    await render()
+    await press('Merge #9')
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(question()?.textContent).toContain('Base branch was modified')
+  })
+})

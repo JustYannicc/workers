@@ -1,0 +1,123 @@
+// Adapted from T3 Code
+// (apps/web/src/components/pullRequest/pullRequestDetail.logic.ts).
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+
+/** Which one button a pull request's row has: the thing to do next. */
+import type { PullRequestRow } from '@/lib/chat-aside'
+import type { ChecksState } from '@/lib/pull-request-checks'
+
+/** How it stands for a merge, as GitHub said with the row's own read. */
+export interface MergeFacts {
+  /** MERGEABLE, CONFLICTING, or UNKNOWN while GitHub works it out. */
+  mergeable: string
+  /** GitHub's mergeStateStatus: CLEAN, BLOCKED, BEHIND… */
+  status: string
+  /** APPROVED, REVIEW_REQUIRED, CHANGES_REQUESTED, or nothing. */
+  review: string
+  base: string
+  /** The newest commit. */
+  head: string
+}
+
+export type PullRequestButton =
+  | { kind: 'resolve' | 'ready' | 'fix' }
+  /** The agent is on it already: said in the place of Fix and Resolve. */
+  | { kind: 'auto-fix' }
+  /** `blocked`: why it can't be merged now. */
+  | { kind: 'merge'; blocked: string | null }
+
+/** Conflicts first, then draft, failing checks, and only then the merge. */
+export function pullRequestButton(
+  pr: PullRequestRow,
+  {
+    autoFix,
+    /** The open pull request whose branch this one goes into. */
+    onTopOf,
+  }: { autoFix: boolean; onTopOf?: number },
+): PullRequestButton | null {
+  const { merge } = pr
+  if (pr.state !== 'open' && pr.state !== 'draft') return null
+  // Nobody knows how it stands: no button that says otherwise.
+  if (!merge || pr.checksRead === false) return null
+  if (isConflicting(merge)) return { kind: autoFix ? 'auto-fix' : 'resolve' }
+  if (pr.state === 'draft') return { kind: 'ready' }
+  if (pr.checks === 'fail') return { kind: autoFix ? 'auto-fix' : 'fix' }
+  // GitHub merges it by itself, or it isn't known yet whether it can.
+  if (pr.checks === 'pending' || pr.autoMerge || isUnknown(merge)) return null
+  return { kind: 'merge', blocked: mergeBlocked(merge, onTopOf) }
+}
+
+function isConflicting({
+  mergeable,
+  status,
+}: Pick<MergeFacts, 'mergeable' | 'status'>): boolean {
+  return mergeable === 'CONFLICTING' || status === 'DIRTY'
+}
+
+function isUnknown({
+  mergeable,
+  status,
+}: Pick<MergeFacts, 'mergeable' | 'status'>): boolean {
+  return mergeable !== 'MERGEABLE' || status === 'UNKNOWN' || !status
+}
+
+/** Why it can't be merged now, in words; null when it can. */
+export function whyNoMerge(
+  merge: Omit<MergeFacts, 'head'>,
+  checks: ChecksState | null,
+  onTopOf?: number,
+): string | null {
+  if (isConflicting(merge)) return `It conflicts with ${merge.base}.`
+  if (checks === 'fail') return 'A check failed.'
+  if (checks === 'pending') return 'Its checks are running.'
+  if (isUnknown(merge))
+    return 'GitHub is still working out whether it can be merged. Try again in a moment.'
+  return mergeBlocked(merge, onTopOf)
+}
+
+export const newerCommit = (head: string) =>
+  `A newer commit, ${head.slice(0, 7)}, was pushed meanwhile. Close this and look at it first.`
+
+/** The same for a question about commit `head`, as the row is by now. */
+export function whyNoLonger(
+  pr: PullRequestRow | undefined,
+  head: string,
+  onTopOf?: number,
+): string | null {
+  if (!pr?.merge) return null
+  if (pr.checksRead === false)
+    return "GitHub doesn't answer now, so nobody knows how it stands."
+  if (pr.state !== 'open') return `It is ${pr.state} now.`
+  if (pr.merge.head !== head) return newerCommit(pr.merge.head)
+  return whyNoMerge(pr.merge, pr.checks, onTopOf)
+}
+
+/** What GitHub or its rules have against a merge now. */
+export function mergeBlocked(
+  { status, review, base }: Pick<MergeFacts, 'status' | 'review' | 'base'>,
+  onTopOf?: number,
+): string | null {
+  if (onTopOf !== undefined)
+    return `It builds on #${onTopOf}, which has to go in first.`
+  if (status === 'BEHIND')
+    return `Its branch is behind ${base} and has to be updated first.`
+  if (['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status)) return null
+  if (review === 'REVIEW_REQUIRED') return 'A review is missing.'
+  if (review === 'CHANGES_REQUESTED') return 'A reviewer asked for changes.'
+  return `GitHub doesn't let it in: a rule of ${base} isn't met, or this account may not merge there.`
+}
+
+/** The open pull request of the same repository `pr` is built on. */
+export function builtOn(
+  pr: PullRequestRow,
+  rows: readonly PullRequestRow[],
+): number | undefined {
+  return rows.find(
+    (other) =>
+      other.repo === pr.repo &&
+      other.number !== pr.number &&
+      (other.state === 'open' || other.state === 'draft') &&
+      other.headRefName !== null &&
+      other.headRefName === pr.merge?.base,
+  )?.number
+}
