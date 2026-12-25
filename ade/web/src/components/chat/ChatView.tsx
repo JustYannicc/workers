@@ -2672,6 +2672,7 @@ export function ChatView({
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
+          calledNamespace: event.calledNamespace,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -3934,6 +3935,7 @@ export function ChatView({
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
+                calledNamespace: event.calledNamespace,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }
