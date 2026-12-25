@@ -633,6 +633,17 @@
           "name": {
             "type": "string"
           },
+          "of": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Of"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What goes there: a text when it is missing."
+          },
           "required": {
             "type": "boolean"
           },
@@ -654,11 +665,58 @@
         ],
         "type": "object"
       },
+      "Of": {
+        "description": "What a field takes that is no text.",
+        "oneOf": [
+          {
+            "enum": [
+              "number",
+              "labels"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "True or false.",
+            "enum": [
+              "boolean"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The `on` of a line, as it was read.",
+            "enum": [
+              "line"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Several comments, each `{ on, body }`.",
+            "enum": [
+              "line_comments"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A list with the `id` of each, as `labels` is.",
+            "enum": [
+              "people"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The `id` of one.",
+            "enum": [
+              "milestone"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "On": {
-        "description": "Where in the code a thread is. Neither line when the code moved.",
+        "description": "A line of a diff, or several. An added one has `new_line`, a removed one `old_line`, one that is only shown for context both.",
         "properties": {
           "head_sha": {
-            "description": "The newest commit, to which these lines belong.",
+            "description": "The newest commit when this was read.",
             "type": "string"
           },
           "new_line": {
@@ -679,8 +737,47 @@
               "null"
             ]
           },
+          "old_path": {
+            "description": "Its name before, when it moved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outdated": {
+            "description": "True of a thread whose lines are gone: these are then the ones it was written on, and nothing new can be written there.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "path": {
+            "description": "The file, by the name it has now.",
             "type": "string"
+          },
+          "start_new_line": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "start_old_line": {
+            "description": "The first line, when there are several: `old_line` or `new_line` is then the last one.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "Which diff these lines are of, where the commit alone does not say it: a pull request that goes into another branch has other old lines. Opaque: it goes back as it came.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1034,7 +1131,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only of a thread, as the rest."
+            "description": "Only of a thread, as the rest. GitHub names a line that did not change by one of its two numbers."
           },
           "replies": {
             "items": {

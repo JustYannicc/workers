@@ -8,6 +8,7 @@ pub mod comments;
 pub mod commits;
 pub mod info;
 pub mod issue;
+pub mod lines;
 pub mod passthrough;
 pub mod people;
 pub mod pr;

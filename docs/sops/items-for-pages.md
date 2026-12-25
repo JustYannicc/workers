@@ -96,12 +96,40 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `function_id`, `input` | The worker's own function, and the part of its input that is fixed. For a merge that is the commit **and** the base that were read |
 | `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
-| `choices?`, `needs?` | What there is to choose from, and what has to be filled in. A choice can have `needs` of its own |
+| `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]`. A choice can have `needs` of its own |
+
+`of` says what goes into a field: a text when it is missing, `boolean`,
+`number`, `line`, `line_comments`, `people`, `labels` or `milestone`.
 
 An entry of `talk` and an answer in a thread have a `can` as well, for what
 belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
 says nothing to whoever approves a call, so `edit` and `delete` carry the text
 that was read, and the worker refuses when it is another one by then.
+
+### A comment on a line
+
+A thread says where it is in `on`, and a comment is written with the same
+object, so that a page never needs to know how the service counts lines:
+`{ path, old_path?, old_line?, new_line?, start_old_line?, start_new_line?, outdated?, head_sha, version? }`
+
+- An added line has `new_line`, a removed one `old_line`, one that did not
+  change both. `path` is always the name the file has now.
+- `start_old_line` or `start_new_line` is the first line of several, and
+  `old_line` or `new_line` the last.
+- `outdated: true` on a thread whose lines are gone. The numbers are then those
+  it was written on. A thread on the whole file has none.
+- A service that names a thread's line by one side only gives that one.
+- In a write the page sends `on` as it read it. A field of `needs` with
+  `of: "line"` takes one, and one with `of: "line_comments"` several comments
+  for a single review, each `{ on, body }`. The function takes `on` beside its
+  own fields, and turns it into what the service wants.
+- `version` is an opaque text that says which diff the line is of, and goes back
+  as it came. It changes when the same commit is compared with something else.
+- Refuse it with `head_moved` when `head_sha` is no longer the newest commit:
+  the line may be another one by then. Refuse it with `base_moved` when `version`
+  is of another diff.
+
+A review that only comments needs a text or comments on lines: one of the two.
 
 Offer nothing that destroys: an edit that replaces a whole text has no field for
 it when the text was `cut`. Say in `blocked` only what the service says. A check

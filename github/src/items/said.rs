@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::can::{Action, Blocked};
+use super::can::{Action, Blocked, Of};
 use super::talk::Room;
 use crate::functions::{attention, comments, pulls};
 use crate::reads::item::{Entry, Thread, ThreadComment};
@@ -54,7 +54,7 @@ fn said(c: &Said, room: &Room) -> Vec<Action> {
     // for each of a thousand comments.
     let react = to("react", comments::REACT_ID).needs("reaction", "Reaction", true);
     let react = react.values(&REACTIONS);
-    all.push(react.needs("on", "Give it, or take it back", true));
+    all.push(react.takes("on", "Give it, or take it back", true, Of::Boolean));
     all
 }
 

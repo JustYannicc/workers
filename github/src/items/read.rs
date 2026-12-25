@@ -369,9 +369,10 @@ fn answer(
         repo: &named,
         number,
         head_sha,
+        base: item.branch.as_ref().map_or("", |b| b.base.as_str()),
         archived: is_archived(node),
-        silenced: silenced(node, found),
-        no_review: no_review(node, found),
+        silenced: silenced(node, found.can.triage),
+        no_review: no_review(node, found.can.triage),
         auto_merge: found
             .pull
             .as_ref()

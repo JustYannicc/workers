@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::can::Action;
+use super::can::{Action, Of};
 use super::format::ProblemCode;
 use super::read::{ReadResponse, read};
 use super::read_tests::{PULL, action};
@@ -15,12 +15,12 @@ use crate::reads::demo::{Day, asked};
 
 const ISSUE: &str = "issue:github.com/acme/shop#478";
 
-async fn opened(day: &Day, id: &str) -> ReadResponse {
+pub(super) async fn opened(day: &Day, id: &str) -> ReadResponse {
     read(&day.cfg, &asked(json!({ "id": id }))).await.unwrap()
 }
 
 /// It becomes the day with the first question, and changes then.
-async fn day(change: impl FnOnce(&mut Value)) -> Day {
+pub(super) async fn day(change: impl FnOnce(&mut Value)) -> Day {
     let day = Day::new().await;
     opened(&day, PULL).await;
     day.change(change);
@@ -49,7 +49,7 @@ fn fields(action: &Action) -> Vec<&str> {
     needs.map(|need| need.field.as_str()).collect()
 }
 
-fn item(state: &mut Value, number: u64) -> &mut Value {
+pub(super) fn item(state: &mut Value, number: u64) -> &mut Value {
     let mut items = state["items"].as_array_mut().unwrap().iter_mut();
     items.find(|item| item["number"] == number).unwrap()
 }
@@ -392,9 +392,11 @@ async fn an_issue_says_what_it_repeats() {
     let close = action(&got, "close");
     for choice in close.choices.as_ref().unwrap() {
         let needs = choice.needs.iter().flatten();
-        let needs: Vec<_> = needs.map(|n| (n.field.as_str(), n.required)).collect();
-        let wants: &[(&str, bool)] = match choice.id.as_str() {
-            "duplicate" => &[("duplicate_of", true)],
+        let needs: Vec<_> = needs
+            .map(|n| (n.field.as_str(), n.required, n.of))
+            .collect();
+        let wants: &[(&str, bool, Option<Of>)] = match choice.id.as_str() {
+            "duplicate" => &[("duplicate_of", true, Some(Of::Number))],
             _ => &[],
         };
         assert_eq!(needs, wants, "{}", choice.id);

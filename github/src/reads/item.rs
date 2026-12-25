@@ -308,6 +308,15 @@ pub struct Thread {
     /// The signed-in person may resolve it, or open it again when it is.
     #[serde(skip)]
     pub can_turn: bool,
+    /// The first line it was written on, when there were several.
+    #[serde(skip)]
+    pub original_start: Option<u64>,
+    /// The side of the first line: it can be on the other one.
+    #[serde(skip)]
+    pub start_side: Option<String>,
+    /// It is on the file as a whole, and on none of its lines.
+    #[serde(skip)]
+    pub on_file: bool,
 }
 
 /// A comment in a thread.
@@ -342,7 +351,7 @@ pub(crate) fn threads_of(comments: usize) -> String {
     format!(
         "
 fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
-  id isResolved isOutdated path line startLine originalLine diffSide viewerCanResolve viewerCanUnresolve
+  id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType viewerCanResolve viewerCanUnresolve
   comments(first: {comments}) {{ totalCount nodes {{
     id fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
     isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete
@@ -536,6 +545,9 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                     side: some(&t["diffSide"]).unwrap_or_else(|| "RIGHT".into()),
                     resolved,
                     can_turn: t[turn] == true,
+                    original_start: t["originalStartLine"].as_u64(),
+                    start_side: some(&t["startDiffSide"]),
+                    on_file: t["subjectType"] == "FILE",
                     outdated: t["isOutdated"] == true,
                     hunk: first["diffHunk"].as_str().and_then(facts::hunk_end),
                     more: total.saturating_sub(comments.len() as u64),

@@ -599,7 +599,8 @@ class Graph:
         threads = []
         for t in i['threads']:
             comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author']), **demo_work.of_comment(self, i, c, 'PullRequestReviewComment')} for c in t['comments']]
-            threads.append({**t, 'id': demo_work.thread_id(i, t), 'viewerCanResolve': self.writes() and not t['isResolved'], 'viewerCanUnresolve': self.writes() and t['isResolved'], 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
+            started = {'originalStartLine': t['startLine'], 'startDiffSide': t['diffSide'] if t['startLine'] else None, 'subjectType': 'LINE'}
+            threads.append({**started, **t, 'id': demo_work.thread_id(i, t), 'viewerCanResolve': self.writes() and not t['isResolved'], 'viewerCanUnresolve': self.writes() and t['isResolved'], 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.
         unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
         merge = 'UNKNOWN' if self.s.get('unsettled', 0) > 0 else merge
@@ -1163,8 +1164,9 @@ def rest(state, graph, now, args, stdin):
         print(reviewed(state, item, kind, given.get('body', ''), now, given.get('commit_id'), comments))
         for c in comments:
             state['id'] += 1
+            side = c.get('side', 'RIGHT')
             item['threads'].append({'isResolved': False, 'isOutdated': False, 'path': c['path'], 'line': c['line'], 'startLine': c.get('start_line'), 'originalLine': c['line'],
-                                    'diffSide': c.get('side', 'RIGHT'), 'comments': [{'fullDatabaseId': str(state['id']), 'author': state['login'], 'body': c['body'],
+                                    'diffSide': side, 'startDiffSide': c.get('start_side', side) if 'start_line' in c else None, 'comments': [{'fullDatabaseId': str(state['id']), 'author': state['login'], 'body': c['body'],
                                                                                      'createdAt': iso(now), 'diffHunk': '', 'pullRequestReview': {'fullDatabaseId': item['talk'][-1]['fullDatabaseId']}}]})
     elif re.fullmatch(r'reviews/\d+/dismissals', what) and method == 'PUT':
         review = next((t for t in item['talk'] if t.get('fullDatabaseId') == what.split('/')[1]), None)

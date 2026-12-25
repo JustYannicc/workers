@@ -24,6 +24,8 @@ mod names;
 pub mod on_change;
 #[cfg(all(test, unix))]
 mod on_change_tests;
+#[cfg(all(test, unix))]
+mod on_tests;
 mod parts;
 mod problems;
 pub mod read;

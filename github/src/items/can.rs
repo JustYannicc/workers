@@ -65,6 +65,27 @@ pub struct Need {
     /// What it can be, when it is one of a few.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
+    /// What goes there: a text when it is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<Of>,
+}
+
+/// What a field takes that is no text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Of {
+    /// True or false.
+    Boolean,
+    Number,
+    /// The `on` of a line, as it was read.
+    Line,
+    /// Several comments, each `{ on, body }`.
+    LineComments,
+    /// A list with the `id` of each, as `labels` is.
+    People,
+    Labels,
+    /// The `id` of one.
+    Milestone,
 }
 
 impl Action {
@@ -116,11 +137,20 @@ impl Action {
         self
     }
 
+    /// The same for a field that takes no text.
+    pub(super) fn takes(mut self, field: &str, name: &str, required: bool, of: Of) -> Self {
+        let need = Need {
+            of: Some(of),
+            ..Need::new(field, name, required)
+        };
+        self.needs.get_or_insert_default().push(need);
+        self
+    }
+
     /// Only the choice `id` takes this one.
-    fn needs_with(mut self, id: &str, field: &str, name: &str, required: bool) -> Self {
+    fn needs_with(mut self, id: &str, need: Need) -> Self {
         let mut choices = self.choices.iter_mut().flatten();
         if let Some(choice) = choices.find(|choice| choice.id == id) {
-            let need = Need::new(field, name, required);
             choice.needs.get_or_insert_default().push(need);
         }
         self
@@ -146,6 +176,7 @@ impl Need {
             name: name.into(),
             required,
             values: None,
+            of: None,
         }
     }
 }
@@ -165,19 +196,19 @@ pub(super) fn is_archived(node: &Value) -> bool {
 }
 
 /// Why this account cannot write in the conversation. In a locked one only
-/// those can who may moderate.
-pub(super) fn silenced(node: &Value, read: &ItemResponse) -> Option<Blocked> {
-    let locked = node["locked"] == true && !read.can.triage;
+/// those can who may moderate: `triage`.
+pub(super) fn silenced(node: &Value, triage: bool) -> Option<Blocked> {
+    let locked = node["locked"] == true && !triage;
     locked.then(|| Blocked::new("Its conversation is locked."))
 }
 
 /// Why it cannot give a review, or an answer in one. Several projects report
 /// that GitHub refuses a second review while the first waits unsent; whether it
 /// refuses an answer too is not known.
-pub(super) fn no_review(node: &Value, read: &ItemResponse) -> Option<Blocked> {
+pub(super) fn no_review(node: &Value, triage: bool) -> Option<Blocked> {
     let unsent = node["unsent"]["totalCount"].as_u64().unwrap_or(0) > 0;
     let words = "A review of yours waits on GitHub. Send or discard it there first.";
-    silenced(node, read).or_else(|| unsent.then(|| Blocked::new(words)))
+    silenced(node, triage).or_else(|| unsent.then(|| Blocked::new(words)))
 }
 
 /// What GitHub says that is missing, and how the checks are. Which of them it
@@ -244,7 +275,7 @@ pub(super) fn can(
 type To<'a> = dyn Fn(&str, &str) -> Action + 'a;
 
 fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) -> Vec<Action> {
-    let silenced = silenced(node, read);
+    let silenced = silenced(node, read.can.triage);
     let comment = to("comment", pr::COMMENT_ID).needs("body", "Comment", true);
     let mut all = vec![comment.blocked_by(silenced.clone())];
     let (Some(pull), Some(branch)) = (&read.pull, &item.branch) else {
@@ -253,7 +284,7 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
     let (can, open) = (&read.can, read.card.state == "OPEN");
     // GitHub merges it by itself once nothing is missing any more.
     let auto = pull.auto_method.is_some();
-    let no_review = no_review(node, read);
+    let no_review = no_review(node, read.can.triage);
     // What is sent is about the commit that was read.
     let seen = json!({ "commit_sha": branch.head_sha });
     if open {
@@ -267,13 +298,17 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         };
         let review = to("review", pr::REVIEW_ID).with(seen.clone());
         let review = review.one_of("event", "What it comes to", true, events);
-        let review = review.needs("body", "Review", true);
+        // Comments on lines need no other word, and nothing else goes without.
+        let review = review.needs_with("comment", Need::new("body", "Review", false));
+        let review = review.needs_with("request-changes", Need::new("body", "Review", true));
+        let review = review.takes("comments", "Comments on lines", false, Of::LineComments);
         all.push(review.blocked_by(no_review.clone()));
     }
     if can.review {
         let approve = to("approve", pr::REVIEW_ID).with(seen);
         let approve = approve.with(json!({ "event": "approve" }));
         let approve = approve.needs("body", "Review", false);
+        let approve = approve.takes("comments", "Comments on lines", false, Of::LineComments);
         // It can be the last thing that auto-merge waits for.
         all.push(approve.blocked_by(no_review).asks_if(auto));
     }
@@ -298,8 +333,9 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         // message.
         for method in ["squash", "merge"].iter().filter(|_| !pull.queue) {
             let title = "First line of the message";
-            merge = merge.needs_with(method, "commit_title", title, false);
-            merge = merge.needs_with(method, "commit_body", "Rest of the message", false);
+            merge = merge.needs_with(method, Need::new("commit_title", title, false));
+            let rest = Need::new("commit_body", "Rest of the message", false);
+            merge = merge.needs_with(method, rest);
         }
         merge
     };
@@ -351,8 +387,8 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         all.push(labels(to("labels", pr::EDIT_ID)));
         if open {
             let ask = to("reviewers", people::REVIEWERS_ID);
-            let ask = ask.needs("add", "Whom to ask for a review", false);
-            all.push(ask.needs("remove", "Whom not to ask any more", false));
+            let ask = ask.takes("add", "Whom to ask for a review", false, Of::People);
+            all.push(ask.takes("remove", "Whom not to ask any more", false, Of::People));
         }
         all.push(assignees(to("assignees", pr::EDIT_ID)));
         all.push(milestone(to("milestone", pr::EDIT_ID)));
@@ -394,27 +430,19 @@ fn edit(edit: Action, read: &ItemResponse) -> Action {
 }
 
 fn labels(edit: Action) -> Action {
-    edit.needs("add_labels", "Labels to add", false).needs(
-        "remove_labels",
-        "Labels to take away",
-        false,
-    )
+    let edit = edit.takes("add_labels", "Labels to add", false, Of::Labels);
+    edit.takes("remove_labels", "Labels to take away", false, Of::Labels)
 }
 
 fn assignees(edit: Action) -> Action {
-    edit.needs("add_assignees", "People to add", false).needs(
-        "remove_assignees",
-        "People to take away",
-        false,
-    )
+    let edit = edit.takes("add_assignees", "People to add", false, Of::People);
+    edit.takes("remove_assignees", "People to take away", false, Of::People)
 }
 
 fn milestone(edit: Action) -> Action {
-    edit.needs("milestone", "Milestone", false).needs(
-        "remove_milestone",
-        "Take it out of its milestone",
-        false,
-    )
+    let edit = edit.takes("milestone", "Milestone", false, Of::Milestone);
+    let out = "Take it out of its milestone";
+    edit.takes("remove_milestone", out, false, Of::Boolean)
 }
 
 /// To the item itself. Those to a comment are with the comment.
@@ -422,13 +450,13 @@ fn react(to: &To, read: &ItemResponse, silenced: Option<Blocked>) -> Option<Acti
     let this = json!({ "node_id": read.node_id.as_deref()? });
     let react = to("react", comments::REACT_ID).with(this);
     let react = react.one_of("reaction", "Reaction", true, &REACTIONS);
-    let react = react.needs("on", "Give it, or take it back", true);
+    let react = react.takes("on", "Give it, or take it back", true, Of::Boolean);
     Some(react.blocked_by(silenced))
 }
 
 fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
     let can = &read.can;
-    let silenced = silenced(node, read);
+    let silenced = silenced(node, read.can.triage);
     let comment = to("comment", issue::COMMENT_ID).needs("body", "Comment", true);
     let mut all = vec![comment.blocked_by(silenced.clone())];
     if can.close {
@@ -438,8 +466,11 @@ fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
             ("duplicate", "A duplicate"),
         ];
         let close = to("close", issue::CLOSE_ID).one_of("reason", "Why", false, &reasons);
-        let repeats = "Number of the issue it repeats";
-        all.push(close.needs_with("duplicate", "duplicate_of", repeats, true));
+        let repeats = Need {
+            of: Some(Of::Number),
+            ..Need::new("duplicate_of", "Number of the issue it repeats", true)
+        };
+        all.push(close.needs_with("duplicate", repeats));
     }
     if can.reopen {
         all.push(to("reopen", issue::REOPEN_ID));

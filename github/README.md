@@ -872,7 +872,10 @@ viewed }` (the "Viewed" mark of a file).
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
 merge, an approval and a request for changes are refused with `head_moved` and
 nothing is sent; an approval is tied to that commit on GitHub too. A review
-that only comments goes to the commit it names. Both take the whole id of a
+that only comments goes to the commit it names. A comment on a line can have `on`
+in place of `path` and `line`: the line as `github::items::read` gave it, with
+the commit it was read at. Then every review is refused with `head_moved` once
+there is a newer one. Both take the whole id of a
 commit, 40 or 64 hexadecimal characters: anything else is refused with
 `invalid_commit`. `github::pr::merge` takes `base` as well, the branch that was
 read. GitHub has nothing that ties a merge to it, so the worker looks right

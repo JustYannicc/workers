@@ -365,6 +365,15 @@ fn filled(of: &Value, root: &Value, text: &str) -> Option<Value> {
     }
 }
 
+/// A comment on a line says where it is in one of two ways, and a sample has
+/// both: this leaves the number of the line.
+fn by_number(review: &mut Value) {
+    let comments = review.get_mut("comments").and_then(Value::as_array_mut);
+    for comment in comments.into_iter().flatten() {
+        comment.as_object_mut().unwrap().remove("on");
+    }
+}
+
 /// The name of every property in a schema, at any depth.
 fn properties(schema: &Value, out: &mut Vec<String>) {
     match schema {
@@ -631,6 +640,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             // What that server's comments say is x.
             "github::comment::edit" => full["body"] = json!("y"),
             "github::pr::revert" => full["number"] = json!(MERGED),
+            "github::pr::review" => by_number(&mut full),
             _ => {}
         }
         full
@@ -665,6 +675,9 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
                             payload.as_object_mut().unwrap().remove("artifact");
                         }
                         payload[name] = value.clone();
+                        if id == "github::pr::review" {
+                            by_number(payload);
+                        }
                     }
                     both.dedup();
                     texts.extend(both.into_iter().map(|p| (id.clone(), name.clone(), p)));
@@ -672,6 +685,19 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             }
         }
     }
+
+    // The other way to say a line, which has a path of its own.
+    let on_a_line = |path: &str| {
+        let on = json!({ "path": path, "new_line": 1, "head_sha": SHA, "version": "x" });
+        let comments = json!([{ "on": on, "body": "x" }]);
+        json!({ "repo": "acme/shop", "number": 1, "event": "comment", "comments": comments })
+    };
+    let review = "github::pr::review";
+    let said = worker.call(review, on_a_line("x")).await;
+    assert!(said.is_ok(), "{said:?}");
+    assert!(internet.asked().iter().any(|a| a["writes"] == true));
+    let lines = addresses(host).into_iter();
+    texts.extend(lines.map(|text| (review.into(), "comments".into(), on_a_line(&text))));
 
     refuses_every_other_host(&worker, &stranger).await;
     assert!(internet.asked().is_empty(), "gh is not even started");

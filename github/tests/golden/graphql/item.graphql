@@ -58,7 +58,7 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
 }
 fragment Tied on PullRequest { __typename number title state repository { nameWithOwner } }
 fragment Threads on PullRequestReviewThreadConnection { nodes {
-  id isResolved isOutdated path line startLine originalLine diffSide viewerCanResolve viewerCanUnresolve
+  id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType viewerCanResolve viewerCanUnresolve
   comments(first: 30) { totalCount nodes {
     id fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
     isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete

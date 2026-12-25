@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::can::{Action, Blocked};
 use super::format::Person;
 use super::said::{on_answer, on_entry, on_thread};
+use crate::functions::lines::On;
 use crate::reads::facts;
 use crate::reads::item::{Entry, EntryKind, Thread};
 
@@ -66,7 +67,8 @@ pub struct Talk {
     /// Why GitHub folds it: `outdated`, `resolved`, `off-topic`, `spam`…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<String>,
-    /// Only of a thread, as the rest.
+    /// Only of a thread, as the rest. GitHub names a line that did not change
+    /// by one of its two numbers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<On>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,20 +82,6 @@ pub struct Talk {
     /// `react` are about its first comment, which is its `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can: Option<Vec<Action>>,
-}
-
-/// Where in the code a thread is. Neither line when the code moved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct On {
-    pub path: String,
-    /// The line in the file before the change.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub old_line: Option<u64>,
-    /// The line in the file after it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_line: Option<u64>,
-    /// The newest commit, to which these lines belong.
-    pub head_sha: String,
 }
 
 /// An answer in a thread.
@@ -117,6 +105,8 @@ pub(super) struct Room<'a> {
     pub repo: &'a str,
     pub number: u64,
     pub head_sha: &'a str,
+    /// The branch it goes into: empty for an issue.
+    pub base: &'a str,
     /// Nothing is written there any more.
     pub archived: bool,
     /// Why this account cannot write in the conversation.
@@ -195,9 +185,35 @@ fn happened(e: &Entry) -> String {
     }
 }
 
+/// Where it is now, or was before its lines were gone.
+fn on(t: &Thread, room: &Room) -> On {
+    let (first, last) = match t.line {
+        _ if t.on_file => (None, None),
+        Some(_) => (t.start_line, t.line),
+        None => (t.original_start, t.original_line),
+    };
+    let gone = if t.on_file {
+        t.outdated
+    } else {
+        t.line.is_none()
+    };
+    let old = t.side == "LEFT";
+    let from_old = t.start_side.as_deref().map_or(old, |side| side == "LEFT");
+    On {
+        path: t.path.clone(),
+        old_path: None,
+        old_line: last.filter(|_| old),
+        new_line: last.filter(|_| !old),
+        start_old_line: first.filter(|_| from_old),
+        start_new_line: first.filter(|_| !from_old),
+        outdated: gone.then_some(true),
+        head_sha: room.head_sha.to_string(),
+        version: Some(room.base.to_string()).filter(|base| !base.is_empty()),
+    }
+}
+
 fn thread(t: &Thread, room: &Room) -> Option<Talk> {
     let (first, answers) = t.comments.split_first()?;
-    let old = t.side == "LEFT";
     Some(Talk {
         id: format!("thread:{}", t.comment_id),
         at: first.at.clone(),
@@ -209,12 +225,7 @@ fn thread(t: &Thread, room: &Room) -> Option<Talk> {
             let outdated = t.outdated.then(|| "outdated".into());
             first.hidden.clone().or(outdated)
         },
-        on: Some(On {
-            path: t.path.clone(),
-            old_line: t.line.filter(|_| old),
-            new_line: t.line.filter(|_| !old),
-            head_sha: room.head_sha.to_string(),
-        }),
+        on: Some(on(t, room)),
         resolved: Some(t.resolved),
         replies: Some(
             answers
