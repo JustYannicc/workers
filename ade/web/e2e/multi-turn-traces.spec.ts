@@ -35,6 +35,8 @@ test('shows two traces and exposes function arguments in trace events', async ({
     }),
   ).toHaveCount(1)
 
+  // A fresh workspace is the chat alone.
+  await stack.invoke('ade::workspace::open', { screen: 'traces' })
   const traces = page.getByRole('region', { name: 'traces' })
   // The list follows the active chat (MOT-4479): scoped to this session,
   // flat (grouping is suspended while scoped), with a dismissable chip.
