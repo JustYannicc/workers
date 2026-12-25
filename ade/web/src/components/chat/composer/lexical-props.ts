@@ -8,7 +8,7 @@ type LexicalComposerProps = ComponentProps<typeof Composer>
  * Props the chat has never passed: they are for stories, tests and embedded
  * uses. Named here so that every other prop has to be mapped below.
  */
-type NotFromTheChat = 'initialContent' | 'workingDirError'
+type NotFromTheChat = 'initialContent'
 
 /** Every prop as a required key, so one that is forgotten fails to compile. */
 type MappedProps = {
@@ -79,6 +79,10 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     worktreePicker: files.folder.worktrees,
     onWorkingDirChange: files.folder.onChange,
     workingDirLocked: false,
+    workingDirError: files.folder.error,
+    folderRow: files.folder.row,
+    folderInPane: files.folder.inPane,
+    folderRequest: files.folder.request,
 
     onSubmit: send.submit,
     onStop: send.stop,
@@ -101,12 +105,13 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     permissionMode: permissions.mode,
     permissionModeLoading: permissions.loading,
     showPermissionMode: permissions.shown,
+    permissionNote: permissions.note,
     onPermissionModeChange: permissions.onChange,
     showMemoryBank: memory.shown,
     memoryBank: memory.bank,
     onMemoryBankChange: memory.onChange,
     agentOptions: host.options.agent,
-    agentPicker: host.options.agentPicker,
+    agentPicker: host.options.agentPicker?.(),
 
     composerActions: host.workers.actions,
     composerControls: host.workers.controls,

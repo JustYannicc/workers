@@ -4,6 +4,33 @@
 
 ### Changed
 
+- **The new message box shows only what still has to be decided.** One button, "Chat options", lists
+  the chat's agent and memory with their values, and the folder and branch where the chat has no
+  Context pane. It leads into each and back, and is there only while it has something to list. A
+  button of its own is left for the memory while a bank is set, and for the agent while a new chat
+  has more than one to choose from or the chat runs another than the default. What can't be changed
+  while the agent works is off there and says why. The palette opens it as "Chat options". On a
+  phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
+  also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for
+  Auto, a crossed-out shield for Full.
+- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
+  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
+  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
+  leads to the setting, or to the workers page.
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder is gone or can't be reached. Afterwards both are in the
+  Context pane under Project ("Change folder…", and the branch), in a phone's chat settings, and in
+  the palette as "Change folder" and "Change branch". With the Project section hidden, the composer
+  has a folder button instead.
+  To keep the row as it was: Settings › Chat › "Keep folder and branch above the composer", or
+  "Always show above the composer" in the pane's folder menu.
+- **The model's name stays readable in a narrow composer.** The decision
+  model and memory are icons there. The permissions and the agent fold earlier than before, one
+  after the other, and then what stands beside the model's name.
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
   another agent it has the agent's own commands and your skills; before, it had only the first. The
   exact name comes first, then names that start with what you typed, a word inside a name, a part of

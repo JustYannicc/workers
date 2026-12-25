@@ -96,8 +96,9 @@ import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
-import { ChatContextPanel } from './ChatContextPanel'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 import { ChatView } from './ChatView'
+import type { FolderRequest } from './ComposerFolderButton'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
 import {
@@ -121,6 +122,8 @@ export interface AsideRequest {
   quote?: SideChatQuote
   /** A Context section to unfold and scroll to (`observers`). */
   section?: string
+  /** Of the Project section: open its folder picker, or go to its branch. */
+  folder?: FolderRequest['part']
   /** Engine side chats: open a new one forked at this entry ("Side chat"). */
   fork?: { entryId?: string }
   /** Engine side chats: open this one (its mark in the transcript). */
@@ -210,6 +213,8 @@ interface ChatAsideProps {
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
   onAskAgent?: (text: string, send: boolean) => void
+  /** The chat's folder choice (see ChatContextPanel). */
+  folder?: ChatFolderChoice
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -256,6 +261,7 @@ export function ChatAside({
   onPendingQuoteChange,
   onJumpToMessage,
   onAskAgent,
+  folder,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -741,6 +747,8 @@ export function ChatAside({
 
   // An outside request (a message's "Ask in side chat", the palette).
   const handledRequest = useRef(0)
+  // What the Project section is asked to open; it takes it once in sight.
+  const [folderAsk, setFolderAsk] = useState<FolderRequest['part'] | null>(null)
   useEffect(() => {
     if (!request || request.seq === handledRequest.current) return
     handledRequest.current = request.seq
@@ -761,6 +769,7 @@ export function ChatAside({
     }
     if (engine && openIdRef.current) leaveRef.current()
     show(request.tab)
+    if (request.folder) setFolderAsk(request.folder)
     const section = request.section
     if (section) {
       revealGroup(section)
@@ -983,6 +992,9 @@ export function ChatAside({
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
+      folder={folder}
+      folderAsk={folderAsk}
+      onFolderAsk={setFolderAsk}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {
