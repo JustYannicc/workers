@@ -2,14 +2,17 @@
  * From T3 Code (`HandoffRow` and `HandoffEndpoint` in
  * `apps/web/src/components/chat/V2LifecycleRow.tsx`). Changed here: the
  * harness's own logo and name stand before the model, as text and not in a
- * tooltip, since the whole line is one button; and the line says how the
- * handover stands.
+ * tooltip, since the whole line is one button; the line says how the handover
+ * stands; and a pending one says what its message will do, and can be taken
+ * back there.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
 import { ArrowLeftRight, ArrowRight } from '@iii-workers/icons'
 import { useContext } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   BUILT_IN_CATALOG,
+  DEFAULT_HARNESS_ID,
   type HarnessCatalog,
   type HarnessEntry,
   harnessEntry,
@@ -18,8 +21,9 @@ import type {
   Handover,
   HandoverAgent,
   HandoverState,
+  LeftBehind,
 } from '@/lib/sessions/handover'
-import { HandoffDetails } from './HandoffDetails'
+import { counted, HandoffDetails, leftBehindWords } from './HandoffDetails'
 import { HarnessMark } from './HarnessMark'
 import { modelNameOfId } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
@@ -69,17 +73,12 @@ export function HandoffRow({
         icon={ArrowLeftRight}
         tone={failed ? 'danger' : 'neutral'}
         detail={
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5">
-            <span className="sr-only"> from </span>
-            <HandoffEndpoint harness={source} agent={handover.oldAgent} />
-            <span className="inline-flex min-w-0 items-start gap-1.5">
-              <span className="flex h-lh shrink-0 items-center">
-                <ArrowRight aria-hidden className="size-4 shrink-0" />
-              </span>
-              <span className="sr-only"> to </span>
-              <HandoffEndpoint harness={target} agent={handover.newAgent} />
-            </span>
-          </span>
+          <HandoffEndpoints
+            source={source}
+            target={target}
+            oldAgent={handover.oldAgent}
+            newAgent={handover.newAgent}
+          />
         }
         note={
           failed
@@ -103,6 +102,108 @@ export function HandoffRow({
       </TimelineSystemDivider>
     </div>
   )
+}
+
+function HandoffEndpoints({
+  source,
+  target,
+  oldAgent,
+  newAgent,
+}: {
+  source: HarnessEntry
+  target: HarnessEntry
+  oldAgent: HandoverAgent
+  newAgent: HandoverAgent
+}) {
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5">
+      <span className="sr-only"> from </span>
+      <HandoffEndpoint harness={source} agent={oldAgent} />
+      <span className="inline-flex min-w-0 items-start gap-1.5">
+        <span className="flex h-lh shrink-0 items-center">
+          <ArrowRight aria-hidden className="size-4 shrink-0" />
+        </span>
+        <span className="sr-only"> to </span>
+        <HandoffEndpoint harness={target} agent={newAgent} />
+      </span>
+    </span>
+  )
+}
+
+export interface PendingHandoffRowProps {
+  /** The agent that has the chat, and the one picked for the next message. */
+  source: HarnessEntry
+  target: HarnessEntry
+  oldAgent: HandoverAgent
+  newAgent: HandoverAgent
+  /** Who serves the picked model, when that says more than the agent's name. */
+  company?: string
+  /** How many messages go along; absent when it is not known. */
+  messages?: number
+  /** What the page knows that was chosen for a chat of iii's and stays there. */
+  leftBehind?: Exclude<LeftBehind, 'hooks'>[]
+  /** Takes the pick back; absent while that can't be done. */
+  onStay?: () => void
+}
+
+/** A handover that counts with the next message, at the end of the chat. */
+export function PendingHandoffRow({
+  source,
+  target,
+  oldAgent,
+  newAgent,
+  company,
+  messages,
+  leftBehind = [],
+  onStay,
+}: PendingHandoffRowProps) {
+  const who = company ? `${target.name} (${company})` : target.name
+  const part = messages ? counted(messages, 'message') : 'the messages'
+  return (
+    <div data-handover="pending">
+      <TimelineSystemDivider
+        label="Handover pending"
+        icon={ArrowLeftRight}
+        detail={
+          <HandoffEndpoints
+            source={source}
+            target={target}
+            oldAgent={oldAgent}
+            newAgent={newAgent}
+          />
+        }
+        note={`${who} gets ${part} of this chat with your next message. ${staysBehind(source, leftBehind, oldAgent.profile)}`}
+        action={
+          <Button
+            variant="secondary"
+            size="sm"
+            className="pointer-coarse:min-h-11"
+            disabled={!onStay}
+            onClick={onStay}
+          >
+            Stay with {source.name}
+          </Button>
+        }
+      />
+    </div>
+  )
+}
+
+/** What does not go along. Hooks are named for every chat of iii's: whether
+ *  one is set for this chat, the page doesn't know. */
+function staysBehind(
+  source: HarnessEntry,
+  leftBehind: LeftBehind[],
+  profile?: string,
+): string {
+  if (source.id !== DEFAULT_HARNESS_ID)
+    return `${source.name}’s memory of this chat ends, and so does what you always allowed in it. A command it left running may go on.`
+  const words = [
+    ...leftBehindWords(leftBehind, profile),
+    'any hooks of this chat',
+  ]
+  const list = new Intl.ListFormat('en-GB').format(words)
+  return `${list.charAt(0).toUpperCase()}${list.slice(1)} stay with ${source.name}, and what you always allowed in this chat ends.`
 }
 
 function HandoffEndpoint({

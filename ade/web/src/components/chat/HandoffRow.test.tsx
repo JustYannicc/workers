@@ -2,8 +2,10 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { harnessEntry, parseHarnessCatalog } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { entrySegments } from '@/lib/sessions/entry-mapper'
+import { PendingHandoffRow, type PendingHandoffRowProps } from './HandoffRow'
 import { Message } from './Message'
 
 vi.mock('@/lib/iii-client', async (importOriginal) => ({
@@ -67,6 +69,83 @@ async function show(
     root.render(<Message message={message} sessionId={sessionId} />),
   )
 }
+
+describe('a handover that counts with the next message', () => {
+  const catalog = parseHarnessCatalog({
+    harnesses: [
+      { id: 'iii', name: 'iii' },
+      { id: 'acp-codex', name: 'Codex' },
+      { id: 'acp-claude', name: 'Claude Code' },
+    ],
+  })
+  const pending = (props: Partial<PendingHandoffRowProps> = {}) =>
+    act(async () =>
+      root.render(
+        <PendingHandoffRow
+          source={harnessEntry(catalog, 'acp-codex')}
+          target={harnessEntry(catalog, 'acp-claude')}
+          oldAgent={{ model: 'GPT-6 Astra' }}
+          newAgent={{ modelId: 'claude-opus-5-6' }}
+          {...props}
+        />,
+      ),
+    )
+  const note = () => container.querySelector('p')?.textContent
+
+  it('names both agents with their models, as a line that makes sense alone', async () => {
+    await pending()
+    const group = container.querySelector('[role="group"]')
+    const name = document.getElementById(
+      group?.getAttribute('aria-labelledby') ?? '',
+    )
+    expect(name?.textContent).toBe(
+      'Handover pending from Codex · GPT-6 Astra to Claude Code · Opus 5.6',
+    )
+    expect(container.querySelectorAll('svg, img').length).toBeGreaterThan(2)
+    // Nothing to open: what it says is there to read.
+    expect(container.querySelector('[aria-expanded]')).toBeNull()
+  })
+
+  it('says how much goes to whom, without a number when it is not known', async () => {
+    await pending({ messages: 42, company: 'Anthropic' })
+    expect(note()).toContain(
+      'Claude Code (Anthropic) gets 42 messages of this chat with your next message.',
+    )
+    await pending({ messages: 1 })
+    expect(note()).toContain('Claude Code gets 1 message of this chat')
+    await pending()
+    expect(note()).toContain(
+      'Claude Code gets the messages of this chat with your next message.',
+    )
+  })
+
+  it('says what ends with the old agent', async () => {
+    await pending()
+    expect(note()).toContain(
+      'Codex’s memory of this chat ends, and so does what you always allowed in it. A command it left running may go on.',
+    )
+    const source = harnessEntry(catalog, 'iii')
+    await pending({
+      source,
+      oldAgent: { profile: 'Reviewer' },
+      leftBehind: ['profile', 'skills'],
+    })
+    expect(note()).toContain(
+      'The profile Reviewer, the skills and any hooks of this chat stay with iii, and what you always allowed in this chat ends.',
+    )
+    await pending({ source })
+    expect(note()).toContain('Any hooks of this chat stay with iii, and')
+  })
+
+  it('takes the pick back with one button', async () => {
+    const onStay = vi.fn()
+    await pending({ onStay })
+    await press(button('Stay with Codex'))
+    expect(onStay).toHaveBeenCalledOnce()
+    await pending()
+    expect(button('Stay with Codex')?.disabled).toBe(true)
+  })
+})
 
 const line = () => {
   const found = container.querySelector<HTMLButtonElement>(

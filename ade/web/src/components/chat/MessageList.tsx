@@ -163,6 +163,8 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** Stands under the last message, above the waiting indicator. */
+  footer?: ReactNode
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -555,6 +557,7 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  footer,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1183,7 +1186,7 @@ export function MessageList({
   )
 
   const hasScrollableContent =
-    messages.length > 0 || Boolean(header) || waitingMounted
+    messages.length > 0 || Boolean(header) || Boolean(footer) || waitingMounted
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
  keyed by conversation id, so every open gets a fresh initializing state;
@@ -1676,6 +1679,7 @@ export function MessageList({
   if (
     messages.length === 0 &&
     header === undefined &&
+    !footer &&
     !isThinking &&
     transcriptHydrated
   ) {
@@ -1933,6 +1937,7 @@ export function MessageList({
                 (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
               )
             : flatRows.map(renderFlatRow)}
+          {footer}
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"

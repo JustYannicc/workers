@@ -13,20 +13,24 @@ import { CopyMessageButton } from './CopyMessageButton'
 
 type Earlier = NonNullable<Handover['earlier']>
 
-const counted = (n: number, one: string) =>
+export const counted = (n: number, one: string) =>
   `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
 
 const amount = (part: { messages: number; calls: number }) =>
   `${counted(part.messages, 'message')} and ${counted(part.calls, 'call')}`
 
-function leftBehindText(kinds: LeftBehind[], profile?: string): string {
+/** What stays with the old agent, each as a sentence names it. */
+export function leftBehindWords(
+  kinds: LeftBehind[],
+  profile?: string,
+): string[] {
   const words: Record<LeftBehind, string> = {
     profile: profile ? `the profile ${profile}` : 'the profile',
     instructions: 'the instructions',
     skills: 'the skills',
     hooks: 'the hooks',
   }
-  return kinds.map((kind) => words[kind]).join(', ')
+  return kinds.map((kind) => words[kind])
 }
 
 /** What a handover's line opens to: how much the new agent got, what did not
@@ -90,7 +94,9 @@ export function HandoffDetails({
           ) : null}
           {leftBehind.length > 0 ? (
             <Fact label={`Stayed with ${source}`}>
-              {leftBehindText(leftBehind, handover.oldAgent.profile)}
+              {leftBehindWords(leftBehind, handover.oldAgent.profile).join(
+                ', ',
+              )}
             </Fact>
           ) : null}
           {approvalsEnded ? (

@@ -73,6 +73,31 @@ function transcript(): Message[] {
   ]
 }
 
+describe('MessageList footer', () => {
+  it('stands under the last message, above the waiting indicator', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[assistant('final', 'The last answer.', 'end')]}
+        footer={<p>The footer</p>}
+        isThinking
+      />,
+    )
+    const at = ['The last answer.', 'The footer', 'chat-waiting-slot'].map(
+      (part) => html.indexOf(part),
+    )
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  })
+
+  it('shows in a chat without a message to show', () => {
+    expect(
+      renderToStaticMarkup(
+        <MessageList messages={[]} footer={<p>The footer</p>} />,
+      ),
+    ).toContain('The footer')
+  })
+})
+
 describe('MessageList function-call groups', () => {
   it('keeps an observe call visible with its antenna marker when collapsed', () => {
     const html = renderToStaticMarkup(

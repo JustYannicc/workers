@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { harnessEntry, parseHarnessCatalog } from '@/lib/harnesses'
 import { entrySegments } from '@/lib/sessions/entry-mapper'
+import { PendingHandoffRow } from './HandoffRow'
 import { Message } from './Message'
 
 const codex = {
@@ -98,3 +100,60 @@ const meta: Meta<typeof AllStates> = {
 export default meta
 
 export const Every: StoryObj<typeof AllStates> = { name: 'every state' }
+
+const catalog = parseHarnessCatalog({
+  harnesses: [
+    { id: 'iii', name: 'iii' },
+    { id: 'acp-codex', name: 'Codex' },
+    { id: 'acp-claude', name: 'Claude Code' },
+  ],
+})
+const claude = harnessEntry(catalog, 'acp-claude')
+const opus = { model: 'Opus 5.6' }
+const stay = () => {}
+
+export const Pending: StoryObj = {
+  name: 'pending, until the next message',
+  render: () => (
+    <div className="flex max-w-3xl flex-col gap-y-6 p-4">
+      <PendingHandoffRow
+        source={harnessEntry(catalog, 'acp-codex')}
+        target={claude}
+        oldAgent={{ model: 'GPT-6 Astra' }}
+        newAgent={opus}
+        company="Anthropic"
+        messages={42}
+        onStay={stay}
+      />
+      <PendingHandoffRow
+        source={harnessEntry(catalog, 'iii')}
+        target={claude}
+        oldAgent={{ model: 'Sonnet 5.6', profile: 'Reviewer' }}
+        newAgent={opus}
+        messages={1}
+        leftBehind={['profile', 'skills']}
+        onStay={stay}
+      />
+      {/* Not counted, and the button waits for a call that runs. */}
+      <PendingHandoffRow
+        source={harnessEntry(catalog, 'acp-codex')}
+        target={claude}
+        oldAgent={{}}
+        newAgent={{}}
+      />
+      <div className="max-w-72">
+        <PendingHandoffRow
+          source={harnessEntry(catalog, 'iii')}
+          target={harnessEntry(catalog, 'acp-an-agent-with-a-very-long-name')}
+          oldAgent={{ model: 'Sonnet 5.6' }}
+          newAgent={{
+            modelId:
+              'some-provider/a-model-with-a-name-that-never-seems-to-end',
+          }}
+          messages={12_345}
+          onStay={stay}
+        />
+      </div>
+    </div>
+  ),
+}
