@@ -8,6 +8,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ListRequest } from '../types'
 import { takeFresh } from './fresh'
+import { keepLastList, readLastList } from './last-list'
 import { type ListPage, mergeLists } from './merge-lists'
 import {
   type Cursors,
@@ -53,8 +54,13 @@ export function useItemList(
       retry: false,
     }
   }
+  const { kind } = asked
+  const last = useMemo(() => readLastList(kind, list), [kind, list])
   const first = useQuery({
     ...page(START),
+    initialData: last?.page,
+    // Never taken for new: it is read again at once.
+    initialDataUpdatedAt: 0,
     placeholderData: keepPreviousData,
     refetchInterval: ({ state }) =>
       visible && state.data ? mergeLists([state.data]).refreshAfterMs : false,
@@ -69,7 +75,7 @@ export function useItemList(
     // `read` stays the same array as long as no page has changed.
     combine: (results) => ({
       read: results.flatMap(({ data }) => (data ? [data] : [])),
-      last: results.at(-1),
+      lastPage: results.at(-1),
     }),
   })
 
@@ -90,17 +96,24 @@ export function useItemList(
     })
   }, [list, rows, queries])
 
-  const { read, last } = rest
+  // Only what a service has answered: not the rows kept over a failure.
+  const fresh = first.isPlaceholderData ? undefined : first.data
+  useEffect(() => {
+    if (fresh?.parts.length && fresh.parts.every(({ failed }) => !failed))
+      keepLastList(kind, list, fresh)
+  }, [fresh, kind, list])
+
+  const { read, lastPage } = rest
   const pages = useMemo(
     () => (first.data ? [first.data, ...read] : read),
     [first.data, read],
   )
   const merged = useMemo(() => mergeLists(pages), [pages])
 
-  const lastFailed = !!last && isUnread(last.data)
+  const lastFailed = !!lastPage && isUnread(lastPage.data)
   const next =
-    first.data && !first.isPlaceholderData && !last?.isPending
-      ? cursorsAfter(last?.data ?? first.data, workers)
+    first.data && !first.isPlaceholderData && !lastPage?.isPending
+      ? cursorsAfter(lastPage?.data ?? first.data, workers)
       : undefined
   return {
     ...merged,
@@ -109,12 +122,12 @@ export function useItemList(
     isPlaceholderData: first.isPlaceholderData,
     refetch: first.refetch,
     isLoadingMore:
-      !!last && (last.isPending || (lastFailed && last.isFetching)),
+      !!lastPage && (lastPage.isPending || (lastFailed && lastPage.isFetching)),
     /** "Load more" failed; what is here stays. */
-    moreFailed: lastFailed && !last.isFetching,
-    hasMore: lastFailed || !!last?.isPending || next !== undefined,
+    moreFailed: lastFailed && !lastPage.isFetching,
+    hasMore: lastFailed || !!lastPage?.isPending || next !== undefined,
     loadMore: () => {
-      if (lastFailed) void last.refetch()
+      if (lastFailed) void lastPage.refetch()
       else if (next) setMore({ list, pages: [...later, next] })
     },
   }

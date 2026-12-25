@@ -71,6 +71,7 @@ let root: Root
 let queries: QueryClient
 beforeEach(async () => {
   vi.useFakeTimers()
+  localStorage.clear()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   sources = []
   first = answer({ items: [item('1')], next: 'p2' })
@@ -174,4 +175,35 @@ it('notices that somebody has signed in', async () => {
   expect(asked('sources')).toHaveLength(2)
   await pass(10 * 60_000)
   expect(asked('sources')).toHaveLength(2)
+})
+
+it('has the last rows at once after a restart, and reads them again', async () => {
+  await show()
+  await act(async () => root.unmount())
+  queries.clear()
+  let end = (_: ListAnswer) => {}
+  mocks.callWorker.mockImplementation(async (_, name: string) =>
+    name === 'sources'
+      ? { sources }
+      : new Promise((resolve) => {
+          end = resolve
+        }),
+  )
+  root = createRoot(document.createElement('div'))
+  await show()
+  expect(keys()).toEqual(['1'])
+  await act(async () => end(answer({ items: [item('5')] })))
+  await pass(10)
+  expect(keys()).toEqual(['5'])
+})
+
+it('says how old the last rows are when the service is away after a restart', async () => {
+  await show()
+  await act(async () => root.unmount())
+  queries.clear()
+  mocks.callWorker.mockRejectedValue(new Error('unavailable: Not there.'))
+  root = createRoot(document.createElement('div'))
+  await show()
+  expect(keys()).toEqual(['1'])
+  expect(list.late).toMatchObject([{ since: '2026-12-02T00:00:00Z' }])
 })
