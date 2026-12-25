@@ -16,6 +16,8 @@ export interface XtermFallbackOptions {
   onBinary: (data: string) => void
   /** The grid that fits, once it settles. */
   onResize: (cols: number, rows: number) => void
+  /** The viewport moved from the user's own scrolling. */
+  onScroll: () => void
   /** Whether this text is a link the terminal may open (http/https only). */
   canOpenLink: (text: string) => boolean
   /** Open the link; called only on a click of a link `canOpenLink` passed. */
@@ -92,6 +94,7 @@ export function createXtermFallback(
   const resized = terminal.onResize(({ cols, rows }) =>
     options.onResize(cols, rows),
   )
+  const scrolled = terminal.onScroll(() => options.onScroll())
 
   let grid: { cols: number; rows: number } | null = null
   const apply = () => {
@@ -149,6 +152,7 @@ export function createXtermFallback(
       data.dispose()
       binary.dispose()
       resized.dispose()
+      scrolled.dispose()
       terminal.dispose()
     },
   }

@@ -27,7 +27,10 @@ Ported from T3's `@t3tools/terminal-ghostty` (`packages/terminal-ghostty/src`):
 `page.js`), and T3's `@t3tools/shared` helpers (keybindings, keyboard layout,
 link detection) are vendored or mapped to iii's own. `surface.ts` takes the asset
 loader as an option and no longer reads the clipboard on the paste shortcut;
-`links.ts` uses `.sort` for ES2023's `.toSorted`.
+`links.ts` uses `.sort` for ES2023's `.toSorted`. `surface.ts` also gains an
+optional `onScroll` option, fired from its own `scrollViewport`/`scrollToBottom`,
+so a host shows a "jump to bottom" affordance without polling — not in T3's
+adapter.
 
 ## The font
 

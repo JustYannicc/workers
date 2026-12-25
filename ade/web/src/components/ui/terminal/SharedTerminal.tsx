@@ -89,6 +89,12 @@ export interface SharedTerminalHandle {
    * answers to the program's queries. Returns the unsubscribe function.
    */
   onData(listener: (data: Uint8Array) => void): () => void
+  /**
+   * The viewport moved from the user's own scrolling (wheel, touch, keyboard,
+   * scrollbar). The listener reads `isAtBottom()`; nothing is polled. Returns
+   * the unsubscribe function.
+   */
+  onScroll(listener: () => void): () => void
 }
 
 interface SharedTerminalProps {
@@ -142,6 +148,7 @@ export function SharedTerminal({
   const teardownRef = useRef<(() => void) | null>(null)
   const disposedRef = useRef(false)
   const listenersRef = useRef(new Set<(data: Uint8Array) => void>())
+  const scrollListenersRef = useRef(new Set<() => void>())
   // What was asked for before a backend was there.
   const pendingRef = useRef({
     output: [] as string[],
@@ -198,6 +205,10 @@ export function SharedTerminal({
         listenersRef.current.add(listener)
         return () => listenersRef.current.delete(listener)
       },
+      onScroll(listener) {
+        scrollListenersRef.current.add(listener)
+        return () => scrollListenersRef.current.delete(listener)
+      },
     }),
     [],
   )
@@ -217,6 +228,10 @@ export function SharedTerminal({
     }
     const sendText = (data: string) => send(new TextEncoder().encode(data))
     const sendBinary = (data: string) => send(binaryStringToBytes(data))
+    const fireScroll = () => {
+      if (ended) return
+      for (const listener of scrollListenersRef.current) listener()
+    }
 
     const teardown = () => {
       if (ended) return
@@ -262,6 +277,7 @@ export function SharedTerminal({
       onResize: (cols, rows) => {
         if (!ended) latestRef.current.onResize?.(cols, rows)
       },
+      onScroll: fireScroll,
       onSelectionChange: () => {},
       beforeKey: () => true,
       // The surface calls `onLinkActivate` only when a click or tap ends on the
@@ -296,6 +312,7 @@ export function SharedTerminal({
               onResize: (cols, rows) => {
                 if (!ended) latestRef.current.onResize?.(cols, rows)
               },
+              onScroll: fireScroll,
               canOpenLink: (text) => openableLink(text) !== null,
               openLink,
             })

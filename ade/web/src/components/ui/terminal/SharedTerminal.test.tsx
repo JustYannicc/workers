@@ -253,6 +253,18 @@ describe('SharedTerminal', () => {
     expect(terminal.isAtBottom()).toBe(false)
   })
 
+  it('tells listeners when the surface scrolls', async () => {
+    const terminal = mount()
+    const scrolled = vi.fn()
+    const stop = terminal.onScroll(scrolled)
+    await surfaces[0].ready()
+    surfaces[0].options.onScroll?.()
+    expect(scrolled).toHaveBeenCalledOnce()
+    stop()
+    surfaces[0].options.onScroll?.()
+    expect(scrolled).toHaveBeenCalledOnce()
+  })
+
   it('does not load the engine until a terminal is shown', () => {
     expect(GhosttyTerminalSurface.create).not.toHaveBeenCalled()
     mount()

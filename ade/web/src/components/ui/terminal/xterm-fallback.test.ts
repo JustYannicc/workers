@@ -25,6 +25,7 @@ const options = () =>
     onData: vi.fn(),
     onBinary: vi.fn(),
     onResize: vi.fn(),
+    onScroll: vi.fn(),
     canOpenLink: vi.fn(() => false),
     openLink: vi.fn(),
   }) satisfies XtermFallbackOptions

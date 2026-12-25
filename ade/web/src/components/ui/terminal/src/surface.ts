@@ -644,6 +644,10 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onReply: (data: string) => void;
   readonly onResize: (cols: number, rows: number) => void;
   readonly onSelectionChange: () => void;
+  /* iii addition (not in T3's adapter): the viewport moved from its own scroll
+     handling (wheel, touch, keyboard, scrollbar, scroll-to-bottom), so a host
+     can show a "jump to bottom" affordance without polling isAtBottom(). */
+  readonly onScroll?: () => void;
   readonly beforeKey: (event: KeyboardEvent) => boolean;
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
   readonly canActivateLink?: (text: string) => boolean;
@@ -1355,6 +1359,7 @@ export class GhosttyTerminalSurface {
     this.forceFullRender = true;
     this.scrollbarDirty = true;
     this.requestRender();
+    this.options.onScroll?.();
   }
 
   isAtBottom(): boolean {
@@ -2431,6 +2436,7 @@ export class GhosttyTerminalSurface {
     this.forceFullRender = true;
     this.scrollbarDirty = true;
     this.requestRender();
+    this.options.onScroll?.();
   }
 
   private scrollbarToPointer(clientY: number, bounds: DOMRect): void {
