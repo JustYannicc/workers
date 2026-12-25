@@ -15,13 +15,12 @@
  *   convention `{ surface, model, thinking_level, skills, title_manual, … }`
  *   (`CONSOLE_METADATA_KEYS`). On an engine with `session::patch-meta`
  *   (chat-projects D9) only those keys, plus the ones a write names, are
- *   sent (`set` / `unset`), so a key another writer owns — the agent's
- *   `description_*`, the harness's `project_id` — is never written back
+ *   sent (`set` / `unset`), so a key another writer owns — the harness's
+ *   `project_id`, an agent's `agent_title` — is never written back
  *   from a stale copy. Without it the write falls back to
  *   `session::set-meta`, whose metadata replaces WHOLESALE, so the full
  *   object is sent.
- * - the chat-projects keys (`description`, `description_by`,
- *   `description_at_ms`, `project_id`, `title_by`) are read onto the
+ * - the chat-projects keys (`project_id`, `title_by`) are read onto the
  *   conversation by `conversationProjectFields`.
  * - delete delegates the entire subtree to the harness; local cleanup waits
  *   for completion. Authoritative `session::on-deleted` events still reconcile.
@@ -1221,23 +1220,9 @@ export function newSessionProjectId(
 
 /** The chat-projects keys (spec §0.4) read onto a conversation. */
 export function conversationProjectFields(
-  description: string | undefined,
   md: Readonly<Record<string, unknown>>,
-): Pick<
-  Conversation,
-  'description' | 'descriptionBy' | 'descriptionAtMs' | 'projectId' | 'titleBy'
-> {
-  const text = typeof description === 'string' ? description.trim() : ''
+): Pick<Conversation, 'projectId' | 'titleBy'> {
   return {
-    description: text || undefined,
-    descriptionBy:
-      md.description_by === 'agent' || md.description_by === 'user'
-        ? md.description_by
-        : undefined,
-    descriptionAtMs:
-      typeof md.description_at_ms === 'number'
-        ? md.description_at_ms
-        : undefined,
     projectId:
       typeof md.project_id === 'string' && md.project_id.length > 0
         ? md.project_id
@@ -1328,7 +1313,7 @@ function conversationFromMeta(
     title: meta.title || meta.session_id,
     serverTitled: Boolean(meta.title),
     titleManual: md.title_manual === true,
-    ...conversationProjectFields(meta.description, md),
+    ...conversationProjectFields(md),
     kind: isConversationKind(meta.kind) ? meta.kind : 'user',
     model:
       typeof md.model === 'string' && md.model.length > 0
@@ -1446,7 +1431,7 @@ export function applyConversationMetadataEvent(
     serverTitled: Boolean(event.title),
     titleManual:
       md.title_manual === true || (!titleCleared && conversation.titleManual),
-    ...conversationProjectFields(event.description, md),
+    ...conversationProjectFields(md),
     harness: moved ? event.harness : conversation.harness,
     model:
       typeof md.model === 'string' && md.model.length > 0
@@ -1736,9 +1721,6 @@ export function mergeConversationMeta(
       title: existing.title,
       serverTitled: existing.serverTitled,
       titleManual: existing.titleManual,
-      description: existing.description,
-      descriptionBy: existing.descriptionBy,
-      descriptionAtMs: existing.descriptionAtMs,
       projectId: existing.projectId,
       titleBy: existing.titleBy,
       model: existing.model,
@@ -1934,8 +1916,8 @@ export interface ConversationsApi {
   rename: (id: string, title: string) => void
   /**
    * Save "Conversation details" (chat-projects §1.3.5): one
-   * `session::patch-meta` (or a `set-meta` on an older engine) for the name,
-   * the description and its switch, then `harness::projects::assign` when
+   * `session::patch-meta` (or a `set-meta` on an older engine) for the name
+   * and the settings, then `harness::projects::assign` when
    * the project changed. Rejects with the engine's error.
    */
   saveDetails: (id: string, draft: ConversationDetailsDraft) => Promise<void>
@@ -4218,17 +4200,13 @@ export function useConversations(
     async (id: string, draft: ConversationDetailsDraft) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
       if (!conv) return
-      const patch = buildDetailsPatch(conv, draft, Date.now())
+      const patch = buildDetailsPatch(conv, draft)
       if (patch) {
         const edit = (c: Conversation): Conversation => {
           const sessionMetadata = applyPatchToMetadata(c.sessionMetadata, patch)
           return {
             ...c,
             ...(patch.title ? { title: patch.title, titleManual: true } : {}),
-            ...(patch.description !== undefined
-              ? conversationProjectFields(patch.description, sessionMetadata)
-              : {}),
-            projectId: c.projectId,
             sessionMetadata,
             updatedAt: Date.now(),
           }
@@ -4241,9 +4219,6 @@ export function useConversations(
           const head = {
             session_id: id,
             ...(patch.title ? { title: patch.title } : {}),
-            ...(patch.description !== undefined
-              ? { description: patch.description }
-              : {}),
           }
           if (getChatCapabilities().patchMeta) {
             await patchSessionMeta({

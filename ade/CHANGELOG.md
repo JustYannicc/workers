@@ -62,6 +62,11 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
+  only. Names work as before, and a chat that has a description keeps it in the store, unread.
+  "Session descriptions" stays in Settings only on a harness that still writes them, to turn that
+  off.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
