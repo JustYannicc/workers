@@ -130,7 +130,11 @@ export function ItemDetail({
   const props: DetailProps = {
     failed,
     reading: isFetching,
-    onRefresh: () => void lookAgain(queries, itemKey(worker, id)),
+    visible,
+    onRefresh: () => {
+      void lookAgain(queries, itemKey(worker, id))
+      void lookAgain(queries, ['items', 'threads', worker, id])
+    },
     onLoad: load,
     onClose,
   }

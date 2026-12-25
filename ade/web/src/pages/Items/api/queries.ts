@@ -1,6 +1,7 @@
 import {
   focusManager,
   type Query,
+  useInfiniteQuery,
   useQueries,
   useQuery,
   useQueryClient,
@@ -8,7 +9,13 @@ import {
 import { useEffect } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { subscribeObserved } from '@/lib/observe-events'
-import type { ItemAnswer, ItemKind, ItemsChanged, Source } from '../types'
+import type {
+  FilesAnswer,
+  ItemAnswer,
+  ItemKind,
+  ItemsChanged,
+  Source,
+} from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
 import { reading, wantFresh } from './fresh'
 import type { ListPage } from './merge-lists'
@@ -118,6 +125,68 @@ export function useItem(worker: string, id: string, visible: boolean) {
   })
 }
 
+/** The changed files with their patches, for one commit. */
+export function useItemFiles(
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+  visible: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: [ROOT, 'files', worker, id, headSha],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      callWorker<FilesAnswer>(worker, 'files', {
+        id,
+        patches: true,
+        ...(headSha ? { head_sha: headSha } : {}),
+        ...(pageParam ? { after: pageParam } : {}),
+      }),
+    getNextPageParam: (last) => last.next ?? undefined,
+    enabled: visible,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+  })
+}
+
+export const threadsKey = (
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+) => [ROOT, 'threads', worker, id, headSha]
+
+/**
+ * The threads and ticks as they are now, without the patches: those can't
+ * change for one commit, and are far more to send. Starts with what the first
+ * part of the files had, and is read again after an event.
+ */
+export function useItemThreads(
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+  first: FilesAnswer | undefined,
+  visible: boolean,
+) {
+  const queryKey = threadsKey(worker, id, headSha)
+  return useQuery({
+    queryKey,
+    queryFn: () =>
+      reading(queryKey, (how) =>
+        callWorker<FilesAnswer>(worker, 'files', {
+          id,
+          ...(headSha ? { head_sha: headSha } : {}),
+          ...how,
+        }),
+      ),
+    initialData: first,
+    enabled: visible && first !== undefined,
+    // Said by others, and an event may have come while nobody looked.
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  })
+}
+
 /** Reads again what a worker says has changed. */
 export function useItemsChange(
   kind: ItemKind,
@@ -147,8 +216,10 @@ export function useItemsChange(
               Object.keys(id as object).length === 0 ||
               isIn(state.data as ListPage | undefined)
             )
+          // The patches of a commit don't change; what is said about them does.
           const isIt =
-            what === 'item' && (changed.has('') || changed.has(String(id)))
+            (what === 'item' || what === 'threads') &&
+            (changed.has('') || changed.has(String(id)))
           // The worker may still have what it read a minute ago.
           if (isIt) wantFresh(queryHash)
           return isIt

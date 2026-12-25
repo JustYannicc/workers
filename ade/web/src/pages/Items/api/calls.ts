@@ -19,6 +19,8 @@ const LISTS = {
   sources: ['sources'],
   list: ['items', 'problems'],
   read: ['talk', 'unread', 'problems'],
+  files: ['files', 'threads', 'problems'],
+  file: [],
   choices: ['choices', 'problems'],
 }
 
