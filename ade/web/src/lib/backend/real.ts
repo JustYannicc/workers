@@ -25,6 +25,7 @@ import {
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
@@ -219,6 +220,7 @@ export function buildMessageInput(
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
+  harness: string = DEFAULT_HARNESS_ID,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -233,8 +235,11 @@ export function buildMessageInput(
   const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
   const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
   // Another harness's agent reads a message that starts with `/` as a command
-  // of its own, and `/skill:` is none: the skill's text goes first there.
-  const skillLeads = prompt.trimStart().startsWith(SKILL_PREFIX)
+  // of its own, and `/skill:` is none: the skill's text goes first there. In
+  // iii's own chats the words stay first, for the chat is named after them.
+  const skillLeads =
+    harness !== DEFAULT_HARNESS_ID &&
+    prompt.trimStart().startsWith(SKILL_PREFIX)
   return {
     role: 'user' as const,
     content: [
@@ -294,6 +299,7 @@ async function buildSendRequest(
     opts?.attachedBlocks ?? [],
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
+    opts?.harness,
   )
 
   return {
@@ -337,6 +343,7 @@ export function buildLockedSendRequest(
       opts?.attachedBlocks ?? [],
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
+      opts?.harness,
     ),
     idempotency_key: messageId,
     ...(opts?.freshSession ? { fresh_session: true } : {}),
