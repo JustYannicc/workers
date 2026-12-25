@@ -1414,21 +1414,31 @@ export function MessageList({
   const rowInViewRef = useRef<{ node: HTMLElement; offset: number } | null>(
     null,
   )
-  const recordScrollMetrics = useCallback((container: HTMLElement) => {
-    prevMetricsRef.current = {
-      scrollTop: container.scrollTop,
-      scrollHeight: container.scrollHeight,
-    }
-    const box = container.getBoundingClientRect()
-    const rows = container.querySelectorAll<HTMLElement>(TOP_LEVEL_ROW_SELECTOR)
-    const node = Array.from(rows).find(
-      (row) => row.getBoundingClientRect().top >= box.top,
-    )
-    rowInViewRef.current =
-      node && node.getBoundingClientRect().top < box.bottom
-        ? { node, offset: node.offsetTop }
-        : null
-  }, [])
+  const hasOlder = history?.hasMore === true
+  const recordScrollMetrics = useCallback(
+    (container: HTMLElement) => {
+      prevMetricsRef.current = {
+        scrollTop: container.scrollTop,
+        scrollHeight: container.scrollHeight,
+      }
+      rowInViewRef.current = null
+      // It reads where rows stand, and this runs on every scroll: only while a
+      // page can land above somebody who reads, not for each word of a reply.
+      if (!hasOlder || tailStateRef.current !== 'paused') return
+      const box = container.getBoundingClientRect()
+      for (const node of container.querySelectorAll<HTMLElement>(
+        TOP_LEVEL_ROW_SELECTOR,
+      )) {
+        const { top } = node.getBoundingClientRect()
+        if (top < box.top) continue
+        if (top < box.bottom) {
+          rowInViewRef.current = { node, offset: node.offsetTop }
+        }
+        break
+      }
+    },
+    [hasOlder],
+  )
   useLayoutEffect(() => {
     const container = containerRef.current
     // The raw head: a checklist notice takes its id from the first call it

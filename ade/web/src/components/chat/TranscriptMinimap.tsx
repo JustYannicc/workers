@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { knownEqual, useKept } from './kept-row'
+import { knownEqual } from './kept-row'
 import {
   TimelineMinimap,
   type TimelineMinimapHandle,
@@ -22,7 +22,7 @@ import {
   resolveTimelineMinimapVisibleRange,
   TIMELINE_MINIMAP_TARGET_OFFSET,
 } from './timeline-minimap-geometry'
-import { deriveTimelineMinimapItems } from './timeline-minimap-items'
+import { createTimelineMinimapItems } from './timeline-minimap-items'
 import { type FlatTimelineRow, WINDOW_OVERSCAN_ROWS } from './transcript-window'
 import { type TranscriptVirtualizer, viewportStart } from './use-jump-to-row'
 
@@ -45,7 +45,8 @@ export function TranscriptMinimap({
   onJump: (rowIndex: number) => void
 }) {
   // The same items while a reply is written, so a word does not draw the map.
-  const items = useKept(deriveTimelineMinimapItems(rows))
+  const [itemsOf] = useState(createTimelineMinimapItems)
+  const items = itemsOf(rows)
   const mapRef = useRef<TimelineMinimapHandle>(null)
   const [stripMap] = useState(() => new Map<string, HTMLSpanElement>())
   const litStripsRef = useRef(new Set<HTMLSpanElement>())

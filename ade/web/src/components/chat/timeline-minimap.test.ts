@@ -14,6 +14,7 @@ import {
   TIMELINE_MINIMAP_TARGET_OFFSET,
 } from './timeline-minimap-geometry'
 import {
+  createTimelineMinimapItems,
   deriveTimelineMinimapItems,
   holdTimelineMinimapItems,
   markdownPlainText,
@@ -34,6 +35,22 @@ const reply = (id: string, content = `Reply ${id}`) =>
   row({ id, role: 'assistant', content, stopReason: 'end', createdAt: 0 })
 
 describe('the lines', () => {
+  it('stay the same ones while a reply is written', () => {
+    const itemsOf = createTimelineMinimapItems()
+    const items = itemsOf([user('a'), reply('r', 'One')])
+    expect(itemsOf([user('a'), reply('r', 'One word')])).toBe(items)
+    for (const rows of [
+      [user('a'), reply('r'), user('b')],
+      [reply('older'), user('a'), reply('r')],
+      [user('a', { content: 'Edited' }), reply('r')],
+      [user('other'), reply('r')],
+    ]) {
+      const now = itemsOf(rows)
+      expect(now).not.toBe(items)
+      expect(now).toEqual(deriveTimelineMinimapItems(rows))
+    }
+  })
+
   it('has one for each message a person sent, at its row', () => {
     const items = deriveTimelineMinimapItems([
       user('a'),
