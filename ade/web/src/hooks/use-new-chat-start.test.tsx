@@ -115,3 +115,29 @@ it('stays on the last model when the harness does not answer', async () => {
   expect(draft()).toMatchObject({ model: LAST })
   expect(draft().seatedBy).toBeUndefined()
 })
+
+it('says why a chat starts on the fallback, and goes back to the default on request', async () => {
+  const out_of_usage = {
+    selection: DEFAULT,
+    source: 'global',
+    name: 'Opus 5.6',
+    using: 'GPT-6 Astra',
+    provider: 'Claude Code',
+    resets_at_ms: 9,
+  }
+  call.mockResolvedValue({
+    selection: { harness: 'acp-codex', model: 'openai-codex::astra' },
+    source: 'fallback',
+    out_of_usage,
+  })
+  await show()
+  expect(draft()).toMatchObject({
+    harness: 'acp-codex',
+    outOfUsage: { using: 'GPT-6 Astra', resetsAt: 9, sent: out_of_usage },
+  })
+  const { selection } = draft().outOfUsage ?? { selection: DEFAULT }
+  await act(async () => api.seatNewChat(draft().id, { selection }, true))
+  await show('b')
+  expect(draft()).toMatchObject({ model: OPUS, seatedBy: 'picked' })
+  expect(draft().outOfUsage).toBeUndefined()
+})

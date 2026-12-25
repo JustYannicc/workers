@@ -116,32 +116,46 @@ export function toSelection(
 
 export const NEW_CHAT_MODEL_FN = 'harness::new-chat-model'
 
+/** Why the fallback stands in for the default, in the words of the notice. */
+export interface OutOfUsage {
+  /** The default, for the way back to it. */
+  selection: ModelSelection
+  /** Its name, the fallback's, and whose usage is up. */
+  name: string
+  using: string
+  provider: string
+  resetsAt: number | null
+  /** As it came: it goes back with the first message, for the chat's own note. */
+  sent: Record<string, unknown>
+}
+
 /** What a new chat starts on now. */
 export interface NewChatStart {
   selection: ModelSelection
-  /** The default the fallback stands in for, out of usage until `resetsAt`. */
-  outOfUsage?: { selection: ModelSelection; resetsAt?: number }
+  outOfUsage?: OutOfUsage
+}
+
+function parseOutOfUsage(raw: unknown): OutOfUsage | null {
+  const row = record(raw)
+  const selection = parseModelSelection(row?.selection)
+  if (!row || !selection) return null
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  return {
+    selection,
+    name: text(row.name) || selection.model,
+    using: text(row.using),
+    provider: text(row.provider),
+    resetsAt: typeof row.resets_at_ms === 'number' ? row.resets_at_ms : null,
+    sent: row,
+  }
 }
 
 export function parseNewChatStart(raw: unknown): NewChatStart | null {
   const row = record(raw)
   const selection = parseModelSelection(row?.selection)
   if (!selection) return null
-  const out = record(row?.out_of_usage)
-  const instead = parseModelSelection(out?.selection)
-  return {
-    selection,
-    ...(instead
-      ? {
-          outOfUsage: {
-            selection: instead,
-            ...(typeof out?.resets_at_ms === 'number'
-              ? { resetsAt: out.resets_at_ms }
-              : {}),
-          },
-        }
-      : {}),
-  }
+  const outOfUsage = parseOutOfUsage(row?.out_of_usage)
+  return { selection, ...(outOfUsage ? { outOfUsage } : {}) }
 }
 
 /**

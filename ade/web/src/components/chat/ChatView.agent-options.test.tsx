@@ -462,6 +462,14 @@ describe("a send and the agent's options", () => {
       messages: [],
       seatedBy: 'default',
       modelOptions: web,
+      outOfUsage: {
+        selection: { harness: 'iii', model: 'p::m' },
+        name: 'M',
+        using: 'GPT',
+        provider: 'P',
+        resetsAt: null,
+        sent: { provider: 'P' },
+      },
     }
     await render(seated, { backendId: 'real' }).onSubmit({
       text: 'Go',
@@ -470,7 +478,10 @@ describe("a send and the agent's options", () => {
     expect(stream).toHaveBeenCalledWith(
       'Go',
       'acp-codex/gpt',
-      expect.objectContaining({ modelOptions: web }),
+      expect.objectContaining({
+        modelOptions: web,
+        outOfUsage: { provider: 'P' },
+      }),
     )
   })
 

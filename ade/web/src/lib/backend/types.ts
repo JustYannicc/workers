@@ -149,6 +149,8 @@ export interface ChatStreamOptions {
    * `[]` goes back to the model's own. Absent while nothing was chosen.
    */
   modelOptions?: import('@/types/chat').Conversation['modelOptions']
+  /** The first message of a chat on the fallback model: why, for its note. */
+  outOfUsage?: Record<string, unknown>
   /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.

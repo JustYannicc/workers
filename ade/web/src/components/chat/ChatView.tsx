@@ -305,6 +305,7 @@ import { ChatComposer } from './composer/ChatComposer'
 import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
+import { FallbackModelNotice } from './FallbackModelNotice'
 import { HarnessMark } from './HarnessMark'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
@@ -776,6 +777,8 @@ export function ChatView({
   }
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
+  /** The chat whose fallback notice was put away. */
+  const [fallbackSeen, setFallbackSeen] = useState<string | null>(null)
   // An unsent chat nobody touched starts on the model set for new chats.
   const { newChats } = chatSettings
   useNewChatStart({
@@ -2873,6 +2876,10 @@ export function ChatView({
       if (now instanceof Promise) now.catch(() => {})
       const compact = harnessSendRef.current.compact ? command : null
       let turnOptions = picked instanceof Promise ? undefined : picked
+      // Only what the chat starts with: the harness notes it in the chat.
+      const startedOnFallback = conversation.draft
+        ? conversation.outOfUsage?.sent
+        : undefined
       if (optionsChange || picked instanceof Promise) {
         const notSent = (why: string, err: unknown) => {
           restoreDraft(payload)
@@ -3389,6 +3396,7 @@ export function ChatView({
               thinkingLevel: sendThinkingLevel,
               speed: sendSpeed,
               modelOptions: turnOptions,
+              outOfUsage: startedOnFallback,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -3462,6 +3470,7 @@ export function ChatView({
             thinkingLevel: sendThinkingLevel,
             speed: sendSpeed,
             modelOptions: turnOptions,
+            outOfUsage: startedOnFallback,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
@@ -3808,6 +3817,8 @@ export function ChatView({
       }
     },
     [
+      conversation.draft,
+      conversation.outOfUsage,
       imported,
       conversationsCtx,
       restoreDraft,
@@ -5592,6 +5603,23 @@ export function ChatView({
                 >
                   {side.metaLine}
                 </p>
+              ) : null}
+              {conversation.draft &&
+              conversation.outOfUsage &&
+              conversationsCtx &&
+              fallbackSeen !== conversation.id ? (
+                <FallbackModelNotice
+                  outOfUsage={conversation.outOfUsage}
+                  onUseDefault={() => {
+                    if (conversation.outOfUsage)
+                      conversationsCtx.seatNewChat(
+                        conversation.id,
+                        { selection: conversation.outOfUsage.selection },
+                        true,
+                      )
+                  }}
+                  onDismiss={() => setFallbackSeen(conversation.id)}
+                />
               ) : null}
               {limitCard ? (
                 <LimitCard

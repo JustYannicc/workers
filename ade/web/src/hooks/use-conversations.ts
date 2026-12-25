@@ -354,7 +354,9 @@ export function emptyConversation(
 
 /** The person chose something of an unsent chat's model: it is theirs now. */
 const picked = (c: Conversation): Conversation =>
-  c.draft && c.seatedBy !== 'picked' ? { ...c, seatedBy: 'picked' } : c
+  c.draft && c.seatedBy !== 'picked'
+    ? { ...c, seatedBy: 'picked', outOfUsage: undefined }
+    : c
 
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
@@ -1976,9 +1978,14 @@ export interface ConversationsApi {
   ) => void
   /**
    * Put an unsent chat nobody touched on the model new chats start on; null
-   * takes one that was on it back to the model used last.
+   * takes one that was on it back to the model used last. `byPerson`: they
+   * asked for this one, so it stays.
    */
-  seatNewChat: (id: string, start: NewChatStart | null) => void
+  seatNewChat: (
+    id: string,
+    start: NewChatStart | null,
+    byPerson?: boolean,
+  ) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -4453,7 +4460,7 @@ export function useConversations(
   )
 
   const seatNewChat = useCallback(
-    (id: string, start: NewChatStart | null) => {
+    (id: string, start: NewChatStart | null, byPerson = false) => {
       const offered = offeredNow(catalogSig)
       const edit = (c: Conversation): Conversation => {
         if (!c.draft || c.messages.length > 0) return c
@@ -4479,6 +4486,7 @@ export function useConversations(
                 speed: loadLastSpeed() ?? DEFAULT_SPEED,
                 modelOptions: undefined,
                 seatedBy: undefined,
+                outOfUsage: undefined,
               }
         }
         const { harness, model, options } = start.selection
@@ -4493,7 +4501,8 @@ export function useConversations(
             fields.modelOptions.length > 0
               ? [...fields.modelOptions]
               : undefined,
-          seatedBy: 'default',
+          seatedBy: byPerson ? 'picked' : 'default',
+          outOfUsage: byPerson ? undefined : start.outOfUsage,
         }
       }
       conversationsRef.current = conversationsRef.current.map((c) =>

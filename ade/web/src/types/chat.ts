@@ -751,6 +751,8 @@ export interface Conversation {
    * draft; absent is neither, the model that was used last.
    */
   seatedBy?: 'picked' | 'default'
+  /** An unsent chat on the fallback model: why. Gone once the person picks. */
+  outOfUsage?: import('@/lib/new-chats').OutOfUsage
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
