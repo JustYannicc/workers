@@ -17,6 +17,7 @@ import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 import { getIiiClient } from '@/lib/iii-client'
 import { linkErrorText, linkedItems, linkItem } from '@/lib/linked-items'
 import type { ItemKind } from '../../types'
+import { findAction } from '../allowed-actions'
 import { useItemActions } from '../item-actions'
 import { webUrl } from '../ServiceLink'
 import { materialOf, WATCH_DAYS, watchText } from './material'
@@ -24,7 +25,10 @@ import { useOpenChat } from './use-open-chat'
 
 const LIVE = new Set(['open', 'draft'])
 
-/** By the kind of an item, the functions that watch one, as workers name them. */
+/**
+ * By the kind of an item, the functions that watch one, as workers name them:
+ * for a worker that doesn't list `watch` among what can be done yet.
+ */
 const WATCHES: Record<ItemKind, RegExp> = {
   pull_request: /::(?:pr|mr|pull-request|merge-request)::watch$/,
   issue: /::issue::watch$/,
@@ -34,14 +38,19 @@ const WATCHES: Record<ItemKind, RegExp> = {
  * Whether watching can work here: the item's worker tells a chat about news of
  * this kind, and the skill that takes them is installed.
  */
-function useCanWatch(worker: string, kind: ItemKind): boolean {
+function useCanWatch(
+  worker: string,
+  kind: ItemKind,
+  isListed: boolean,
+): boolean {
   const { data } = useQuery({
-    queryKey: ['items', 'can-watch', worker, kind],
+    queryKey: ['items', 'can-watch', worker, kind, isListed],
     queryFn: async () => {
-      const functions = await fetchFunctionsCatalog()
-      const isTold = functions.some(
-        ({ id }) => id.startsWith(`${worker}::`) && WATCHES[kind].test(id),
-      )
+      const isTold =
+        isListed ||
+        (await fetchFunctionsCatalog()).some(
+          ({ id }) => id.startsWith(`${worker}::`) && WATCHES[kind].test(id),
+        )
       if (!isTold) return false
       const skills = await listSkills(await getIiiClient())
       return skills.some(({ id }) => id.split('/').at(-1) === 'babysit')
@@ -69,7 +78,11 @@ export function ChatActions() {
   const chats = useConversationsCtxOptional()
   const open = useOpenChat()
   const { links } = useChatCapabilities()
-  const canWatch = useCanWatch(worker, answer.item.kind)
+  const canWatch = useCanWatch(
+    worker,
+    answer.item.kind,
+    findAction(answer.can, 'watch') !== undefined,
+  )
   const [said, setSaid] = useState<string | null>(null)
   if (!chats) return null
   const { item } = answer
