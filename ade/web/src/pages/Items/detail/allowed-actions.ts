@@ -80,6 +80,7 @@ export const opensDialog = (action: ItemAction): boolean =>
   action.asks ||
   !WORDS[action.action] ||
   !!wordsOf(action).danger ||
+  !!action.also?.length ||
   !!action.needs?.length ||
   !!action.choices?.length
 

@@ -218,6 +218,9 @@ export interface ItemAction {
   blocked?: { why: string; name?: string | null } | null
   /** A merge that only joins the branch's merge queue. */
   queues?: boolean | null
+  /** What else happens with it, such as a deployment: sentences to show as
+   * they are, before the person decides. */
+  also?: string[] | null
   choices?:
     | {
         id: string

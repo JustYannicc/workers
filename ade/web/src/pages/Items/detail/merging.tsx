@@ -80,11 +80,19 @@ export function useMethod() {
 }
 export type Method = ReturnType<typeof useMethod>
 
-const alsoOf = ({ switches, on }: Pick<Method, 'switches' | 'on'>) =>
-  switches
-    .filter(({ field }) => on.includes(field))
-    .map(({ name }) => name)
-    .join(', ')
+/** What the service says it sets off, and what is ticked. */
+const alsoOf = (
+  actions: readonly (ItemAction | undefined)[],
+  { switches, on }: Pick<Method, 'switches' | 'on'>,
+) =>
+  [
+    ...new Set([
+      ...actions.flatMap((action) => action?.also ?? []),
+      ...switches
+        .filter(({ field }) => on.includes(field))
+        .map(({ name }) => name),
+    ]),
+  ].join('; ')
 
 /**
  * What a merge does besides, such as deleting the branch: said where it is
@@ -98,7 +106,10 @@ export function MergeNote({
   const { answer } = useItemActions()
   // Going in by itself it does what the service has; the ticks are for "now".
   const waits = primaryOf(answer)?.kind === 'waits'
-  const also = alsoOf({ switches, on: waits ? preset : on })
+  const also = alsoOf(
+    ['merge', 'auto_merge'].map((name) => findAction(answer.can, name)),
+    { switches, on: waits ? preset : on },
+  )
   if (!also || !canGoIn(answer)) return null
   return (
     <p dir="auto" className="px-4 pb-1 text-xs text-warn-strong wrap-anywhere">
@@ -140,7 +151,7 @@ export function MainMergeButton({
         method={method.method}
         methodName={method.nameOf(method.method)}
         provider={item.provider}
-        also={alsoOf(method)}
+        also={alsoOf([action], method)}
         queues={!!action.queues}
         why={action.blocked?.why}
         busy={!!busy}
@@ -169,9 +180,15 @@ export function MergeMenu({
   const commit = item.branch?.head_sha ?? ''
   const base = item.branch?.base ?? ''
   const second = useSecondClick(
-    [item.id, commit, base, method, now?.queues, later?.queues, ...on].join(
-      ' ',
-    ),
+    [
+      item.id,
+      commit,
+      base,
+      method,
+      now?.queues,
+      later?.queues,
+      alsoOf([now, later], { switches, on }),
+    ].join(' '),
   )
   const isOpen = canGoIn(answer)
   const off = findAction(can, inQueue ? 'leave_queue' : 'stop_auto_merge')
@@ -202,7 +219,6 @@ export function MergeMenu({
         ]
       : []),
   ]
-  const also = alsoOf({ switches, on })
   const hasMethods = isOpen && !!now && (all.length > 1 || switches.length > 0)
   if (twice.length === 0 && !off && !hasMethods) return null
   return (
@@ -215,6 +231,7 @@ export function MergeMenu({
         const isArmed = second.isArmed(action.action)
         const why = action.blocked?.why
         const queues = !!action.queues
+        const also = alsoOf([action], { switches, on })
         const what =
           does === 'merge' && queues
             ? label
