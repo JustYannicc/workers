@@ -7,13 +7,16 @@ const KEY = 'iii-send-lock'
 
 const listeners = new Set<() => void>()
 let locked = read()
+/** False once the browser refused a write: then only this page knows. */
+let stored = true
+const latest = () => (stored ? read() : locked)
 
 function read(): ReadonlySet<string> {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]')
+    const ids: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]')
     return new Set(
-      Array.isArray(stored)
-        ? stored.filter((id): id is string => typeof id === 'string')
+      Array.isArray(ids)
+        ? ids.filter((id): id is string => typeof id === 'string')
         : [],
     )
   } catch {
@@ -32,24 +35,26 @@ export function isSendLocked(chatId: string): boolean {
 
 export function toggleSendLock(chatId: string): void {
   // From storage: another tab may have locked its own chats since.
-  const next = new Set(read())
+  const next = new Set(latest())
   if (locked.has(chatId)) next.delete(chatId)
   else next.add(chatId)
   try {
     localStorage.setItem(KEY, JSON.stringify([...next]))
+    stored = true
   } catch {
+    stored = false
     // It holds in this tab, only not past a reload.
   }
   show(next)
 }
 
 function onStorage(event: StorageEvent): void {
-  if (event.key === KEY || event.key === null) show(read())
+  if (event.key === KEY || event.key === null) show(latest())
 }
 
 export function subscribeSendLocks(listener: () => void): () => void {
   if (listeners.size === 0) {
-    show(read())
+    show(latest())
     window.addEventListener('storage', onStorage)
   }
   listeners.add(listener)

@@ -822,12 +822,14 @@ export function Composer({
 
   const lock = useSendLock(sessionId)
   const sendLocked = lock?.on === true
+  const sendLockedRef = useRef(sendLocked)
+  sendLockedRef.current = sendLocked
+  // Closing the send lock takes back a send that waits.
+  useEffect(() => {
+    if (sendLocked) pendingSubmitRef.current = null
+  }, [sendLocked])
   const handleSubmit = useCallback(() => {
-    if (sendLocked) {
-      // Also a send that waited: closing the lock takes it back.
-      pendingSubmitRef.current = null
-      return
-    }
+    if (sendLocked) return
     if (submitDisabled) {
       // A chat that has just opened is still reading its transcript: the
       // send is held and goes the moment it can (the pending-send effect
@@ -1192,7 +1194,9 @@ export function Composer({
         return
       }
       const editor = lexicalEditorRef.current
+      // The send lock holds what is in the editor, and an answer is not locked.
       const drafting =
+        sendLockedRef.current ||
         browseIdRef.current !== null ||
         attachmentsRef.current.length > 0 ||
         editor?.read(

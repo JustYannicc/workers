@@ -9,7 +9,11 @@ import { saveSendKey } from '@/lib/send-key'
 import { Composer } from '../../Composer'
 import { RichComposerFromProps } from '../tiptap/like-classic/props.fixture'
 import { SHIFT_PREVIEW_DELAY_MS } from './SendLockLatch'
-import { isSendLocked, toggleSendLock } from './send-lock-store'
+import {
+  isSendLocked,
+  subscribeSendLocks,
+  toggleSendLock,
+} from './send-lock-store'
 
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
@@ -201,13 +205,34 @@ describe.each([
   })
 
   it('takes back a send that waited when it is closed', async () => {
-    await render({ submitBlocked: true, holdSubmit: true })
+    const loading = { submitBlocked: true, holdSubmit: true }
+    await render(loading)
     await key('Enter')
+    await act(async () => shackle().click())
+    // Opened again before the chat can send: it stays taken back.
     await act(async () => shackle().click())
     await render()
     expect(onSubmit).not.toHaveBeenCalled()
-    await act(async () => shackle().click())
-    expect(onSubmit).not.toHaveBeenCalled()
+    expect(field().textContent).toContain('a long text')
+  })
+
+  it('an answer waits beside a locked empty box, and goes by itself', async () => {
+    toggleSendLock('chat')
+    const heldSends = { current: [] }
+    const loading = { initialText: '', heldSends, holdSubmit: true }
+    await render({ ...loading, submitBlocked: true })
+    await act(async () =>
+      insertIntoComposer('Yes, do it', {
+        submit: true,
+        composerId: 'composer',
+      }),
+    )
+    expect(field().textContent).toBe('')
+    await render(loading)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Yes, do it',
+      attachments: [],
+    })
   })
 
   it('an answer from another surface goes out all the same', async () => {
@@ -237,4 +262,19 @@ describe.each([
     )
     expect(onStop).toHaveBeenCalledOnce()
   })
+})
+
+it('holds in this page when the browser stores nothing', async () => {
+  const refused = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+  toggleSendLock('chat')
+  toggleSendLock('other')
+  // Every composer went away and one comes back, as in a switch of chats.
+  subscribeSendLocks(() => {})()
+  subscribeSendLocks(() => {})()
+  expect([isSendLocked('chat'), isSendLocked('other')]).toEqual([true, true])
+  refused.mockRestore()
 })
