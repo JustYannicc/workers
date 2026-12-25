@@ -284,12 +284,30 @@ export function rememberDraft(
   }
 }
 
+/** A draft that something was added to behind it, such as the words of an
+ *  answer: what was there is known as before, the rest stays dark. */
+function knownStart(chat: string, text: string): Kept | undefined {
+  const whole = keyOf(chat, text)
+  let start = ''
+  for (const key of remembered.keys()) {
+    const goesOn = whole.startsWith(key) && /^\s/.test(whole.slice(key.length))
+    if (goesOn && key.length > start.length) start = key
+  }
+  const kept = remembered.get(start)
+  if (!kept) return undefined
+  const added = {
+    start: start.length - keyOf(chat, '').length,
+    end: text.trim().length,
+  }
+  return { ...kept, foreign: [...kept.foreign, added] }
+}
+
 /** Once a draft is open: what the page still knows of it. Without anything it
  *  stays dark. */
 export function recallDraft(chat: string | undefined, view: EditorView): void {
   if (chat === undefined) return
   const text = Key.getState(view.state)?.text ?? ''
-  const kept = remembered.get(keyOf(chat, text))
+  const kept = remembered.get(keyOf(chat, text)) ?? knownStart(chat, text)
   if (!kept) return
   tell(view, moved(kept, leadOf(text)))
 }

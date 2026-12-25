@@ -345,3 +345,20 @@ it('does not stash a message of the queue', async () => {
     'queue',
   )
 })
+
+it('puts no answer aside, and lets go of nothing beside one', async () => {
+  const answering = { answerActions: <button type="button">Submit</button> }
+  await stashed('one two')
+  await render()
+  await save()
+  expect(words()).toBe('one two')
+  // The message with it steps aside, not saved yet, for an answer's own box.
+  await act(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await render(answering)
+  expect(await storedCount()).toBe(1)
+  await type('a fig')
+  expect((await save()).defaultPrevented).toBe(true)
+  expect(words()).toBe('a fig')
+  expect(await storedCount()).toBe(1)
+})

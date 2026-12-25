@@ -36,6 +36,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import type { ProviderOptionSelection } from '@/components/chat/model-picker/lib/types'
+import { forgetDraftsOf } from '@/components/chat/questions/answer-drafts'
 import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -2628,6 +2629,8 @@ export function useConversations(
      `conversation.draftText`, so the in-tab value (which knows about sends
      and edits) always wins over the boot snapshot. */
   const draftTextsRef = useRef(new Map<string, string>())
+  /** Set below, for `ensureSession`, which stands before what it needs. */
+  const saveNewDraftRef = useRef<((id: string) => void) | null>(null)
   /* The chips, same idea: one live list per conversation, so the composer is
      re-seeded with the very objects it held (a `File` and its thumbnail are
      not persisted anywhere else). For server-backed sessions each chip is
@@ -4294,6 +4297,7 @@ export function useConversations(
         if (retryTimer) clearTimeout(retryTimer)
         hydrationRetryTimersRef.current.delete(deletedId)
         revisionsRef.current.delete(deletedId)
+        forgetDraftsOf(deletedId)
         draftTextsRef.current.delete(deletedId)
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
@@ -4801,6 +4805,7 @@ export function useConversations(
         forgetNewChatDraft(id)
         retireChatDraftSeed(id)
         saveDraftText(id, '')
+        saveNewDraftRef.current?.(id)
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
@@ -5042,6 +5047,15 @@ export function useConversations(
     },
     [patchConversation, queueDraftSave],
   )
+
+  // Written or attached while the session was being made: it had nowhere to go
+  // yet, and nothing else saves it. The message itself left the composer when
+  // it was sent, so what is there now is the next one.
+  saveNewDraftRef.current = (id) => {
+    const text = draftTextsRef.current.get(id)
+    if (text) queueDraftSave(id, { text })
+    if (draftAttachmentsRef.current.get(id)?.length) storeDraftAttachments(id)
+  }
 
   const setDraftAttachments = useCallback(
     (

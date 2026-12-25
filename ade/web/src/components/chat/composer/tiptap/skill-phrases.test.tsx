@@ -489,6 +489,27 @@ describe('a draft that comes back', () => {
     expect(lit()).toEqual(['babysit'])
   })
 
+  // Prevents: the words of an answer join the message, and it goes out
+  // without the skills that were lit in it.
+  it('keeps its lights when something was added behind it', async () => {
+    await render({ sessionId: 'grows' })
+    await type('babysit this, polish')
+    await press('Tab')
+    await again({
+      sessionId: 'grows',
+      initialText: 'babysit this, polish\n\nkeep an eye on that',
+    })
+    expect(lit()).toEqual(['babysit', 'polish'])
+    expect((await send()).skills).toEqual(['babysit-pr', 'kit-polish'])
+  })
+
+  it('is dark when a word it ends with goes on', async () => {
+    await render({ sessionId: 'goes-on' })
+    await type('babysit')
+    await again({ sessionId: 'goes-on', initialText: 'babysitter wanted' })
+    expect(lit()).toEqual([])
+  })
+
   it('after it was sent and refused is as it was', async () => {
     await render()
     await type(' babysit and polish')
@@ -715,4 +736,12 @@ it('does nothing when it is switched off, or the list is not there', async () =>
   await type('babysit this')
   expect(lit()).toEqual([])
   expect((await send()).text).toBe('babysit this')
+})
+
+it('stays dark while the box holds the answer to a question', async () => {
+  await render({ answerActions: <button type="button">Submit</button> })
+  await type('babysit this PR')
+  expect(litPhrases(editor().state)).toEqual([])
+  await press('Enter')
+  expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('skills')
 })

@@ -423,6 +423,8 @@ interface ComposerProps {
    * pickers live in the settings sheet. Wider layouts are unchanged.
    */
   compact?: boolean
+  /** See `ComposerSendHost.answerActions`. */
+  answerActions?: ReactNode
   /** Initial editor content (applied once on mount). */
   initialContent?: (editor: LexicalEditor) => void
   /**
@@ -669,6 +671,7 @@ export function Composer({
   attachmentSessionId,
   header,
   compact = false,
+  answerActions,
   initialContent,
   initialText,
   onTextChange,
@@ -983,7 +986,10 @@ export function Composer({
     )
     target?.focus()
   }
-  const lock = useSendLock(sessionId)
+  const answering = answerActions !== undefined
+  const takesFilesRef = useRef(harnessControls.attachments)
+  takesFilesRef.current = harnessControls.attachments
+  const lock = useSendLock(answering ? undefined : sessionId)
   const sendLocked = lock?.on === true
   const sendLockedRef = useRef(sendLocked)
   sendLockedRef.current = sendLocked
@@ -1263,8 +1269,11 @@ export function Composer({
         const inCode =
           $isRangeSelection(selection) &&
           $findMatchingParent(selection.anchor.getNode(), $isCodeNode) !== null
+        // Where nothing can be attached, a long text stays text.
         const file =
-          asText || inCode ? null : longPaste(text, attachmentsRef.current)
+          asText || inCode || !takesFilesRef.current
+            ? null
+            : longPaste(text, attachmentsRef.current)
         if (!file) return false
         event.preventDefault()
         handleAttachRef.current([file])
@@ -1383,23 +1392,24 @@ export function Composer({
   )
   // Text that comes later (dictation) goes where the caret was, see
   // `lib/composer-place`. A side chat has a mic as well, so it keeps places
-  // too, though no page may write into it.
+  // too, though no page may write into it. An answer box keeps none and is no
+  // chat's: what is dictated meanwhile is for the message, which is stored.
   useEffect(() => {
     const hold = (saved?: SavedPlace | null) =>
       lexicalEditorRef.current
         ? holdLexicalPlace(lexicalEditorRef.current, saved)
         : null
     return registerPlaceKeeper(composerId, {
-      chatId: sessionId,
+      chatId: answering ? undefined : sessionId,
       element: () => lexicalEditorRef.current?.getRootElement() ?? null,
-      hold: () => hold(),
+      hold: () => (answering ? null : hold()),
       holdAt: hold,
       text: () =>
         lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null,
       subject: () => browseIdRef.current,
       focus: () => lexicalEditorRef.current?.focus(),
     })
-  }, [composerId, sessionId])
+  }, [answering, composerId, sessionId])
   // Once a queued message left the editor, the draft takes what waited for it.
   useEffect(() => {
     if (browseId !== null) return
@@ -1561,8 +1571,19 @@ export function Composer({
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
-    isStreaming &&
-    !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
+    answerActions ? (
+      <>
+        {answerActions}
+        {isStreaming ? renderSendOrStop(true) : null}
+      </>
+    ) : (
+      renderSendOrStop(
+        isStreaming &&
+          !(queueWhileStreaming && (hasText || attachments.length > 0)),
+      )
+    )
+  const renderSendOrStop = (stop?: boolean) =>
+    stop ? (
       <SendLockLatch lock={lock} sends={false}>
         <Tooltip>
           <TooltipTrigger
@@ -1702,7 +1723,7 @@ export function Composer({
           placeholder={
             blocked
               ? blockedPlaceholder
-              : isStreaming
+              : isStreaming && !answering
                 ? queueWhileStreaming
                   ? 'Queue a message…'
                   : 'Generating a response…'
@@ -1784,6 +1805,7 @@ export function Composer({
       data-composer-id={composerId}
       data-composer-streaming={isStreaming ? 'true' : undefined}
       data-composer-compact={compactRow ? 'true' : undefined}
+      data-composer-answering={answering || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}

@@ -263,7 +263,7 @@ export function useDraftState(
 
   // Before the effect that sends: a send that is off must not go out in the
   // same moment the chat can send again.
-  const { dropHeld, holdSubmit } = send
+  const { dropHeld, holdSubmit, heldSends } = send
   const dropped = useRef(dropHeld)
   useEffect(() => {
     const failed = dropped.current !== dropHeld
@@ -276,6 +276,7 @@ export function useDraftState(
 
   // What waited goes once the composer can send and has a model. The person's
   // own goes without one too: the chat says what is missing, as for any Enter.
+  // Also when the host only now says what waits (`heldSends`).
   useEffect(() => {
     if (!canSend) return
     const held = waiting.current
@@ -283,7 +284,7 @@ export function useDraftState(
       submit(undefined, held.skills)
     }
     if (!ready) return
-    const { claimDraftSend, heldSends } = hostRef.current.send
+    const { claimDraftSend } = hostRef.current.send
     // Asking uses the claim up, so only now, and also when it is not needed:
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
@@ -295,7 +296,7 @@ export function useDraftState(
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
-  }, [canSend, ready, submit])
+  }, [canSend, ready, submit, heldSends])
 
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
@@ -437,6 +438,10 @@ export function useDraftState(
       const inCode = state !== undefined && isInCodeBlock(state)
       if (!payload) {
         if (asText || inCode || !event.clipboardData) return false
+        // Where nothing can be attached, a long text stays text.
+        if (hostRef.current.chat.capabilities?.attachments === false) {
+          return false
+        }
         const file = longPaste(
           pastedText(event.clipboardData),
           filesRef.current,
@@ -652,18 +657,22 @@ export function useDraftState(
   const { composerId, externalInput, sessionId } = chat
   // Dictation goes where the caret was (`lib/composer-place`). A side chat has
   // a mic as well, so it keeps places too, though no page may write into it.
+  // An answer box keeps none and is no chat's: what is dictated meanwhile is
+  // for the message, which is stored.
+  const answering = send.answerActions !== undefined
   useEffect(
     () =>
       registerPlaceKeeper(composerId, {
-        chatId: sessionId,
+        chatId: answering ? undefined : sessionId,
         element: () => editorRef.current?.editor()?.view.dom ?? null,
-        hold: () => editorRef.current?.holdPlace() ?? null,
+        hold: () =>
+          answering ? null : (editorRef.current?.holdPlace() ?? null),
         holdAt: (place) => editorRef.current?.holdPlace(place) ?? null,
         text: () => editorRef.current?.text() ?? null,
         subject: () => browsedRef.current,
         focus: () => editorRef.current?.focus(),
       }),
-    [composerId, editorRef, sessionId],
+    [answering, composerId, editorRef, sessionId],
   )
   useEffect(() => {
     if (!externalInput) return

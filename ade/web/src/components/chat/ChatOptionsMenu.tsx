@@ -91,6 +91,7 @@ export function ChatOptionsMenu({
                   variant="quiet"
                   size="icon"
                   className="shrink-0"
+                  data-chat-options-trigger=""
                   aria-label="Chat options"
                 />
               }

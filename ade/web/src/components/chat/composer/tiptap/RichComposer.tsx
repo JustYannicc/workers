@@ -88,6 +88,8 @@ function keepCaret(event: PointerEvent<HTMLElement>): void {
 /** The TipTap composer, behind the same host as the classic one. */
 export function RichComposer({ host }: { host: ComposerHost }) {
   const { chat, models, files, send, options, workers } = host
+  const { answerActions } = send
+  const answering = answerActions !== undefined
   const capabilities = chat.capabilities ?? ALL_HARNESS_CAPABILITIES
   const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
@@ -118,7 +120,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [openRequest, openSettings])
 
-  const lock = useSendLock(chat.sessionId)
+  const lock = useSendLock(answering ? undefined : chat.sessionId)
   const sendLocked = lock?.on === true
   const state = useDraftState(host, editorRef, sendLocked)
   // The menu and the height follow the editor on the page.
@@ -133,11 +135,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { slash } = host.commands
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed) return
-    tellCommands(editor.view, (text) => isNoMessage(text, harness, slash ?? []))
-  }, [editor, harness, slash])
+    tellCommands(
+      editor.view,
+      (text) => answering || isNoMessage(text, harness, slash ?? []),
+    )
+  }, [editor, answering, harness, slash])
 
   const submit = () =>
     state.submit(() => {
+      if (answering) return
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
@@ -176,7 +182,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   )
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
-    : send.streaming
+    : send.streaming && !answering
       ? send.queueWhileStreaming
         ? 'Queue a message…'
         : 'Generating a response…'
@@ -189,7 +195,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
 
-  const stash = useComposerStash(shellRef, chat, state)
+  // An answer is put aside nowhere, and an empty one is no message done with.
+  const stash = useComposerStash(
+    shellRef,
+    chat,
+    answering ? { ...state, blocked: true, hasContent: true } : state,
+  )
 
   const { folder } = files
   const folderShown = folder.shown || folder.pending
@@ -264,7 +275,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     <CiteDraftContext.Provider value={cites}>
       <DraftEditor
         ref={editorRef}
-        chatId={chat.sessionId}
+        chatId={answering ? undefined : chat.sessionId}
         onEditor={setEditor}
         initialText={host.draft.initialText ?? ''}
         initialChips={host.draft.initialAttachments ?? []}
@@ -288,17 +299,23 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     </CiteDraftContext.Provider>
   )
   const sendButton = (
-    <SendButton
-      streaming={send.streaming}
-      stopping={send.stopping}
-      hasContent={state.hasContent}
-      queues={send.queueWhileStreaming}
-      disabled={chat.blocked || (!state.canSend && !send.holdSubmit)}
-      waits={state.waits}
-      lock={lock}
-      onSend={submit}
-      onStop={send.stop}
-    />
+    <>
+      {answerActions}
+      {answering && !send.streaming ? null : (
+        <SendButton
+          streaming={send.streaming}
+          stopping={send.stopping}
+          hasContent={state.hasContent}
+          // An answer doesn't queue: only Stop stands beside its buttons.
+          queues={send.queueWhileStreaming && !answering}
+          disabled={chat.blocked || (!state.canSend && !send.holdSubmit)}
+          waits={state.waits}
+          lock={lock}
+          onSend={submit}
+          onStop={send.stop}
+        />
+      )}
+    </>
   )
   const settingsButton = (
     <Button
@@ -394,7 +411,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       onThinkingLevelChange={models.onThinkingLevelChange}
       onPermissionModeChange={permissions.onChange}
       onStash={
-        phone && !state.blocked
+        phone && !state.blocked && !answering
           ? () => {
               setSettingsOpen(false)
               stash.press()
@@ -436,6 +453,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer-id={chat.composerId}
       data-composer-streaming={send.streaming || undefined}
       data-composer-compact={oneRow || undefined}
+      data-composer-answering={answering || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
@@ -555,7 +573,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             {oneRow ? (
               // Room for the send lock's shackle: the card cuts off what
               // stands out of it.
-              <span className="flex pt-1.5" onPointerDown={keepCaret}>
+              <span
+                className="flex items-center gap-1 pt-1.5"
+                onPointerDown={keepCaret}
+              >
                 {sendButton}
               </span>
             ) : (
