@@ -49,6 +49,8 @@ export interface PublishNext {
   opens_into?: { scope?: string; branch?: string }
   /** Where a new branch would go, when that is another address. */
   new_branch_address?: string
+  /** Where its pull request would go, when that is another place. */
+  new_branch_opens_into?: PublishNext['opens_into']
   ahead: number
   behind: number
   changes: {
@@ -101,6 +103,8 @@ export interface PublishRequest {
     /** Where the pull request goes. */
     opens_into?: PublishNext['opens_into']
   }
+  /** Only these, though more may be left to do by then. */
+  steps: ('commit' | 'push' | 'open')[]
   files?: string[]
   message?: string
   title?: string

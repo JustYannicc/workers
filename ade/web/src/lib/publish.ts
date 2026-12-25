@@ -92,6 +92,14 @@ export function addressOf(
   return (onNewBranch && next.new_branch_address) || next.remote?.address
 }
 
+/** Where the pull request goes. */
+function targetOf(
+  next: PublishNext,
+  onNewBranch: boolean,
+): PublishNext['opens_into'] {
+  return (onNewBranch && next.new_branch_opens_into) || next.opens_into
+}
+
 /** Whether a question is still one after the choice of the branch. */
 export function applies(
   stop: Stop,
@@ -115,6 +123,7 @@ export function publishRequest(
   chat: { path: string; sessionId: string; model: string | null },
 ): PublishRequest {
   const { onNewBranch, files, allow } = choice
+  const steps = stepsOf(next, onNewBranch)
   const typed = (text: string) => text.trim() || undefined
   return {
     path: chat.path,
@@ -123,8 +132,11 @@ export function publishRequest(
       head: next.head,
       fingerprint: next.changes.fingerprint,
       address: addressOf(next, onNewBranch),
-      opens_into: opens(next, onNewBranch) ? next.opens_into : undefined,
+      opens_into: steps.includes('open')
+        ? targetOf(next, onNewBranch)
+        : undefined,
     },
+    steps,
     files,
     message: typed(choice.message),
     title: typed(choice.title),
@@ -141,24 +153,37 @@ export function opens(next: PublishNext, onNewBranch: boolean): boolean {
   return onNewBranch || next.next === 'open' || next.next.endsWith('_open')
 }
 
+/** What a click does, and nothing else: the card names each. */
+function stepsOf(
+  next: PublishNext,
+  onNewBranch: boolean,
+): PublishRequest['steps'] {
+  return [
+    commits(next) ? ('commit' as const) : null,
+    next.next !== 'commit' && next.next !== 'open' ? ('push' as const) : null,
+    opens(next, onNewBranch) ? ('open' as const) : null,
+  ].filter((step) => step !== null)
+}
+
 /** What a click stands for, a line each. */
 export function whatItDoes(next: PublishNext, onNewBranch = false): string[] {
   const branch = next.branch ?? 'this branch'
-  const { remote, opens_into: into } = next
+  const { remote } = next
+  const into = targetOf(next, onNewBranch)
   if (next.next === 'pull')
     return [
       `Takes ${count(next.behind, 'new commit')} of ${branch} from ${remote?.address ?? 'the remote'}.`,
       'Only if nothing has to be merged.',
     ]
-  const pushes = next.next !== 'commit' && next.next !== 'open'
+  const steps = stepsOf(next, onNewBranch)
   return [
-    commits(next)
+    steps.includes('commit')
       ? `Commits ${count(next.changes.count, 'file')} on ${onNewBranch ? 'a new branch' : branch}.`
       : null,
-    pushes
+    steps.includes('push')
       ? `Pushes ${commits(next) ? 'it' : `${count(next.ahead, 'commit')} of ${onNewBranch ? 'a new branch' : branch}`} to ${addressOf(next, onNewBranch) ?? 'the remote'}.`
       : null,
-    opens(next, onNewBranch)
+    steps.includes('open')
       ? `Opens a pull request into ${[into?.branch ?? 'the default branch', into?.scope].filter(Boolean).join(' of ')}.`
       : null,
   ].filter((line) => line !== null)

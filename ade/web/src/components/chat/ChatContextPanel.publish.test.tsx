@@ -322,6 +322,7 @@ describe('the button for what is left', () => {
           // The yes is for this repository as well.
           opens_into: { scope: 'o/r', branch: 'main' },
         },
+        steps: ['commit', 'push', 'open'],
         session_id: 'main',
         fallback_model: 'openai::one',
       },
@@ -410,6 +411,7 @@ describe('what is asked beforehand', () => {
         { code: 'others_commits', message: 'main has commits by Ada.' },
       ],
       new_branch_address: 'git@github.com:me/r.git',
+      new_branch_opens_into: { scope: 'up/r', branch: 'dev' },
     })
     await render()
     await press('Commit & push')
@@ -417,10 +419,16 @@ describe('what is asked beforehand', () => {
     // Somebody else's commits are on main, not on a new branch.
     expect(dialog()?.textContent).not.toContain('Ada')
     expect(dialog()?.textContent).toContain('to git@github.com:me/r.git')
+    expect(dialog()?.textContent).toContain('into dev of up/r')
     await inDialog(LABEL)
     expect(published()[0]).toMatchObject({
       new_branch: '',
-      seen: { branch: 'main', address: 'git@github.com:me/r.git' },
+      steps: ['commit', 'push', 'open'],
+      seen: {
+        branch: 'main',
+        address: 'git@github.com:me/r.git',
+        opens_into: { scope: 'up/r', branch: 'dev' },
+      },
     })
     expect(published()[0]?.allow).toBeUndefined()
   })
@@ -445,7 +453,8 @@ describe('what is asked beforehand', () => {
       allow: ['others_commits', 'default_branch'],
     })
     expect(published()[0]?.new_branch).toBeUndefined()
-    // Nothing is opened, so there is nothing to say about where.
+    // Nothing is opened, whatever has become of a pull request by then.
+    expect(published()[0]?.steps).toEqual(['commit', 'push'])
     expect(published()[0]?.seen).not.toHaveProperty('opens_into.scope')
   })
 
