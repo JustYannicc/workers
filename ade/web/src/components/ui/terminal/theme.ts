@@ -18,7 +18,7 @@ function unpack(hex: number): GhosttyColor {
   return { r: hex >> 16, g: (hex >> 8) & 0xff, b: hex & 0xff }
 }
 
-function rgbString({ r, g, b }: GhosttyColor): string {
+export function rgbString({ r, g, b }: GhosttyColor): string {
   return `rgb(${r}, ${g}, ${b})`
 }
 

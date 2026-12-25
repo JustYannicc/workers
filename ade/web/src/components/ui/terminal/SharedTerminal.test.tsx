@@ -9,10 +9,45 @@ import {
   type GhosttyTerminalSurfaceOptions,
 } from './src/surface'
 import { parseComputedColor } from './theme'
+import type { XtermFallbackOptions } from './xterm-fallback'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
+
+/* The real fallback is driven in xterm-fallback.test.ts with the real xterm;
+   here it stands in, so the component's wiring to it is what the test sees. */
+interface FakeBackend {
+  write: ReturnType<typeof vi.fn>
+  setGrid: ReturnType<typeof vi.fn>
+  focus: ReturnType<typeof vi.fn>
+  setTheme: ReturnType<typeof vi.fn>
+  setFont: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+}
+const fallback = vi.hoisted(() => ({
+  create: vi.fn<(host: HTMLElement, options: unknown) => void>(),
+  options: null as XtermFallbackOptions | null,
+  backend: null as unknown as FakeBackend,
+}))
+vi.mock('./xterm-fallback', () => ({
+  createXtermFallback: (host: HTMLElement, options: XtermFallbackOptions) => {
+    fallback.options = options
+    fallback.backend = {
+      write: vi.fn(),
+      setGrid: vi.fn(),
+      focus: vi.fn(),
+      setTheme: vi.fn(),
+      setFont: vi.fn(),
+      dispose: vi.fn(),
+    }
+    fallback.create(host, options)
+    return fallback.backend
+  },
+}))
+
+/** Let the dynamic `import('./xterm-fallback')` and its `then` settle. */
+const settle = () => act(async () => {})
 
 /* jsdom has no canvas, so the surface is a stand-in here; src/surface.test.ts
    runs the real one with the real engine. */
@@ -63,6 +98,9 @@ beforeEach(() => {
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
+  fallback.create.mockReset()
+  fallback.options = null
+  fallback.backend = null as unknown as FakeBackend
 })
 
 afterEach(() => {
@@ -168,13 +206,68 @@ describe('SharedTerminal', () => {
     expect((await loadAsset('ghostty-write-pty.wasm')).byteLength).toBe(2)
   })
 
-  it('tells the caller when the engine does not start', async () => {
+  it('falls back to xterm when the engine does not start', async () => {
     const terminal = mount()
+    terminal.write('before')
+    terminal.resize(40, 12)
     const error = new Error('no WebAssembly')
     await surfaces[0].fail(error)
+    await settle()
     expect(onError).toHaveBeenCalledExactlyOnceWith(error)
-    expect(() => terminal.write('dropped')).not.toThrow()
-    expect(container.firstElementChild?.childElementCount).toBe(0)
+    expect(fallback.create).toHaveBeenCalledOnce()
+    // The output, size and routing kept before a backend existed move across.
+    expect(fallback.backend.setGrid).toHaveBeenCalledWith({
+      cols: 40,
+      rows: 12,
+    })
+    expect(fallback.backend.write).toHaveBeenCalledWith('before')
+    terminal.write('after')
+    expect(fallback.backend.write).toHaveBeenLastCalledWith('after')
+  })
+
+  it('does not load the engine until a terminal is shown', () => {
+    expect(GhosttyTerminalSurface.create).not.toHaveBeenCalled()
+    mount()
+    expect(GhosttyTerminalSurface.create).toHaveBeenCalledOnce()
+  })
+
+  it('never reaches for the xterm fallback while the engine works', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    terminal.write('hi')
+    expect(fallback.create).not.toHaveBeenCalled()
+  })
+
+  it('opens only http and https links in the xterm fallback too', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    mount()
+    await surfaces[0].fail(new Error('no WebAssembly'))
+    await settle()
+    const options = fallback.options
+    if (!options) throw new Error('no fallback options')
+    for (const text of [
+      'javascript:alert(1)',
+      'data:text/html,https://example.com',
+      'file:///etc/passwd',
+      'vscode://file/x',
+      'mailto:a@example.com',
+      'src/main.ts:3',
+      'https://',
+    ]) {
+      expect(options.canOpenLink(text), text).toBe(false)
+      options.openLink(text)
+    }
+    expect(open).not.toHaveBeenCalled()
+    for (const text of ['http://example.com/', 'HTTPS://example.com/a?b#c']) {
+      expect(options.canOpenLink(text)).toBe(true)
+      options.openLink(text)
+      expect(open).toHaveBeenCalledWith(
+        new URL(text).href,
+        '_blank',
+        'noopener,noreferrer',
+      )
+      open.mockClear()
+    }
   })
 
   it('ends a start that StrictMode overtook, and keeps one terminal', async () => {

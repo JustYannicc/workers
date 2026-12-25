@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { useTheme } from '@/hooks/use-theme'
 import { cn } from '@/lib/utils'
+import type { TerminalBackend } from './backend'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
@@ -36,7 +37,8 @@ const loadAsset: GhosttyAssetLoader = async (name) => {
  * The address a terminal link may open, or null. The text comes from whatever
  * runs in the terminal, and an OSC 8 link can carry any scheme behind any
  * label, so only http and https pass. T3 is looser: its surface hands every
- * link to the app, which also opens files and `file:` addresses.
+ * link to the app, which also opens files and `file:` addresses. The engine and
+ * the xterm fallback are gated by this same function.
  */
 function openableLink(text: string): string | null {
   if (!isTerminalUrl(text) || !URL.canParse(text)) return null
@@ -48,8 +50,22 @@ function binaryStringToBytes(data: string): Uint8Array {
   return Uint8Array.from(data, (unit) => unit.charCodeAt(0))
 }
 
+/** The Ghostty surface, as the backend the component drives. */
+function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
+  return {
+    write: (text) => surface.write(text),
+    setGrid: (grid) => surface.setSharedGrid(grid),
+    focus: () => surface.focus(),
+    setTheme: (theme) => surface.setTheme(theme),
+    setFont: (font) => {
+      void surface.setFont(font)
+    },
+    dispose: () => surface.dispose(),
+  }
+}
+
 export interface SharedTerminalHandle {
-  /** Output for the screen. Kept until the engine has loaded. */
+  /** Output for the screen. Kept until a backend has loaded. */
   write(data: Uint8Array | string): void
   /**
    * The size the PTY really has, which can lag behind `onResize` or be
@@ -71,9 +87,10 @@ interface SharedTerminalProps {
   ref?: Ref<SharedTerminalHandle>
   /** The grid that fits, once it has settled: resize the PTY to it. */
   onResize?: (cols: number, rows: number) => void
-  /** The engine did not start (no WebAssembly, a failed download): the caller
-      shows something else in its place. */
-  onError: (error: unknown) => void
+  /** The engine did not start (no WebAssembly, a failed download): a note for
+      the caller. The terminal falls back to xterm on its own, so this is not a
+      reason to hide it. */
+  onError?: (error: unknown) => void
   fontSize?: number
   /** Layout, or another background and text colour: the terminal paints with
       this element's own. */
@@ -89,16 +106,19 @@ const SCROLLBAR = {
 } as CSSProperties
 
 /**
- * The one terminal of the console and the worker pages, on the Ghostty engine.
- * It fills its parent.
+ * The one terminal of the console and the worker pages: the Ghostty engine
+ * where its WebAssembly starts, an xterm fallback where it can't. It fills its
+ * parent.
  *
  * Load it with `import('@/components/ui/terminal')` when a terminal is first
  * shown, never statically from a module that is always loaded: it brings the
- * engine with it. The WebAssembly itself is fetched on the first mount.
+ * engine with it. The WebAssembly itself is fetched on the first mount, and the
+ * xterm fallback is a separate chunk fetched only if the engine fails.
  *
- * The clipboard is never read, neither here nor in the surface (T3's reads it
- * on the paste shortcut) nor for a program that asks with OSC 52. Copying a
- * selection and the browser's own paste event are the user's actions.
+ * The clipboard is never read, in either backend (T3's engine reads it on the
+ * paste shortcut, and the xterm fallback loads no clipboard addon) nor for a
+ * program that asks with OSC 52. Copying a selection and the browser's own
+ * paste event are the user's actions.
  */
 export function SharedTerminal({
   ref,
@@ -109,12 +129,12 @@ export function SharedTerminal({
 }: SharedTerminalProps) {
   const [theme] = useTheme()
   const mountRef = useRef<HTMLDivElement>(null)
-  const [surface, setSurface] = useState<GhosttyTerminalSurface | null>(null)
-  const surfaceRef = useRef<GhosttyTerminalSurface | null>(null)
+  const [backend, setBackend] = useState<TerminalBackend | null>(null)
+  const backendRef = useRef<TerminalBackend | null>(null)
   const teardownRef = useRef<(() => void) | null>(null)
   const disposedRef = useRef(false)
   const listenersRef = useRef(new Set<(data: Uint8Array) => void>())
-  // What was asked for before the engine was there.
+  // What was asked for before a backend was there.
   const pendingRef = useRef({
     output: [] as string[],
     grid: null as { cols: number; rows: number } | null,
@@ -138,15 +158,15 @@ export function SharedTerminal({
           typeof data === 'string'
             ? data
             : decoderRef.current.decode(data, { stream: true })
-        if (surfaceRef.current) surfaceRef.current.write(text)
+        if (backendRef.current) backendRef.current.write(text)
         else pendingRef.current.output.push(text)
       },
       resize(cols, rows) {
         pendingRef.current.grid = { cols, rows }
-        surfaceRef.current?.setSharedGrid({ cols, rows })
+        backendRef.current?.setGrid({ cols, rows })
       },
       focus() {
-        if (surfaceRef.current) surfaceRef.current.focus()
+        if (backendRef.current) backendRef.current.focus()
         else pendingRef.current.focus = true
       },
       dispose() {
@@ -177,15 +197,38 @@ export function SharedTerminal({
       for (const listener of listenersRef.current) listener(data)
     }
     const sendText = (data: string) => send(new TextEncoder().encode(data))
+    const sendBinary = (data: string) => send(binaryStringToBytes(data))
 
     const teardown = () => {
       if (ended) return
       ended = true
-      surfaceRef.current?.dispose()
-      surfaceRef.current = null
+      backendRef.current?.dispose()
+      backendRef.current = null
       host.remove()
     }
     teardownRef.current = teardown
+
+    // Hand a backend the output, size and focus kept before it existed.
+    const adopt = (next: TerminalBackend) => {
+      backendRef.current = next
+      const pending = pendingRef.current
+      next.setGrid(pending.grid)
+      for (const text of pending.output.splice(0)) next.write(text)
+      if (pending.focus) next.focus()
+      pending.focus = false
+      setBackend(next)
+    }
+
+    const giveUp = () => {
+      teardown()
+      disposedRef.current = true
+      pendingRef.current.output = []
+    }
+
+    const openLink = (text: string) => {
+      const href = openableLink(text)
+      if (href) window.open(href, '_blank', 'noopener,noreferrer')
+    }
 
     GhosttyTerminalSurface.create(host, {
       loadAsset,
@@ -196,7 +239,7 @@ export function SharedTerminal({
       },
       onData: sendText,
       onReply: sendText,
-      onBinary: (data) => send(binaryStringToBytes(data)),
+      onBinary: sendBinary,
       onResize: (cols, rows) => {
         if (!ended) latestRef.current.onResize?.(cols, rows)
       },
@@ -206,31 +249,43 @@ export function SharedTerminal({
       // link it began on; hovering and output never do. Both are checked, so
       // that a link that may not open does not look like one either.
       canActivateLink: (text) => openableLink(text) !== null,
-      onLinkActivate: (text) => {
-        const href = openableLink(text)
-        if (href) window.open(href, '_blank', 'noopener,noreferrer')
-      },
+      onLinkActivate: (text) => openLink(text),
     }).then(
       (created) => {
         if (ended) {
           created.dispose()
           return
         }
-        const pending = pendingRef.current
-        surfaceRef.current = created
-        created.setSharedGrid(pending.grid)
-        for (const text of pending.output.splice(0)) created.write(text)
-        if (pending.focus) created.focus()
-        pending.focus = false
-        setSurface(created)
+        adopt(ghosttyBackend(created))
       },
       (error: unknown) => {
         if (ended) return
-        teardown()
-        // Nothing will show it any more, so nothing more is kept.
-        disposedRef.current = true
-        pendingRef.current.output = []
-        latestRef.current.onError(error)
+        latestRef.current.onError?.(error)
+        // A separate chunk, so xterm never rides along when the engine works.
+        void import('./xterm-fallback').then(({ createXtermFallback }) => {
+          if (ended) return
+          let fallback: TerminalBackend
+          try {
+            fallback = createXtermFallback(host, {
+              theme: readTerminalTheme(mount),
+              font: {
+                family: getComputedStyle(mount).fontFamily,
+                size: latestRef.current.fontSize,
+              },
+              onData: sendText,
+              onBinary: sendBinary,
+              onResize: (cols, rows) => {
+                if (!ended) latestRef.current.onResize?.(cols, rows)
+              },
+              canOpenLink: (text) => openableLink(text) !== null,
+              openLink,
+            })
+          } catch {
+            giveUp()
+            return
+          }
+          adopt(fallback)
+        }, giveUp)
       },
     )
     return teardown
@@ -239,15 +294,15 @@ export function SharedTerminal({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the theme and the class decide the colours that are read from the element.
   useEffect(() => {
     if (mountRef.current) {
-      surface?.setTheme(readTerminalTheme(mountRef.current))
+      backend?.setTheme(readTerminalTheme(mountRef.current))
     }
-  }, [surface, theme, className])
+  }, [backend, theme, className])
 
   useEffect(() => {
     if (!mountRef.current) return
     const family = getComputedStyle(mountRef.current).fontFamily
-    void surface?.setFont({ family, size: fontSize })
-  }, [surface, fontSize])
+    backend?.setFont({ family, size: fontSize })
+  }, [backend, fontSize])
 
   return (
     <div
