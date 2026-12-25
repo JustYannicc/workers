@@ -3,6 +3,7 @@ import { $isListItemNode } from '@lexical/list'
 import {
   $createParagraphNode,
   $createRangeSelection,
+  $createRangeSelectionFromDom,
   $getRoot,
   $getSelection,
   $isElementNode,
@@ -140,13 +141,34 @@ export function $selectLetters(from: number, to = from): void {
 }
 
 /** The selection in the same count, from its first letter to its last. */
-export function $selectedLetters(): [number, number] | null {
-  const selection = $getSelection()
+export function $selectedLetters(
+  selection = $getSelection(),
+): [number, number] | null {
   if (!$isRangeSelection(selection)) return null
   const flat = $flat()
   const a = $offsetOf(flat, selection.anchor)
   const b = $offsetOf(flat, selection.focus)
   return a < b ? [a, b] : [b, a]
+}
+
+/**
+ * The selection the person sees. Lexical hears of a moved caret by an event it
+ * can miss; typing goes by the page then, and so does this.
+ */
+function $selectionOnPage(editor: LexicalEditor) {
+  const known = $getSelection()
+  const page = window.getSelection()
+  const root = editor.getRootElement()
+  if (!page || !root?.contains(page.anchorNode)) return known
+  if (!root.contains(page.focusNode)) return known
+  const seen = $createRangeSelectionFromDom(page, editor)
+  // The same place: only Lexical knows a style that was just switched on.
+  if (!seen || `${$selectedLetters(seen)}` === `${$selectedLetters(known)}`) {
+    return known
+  }
+  const node = seen.anchor.getNode()
+  if ($isTextNode(node)) seen.format = node.getFormat()
+  return seen
 }
 
 function $select(flat: Flat, from: number, to: number, format?: number) {
@@ -346,14 +368,14 @@ function writer(editor: LexicalEditor, format?: number): Write {
         const root = $getRoot()
         if (root.isEmpty()) root.append($createParagraphNode())
         const flat = $flat()
-        const selection = $getSelection()
+        const selection = $selectionOnPage(editor)
         const caret = $isRangeSelection(selection)
           ? {
               anchor: $offsetOf(flat, selection.anchor),
               focus: $offsetOf(flat, selection.focus),
             }
           : null
-        const [first, last] = $selectedLetters() ?? [0, 0]
+        const [first, last] = $selectedLetters(selection) ?? [0, 0]
         const followed = !caret || follows(first, last, flat.text.length)
         const place = $select(flat, at.from, at.to, format)
         if (isCodeAt(flat, at.from)) place.insertRawText(words)
@@ -450,7 +472,8 @@ export function holdLexicalPlace(
 ): EditorPlace {
   const read = <T>(run: (flat: Flat) => T) =>
     editor.getEditorState().read(() => run($flat()))
-  const marked = read((flat) => {
+  const marked = editor.read(() => {
+    const flat = $flat()
     const end = flat.text.length
     if (saved !== undefined) {
       const [start, stop] = saved
@@ -462,8 +485,8 @@ export function holdLexicalPlace(
         ? { text: flat.text, from: start.at, to: stop.at, format: start.format }
         : { text: flat.text, from: end, to: end, format: undefined }
     }
-    const selection = $getSelection()
-    const [from, to] = $selectedLetters() ?? [end, end]
+    const selection = $selectionOnPage(editor)
+    const [from, to] = $selectedLetters(selection) ?? [end, end]
     const format = $isRangeSelection(selection) ? selection.format : undefined
     return { text: flat.text, from, to, format }
   })

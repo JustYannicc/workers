@@ -19,6 +19,8 @@ export interface EditorDriver {
   type(dom: HTMLElement, text: string): void
   undo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
+  /** The caret on the page moves, and the editor doesn't hear of it. */
+  moveUnheard?(dom: HTMLElement, to: number): void
 }
 
 type Props = React.ComponentProps<typeof ComposerType>
@@ -136,6 +138,22 @@ export function describePlaces(
   }
 
   describe('where it goes', () => {
+    it.runIf(driver.moveUnheard)(
+      'where the person sees the caret, when the editor missed that it moved',
+      async () => {
+        await open('Check now, please')
+        await select(17)
+        await run(() => driver.moveUnheard?.(box(), 6))
+        expect(driver.selection(box())).toEqual([17, 17])
+        const place = await hold()
+        expect(place.around().before).toBe('Check ')
+        await put(place, 'it ')
+        expect(draft()).toBe('Check it now, please')
+        await type('all ')
+        expect(draft()).toBe('Check it all now, please')
+      },
+    )
+
     it('DI1: into the sentence, with the caret behind it', async () => {
       await open('Check now')
       await select(6)
