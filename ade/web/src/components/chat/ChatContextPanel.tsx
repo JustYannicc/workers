@@ -1905,7 +1905,6 @@ export function ChatContextPanel({
                         : openExternal(`${pr.url}/files`)
                     }
                     onAction={(action) => void actOnPr(pr, action)}
-                    announce={announce}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
                     linked={linkedPrIds.has(githubPullRequestId(pr))}
                     onDismiss={
@@ -2890,7 +2889,6 @@ function PullRequestMenu({
   autoFixAvailable,
   onViewChanges,
   onAction,
-  announce,
   onAutoFix,
   linked,
   onDismiss,
@@ -2915,7 +2913,6 @@ function PullRequestMenu({
   autoFixAvailable: boolean
   onViewChanges: () => void
   onAction: (action: MenuAction) => void
-  announce: (text: string) => void
   onAutoFix: (on: boolean) => void
   onDismiss?: () => void
 }) {
@@ -3008,7 +3005,6 @@ function PullRequestMenu({
                 onAction('merge-when-ready')
               }}
               onTurnOff={() => onAction('cancel-merge-when-ready')}
-              announce={announce}
             />
             <DropdownMenuItem
               disabled={!canWrite || busy}

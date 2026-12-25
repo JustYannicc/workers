@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { autoMergeLabel, autoMergeWaits, sureLabel } from './merge-button'
 import {
   mergeNow,
   mergeNowQuestion,
@@ -131,10 +132,12 @@ describe('mergeNow', () => {
 describe('mergeQuestion', () => {
   it('names the commit, the branch, the way and what a push does', () => {
     const { question, note, what } = mergeQuestion(pr, asked)
-    expect(question).toBe('Auto-merge into main, later pushes too?')
+    expect(question).toBe(
+      sureLabel('turn-on-auto-merge', asked.head, 'main', 'github'),
+    )
     expect(note).toBe('Now at abcdef0, squashed.')
     expect(what).toBe(
-      'Auto-merge (squash and merge): o/r#7, commit abcdef0 into main. It is merged by itself once nothing is missing. What is pushed until then goes in too.',
+      `${autoMergeLabel('squash')}: o/r#7, commit abcdef0 into main. ${autoMergeWaits('github')}`,
     )
   })
 })
