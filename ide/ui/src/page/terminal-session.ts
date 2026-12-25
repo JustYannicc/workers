@@ -1,7 +1,10 @@
-import type { Host } from '@iii-dev/console-ui'
+import { components, type Host, type SharedTerminalHandle, type SharedTerminalProps } from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { useTerminalFontSize } from '@iii-workers/terminal-font'
-import type { Terminal } from '@xterm/xterm'
 import {
+  type ComponentType,
+  createElement,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -9,7 +12,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { errorMessage } from '@iii-dev/console-ui/format'
+import { createRoot } from 'react-dom/client'
 import {
   backendConfirmedSessionMissing,
   closeTerminalConnection,
@@ -28,10 +31,10 @@ import {
 import {
   createTerminalOutputRouter,
   type PtyOutputEvent,
-  terminalOutputRouterHost,
   type TerminalOutputRouter,
+  terminalOutputRouterHost,
 } from './terminal-output-router'
-import { takeTerminalStartupCommand } from './terminal-startup'
+import { terminalAnsiPalette } from './terminal-palette'
 import {
   createTerminalConnectionCoordinator,
   createTerminalSessionState,
@@ -44,7 +47,7 @@ import {
   type TerminalConnectionCoordinator,
   type TerminalStatus,
 } from './terminal-session-state'
-import { terminalAnsiPalette } from './terminal-palette'
+import { takeTerminalStartupCommand } from './terminal-startup'
 import { bufferTerminalFrame, type TerminalFrame } from './terminal-stream'
 
 export type {
@@ -103,10 +106,7 @@ interface ActiveTerminalSession {
   write: (data: Uint8Array) => void
 }
 
-export type UnmountTerminalSession = Omit<
-  ActiveTerminalSession,
-  'generation' | 'write'
->
+export type UnmountTerminalSession = Omit<ActiveTerminalSession, 'generation' | 'write'>
 
 export interface TerminalSession {
   atBottom: boolean
@@ -140,17 +140,123 @@ let xtermLoad: Promise<XtermModule> | null = null
  */
 function loadXterm(host: Host): Promise<XtermModule> {
   if (!host.importModule) {
-    return Promise.reject(
-      new Error('this console predates lazy modules; update the ade worker'),
+    return Promise.reject(new Error('this console predates lazy modules; update the ade worker'))
+  }
+  xtermLoad ??= host.importModule<XtermModule>('ide/xterm.js').catch((error: unknown) => {
+    xtermLoad = null
+    throw error
+  })
+  return xtermLoad
+}
+
+/**
+ * What the session drives on a terminal, whichever engine draws it: the
+ * console's shared Ghostty terminal when this console publishes it, the pane's
+ * own xterm otherwise. Only the drawing differs — the lease, reclaim, replay
+ * and pane logic below is the same for both.
+ */
+interface TerminalView {
+  /** Output for the screen; keeps the viewport unless it was at the bottom. */
+  write(data: Uint8Array): void
+  /** Clears screen and scrollback, for a replay that starts over. */
+  reset(): void
+  focus(): void
+  scrollToBottom(): void
+  /** New cell metrics after a font-size change. */
+  setFontSize(size: number): void
+  dispose(): void
+}
+
+type SharedTerminalComponent = ComponentType<SharedTerminalProps>
+
+/**
+ * The console's shared terminal, or null on a console too old to publish it
+ * (then the pane keeps its own xterm). Read from the always-present `components`
+ * record, never a static named import, which would fail to load on that older
+ * console.
+ */
+function sharedTerminalComponent(): SharedTerminalComponent | null {
+  const found = (components as Record<string, SharedTerminalComponent | undefined>).SharedTerminal
+  return found ?? null
+}
+
+interface SharedViewOptions {
+  Shared: SharedTerminalComponent
+  container: HTMLDivElement
+  fontSize: number
+  sendInput: (data: Uint8Array) => void
+  sendResize: (cols: number, rows: number) => void
+  setAtBottom: (atBottom: boolean) => void
+  /** The view is ready (its handle exists): replay what was kept, then focus if
+      the user has not moved on. */
+  onReady: (view: TerminalView) => void
+}
+
+/**
+ * Mounts the shared terminal in its own React root inside the pane's container,
+ * so the pane component and the session's return stay untouched. The Ghostty
+ * engine self-measures and reports its size, so there is no fit here; the
+ * handle buffers output until the engine has loaded. Returns the teardown.
+ */
+function createSharedView(options: SharedViewOptions): () => void {
+  const host = document.createElement('div')
+  host.className = 'shui-xterm-host'
+  options.container.appendChild(host)
+  const root = createRoot(host)
+  let handle: SharedTerminalHandle | null = null
+  let fontSize = options.fontSize
+  let stopScroll: (() => void) | null = null
+  let disposed = false
+
+  const view: TerminalView = {
+    write: (data) => {
+      if (!handle) return
+      const following = handle.isAtBottom()
+      handle.write(data)
+      if (following) handle.scrollToBottom()
+    },
+    reset: () => handle?.reset(),
+    focus: () => handle?.focus(),
+    scrollToBottom: () => handle?.scrollToBottom(),
+    setFontSize: (size) => {
+      fontSize = size
+      if (!disposed) render()
+    },
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      stopScroll?.()
+      handle?.dispose()
+      root.unmount()
+      host.remove()
+    },
+  }
+
+  const onHandle = (next: SharedTerminalHandle | null) => {
+    if (!next || handle || disposed) return
+    handle = next
+    stopScroll = handle.onScroll(() => options.setAtBottom(handle?.isAtBottom() ?? true))
+    handle.onData((data) => options.sendInput(data))
+    options.onReady(view)
+  }
+
+  function render() {
+    root.render(
+      createElement(
+        Suspense,
+        { fallback: null },
+        createElement(options.Shared, {
+          ref: onHandle,
+          fontSize,
+          className: 'size-full',
+          onResize: (cols: number, rows: number) => options.sendResize(cols, rows),
+          onError: () => undefined,
+        } as SharedTerminalProps),
+      ),
     )
   }
-  xtermLoad ??= host
-    .importModule<XtermModule>('ide/xterm.js')
-    .catch((error: unknown) => {
-      xtermLoad = null
-      throw error
-    })
-  return xtermLoad
+  render()
+  return view.dispose
 }
 
 /**
@@ -236,16 +342,8 @@ function browserLocalStorage(): Storage | null {
   }
 }
 
-function findPaneLease(
-  storage: Storage | null,
-  storageKey: string,
-  paneId: string,
-): LocalTerminalLease | null {
-  return (
-    loadRecoverableTerminalLeases(storage, storageKey).find(
-      (lease) => lease.paneId === paneId,
-    ) ?? null
-  )
+function findPaneLease(storage: Storage | null, storageKey: string, paneId: string): LocalTerminalLease | null {
+  return loadRecoverableTerminalLeases(storage, storageKey).find((lease) => lease.paneId === paneId) ?? null
 }
 
 export async function detachTerminalSessionForUnmount(
@@ -269,37 +367,25 @@ export async function detachTerminalSessionForUnmount(
   })
 }
 
-export function useTerminalSession(
-  options: TerminalSessionOptions | LegacyTerminalSessionOptions,
-): TerminalSession {
+export function useTerminalSession(options: TerminalSessionOptions | LegacyTerminalSessionOptions): TerminalSession {
   const legacyHost = 'host' in options ? options.host : null
-  const ownedRouter = useMemo(
-    () => (legacyHost ? createTerminalOutputRouter(legacyHost) : null),
-    [legacyHost],
-  )
+  const ownedRouter = useMemo(() => (legacyHost ? createTerminalOutputRouter(legacyHost) : null), [legacyHost])
   useEffect(() => () => ownedRouter?.dispose(), [ownedRouter])
 
   const paneId = 'host' in options ? 'legacy-terminal' : options.paneId
   const root = options.root
   const visible = 'host' in options ? root.length > 0 : options.visible
   const router = 'host' in options ? ownedRouter : options.router
-  const leaseStore =
-    'host' in options ? browserLocalStorage() : options.leaseStore
+  const leaseStore = 'host' in options ? browserLocalStorage() : options.leaseStore
   const storageKey =
-    'host' in options
-      ? legacyTerminalStorageKey(root)
-      : (options.storageKey ?? 'iii::shell-ui::terminal-leases')
+    'host' in options ? legacyTerminalStorageKey(root) : (options.storageKey ?? 'iii::shell-ui::terminal-leases')
   const host = router ? terminalOutputRouterHost(router) : legacyHost
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
-  const [state, dispatch] = useReducer(
-    reduceTerminalSessionState,
-    root,
-    createTerminalSessionState,
-  )
+  const [state, dispatch] = useReducer(reduceTerminalSessionState, root, createTerminalSessionState)
   const [atBottom, setAtBottom] = useState(true)
   const [restartToken, setRestartToken] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const terminalRef = useRef<Terminal | null>(null)
+  const viewRef = useRef<TerminalView | null>(null)
   const fitRef = useRef<(() => void) | null>(null)
   // The size every terminal in the console shares, agent pages included. Held
   // in a ref for the mount effect below: changing the type must not rebuild a
@@ -318,7 +404,7 @@ export function useTerminalSession(
   // terminal instance. A reattach while the instance lives resumes after it
   // instead of clearing the screen and replaying everything the backend kept.
   const shownRef = useRef<{
-    terminal: Terminal
+    view: TerminalView
     sessionId: string
     sequence: number
   } | null>(null)
@@ -330,9 +416,7 @@ export function useTerminalSession(
     localCoordinatorRef.current = createTerminalConnectionCoordinator()
   }
   const connectionCoordinator =
-    'host' in options
-      ? localCoordinatorRef.current
-      : (options.connectionCoordinator ?? localCoordinatorRef.current)
+    'host' in options ? localCoordinatorRef.current : (options.connectionCoordinator ?? localCoordinatorRef.current)
   const exitNotifiedRef = useRef(false)
   const liveFramesRef = useRef(new Map<number, TerminalFrame>())
 
@@ -350,20 +434,12 @@ export function useTerminalSession(
   }, [leaseStore, paneId, storageKey])
 
   const appendOutput = useCallback((data: Uint8Array) => {
-    const terminal = terminalRef.current
-    if (!terminal) {
+    const view = viewRef.current
+    if (!view) {
       preMountOutputRef.current.push(data)
       return
     }
-    const viewport = terminal.buffer.active.viewportY
-    const following = viewport >= terminal.buffer.active.baseY
-    terminal.write(data, () => {
-      if (following) {
-        terminal.scrollToBottom()
-      } else {
-        terminal.scrollToLine(viewport)
-      }
-    })
+    view.write(data)
   }, [])
 
   const applyFrame = useCallback(
@@ -396,11 +472,7 @@ export function useTerminalSession(
   }, [])
 
   const applyExit = useCallback(
-    (exit: {
-      exit_code: number | null
-      signal: string | null
-      error: string | null
-    }) => {
+    (exit: { exit_code: number | null; signal: string | null; error: string | null }) => {
       if (!exitNotifiedRef.current) {
         let detail = `exit ${exit.exit_code ?? '?'}`
         if (exit.error) detail = `error: ${exit.error}`
@@ -458,10 +530,7 @@ export function useTerminalSession(
           data: encodeBase64(data),
         })
       } catch (error) {
-        if (
-          activeRef.current?.sessionId === session.sessionId &&
-          activeRef.current.generation === session.generation
-        ) {
+        if (activeRef.current?.sessionId === session.sessionId && activeRef.current.generation === session.generation) {
           dispatch({ type: 'failed', error: errorMessage(error) })
         }
       }
@@ -469,29 +538,23 @@ export function useTerminalSession(
     [host],
   )
 
-  const sendInput = useCallback(
-    (data: Uint8Array) => {
-      if (data.byteLength === 0) return
-      const active = activeRef.current
-      if (active) {
-        active.write(data)
-        return
-      }
-      if (
-        queuedInputBytesRef.current + data.byteLength >
-        MAX_QUEUED_INPUT_BYTES
-      ) {
-        dispatch({
-          type: 'failed',
-          error: `Terminal input queue exceeds ${MAX_QUEUED_INPUT_BYTES} bytes`,
-        })
-        return
-      }
-      queuedInputRef.current.push(data)
-      queuedInputBytesRef.current += data.byteLength
-    },
-    [],
-  )
+  const sendInput = useCallback((data: Uint8Array) => {
+    if (data.byteLength === 0) return
+    const active = activeRef.current
+    if (active) {
+      active.write(data)
+      return
+    }
+    if (queuedInputBytesRef.current + data.byteLength > MAX_QUEUED_INPUT_BYTES) {
+      dispatch({
+        type: 'failed',
+        error: `Terminal input queue exceeds ${MAX_QUEUED_INPUT_BYTES} bytes`,
+      })
+      return
+    }
+    queuedInputRef.current.push(data)
+    queuedInputBytesRef.current += data.byteLength
+  }, [])
 
   const sendResize = useCallback(
     (cols: number, rows: number) => {
@@ -531,6 +594,44 @@ export function useTerminalSession(
     // The import can take a while: focus the user has since put elsewhere
     // (the editor, the chat composer) stays there.
     const focusedBefore = document.activeElement
+
+    // A new enough console publishes the shared terminal: draw with it, and the
+    // pane keeps none of its own xterm. The lease/replay/pane logic below is the
+    // same whichever view this sets.
+    const Shared = sharedTerminalComponent()
+    if (Shared) {
+      setLoadError(null)
+      const disposeShared = createSharedView({
+        Shared,
+        container,
+        fontSize: fontSizeRef.current,
+        sendInput,
+        sendResize,
+        setAtBottom,
+        onReady: (view) => {
+          if (cancelled) return
+          viewRef.current = view
+          for (const chunk of preMountOutputRef.current) view.write(chunk)
+          preMountOutputRef.current = []
+          const focused = document.activeElement
+          if (!focused || focused === document.body || focused === focusedBefore) {
+            view.focus()
+          }
+        },
+      })
+      // The shared terminal measures itself; there is no fit to run here.
+      fitRef.current = null
+      terminalCleanupRef.current = () => {
+        disposeShared()
+        viewRef.current = null
+      }
+      return () => {
+        cancelled = true
+        terminalCleanupRef.current?.()
+        terminalCleanupRef.current = null
+      }
+    }
+
     // A module still registering 404s at first: retry, backing off. A
     // console without importModule never loads it, so that fails once.
     const load = (attempt: number): Promise<XtermModule> =>
@@ -540,10 +641,7 @@ export function useTerminalSession(
         setLoadError(`Terminal failed to load: ${errorMessage(error)}`)
         if (!host.importModule) throw error
         return new Promise<XtermModule>((resolve) => {
-          retryTimer = window.setTimeout(
-            () => resolve(load(attempt + 1)),
-            Math.min(30_000, 1_000 * 2 ** attempt),
-          )
+          retryTimer = window.setTimeout(() => resolve(load(attempt + 1)), Math.min(30_000, 1_000 * 2 ** attempt))
         })
       })
     void load(0).then(
@@ -552,8 +650,7 @@ export function useTerminalSession(
         setLoadError(null)
         const readTheme = () => {
           const styles = window.getComputedStyle(container)
-          const color = (name: string, fallback: string) =>
-            styles.getPropertyValue(name).trim() || fallback
+          const color = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
           const background = color('--color-bg', styles.backgroundColor || '#111111')
           return {
             background,
@@ -565,15 +662,11 @@ export function useTerminalSession(
           }
         }
         const styles = window.getComputedStyle(container)
-        const color = (name: string, fallback: string) =>
-          styles.getPropertyValue(name).trim() || fallback
+        const color = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
         const terminal = new Terminal({
           cursorBlink: true,
           cursorStyle: 'block',
-          fontFamily: color(
-            '--font-mono',
-            'ui-monospace, SFMono-Regular, Menlo, monospace',
-          ),
+          fontFamily: color('--font-mono', 'ui-monospace, SFMono-Regular, Menlo, monospace'),
           fontSize: fontSizeRef.current,
           lineHeight: 1.2,
           scrollback: 10_000,
@@ -586,17 +679,10 @@ export function useTerminalSession(
         terminal.loadAddon(fitAddon)
         container.appendChild(terminalHost)
         terminal.open(terminalHost)
-        terminalRef.current = terminal
 
-        const input = terminal.onData((data) =>
-          sendInput(new TextEncoder().encode(data)),
-        )
-        const binary = terminal.onBinary((data) =>
-          sendInput(binaryStringToBytes(data)),
-        )
-        const resized = terminal.onResize(({ cols, rows }) =>
-          sendResize(cols, rows),
-        )
+        const input = terminal.onData((data) => sendInput(new TextEncoder().encode(data)))
+        const binary = terminal.onBinary((data) => sendInput(binaryStringToBytes(data)))
+        const resized = terminal.onResize(({ cols, rows }) => sendResize(cols, rows))
         const scrolled = terminal.onScroll((viewportY) => {
           setAtBottom(viewportY >= terminal.buffer.active.baseY)
         })
@@ -615,10 +701,7 @@ export function useTerminalSession(
           } catch {
             return
           }
-          dimensionsRef.current = normalizeTerminalDimensions(
-            terminal.cols,
-            terminal.rows,
-          )
+          dimensionsRef.current = normalizeTerminalDimensions(terminal.cols, terminal.rows)
         }
         const scheduleFit = () => {
           if (fitFrame) window.cancelAnimationFrame(fitFrame)
@@ -628,6 +711,28 @@ export function useTerminalSession(
           })
         }
         fitRef.current = fitTerminal
+        const view: TerminalView = {
+          write: (data) => {
+            const viewport = terminal.buffer.active.viewportY
+            const following = viewport >= terminal.buffer.active.baseY
+            terminal.write(data, () => {
+              if (following) {
+                terminal.scrollToBottom()
+              } else {
+                terminal.scrollToLine(viewport)
+              }
+            })
+          },
+          reset: () => terminal.reset(),
+          focus: () => terminal.focus(),
+          scrollToBottom: () => terminal.scrollToBottom(),
+          setFontSize: (size) => {
+            terminal.options.fontSize = size
+            fitTerminal()
+          },
+          dispose: () => terminalCleanupRef.current?.(),
+        }
+        viewRef.current = view
         const observer = new ResizeObserver(scheduleFit)
         observer.observe(container)
         const themeObserver = new MutationObserver(() => {
@@ -654,7 +759,7 @@ export function useTerminalSession(
           binary.dispose()
           input.dispose()
           terminal.dispose()
-          if (terminalRef.current === terminal) terminalRef.current = null
+          if (viewRef.current === view) viewRef.current = null
           if (fitRef.current === fitTerminal) fitRef.current = null
         }
       },
@@ -673,10 +778,7 @@ export function useTerminalSession(
   // pane too small to fit (a hidden one) keeps its size until the
   // ResizeObserver refits it.
   useEffect(() => {
-    const terminal = terminalRef.current
-    if (!terminal) return
-    terminal.options.fontSize = fontSize
-    fitRef.current?.()
+    viewRef.current?.setFontSize(fontSize)
   }, [fontSize])
 
   useEffect(() => {
@@ -698,12 +800,7 @@ export function useTerminalSession(
     // the screen. Anything else starts again from a clean screen.
     const shown = shownRef.current
     const resumeAfter =
-      lease &&
-      shown &&
-      shown.sessionId === lease.sessionId &&
-      shown.terminal === terminalRef.current
-        ? shown.sequence
-        : 0
+      lease && shown && shown.sessionId === lease.sessionId && shown.view === viewRef.current ? shown.sequence : 0
     preMountOutputRef.current = []
     queuedInputRef.current = []
     queuedInputBytesRef.current = 0
@@ -712,7 +809,7 @@ export function useTerminalSession(
     if (resumeAfter === 0) {
       exitNotifiedRef.current = false
       dispatch({ type: 'connecting', cwd: root })
-      terminalRef.current?.reset()
+      viewRef.current?.reset()
     }
 
     const connectionPromise = connectTerminalSession({
@@ -776,9 +873,7 @@ export function useTerminalSession(
             reconnectToken: connection.reconnectToken,
             lastSequence: nextLease.lastSequence,
             unsubscribe: connection.unsubscribe,
-            write: createTerminalInputWriter((data) =>
-              writeInput(active, data),
-            ),
+            write: createTerminalInputWriter((data) => writeInput(active, data)),
           }
           activeRef.current = active
           dispatch({
@@ -792,7 +887,7 @@ export function useTerminalSession(
             // no longer continues the screen: it starts over from that.
             if (resumeAfter > 0) {
               exitNotifiedRef.current = false
-              terminalRef.current?.reset()
+              viewRef.current?.reset()
             }
             dispatch({ type: 'replay-truncated' })
             appendOutput(new TextEncoder().encode(REPLAY_TRUNCATION_NOTICE))
@@ -805,11 +900,7 @@ export function useTerminalSession(
                 applyFrame(frame)
                 continue
               }
-              const contiguous = bufferTerminalFrame(
-                liveFramesRef.current,
-                frame,
-                active.lastSequence,
-              )
+              const contiguous = bufferTerminalFrame(liveFramesRef.current, frame, active.lastSequence)
               for (const pendingFrame of contiguous) applyFrame(pendingFrame)
             }
             if (liveFramesRef.current.size > 0) scheduleReplay()
@@ -840,10 +931,7 @@ export function useTerminalSession(
             sendResize(latest.cols, latest.rows)
           }
         } catch (error) {
-          if (
-            activeRef.current?.sessionId === connection.sessionId &&
-            activeRef.current.generation === generation
-          ) {
+          if (activeRef.current?.sessionId === connection.sessionId && activeRef.current.generation === generation) {
             activeRef.current = null
           }
           try {
@@ -854,9 +942,7 @@ export function useTerminalSession(
               removeLease()
             }
           } catch (cleanupError) {
-            throw new Error(
-              `${errorMessage(error)}; terminal cleanup failed: ${errorMessage(cleanupError)}`,
-            )
+            throw new Error(`${errorMessage(error)}; terminal cleanup failed: ${errorMessage(cleanupError)}`)
           }
           throw error
         }
@@ -868,10 +954,7 @@ export function useTerminalSession(
           setRestartToken((token) => token + 1)
           return
         }
-        if (
-          lease &&
-          !errorMessage(error).includes('reconnect token is invalid')
-        ) {
+        if (lease && !errorMessage(error).includes('reconnect token is invalid')) {
           dispatch({
             type: 'reconnecting',
             error: errorMessage(error),
@@ -897,20 +980,14 @@ export function useTerminalSession(
       queuedInputRef.current = []
       queuedInputBytesRef.current = 0
       if (!active) return
-      if (terminalRef.current) {
+      if (viewRef.current) {
         shownRef.current = {
-          terminal: terminalRef.current,
+          view: viewRef.current,
           sessionId: active.sessionId,
           sequence: active.lastSequence,
         }
       }
-      void detachTerminalSessionForUnmount(
-        host,
-        router,
-        storageKey,
-        paneId,
-        active,
-      ).catch(() => undefined)
+      void detachTerminalSessionForUnmount(host, router, storageKey, paneId, active).catch(() => undefined)
     }
   }, [
     appendOutput,
@@ -965,11 +1042,7 @@ export function useTerminalSession(
       const active = activeRef.current
       // A backgrounded page, or a pane in a hidden panel or tab, has nothing
       // to keep in step; the next beat after it shows again does.
-      if (
-        !active ||
-        document.visibilityState === 'hidden' ||
-        !terminalPaneMeasurable(container)
-      ) {
+      if (!active || document.visibilityState === 'hidden' || !terminalPaneMeasurable(container)) {
         return
       }
       const { cols, rows } = dimensionsRef.current
@@ -981,10 +1054,7 @@ export function useTerminalSession(
           rows,
         })
         .catch((error) => {
-          if (
-            activeRef.current?.sessionId === active.sessionId &&
-            activeRef.current.generation === active.generation
-          ) {
+          if (activeRef.current?.sessionId === active.sessionId && activeRef.current.generation === active.generation) {
             dispatch({ type: 'failed', error: errorMessage(error) })
           }
         })
@@ -1040,8 +1110,7 @@ export function useTerminalSession(
       return warning
     }
 
-    const lease =
-      leaseRef.current ?? findPaneLease(leaseStore, storageKey, paneId)
+    const lease = leaseRef.current ?? findPaneLease(leaseStore, storageKey, paneId)
     if (lease && host && router) {
       try {
         const warning = await reclaimTerminalLease(host, router, {
@@ -1065,22 +1134,13 @@ export function useTerminalSession(
     }
     dispatch({ type: 'closed' })
     return null
-  }, [
-    connectionCoordinator,
-    host,
-    leaseStore,
-    paneId,
-    removeLease,
-    router,
-    saveLease,
-    storageKey,
-  ])
+  }, [connectionCoordinator, host, leaseStore, paneId, removeLease, router, saveLease, storageKey])
 
   const restart = useCallback(() => {
     void close()
       .then(() => {
         connectionCoordinator.closing = false
-        terminalRef.current?.reset()
+        viewRef.current?.reset()
         preMountOutputRef.current = []
         setRestartToken((token) => token + 1)
       })
@@ -1110,15 +1170,15 @@ export function useTerminalSession(
   const startFresh = useCallback(() => {
     forget()
     connectionCoordinator.closing = false
-    terminalRef.current?.reset()
+    viewRef.current?.reset()
     preMountOutputRef.current = []
     setRestartToken((token) => token + 1)
   }, [connectionCoordinator, forget])
 
-  const focus = useCallback(() => terminalRef.current?.focus(), [])
+  const focus = useCallback(() => viewRef.current?.focus(), [])
   const jumpToLatest = useCallback(() => {
-    terminalRef.current?.scrollToBottom()
-    terminalRef.current?.focus()
+    viewRef.current?.scrollToBottom()
+    viewRef.current?.focus()
     setAtBottom(true)
   }, [])
 
