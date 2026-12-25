@@ -102,12 +102,9 @@ impl Service {
     /// Opens the store with the first watch, and takes in who observes already.
     pub(super) async fn open_for_polling(self: &Arc<Self>) -> Result<()> {
         let _guard = self.operations.lock().await;
-        if self.store.get().is_none() {
-            wiring::validate_config(&self.config)?;
-            let store = Store::open(Path::new(&self.config.storage_path))?;
-            if self.store.set(store).is_ok() {
-                wiring::activate(self);
-            }
+        if self.store.get().is_none() && self.store.set(start::open(&self.config)?).is_ok() {
+            self.opened();
+            wiring::activate(self);
         }
         self.adopt_observers()
     }

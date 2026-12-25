@@ -358,7 +358,7 @@ pub(super) async fn service(dir: &std::path::Path) -> Service {
             ..Default::default()
         },
         store: Store::open(&dir.join("store.sqlite3")).unwrap().into(),
-        storage_error: None,
+        storage_error: Default::default(),
         operations: Mutex::new(()),
         clock: Default::default(),
         bus: None,
