@@ -147,7 +147,7 @@ function Said({ body, hidden }: Pick<TalkReply, 'body' | 'hidden'>) {
 
 function Words({ markup, value, cut }: ItemText) {
   return (
-    <div className="chat-prose mt-1 min-w-0 text-body">
+    <div className="chat-prose [&_p:first-child]:mt-0! [&_p:last-child]:mb-0! mt-1 min-w-0 text-body">
       {markup === 'markdown' ? (
         <Markdown>{value}</Markdown>
       ) : (

@@ -58,7 +58,10 @@ export function SaidText({
   return (
     <div
       dir="auto"
-      className={cn('chat-prose min-w-0 text-ink wrap-anywhere', className)}
+      className={cn(
+        'chat-prose [&_p:first-child]:mt-0! [&_p:last-child]:mb-0! min-w-0 text-ink wrap-anywhere',
+        className,
+      )}
     >
       {markup === 'markdown' ? (
         onBase(
