@@ -205,7 +205,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         cell: cell.clone(),
         config,
         store,
-        storage_error,
+        storage_error: storage_error.into(),
         operations: Mutex::new(()),
         clock: Default::default(),
         #[cfg(test)]
@@ -415,6 +415,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         tracing::info!(
             "webhook observers submitted; activation failures are logged and recorded in health"
         );
+    } else if service.polls() && service.storage_error().is_some() {
+        tokio::spawn(start::open_when_possible(service));
     }
 }
 #[derive(Deserialize, JsonSchema)]

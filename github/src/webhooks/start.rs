@@ -1,7 +1,12 @@
 //! The store as the worker finds it when it starts.
 
+use std::time::Duration;
+
 use super::wiring::{storage_task, validate_config};
 use super::*;
+
+/// How long a store that did not open waits for the next try.
+const TRY_AGAIN: Duration = Duration::from_secs(30);
 
 /// Opens the store at the start, or says why it does not open. Without webhooks
 /// a plain start opens and makes nothing: only what a previous process left
@@ -24,8 +29,76 @@ pub(super) async fn store_at_start(config: &WebhookConfig) -> (OnceLock<Store>, 
         Ok(store) => (store.map(OnceLock::from).unwrap_or_default(), None),
         Err(e) => {
             tracing::error!(error = %e, path = %config.storage_path, "webhook storage unavailable; mutations disabled");
-            (OnceLock::new(), Some(e.to_string()))
+            let again = !config.enabled && !matches!(e, Failure::Settings(_));
+            let why = if again {
+                tried_again(&e)
+            } else {
+                e.to_string()
+            };
+            (OnceLock::new(), Some(why))
         }
+    }
+}
+
+fn tried_again(e: &Failure) -> String {
+    let every = TRY_AGAIN.as_secs();
+    format!("{e}. This worker also tries again by itself every {every} seconds")
+}
+
+/// Tries to open the store that did not open at the start until it does. The
+/// worker then goes on as after a start: a process before it can take longer to
+/// end than this one waited.
+pub(super) async fn open_when_possible(s: Arc<Service>) {
+    loop {
+        tokio::time::sleep(TRY_AGAIN).await;
+        let service = s.clone();
+        let tried = storage_task(async move { service.open_if_there().await }).await;
+        // `github::pr::watch` can have been faster.
+        if s.store.get().is_some() {
+            return;
+        }
+        match tried {
+            // Only a restart helps, as it says already.
+            Err(Failure::Settings(_)) => return,
+            Err(e) => s.did_not_open(tried_again(&e)),
+            Ok(()) => {}
+        }
+    }
+}
+
+impl Service {
+    pub(super) fn storage_error(&self) -> Option<String> {
+        self.known_error().clone()
+    }
+    fn known_error(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.storage_error.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Another reason than the last one is news, for the log too.
+    fn did_not_open(&self, why: String) {
+        let mut known = self.known_error();
+        if known.as_ref() != Some(&why) {
+            tracing::error!(error = %why, "webhook storage unavailable; mutations disabled");
+            *known = Some(why);
+        }
+    }
+    /// The store is open, whoever opened it.
+    pub(super) fn opened(&self) {
+        if self.known_error().take().is_some() {
+            tracing::info!(path = %self.config.storage_path, "webhook storage is open now; the stored watches go on");
+        }
+    }
+    /// Makes no store: somebody who moved the file away may be about to put a
+    /// backup in its place. Until then nothing is stored.
+    async fn open_if_there(self: Arc<Self>) -> Result<()> {
+        let path = &self.config.storage_path;
+        if Path::new(path)
+            .try_exists()
+            .map_err(|e| unopened(path, e.into()))?
+        {
+            return self.open_for_polling().await;
+        }
+        self.known_error().take();
+        Ok(())
     }
 }
 

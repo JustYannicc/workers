@@ -85,6 +85,7 @@ impl Service {
     pub(super) async fn open_for_polling(self: &Arc<Self>) -> Result<()> {
         let _guard = self.operations.lock().await;
         if self.store.get().is_none() && self.store.set(start::open(&self.config)?).is_ok() {
+            self.opened();
             wiring::activate(self);
         }
         self.adopt_observers()

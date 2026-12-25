@@ -147,9 +147,9 @@ pub struct Service {
     config: WebhookConfig,
     /// Open from the start with webhooks, else from the first watch.
     store: OnceLock<Store>,
-    /// Why storage did not open at startup. Without webhooks the first watch
-    /// tries again, so it counts only while `store` is empty.
-    storage_error: Option<String>,
+    /// Why the store does not open, as of the last try. It counts only while
+    /// `store` is empty.
+    storage_error: std::sync::Mutex<Option<String>>,
     operations: Mutex<()>,
     clock: Mutex<poll::Clock>,
     #[cfg(test)]
@@ -157,9 +157,9 @@ pub struct Service {
 }
 impl Service {
     pub fn store(&self) -> Result<&Store> {
-        self.store.get().ok_or_else(|| match &self.storage_error {
+        self.store.get().ok_or_else(|| match self.storage_error() {
             _ if !self.polls() => Failure::Disabled,
-            Some(why) => Failure::Unopened(why.clone()),
+            Some(why) => Failure::Unopened(why),
             None => Failure::NotFound, // Nothing was watched yet.
         })
     }
