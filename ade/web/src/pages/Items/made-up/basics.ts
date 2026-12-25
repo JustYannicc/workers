@@ -38,10 +38,9 @@ export const warehouse = onEnterprise('warehouse')
 export const crane = onEnterprise('crane-control')
 export const places = [ferry, tides, lantern, warehouse, crane]
 
+/** A square in one colour, already encoded for an address. */
 const face = (letters: string, color: string) =>
-  `data:image/svg+xml,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="${color}"/><text x="20" y="26" font-size="16" text-anchor="middle" fill="#fff" font-family="sans-serif">${letters}</text></svg>`,
-  )}`
+  `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' fill='${encodeURIComponent(color)}'/%3E%3Ctext x='20' y='26' font-size='16' text-anchor='middle' fill='%23fff' font-family='sans-serif'%3E${letters}%3C/text%3E%3C/svg%3E`
 const person = (id: string, name: string, color?: string): Person => ({
   id,
   name,

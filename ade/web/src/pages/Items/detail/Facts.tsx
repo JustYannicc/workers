@@ -40,7 +40,7 @@ function Approvals() {
     <>
       {review ? (
         <span className={cn('inline-flex items-center gap-1', review.tone)}>
-          <review.Icon aria-hidden className="size-3.5" />
+          <review.Icon aria-hidden className="size-4" />
           {review.label}
         </span>
       ) : null}

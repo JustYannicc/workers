@@ -37,7 +37,7 @@ export function Section({
             <ChevronRight
               aria-hidden
               className={cn(
-                'size-3.5 transition-transform motion-reduce:transition-none',
+                'size-4 transition-transform motion-reduce:transition-none',
                 open && 'rotate-90',
               )}
             />
@@ -63,7 +63,7 @@ export function MetaRow({
 }) {
   return (
     <div className="grid min-h-6 min-w-0 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-2 text-xs">
-      <span className="flex items-center gap-1.5 text-ink-faint [&_svg]:size-3.5">
+      <span className="flex items-center gap-1.5 text-ink-faint [&_svg]:size-4">
         {icon}
         {label}
       </span>

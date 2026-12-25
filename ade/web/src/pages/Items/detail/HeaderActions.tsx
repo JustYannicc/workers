@@ -47,7 +47,7 @@ function PrimaryAction() {
     return (
       <Badge variant="outline">
         <span className={cn('inline-flex items-center gap-1', tone)}>
-          <Icon aria-hidden className="size-3" />
+          <Icon aria-hidden className="size-4" />
           {label}
         </span>
       </Badge>
@@ -219,7 +219,7 @@ export function HeaderActions({
         role="img"
         aria-label="Reading"
         className={cn(
-          'size-3.5 text-ink-faint motion-safe:animate-spin',
+          'size-4 text-ink-faint motion-safe:animate-spin',
           !reading && 'invisible',
         )}
       />

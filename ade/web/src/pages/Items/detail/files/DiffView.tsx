@@ -14,6 +14,7 @@ import {
 } from '@pierre/diffs/react'
 import {
   type Ref,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -188,6 +189,12 @@ export function DiffView({
     },
   }))
 
+  const keepScroller = useCallback((node: HTMLDivElement | null) => {
+    scroller.current = node
+    // The item's header folds as this one scrolls (`use-folding-header.ts`).
+    node?.setAttribute('data-item-scroll', '')
+  }, [])
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the keys are for the lines inside
     <div
@@ -200,7 +207,7 @@ export function DiffView({
     >
       <CodeView<Notes>
         ref={viewer}
-        containerRef={scroller}
+        containerRef={keepScroller}
         className="@container h-full overflow-auto outline-none [--diffs-font-family:var(--font-code)] [scrollbar-gutter:stable]"
         items={items}
         options={options}

@@ -37,7 +37,7 @@ function CheckLine({ check }: { check: Check }) {
       <Icon
         aria-hidden
         className={cn(
-          'mt-0.5 size-3.5 shrink-0',
+          'mt-0.5 size-4 shrink-0',
           check.optional && check.state === 'failed' ? 'text-ink-faint' : tone,
         )}
       />

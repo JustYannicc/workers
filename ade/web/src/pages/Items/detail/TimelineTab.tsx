@@ -35,7 +35,7 @@ const Face = ({ who }: { who?: Person | null }) => (
 function Happened({ entry, icon: Icon }: { entry: Talk; icon: IconComponent }) {
   const sha = /[\da-f]{40}/.exec(entry.id)?.[0]
   return (
-    <Row mark={<Icon aria-hidden className="size-3.5" />}>
+    <Row mark={<Icon aria-hidden className="size-4" />}>
       <div className="min-w-0 py-1 text-xs">
         <p dir="auto" className="wrap-anywhere">
           {entry.kind === 'commit' ? (
@@ -85,7 +85,7 @@ function Comments({ entries }: { entries: Talk[] }) {
         <ChevronDown
           aria-hidden
           className={cn(
-            'size-3.5 shrink-0 text-ink-faint transition-transform motion-reduce:transition-none',
+            'size-4 shrink-0 text-ink-faint transition-transform motion-reduce:transition-none',
             open && 'rotate-180',
           )}
         />

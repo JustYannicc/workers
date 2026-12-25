@@ -39,7 +39,7 @@ export function Place({ on }: { on: OnLines }) {
   return (
     <MetaLine className="text-xs text-ink-faint">
       <span className="flex min-w-0 items-center gap-1">
-        <FileCode aria-hidden className="size-3.5 shrink-0" />
+        <FileCode aria-hidden className="size-4 shrink-0" />
         <span dir="ltr" className="min-w-0 truncate font-code">
           {placeOf(on)}
         </span>

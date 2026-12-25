@@ -166,9 +166,7 @@ export function ChoicePicker({
                     </span>
                   </>
                 )}
-                {picked ? (
-                  <Check className="ml-auto size-3.5 shrink-0" />
-                ) : null}
+                {picked ? <Check className="ml-auto size-4 shrink-0" /> : null}
               </Pressable>
             )
           })}

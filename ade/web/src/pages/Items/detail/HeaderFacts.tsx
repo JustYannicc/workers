@@ -25,7 +25,7 @@ export function HeaderFacts({ item, title }: { item: Item; title: ReactNode }) {
       {title}
       <MetaLine className="flex-wrap gap-y-1 text-xs text-ink-faint">
         <span className={`inline-flex items-center gap-1 font-medium ${tone}`}>
-          <Icon aria-hidden className="size-3.5" />
+          <Icon aria-hidden className="size-4" />
           {label}
         </span>
         <PersonLabel person={item.author} />
@@ -53,15 +53,15 @@ export function HeaderFacts({ item, title }: { item: Item; title: ReactNode }) {
             <ArrowLeft
               role="img"
               aria-label="receives changes from"
-              className="size-3.5 shrink-0"
+              className="size-4 shrink-0"
             />
             <CopyName value={branch.head} label="Copy the branch" />
-            <ConflictGlyph item={item} className="size-3.5" />
+            <ConflictGlyph item={item} className="size-4" />
           </span>
           {size ? (
             <span className="ml-auto inline-flex shrink-0 items-center gap-2 tabular-nums">
               <span className="inline-flex items-center gap-1">
-                <FileDiff aria-hidden className="size-3.5" />
+                <FileDiff aria-hidden className="size-4" />
                 {COUNT.format(size.files)} {size.files === 1 ? 'file' : 'files'}
               </span>
               <SizeStat size={size} />

@@ -17,9 +17,8 @@ import { checksOf, type Detail, lineOf } from './details.ts'
 import { sha } from './row.ts'
 import { comment, commit, event, reply, review, text, thread } from './talk.ts'
 
-const PICTURE = `data:image/svg+xml,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96"><rect width="360" height="96" rx="12" fill="#22577a"/><text x="20" y="42" font-size="18" fill="#fff" font-family="sans-serif">Ferry 14 is 20 minutes late</text><text x="20" y="68" font-size="13" fill="#cde" font-family="sans-serif">It now leaves at 18:20 from berth 3</text></svg>',
-)}`
+const PICTURE =
+  'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22360%22%20height%3D%2296%22%3E%3Crect%20width%3D%22360%22%20height%3D%2296%22%20rx%3D%2212%22%20fill%3D%22%2322577a%22%2F%3E%3Ctext%20x%3D%2220%22%20y%3D%2242%22%20font-size%3D%2218%22%20fill%3D%22%23fff%22%20font-family%3D%22sans-serif%22%3EFerry%2014%20is%2020%20minutes%20late%3C%2Ftext%3E%3Ctext%20x%3D%2220%22%20y%3D%2268%22%20font-size%3D%2213%22%20fill%3D%22%23cde%22%20font-family%3D%22sans-serif%22%3EIt%20now%20leaves%20at%2018%3A20%20from%20berth%203%3C%2Ftext%3E%3C%2Fsvg%3E'
 
 const BODY = `Travellers find out about a delay when they stand on the pier. From now on everybody who booked gets a message **before** they leave home.
 

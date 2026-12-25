@@ -31,11 +31,11 @@ export function CopyName({
       >
         <span className="min-w-0 truncate">{value}</span>
         {copied ? (
-          <Check aria-hidden className="size-3 shrink-0" />
+          <Check aria-hidden className="size-4 shrink-0" />
         ) : (
           <Copy
             aria-hidden
-            className="size-3 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
+            className="size-4 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
           />
         )}
       </Pressable>

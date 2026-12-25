@@ -32,7 +32,7 @@ function ConversationGhost() {
               <Skeleton className="h-3 w-full" />
             </span>
             <Skeleton className="h-3 w-full" />
-            <Skeleton className="h-3 w-3/4" />
+            <Skeleton className="h-3 w-4/5" />
           </div>
         </div>
       ))}

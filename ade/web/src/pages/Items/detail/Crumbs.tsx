@@ -31,7 +31,7 @@ function NumberLink({ item }: { item: Item }) {
       )}
     >
       {item.label}
-      <ExternalLink aria-hidden className="size-2.5" />
+      <ExternalLink aria-hidden className="size-4" />
     </a>
   )
 }
@@ -56,7 +56,7 @@ export function Crumbs({
         <ProviderIcon
           providerId={item.provider}
           label={item.provider}
-          className="size-3.5"
+          className="size-4"
         />
         <Hint label={`${item.host}/${item.scope}`} className="min-w-0">
           <span className="truncate font-medium text-ink-faint">
