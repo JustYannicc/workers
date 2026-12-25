@@ -431,6 +431,49 @@ describe("a send and the agent's options", () => {
     )
   })
 
+  it('sends a default’s options along until the agent has listed its own', async () => {
+    setChatCapabilitiesForTests({
+      harnesses: true,
+      optionHarnesses: ['acp-codex'],
+    })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        {
+          ...BUILT_IN_HARNESS,
+          id: 'acp-codex',
+          name: 'Codex',
+          capabilities: ALL_HARNESS_CAPABILITIES,
+        },
+      ],
+    })
+    models = [
+      {
+        id: 'acp-codex/gpt',
+        label: 'GPT',
+        optionDescriptors: [{ id: 'web', label: 'Web', type: 'boolean' }],
+      },
+    ]
+    const web = [{ id: 'web', value: true }]
+    const seated: Conversation = {
+      ...chat,
+      draft: true,
+      messages: [],
+      seatedBy: 'default',
+      modelOptions: web,
+    }
+    await render(seated, { backendId: 'real' }).onSubmit({
+      text: 'Go',
+      attachments: [],
+    })
+    expect(stream).toHaveBeenCalledWith(
+      'Go',
+      'acp-codex/gpt',
+      expect.objectContaining({ modelOptions: web }),
+    )
+  })
+
   it('hands the options to the composer', () => {
     withPending(null)
     expect(render().agentOptions).toBe(hook.handle)

@@ -2069,8 +2069,12 @@ export function ChatView({
     | ProviderOptionSelection[]
     | undefined
     | Promise<ProviderOptionSelection[] | undefined> => {
-    // An agent that keeps its options has them already (pill-options.ts).
-    const chosen = agentKeepsOptions ? undefined : conversation.modelOptions
+    // An agent that keeps its options has them already (pill-options.ts), but
+    // not those of a default it hasn't listed yet: the first message takes them.
+    const unwritten =
+      seatedOptions !== null && writtenOptions.current !== seatedOptions
+    const chosen =
+      agentKeepsOptions && !unwritten ? undefined : conversation.modelOptions
     if (!chosen || !effectiveModel) return undefined
     const of = (match: ModelOption | undefined) => {
       if (!match) return undefined
@@ -2099,6 +2103,7 @@ export function ChatView({
     modelOptions,
     effectiveModel,
     agentKeepsOptions,
+    seatedOptions,
     conversation.modelOptions,
     conversation.agentProfile,
     thinkingLevel,
