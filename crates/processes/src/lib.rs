@@ -188,6 +188,9 @@ impl Scanner {
 
     /// Refresh and copy the process table. Threads are left out. Blocking.
     pub fn processes(&mut self) -> ProcTable {
+        // sysinfo reads a process's name only when it first sees it, so a shell
+        // that became a server (`exec ./server`) would stay a shell for good.
+        self.system = System::new();
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -320,15 +323,16 @@ pub fn environ_var(pid: u32, key: &str) -> Option<String> {
 /// those are kept: an environment holds passwords, and nothing here logs one.
 /// `None` when this user may not read it. macOS also hides the environment of
 /// the programs that come with it (`/bin/sh`, `/bin/zsh`), which reads as
-/// `None` too, so `None` never means "without the variable". Blocking.
+/// `None` too, and so does one that a program wrote its title over (nginx,
+/// postgres). `None` never means "without the variable". Blocking.
 pub fn environ_vars(pid: u32, keys: &[&str]) -> Option<HashMap<String, String>> {
     #[cfg(target_os = "linux")]
     {
-        linux::environ(pid).map(|entries| pick(entries, keys))
+        linux::environ(pid).and_then(|entries| pick(entries, keys))
     }
     #[cfg(target_os = "macos")]
     {
-        macos::environ(pid).map(|entries| pick(entries, keys))
+        macos::environ(pid).and_then(|entries| pick(entries, keys))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -337,9 +341,13 @@ pub fn environ_vars(pid: u32, keys: &[&str]) -> Option<HashMap<String, String>> 
     }
 }
 
-/// The first entry of each of `keys` among `KEY=value` entries.
+/// The first entry of each of `keys` among `KEY=value` entries; `None` when
+/// there is no such entry at all, and so no environment.
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
-fn pick(entries: Vec<String>, keys: &[&str]) -> HashMap<String, String> {
+fn pick(entries: Vec<String>, keys: &[&str]) -> Option<HashMap<String, String>> {
+    if !entries.iter().any(|entry| entry.contains('=')) {
+        return None;
+    }
     let mut out = HashMap::new();
     for entry in entries {
         if let Some((key, value)) = entry.split_once('=')
@@ -349,7 +357,7 @@ fn pick(entries: Vec<String>, keys: &[&str]) -> HashMap<String, String> {
                 .or_insert_with(|| value.to_string());
         }
     }
-    out
+    Some(out)
 }
 
 /// Whether `pid` runs as this worker's user, read now. Blocking.
@@ -525,11 +533,49 @@ mod tests {
             .to_vec();
         assert_eq!(
             pick(entries, &["A", "B", "C"]),
-            HashMap::from([
+            Some(HashMap::from([
                 ("A".to_string(), "1".to_string()),
                 ("B".to_string(), "x=y".to_string()),
-            ])
+            ]))
         );
+        assert_eq!(pick(vec!["B=2".to_string()], &["A"]), Some(HashMap::new()));
+    }
+
+    #[test]
+    fn a_title_written_over_the_environment_is_none() {
+        let title = ["worker process", "", ""].map(str::to_string).to_vec();
+        assert_eq!(pick(title, &["A"]), None);
+    }
+
+    /// `bash -lc 'cd web && exec ./server'`, first seen as the shell.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_program_that_took_a_shells_place_has_its_own_name_and_folder() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("sh")
+            .args(["-c", "read line; cd /; exec sleep 30"])
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut scanner = Scanner::new();
+        let before = scanner.processes().get(pid).cloned();
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let after = (0..200).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let table = scanner.processes();
+            table.get(pid).filter(|proc| proc.name == "sleep").cloned()
+        });
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let before = before.expect("the shell runs");
+        assert_ne!(before.name, "sleep");
+        assert_ne!(before.cwd.as_deref(), Some("/"));
+        let after = after.expect("the shell became the program");
+        assert_eq!(after.cwd.as_deref(), Some("/"));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
