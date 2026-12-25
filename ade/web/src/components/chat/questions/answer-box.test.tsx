@@ -29,6 +29,7 @@ import {
   toggleSendLock,
 } from '../composer/send-lock/send-lock-store'
 import {
+  appended,
   arrives,
   ask,
   button,
@@ -73,6 +74,31 @@ it('takes a command for the words of the answer', async () => {
   await type('/clear the table')
   await enter()
   expect(sent()).toEqual(answered('/clear the table'))
+})
+
+it('keeps a long text that is pasted, where an answer takes no files', async () => {
+  // What the old editor asks of a paste and jsdom doesn't have.
+  vi.stubGlobal('ClipboardEvent', Event)
+  vi.stubGlobal('DragEvent', class extends Event {})
+  await show()
+  await arrives(ask({ takesFiles: false }))
+  const long = 'a long line of words\n'.repeat(2000)
+  await act(async () => {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        files: [],
+        items: [],
+        types: ['text/plain'],
+        getData: (type: string) => (type === 'text/plain' ? long : ''),
+      },
+    })
+    field().dispatchEvent(event)
+  })
+  await settled()
+  // As a file it would have gone to the message, with a word about it.
+  expect(state.files).toEqual([])
+  expect(appended).not.toHaveBeenCalled()
 })
 
 describe('dictation', () => {

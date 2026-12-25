@@ -964,6 +964,8 @@ export function Composer({
     target?.focus()
   }
   const answering = answerActions !== undefined
+  const takesFilesRef = useRef(harnessControls.attachments)
+  takesFilesRef.current = harnessControls.attachments
   const lock = useSendLock(answering ? undefined : sessionId)
   const sendLocked = lock?.on === true
   const sendLockedRef = useRef(sendLocked)
@@ -1225,8 +1227,11 @@ export function Composer({
         const inCode =
           $isRangeSelection(selection) &&
           $findMatchingParent(selection.anchor.getNode(), $isCodeNode) !== null
+        // Where nothing can be attached, a long text stays text.
         const file =
-          asText || inCode ? null : longPaste(text, attachmentsRef.current)
+          asText || inCode || !takesFilesRef.current
+            ? null
+            : longPaste(text, attachmentsRef.current)
         if (!file) return false
         event.preventDefault()
         handleAttachRef.current([file])

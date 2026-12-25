@@ -361,6 +361,10 @@ export function useDraftState(
       const inCode = state !== undefined && isInCodeBlock(state)
       if (!payload) {
         if (asText || inCode || !event.clipboardData) return false
+        // Where nothing can be attached, a long text stays text.
+        if (hostRef.current.chat.capabilities?.attachments === false) {
+          return false
+        }
         const file = longPaste(
           pastedText(event.clipboardData),
           filesRef.current,
