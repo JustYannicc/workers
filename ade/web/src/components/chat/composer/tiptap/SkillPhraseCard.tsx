@@ -14,6 +14,7 @@ import {
   type LitPhrase,
   litPhrases,
   pickSkill,
+  skillsTakenBack,
   takeBack,
 } from './skill-phrases'
 
@@ -23,8 +24,14 @@ const OPEN_MS = 250
 const CLOSE_MS = 200
 
 const NONE: LitPhrase[] = []
+const NO_SKILLS: ReadonlySet<string> = new Set()
 
-function useLitPhrases(editor: Editor | null): LitPhrase[] {
+/** What the editor's plugin knows, again after each change. */
+function useEditorState<T>(
+  editor: Editor | null,
+  read: (state: Editor['state']) => T,
+  empty: T,
+): T {
   const subscribe = useCallback(
     (changed: () => void) => {
       editor?.on('transaction', changed)
@@ -36,8 +43,8 @@ function useLitPhrases(editor: Editor | null): LitPhrase[] {
   )
   return useSyncExternalStore(
     subscribe,
-    () => (editor && !editor.isDestroyed ? litPhrases(editor.state) : NONE),
-    () => NONE,
+    () => (editor && !editor.isDestroyed ? read(editor.state) : empty),
+    () => empty,
   )
 }
 
@@ -59,7 +66,8 @@ function originOf({ source, phrases_by }: SkillEntry): string {
  * has Escape and Tab in the words themselves, and hears of them here.
  */
 export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
-  const lit = useLitPhrases(editor)
+  const lit = useEditorState(editor, litPhrases, NONE)
+  const takenBack = useEditorState(editor, skillsTakenBack, NO_SKILLS)
   const { skills } = useSkillPhrases()
   const [at, setAt] = useState<number | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -113,7 +121,21 @@ export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
     if (news.length > 0) announce(news.join(' '))
   }, [lit, skills])
 
+  const before = useRef(NO_SKILLS)
+  useEffect(() => {
+    const news = [...takenBack].filter((id) => !before.current.has(id))
+    before.current = takenBack
+    if (news.length === 0) return
+    const names = news.map((id) => skills.get(id)?.title ?? id).join(' and ')
+    announce(`Not this time: ${names}.`)
+  }, [takenBack, skills])
+
   const phrase = lit.find((one) => one.from === at)
+  // Its words are gone: the next ones at this place open nothing by themselves.
+  const gone = at !== null && phrase === undefined
+  useEffect(() => {
+    if (gone) setAt(null)
+  }, [gone])
   const words =
     phrase && editor && !editor.isDestroyed
       ? editor.view.dom.querySelector(`[data-skill-phrase="${phrase.from}"]`)

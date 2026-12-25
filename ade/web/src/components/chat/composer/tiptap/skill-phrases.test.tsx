@@ -155,6 +155,11 @@ const lit = () =>
     ({ from, to, going }) =>
       editor().state.doc.textBetween(from, to, ' ') + (going.length ? '' : '?'),
   )
+const replaceAll = (text: string) => {
+  const { tr, schema, doc } = editor().state
+  const line = schema.nodes.paragraph.create(null, schema.text(text))
+  editor().view.dispatch(tr.replaceWith(0, doc.content.size, line))
+}
 const caretTo = (pos: number) =>
   act(async () => void editor().commands.setTextSelection(pos))
 const card = () => document.querySelector('[data-skill-phrase-card]')
@@ -210,6 +215,21 @@ describe('Escape', () => {
     expect(lit()).toEqual(['babysit'])
   })
 
+  it('is the chat’s in an offer nobody took', async () => {
+    await render()
+    await type('polish')
+    expect((await press('Escape')).defaultPrevented).toBe(false)
+  })
+
+  it('is said to a screen reader', async () => {
+    await render()
+    const said = () => document.querySelector('[role="status"]')?.textContent
+    await type('babysit')
+    expect(said()).toContain('Uses the skill babysit-pr')
+    await press('Escape')
+    expect(said()).toBe('Not this time: babysit-pr.')
+  })
+
   it('is the chat’s when the caret is elsewhere', async () => {
     await render()
     await type('babysit this')
@@ -261,6 +281,63 @@ describe('words that are not the person’s', () => {
     expect(lit()).toEqual([])
   })
 
+  // Prevents: an undo makes words of a draft nobody knows the person's own.
+  it.each([
+    [
+      'deleted',
+      'babysit this',
+      (): void => void editor().commands.deleteSelection(),
+    ],
+    ['rewritten', 'babysit this', () => replaceAll('(babysit this)')],
+  ])('stay dark when they were %s and come back', async (_, words, change) => {
+    await render({ initialText: words })
+    await act(async () => {
+      editor().commands.selectAll()
+      change()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe(words)
+    expect(lit()).toEqual([])
+  })
+
+  it('stay dark with typed words in their middle, after an undo too', async () => {
+    await render()
+    await paste('please babysit this')
+    await caretTo(8)
+    await type('really ')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe('please really babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  it('do not make the person’s own dark: a tiny paste, words dragged along', async () => {
+    await render()
+    await paste('it')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await type('babysit it')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(lit()).toEqual(['babysit'])
+    // "babysit" dragged behind "it".
+    await act(async () => {
+      const { tr, schema } = editor().state
+      tr.delete(1, 9).insert(3, schema.text(' babysit'))
+      editor().view.dispatch(tr.setMeta('uiEvent', 'drop'))
+    })
+    expect(editor().getText()).toBe('it babysit')
+    expect(lit()).toEqual(['babysit'])
+  })
+
   it('stay dark when another page puts them in', async () => {
     await render()
     await act(async () => insertIntoComposer('babysit this'))
@@ -306,21 +383,114 @@ describe('a draft that comes back', () => {
     expect(lit()).toEqual(['keep an eye on', 'polish'])
   })
 
-  it('from the queue is the person’s own', async () => {
-    const request = { id: 'q1', nonce: 1 }
-    const queue = {
-      queuedForEdit: [{ id: 'q1', text: 'babysit this', attachments: [] }],
-      onEditQueued: vi.fn(),
-      onReserveQueued: vi.fn(async () => true),
-      onReleaseQueued: vi.fn(),
-      onAbandonQueued: vi.fn(),
-      onBrowseChange: vi.fn(),
-    }
-    await render(queue)
-    await render({ ...queue, editQueuedRequest: request })
-    expect(editor().getText()).toBe('babysit this')
+  // Prevents: the same words typed in one chat light up a paste in another.
+  it('belongs to its chat', async () => {
+    await render({ sessionId: 'a' })
+    await paste('babysit this')
+    await again({ sessionId: 'b' })
+    await type('babysit this')
+    expect(lit()).toEqual(['babysit'])
+    await again({ sessionId: 'a', initialText: 'babysit this' })
+    expect(lit()).toEqual([])
+    await again({ sessionId: 'b', initialText: 'babysit this' })
     expect(lit()).toEqual(['babysit'])
   })
+
+  it('after it was sent and refused is as it was', async () => {
+    await render()
+    await type(' babysit and polish')
+    await press('Tab')
+    await type(' it ')
+    expect((await send()).skills).toEqual(['babysit-pr', 'kit-polish'])
+    await again({ initialText: 'babysit and polish it' })
+    expect(lit()).toEqual(['babysit', 'polish'])
+  })
+
+  describe('from the queue', () => {
+    const onEditQueued = vi.fn()
+    const onReleaseQueued = vi.fn()
+    const open = async (text: string, skills?: string[]) => {
+      onEditQueued.mockReset()
+      onReleaseQueued.mockReset()
+      await render({
+        queuedForEdit: [{ id: 'q1', text, attachments: [], skills }],
+        onEditQueued,
+        onReserveQueued: async () => true,
+        onReleaseQueued,
+        onAbandonQueued: vi.fn(),
+        onBrowseChange: vi.fn(),
+      })
+      await press('ArrowUp')
+      expect(editor().getText()).toBe(text)
+    }
+
+    it('takes along what it was sent with', async () => {
+      await open('babysit this, polish that', ['babysit-pr', 'kit-polish'])
+      expect(lit()).toEqual(['babysit', 'polish'])
+      await press('ArrowDown')
+      expect(onReleaseQueued).toHaveBeenCalledWith('q1')
+    })
+
+    it('still has out what was taken back before', async () => {
+      await open('babysit this')
+      expect(lit()).toEqual([])
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toBeUndefined()
+    })
+
+    // Prevents: Escape in a waiting message, and the skill runs all the same.
+    it('is changed once a skill is taken back', async () => {
+      await open('babysit this', ['babysit-pr'])
+      await caretTo(8)
+      await press('Escape')
+      expect(lit()).toEqual([])
+      await caretTo(13)
+      await press('ArrowDown')
+      expect(onReleaseQueued).not.toHaveBeenCalled()
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[0]).toBe('q1')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toBeUndefined()
+    })
+  })
+})
+
+// Prevents: a skill runs that nobody saw, because the list came after Enter.
+it('sends what waited only with the skills that were lit at the key', async () => {
+  resetSkillPhrasesForTests()
+  let arrive = (_: SkillEntry[]) => {}
+  listed.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+  await render({ submitBlocked: true, holdSubmit: true })
+  await type('babysit this')
+  expect(lit()).toEqual([])
+  await press('Enter')
+  await act(async () => arrive(SKILLS))
+  expect(lit()).toEqual(['babysit'])
+  await render({ submitBlocked: false, holdSubmit: false })
+  expect(onSubmit.mock.lastCall?.[0]).toEqual({
+    text: 'babysit this',
+    attachments: [],
+  })
+  await render({ submitBlocked: true, holdSubmit: true })
+  await type('babysit this')
+  await press('Enter')
+  await render({ submitBlocked: false, holdSubmit: false })
+  expect(onSubmit.mock.lastCall?.[0].skills).toEqual(['babysit-pr'])
+})
+
+it('counts only words that are lit on the page', async () => {
+  await render()
+  await type('babysit this')
+  // As while an IME writes the word: ProseMirror draws nothing in it.
+  field()
+    .querySelector('.composer-phrase')
+    ?.removeAttribute('data-skill-phrase')
+  expect((await send()).skills).toBeUndefined()
+})
+
+it('lights nothing in /compact, which starts no turn', async () => {
+  await render()
+  await type('/compact and babysit the summary')
+  expect(lit()).toEqual([])
 })
 
 it('leaves out a skill that is in the message already', async () => {
@@ -350,6 +520,17 @@ describe('the card', () => {
     await act(async () => cardButton('Not this time')?.click())
     expect(lit()).toEqual([])
     expect(editor().getText()).toBe('babysit this')
+  })
+
+  it('stays closed when the same place has new words', async () => {
+    await render()
+    await type('babysit this')
+    await tap('babysit')
+    expect(card()).not.toBeNull()
+    await send()
+    await type('babysit next')
+    expect(lit()).toEqual(['babysit'])
+    expect(card()).toBeNull()
   })
 
   // Prevents: a wrong guess between two skills.

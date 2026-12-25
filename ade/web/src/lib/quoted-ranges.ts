@@ -45,6 +45,8 @@ const CLOSES: Record<string, string> = {
 }
 
 function quotedInLine(line: string, offset: number, ranges: TextRange[]) {
+  // Looked for once and not found: no later one of its kind closes either.
+  const open = new Set<string>()
   for (let i = 0; i < line.length; i += 1) {
     const char = line[i]
     if (char === '`') {
@@ -60,10 +62,13 @@ function quotedInLine(line: string, offset: number, ranges: TextRange[]) {
     }
     const closes = CLOSES[char]
     // An opening quote has no letter before it: "don't" and 5'' have none.
-    if (!closes || WORD.test(line[i - 1] ?? '')) continue
+    if (!closes || open.has(char) || WORD.test(line[i - 1] ?? '')) continue
     let end = i + 1
     while (end < line.length && !closesAt(line, end, closes)) end += 1
-    if (end === line.length && /['‘‚]/.test(char)) continue
+    if (end === line.length && /['‘‚]/.test(char)) {
+      open.add(char)
+      continue
+    }
     ranges.push({
       start: offset + i,
       end: offset + Math.min(end + 1, line.length),

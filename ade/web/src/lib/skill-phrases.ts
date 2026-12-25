@@ -101,6 +101,8 @@ export function usablePhrases(list: unknown): string[] {
     const unspaced = UNSPACED.test(phrase)
     const chars = [...phrase].length
     if (chars < (unspaced ? 2 : MIN_CHARS) || chars > MAX_CHARS) continue
+    // "c++" or "@me" would light up every bare "c" and "me".
+    if (!WORD.test(phrase[0]) || !WORD.test(phrase[phrase.length - 1])) continue
     const words = wordsOf(phrase)
     if (!unspaced && (words.length === 0 || words.length > MAX_WORDS)) continue
     const key = unspaced ? phrase : words.map((word) => word.plain).join(' ')
@@ -335,16 +337,4 @@ function inOrder(ranges: TextRange[]): TextRange[] {
     }
   }
   return merged
-}
-
-/** The skills that go along with a message, each once: those that are sure,
- *  and what the person picked. */
-export function skillsToSend(
-  matches: readonly PhraseMatch[],
-  picked: ReadonlySet<string> = new Set(),
-): string[] {
-  const ids = matches.flatMap((match) =>
-    match.sure ? match.skills : match.skills.filter((id) => picked.has(id)),
-  )
-  return [...new Set(ids)]
 }

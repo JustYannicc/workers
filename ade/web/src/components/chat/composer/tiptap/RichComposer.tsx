@@ -128,6 +128,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const draftEditor = (
     <DraftEditor
       ref={editorRef}
+      chatId={chat.sessionId}
       onEditor={setEditor}
       initialText={host.draft.initialText ?? ''}
       initialChips={host.draft.initialAttachments ?? []}

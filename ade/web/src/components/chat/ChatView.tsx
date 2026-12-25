@@ -1802,6 +1802,7 @@ export function ChatView({
           id: d.id,
           text: d.content,
           attachments: d.attachments ?? [],
+          ...(d.skills ? { skills: d.skills } : {}),
         })),
     [queuedDrafts, pendingQueueIds],
   )

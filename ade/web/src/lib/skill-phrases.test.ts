@@ -3,7 +3,6 @@ import {
   findPhrases,
   indexPhrases,
   type PhrasedSkill,
-  skillsToSend,
   usablePhrases,
 } from './skill-phrases'
 
@@ -258,22 +257,6 @@ describe('whose skill it is', () => {
   })
 })
 
-it('sends each skill once: the sure ones, and what was picked', () => {
-  const index = indexPhrases([
-    skill('mine', ['babysit', 'watch']),
-    skill('a', ['ship']),
-    skill('b', ['ship']),
-    skill('kit', ['polish'], false),
-  ])
-  const found = findPhrases('babysit, watch, ship and polish', index)
-  expect(skillsToSend(found)).toEqual(['mine'])
-  expect(skillsToSend(found, new Set(['b', 'kit', 'other']))).toEqual([
-    'mine',
-    'b',
-    'kit',
-  ])
-})
-
 it('takes only usable phrases from a list, whatever is in it', () => {
   expect(
     usablePhrases([
@@ -289,6 +272,9 @@ it('takes only usable phrases from a list, whatever is in it', () => {
       { webhook: true },
       'x'.repeat(61),
       'a b c d e f g h i',
+      'c++',
+      '@me too',
+      '/goal',
     ]),
   ).toEqual(['babysit', 'keep an eye', '見る'])
   expect(usablePhrases('babysit')).toEqual([])
@@ -310,6 +296,7 @@ it('reads 100,000 characters for 120 skills in a moment', () => {
     'keep word7 near the "thing" and `code`, don’t stop. '.repeat(2_000),
     '"\'` '.repeat(25_000),
     '見張って'.repeat(2_000),
+    '‘ ‚ '.repeat(25_000),
   ]
   const from = performance.now()
   for (const text of texts) findPhrases(`${text}\nbabysit`, index)

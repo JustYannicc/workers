@@ -122,6 +122,7 @@ import {
 import {
   type HistoryTarget,
   nextHistoryTarget,
+  type QueuedForEdit,
   queuedTargetFor,
 } from './queue-history'
 import { useFileDrop } from './use-file-drop'
@@ -447,7 +448,7 @@ interface ComposerProps {
    * out of the queue so it cannot go to the agent mid-edit. When set
    * alongside `onEditQueued`, ↑/↓ cycle.
    */
-  queuedForEdit?: Array<{ id: string; text: string; attachments: Attachment[] }>
+  queuedForEdit?: QueuedForEdit[]
   /**
    * Submit while browsing a queued message: send the edit with the new text
    * + attachments, or remove the message when the payload is `null`

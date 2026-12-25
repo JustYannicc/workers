@@ -22,7 +22,7 @@ import {
   type PhraseIndex,
   type PhraseMatch,
 } from '@/lib/skill-phrases'
-import { SKILL_PREFIX } from '@/lib/slash-commands'
+import { parseCompactCommand, SKILL_PREFIX } from '@/lib/slash-commands'
 
 /**
  * Lights up the phrases of skills in what the person writes. Nothing in the
@@ -55,9 +55,9 @@ interface Kept {
 }
 
 interface PhraseState extends Kept {
-  /** The same as long as the draft is. */
-  draft: object
   text: string
+  /** The choices the draft was opened with. */
+  opened: Pick<Kept, 'off' | 'picked'>
   index: PhraseIndex | null
   lit: LitPhrase[]
   decorations: DecorationSet
@@ -134,10 +134,11 @@ function codeIn({ node }: Line): TextRange[] {
   return ranges
 }
 
-// Nodes never change, so typing looks only at the line it changed.
+// Nodes never change, so typing looks only at the line it changed. `asked`:
+// what else the answer hangs on.
 const foundIn = new WeakMap<
   ProseMirrorNode,
-  { index: PhraseIndex; without: string; matches: PhraseMatch[] }
+  { index: PhraseIndex; asked: string; matches: PhraseMatch[] }
 >()
 
 function matchesIn(
@@ -146,22 +147,22 @@ function matchesIn(
   foreign: readonly TextRange[],
   without: ReadonlySet<string>,
 ): PhraseMatch[] {
-  const end = line.start + line.text.length
-  const inserted = foreign.flatMap((range) =>
-    range.start < end && range.end > line.start
-      ? [{ start: range.start - line.start, end: range.end - line.start }]
-      : [],
-  )
-  const names = [...without].sort().join('\n')
-  const known = inserted.length === 0 ? foundIn.get(line.node) : undefined
-  if (known?.index === index && known.without === names) return known.matches
+  const { length } = line.text
+  const inserted = foreign.flatMap((range) => {
+    const start = Math.max(range.start - line.start, 0)
+    const end = Math.min(range.end - line.start, length)
+    return end > start ? [{ start, end }] : []
+  })
+  if (inserted.some(({ start, end }) => start === 0 && end === length))
+    return []
+  const asked = JSON.stringify([[...without].sort(), inserted])
+  const known = foundIn.get(line.node)
+  if (known?.index === index && known.asked === asked) return known.matches
   const matches = findPhrases(line.text, index, {
     leaveOut: [...inserted, ...codeIn(line)],
     present: without,
   })
-  if (inserted.length === 0) {
-    foundIn.set(line.node, { index, without: names, matches })
-  }
+  foundIn.set(line.node, { index, asked, matches })
   return matches
 }
 
@@ -200,10 +201,21 @@ function carryOn(old: PhraseState, text: string, tr: Transaction): Kept {
     },
   ])
   const added = text.slice(start, newEnd)
-  const isInsert = isPasteTransaction(tr) || tr.getMeta('uiEvent') === 'drop'
-  let inserted = old.inserted
+  const removed = old.text.slice(start, oldEnd)
+  const touched = old.foreign.some(
+    (range) => range.start < oldEnd && range.end > start,
+  )
+  // Words dragged within the draft leave it as long as it was.
+  const isInsert =
+    isPasteTransaction(tr) ||
+    (tr.getMeta('uiEvent') === 'drop' && text.length > old.text.length)
+  const inserted = [
+    ...old.inserted,
+    ...(isInsert ? [added] : []),
+    // An undo can bring it back.
+    ...(touched ? [removed] : []),
+  ].filter((piece) => piece.trim().length >= TELLING)
   let isForeign = isInsert
-  if (isInsert && added.trim()) inserted = [...inserted, added]
   if (!isInsert && isHistoryTransaction(tr)) {
     const piece = added.trim()
     isForeign =
@@ -212,32 +224,75 @@ function carryOn(old: PhraseState, text: string, tr: Transaction): Kept {
   } else if (!isInsert && added.length > 1) {
     // Not typed letter by letter. An IME writes whole words, everything else
     // only moves what was there, so it stays what it was.
-    const touched = old.foreign.some(
-      (range) => range.start < oldEnd && range.end > start,
-    )
     isForeign = touched && tr.getMeta('composition') == null
   }
   if (isForeign) foreign.push({ start, end: newEnd })
   return {
     ...old,
     foreign: foreign.filter((range) => range.end > range.start),
-    inserted,
+    inserted: [...new Set(inserted)],
   }
 }
 
-/** Drafts left a moment ago (another chat, a message that came back), by
- *  their text. For this page only: nothing of it is stored. */
+/* ── drafts that come back ───────────────────────────────────────── */
+
+/** Drafts left a moment ago (another chat, a message that was sent and
+ *  refused), by chat and words. For this page only: nothing of it is stored. */
 const remembered = new Map<string, Kept>()
 const REMEMBERED = 20
 
-function remember({ text, foreign, inserted, off, picked }: PhraseState) {
-  if (!text.trim()) return
-  remembered.delete(text)
-  remembered.set(text, { foreign, inserted, off, picked })
+/** The blanks around a draft go when it is sent. */
+const keyOf = (chat: string, text: string) => `${chat}\n${text.trim()}`
+const leadOf = (text: string) => text.length - text.trimStart().length
+const moved = (ranges: readonly TextRange[], by: number) =>
+  ranges.map(({ start, end }) => ({ start: start + by, end: end + by }))
+
+/** Before the editor lets go of a draft. */
+export function rememberDraft(
+  chat: string | undefined,
+  state: EditorState,
+): void {
+  const known = Key.getState(state)
+  if (chat === undefined || !known?.text.trim()) return
+  const { text, foreign, inserted, off, picked } = known
+  const key = keyOf(chat, text)
+  remembered.delete(key)
+  remembered.set(key, {
+    foreign: moved(foreign, -leadOf(text)),
+    inserted,
+    off,
+    picked,
+  })
   for (const oldest of remembered.keys()) {
     if (remembered.size <= REMEMBERED) break
     remembered.delete(oldest)
   }
+}
+
+/** Once a draft is open: what the page still knows of it. Without anything it
+ *  stays dark. */
+export function recallDraft(chat: string | undefined, view: EditorView): void {
+  if (chat === undefined) return
+  const text = Key.getState(view.state)?.text ?? ''
+  const kept = remembered.get(keyOf(chat, text))
+  if (!kept) return
+  tell(view, { ...kept, foreign: moved(kept.foreign, leadOf(text)) })
+}
+
+/** The draft just opened is a message of the person's that waits, and went
+ *  with `skills`. All of its words are theirs, and the choice they made holds. */
+export function openAsOwn(view: EditorView, skills: readonly string[]): void {
+  const picked = new Set(skills)
+  tell(view, { ...NOTHING, picked })
+  const others = litPhrases(view.state).flatMap((phrase) => phrase.going)
+  const off = new Set(others.filter((id) => !picked.has(id)))
+  if (off.size > 0) tell(view, { ...NOTHING, picked, off })
+}
+
+function tell(view: EditorView, kept: Kept | null): void {
+  view.dispatch(
+    view.state.tr.setMeta(Key, { kept }).setMeta('addToHistory', false),
+  )
 }
 
 /* ── what the person says to a phrase ────────────────────────────── */
@@ -327,11 +382,13 @@ function atCaret(state: EditorState): LitPhrase | undefined {
   )
 }
 
-/** Escape in lit words takes them back. True: nothing else gets the key. */
+/** Escape in words that take a skill along takes them back. True: nothing else
+ *  gets the key. An offer nobody took is nothing to take back. */
 export function takeBackAtCaret(view: EditorView): boolean {
   const phrase = atCaret(view.state)
-  if (phrase) takeBack(view, phrase)
-  return phrase !== undefined
+  if (!phrase || phrase.going.length === 0) return false
+  takeBack(view, phrase)
+  return true
 }
 
 /** Tab in an offer takes it, and of several skills the next at each press.
@@ -353,8 +410,10 @@ function lightUp(
   lines: readonly Line[],
   state: Omit<PhraseState, 'lit' | 'decorations'>,
 ): PhraseState {
-  const { index, foreign, off, picked } = state
-  if (!index) return { ...state, lit: [], decorations: DecorationSet.empty }
+  const { index, foreign, off, picked, text } = state
+  // `/compact` starts no turn that a skill could go with.
+  if (!index || parseCompactCommand(text))
+    return { ...state, lit: [], decorations: DecorationSet.empty }
   const without = new Set([...skillsNamed(doc), ...off])
   const lit = lines.flatMap((line) =>
     line.silent
@@ -389,26 +448,24 @@ export const ComposerSkillPhrases = Extension.create({
         state: {
           init: (_, { doc }) => {
             const { lines, text } = linesOf(doc)
-            const unknown = {
-              ...NOTHING,
-              foreign: [{ start: 0, end: text.length }],
-            }
             return lightUp(doc, lines, {
-              ...(text ? (remembered.get(text) ?? unknown) : NOTHING),
-              draft: {},
+              ...NOTHING,
+              // Nobody saw how it was written.
+              foreign: text ? [{ start: 0, end: text.length }] : [],
+              inserted: [text],
+              opened: NOTHING,
               text,
               index: skillPhrases().index,
             })
           },
           apply: (tr, old, _, { doc }) => {
-            const said = tr.getMeta(Key) as 'own' | 'phrases' | undefined
-            if (!tr.docChanged && said === undefined) return old
+            const told = tr.getMeta(Key) as { kept: Kept | null } | undefined
+            if (!tr.docChanged && !told) return old
             const { lines, text } = linesOf(doc)
             const kept = text === old.text ? old : carryOn(old, text, tr)
             return lightUp(doc, lines, {
-              ...withChoices(kept, tr),
-              ...(said === 'own' ? { foreign: [] } : {}),
-              draft: old.draft,
+              ...(told?.kept ?? withChoices(kept, tr)),
+              opened: told?.kept ?? old.opened,
               text,
               index: skillPhrases().index,
             })
@@ -425,46 +482,42 @@ export const ComposerSkillPhrases = Extension.create({
         },
         view: (view) => {
           void refreshSkillPhrases()
-          const stop = onSkillPhrases(() =>
-            view.dispatch(
-              view.state.tr
-                .setMeta(Key, 'phrases')
-                .setMeta('addToHistory', false),
-            ),
-          )
-          return {
-            update: ({ state }, previous) => {
-              const before = Key.getState(previous)
-              if (before && before.draft !== Key.getState(state)?.draft) {
-                remember(before)
-              }
-            },
-            destroy: () => {
-              stop()
-              const last = Key.getState(view.state)
-              if (last) remember(last)
-            },
-          }
+          return { destroy: onSkillPhrases(() => tell(view, null)) }
         },
       }),
     ]
   },
 })
 
-/** The draft just opened is the person's own, though nobody saw it typed: a
- *  message of theirs that waits in the queue. */
-export function markDraftAsOwn(view: EditorView): void {
-  view.dispatch(
-    view.state.tr.setMeta(Key, 'own').setMeta('addToHistory', false),
-  )
-}
-
 const NO_PHRASES: LitPhrase[] = []
 export function litPhrases(state: EditorState): LitPhrase[] {
   return Key.getState(state)?.lit ?? NO_PHRASES
 }
 
-/** The skills that go along with the draft as it stands, each once. */
-export function skillsOfDraft(state: EditorState): string[] {
-  return [...new Set(litPhrases(state).flatMap((phrase) => phrase.going))]
+const same = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  a.size === b.size && [...a].every((id) => b.has(id))
+
+/** Whether the person took a skill back, or picked one, since it was opened. */
+export function choicesChanged(state: EditorState): boolean {
+  const known = Key.getState(state)
+  if (!known) return false
+  const { off, picked, opened } = known
+  return !same(off, opened.off) || !same(picked, opened.picked)
+}
+
+const NO_SKILLS: ReadonlySet<string> = new Set()
+export function skillsTakenBack(state: EditorState): ReadonlySet<string> {
+  return Key.getState(state)?.off ?? NO_SKILLS
+}
+
+/**
+ * The skills that go along with the draft as it stands, each once. Only of
+ * words that are lit on the page: while an IME still writes a word, ProseMirror
+ * draws nothing in it.
+ */
+export function skillsOfDraft({ state, dom }: EditorView): string[] {
+  const drawn = litPhrases(state).filter(({ from }) =>
+    dom.querySelector(`[data-skill-phrase="${from}"]`),
+  )
+  return [...new Set(drawn.flatMap((phrase) => phrase.going))]
 }
