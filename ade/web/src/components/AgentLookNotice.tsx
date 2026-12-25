@@ -69,7 +69,7 @@ function Answers({ look, className }: { look: Look; className?: string }) {
  *  moves nothing, so an open approval stays where it is. */
 export function AgentLookInBar() {
   return (
-    <AgentLook className="mr-2 hidden max-w-80 leading-4 lg:flex [&>p]:line-clamp-2" />
+    <AgentLook className="mr-2 hidden max-w-80 leading-4 xl:flex [&>p]:line-clamp-2" />
   )
 }
 
@@ -89,7 +89,7 @@ export function AgentLookNotice({ hasBar = false }: { hasBar?: boolean }) {
       <AgentLook
         className={cn(
           'fixed inset-x-4 top-30 z-40 mx-auto max-w-sm rounded-lg bg-popover px-4 py-2 text-popover-foreground shadow-md ring-1 ring-popover-edge',
-          hasBar && 'lg:hidden',
+          hasBar && 'xl:hidden',
         )}
       />
     </>
