@@ -24,30 +24,23 @@ pub struct ProbeResults {
 }
 
 impl ProbeResults {
-    fn expired(&self) -> bool {
+    pub fn expired(&self) -> bool {
         self.taken_at == 0 || crate::now_ms() / 1000 - self.taken_at > PROBE_TTL_SECS
     }
 }
 
-/// Load the cached verdicts, discarding an expired set unless `keep_expired`.
-pub async fn load_probe_results(iii: &IIIClient, keep_expired: bool) -> ProbeResults {
-    let Ok(value) = iii
+/// The cached verdicts, however old; an error when they could not be read, which
+/// is not the same as none.
+pub async fn load_probe_results(iii: &IIIClient) -> Result<ProbeResults, Error> {
+    let value = iii
         .call(CallRequest {
             function_id: "state::get".into(),
             payload: json!({ "scope": STATE_SCOPE, "key": PROBE_RESULTS_KEY }),
             action: None,
             timeout_ms: None,
         })
-        .await
-    else {
-        return ProbeResults::default();
-    };
-    let parsed: ProbeResults = serde_json::from_value(value).unwrap_or_default();
-    if parsed.expired() && !keep_expired {
-        ProbeResults::default()
-    } else {
-        parsed
-    }
+        .await?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 pub async fn store_probe_results(iii: &IIIClient, results: &ProbeResults) {
@@ -73,7 +66,10 @@ pub async fn store_probe_results(iii: &IIIClient, results: &ProbeResults) {
 /// spending another probe (the self-healing path in `router_client`). The other
 /// verdicts stay, however old: without them that refresh would probe them all.
 pub async fn record_unavailable(iii: &IIIClient, upstream_model: &str) {
-    let mut results = load_probe_results(iii, true).await;
+    // Unread, they would be written over with this one.
+    let Ok(mut results) = load_probe_results(iii).await else {
+        return;
+    };
     if results.taken_at == 0 {
         results.taken_at = crate::now_ms() / 1000;
     }
