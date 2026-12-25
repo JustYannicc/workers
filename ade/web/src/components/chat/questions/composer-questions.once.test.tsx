@@ -108,6 +108,29 @@ describe('one answer only', () => {
     expect(panels()).toHaveLength(0)
   })
 
+  // Prevents: a box that stays on "Submitting…" after another chat.
+  it('an answer that fails after the chat was left can be sent again', async () => {
+    let fail = (_: Error) => {}
+    answer.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject
+      }),
+    )
+    await show()
+    await arrives(ask())
+    await type('a fig')
+    await enter()
+    await show(chat, [])
+    await show()
+    await act(async () => fail(new Error('timed out')))
+    await settled()
+    expect(panels()[0].querySelector('[role=alert]')?.textContent).toContain(
+      'timed out',
+    )
+    await enter()
+    expect(answer).toHaveBeenCalledTimes(2)
+  })
+
   it('“already answered” just goes', async () => {
     await show()
     await arrives(ask())

@@ -112,8 +112,9 @@
   the next question follows; the last one sends. What you type in the box answers the question on
   screen instead. The X closes a question without an answer, and the row folds away. A message you
   were writing is set aside and comes back afterwards, with anything you typed as an answer and
-  didn't send. While a question is open, no message goes out by itself: the agent would take it for
-  the answer. A question that arrives while you type waits until you pause or press send. What a
+  didn't send. While iii's own agent waits for an answer, no message goes out by itself: it would be
+  taken for one. A question that arrives while you type waits until you pause or press send; if you
+  type on after it came, the first Enter sends nothing and says why. What a
   page hands to the chat meanwhile (a picked element, a file) joins your message, not the answer.
   Files and pictures can go with an answer where the agent takes them. Questions from Claude Code
   and other agents show there too; a sub-agent's only once the agent above it has passed it on. The

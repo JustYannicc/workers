@@ -38,9 +38,9 @@ import {
 } from './pendingUserInput'
 import { gateMessages } from './question-gate'
 import { isAnswerBox } from './question-keys'
-import { useAnswerDelivery } from './use-answer-delivery'
+import { onDelivered, useAnswerDelivery } from './use-answer-delivery'
 import { useInsertsIntoMessage } from './use-inserts-into-message'
-import { useLanded, useSendKeyLetGo } from './use-question-closed'
+import { useSendAfterChange } from './use-question-closed'
 import { useQuestionEntries } from './use-question-entries'
 import { type ShownQuestion, useShownQuestion } from './use-shown-question'
 import { useComposerTypingGuard } from './useComposerTypingGuard'
@@ -141,6 +141,7 @@ export function useComposerQuestions(
     refreshKey: options.turnBoundary,
     onRead: onEntries,
   })
+  useEffect(() => onDelivered(sessionId, refresh), [sessionId, refresh])
   const offered = enabled && !failed && questions !== undefined
   // By content: every read brings new objects for the same questions.
   const known = entries?.map((each) => each.questionId).join('\n') ?? ''
@@ -163,8 +164,13 @@ export function useComposerQuestions(
   const { questionId, index, sending } = shown
   const entry = entries?.find((each) => each.questionId === questionId) ?? null
   const question = entry?.questions[index] ?? null
-  const landed = useLanded(questionId, guard, closedHere)
-  useSendKeyLetGo(questionId, chatRef)
+  const { landed, hint } = useSendAfterChange({
+    questionId,
+    chatRef,
+    guard,
+    closedHere,
+    hasMessage: () => isWritten(options.getMessage()),
+  })
   const messageKept = useMessageKept(options.getMessage, questionId, generation)
 
   const words = question?.question
@@ -241,7 +247,7 @@ export function useComposerQuestions(
         return sent
       },
       (sent) => questions.answer(sessionId, entry, sent ?? []),
-    ).then(refresh)
+    )
   })
 
   const dismiss = useStableCallback(() => {
@@ -251,7 +257,7 @@ export function useComposerQuestions(
       draftKey(sessionId, entry.questionId),
       async () => null,
       () => questions.close(sessionId, entry),
-    ).then(refresh)
+    )
   })
 
   const previous = useStableCallback(() => {
@@ -304,11 +310,12 @@ export function useComposerQuestions(
     return {
       asking: false,
       takes,
-      panel: notice ? (
-        <ClosedQuestionNotice onDismiss={forgetNotice}>
-          {notice}
-        </ClosedQuestionNotice>
-      ) : null,
+      panel:
+        (landed && hint) || notice ? (
+          <ClosedQuestionNotice onDismiss={forgetNotice}>
+            {(landed && hint) || notice || ''}
+          </ClosedQuestionNotice>
+        ) : null,
       composerKey: `message:${generation}`,
       host: messageHost(host, {
         draft: { ...host.draft, onAttachmentsChange: messageFilesChanged },
@@ -336,7 +343,7 @@ export function useComposerQuestions(
         entry={entry}
         chatRef={chatRef}
         disabled={host.chat.blocked}
-        notice={notice}
+        notice={hint ?? notice}
         messageKept={messageKept}
         onToggleOption={toggleOption}
         onAdvance={advance}
@@ -384,7 +391,13 @@ export function useComposerQuestions(
             for (const file of late) boxFiles.current.add(file.id)
             if (!isClosed(key) && entry.takesFiles) {
               const { files = [] } = readDraft(key).answers[index] ?? {}
+              if (late.length === 0) return
               changeFiles(sessionId, key, index, [...files, ...late])
+              // The box on screen would say that it holds the others alone.
+              const now = read()
+              if (now.questionId === entry.questionId && now.index === index) {
+                setReseeds((count) => count + 1)
+              }
               return
             }
             if (late.length > 0) addToMessage({ text: '', attachments: late })
@@ -446,6 +459,12 @@ function useAnswerBox(
   return box
 }
 
+const isWritten = ({
+  text,
+  attachments,
+}: ReturnType<ComposerQuestionsOptions['getMessage']>) =>
+  Boolean(text?.trim() || attachments?.length)
+
 /** Whether an unsent message waits for the question to be done. */
 function useMessageKept(
   getMessage: ComposerQuestionsOptions['getMessage'],
@@ -457,8 +476,7 @@ function useMessageKept(
   // biome-ignore lint/correctness/useExhaustiveDependencies: whatever writes into the message meanwhile moves the generation.
   useLayoutEffect(() => {
     if (questionId === null) return
-    const { text, attachments } = read()
-    setKept(Boolean(text?.trim() || attachments?.length))
+    setKept(isWritten(read()))
   }, [questionId, generation, read])
   return kept
 }

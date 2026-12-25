@@ -78,6 +78,72 @@ const pause = (ms: number) =>
 /** The page is stuck: the time goes by, and it hears of nothing. */
 const stall = (ms: number) => act(async () => jump(ms))
 
+/** A key in the box, stamped as browsers do it: `ms` from now. */
+const press = async (key: string, ms = 0) => {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    code: key,
+    keyCode: key === 'Enter' ? 13 : 0,
+    bubbles: true,
+    cancelable: true,
+  })
+  Object.defineProperty(event, 'timeStamp', { value: performance.now() + ms })
+  await act(async () => void field().dispatchEvent(event))
+  await settled()
+}
+const footer = () => document.querySelector('footer')?.textContent
+
+// Prevents: the rest of a message that goes to the agent as the answer.
+describe('somebody who types on without looking', () => {
+  const comesMidway = async () => {
+    await show()
+    await strike('t')
+    await press('t')
+    await arrives(ask())
+    await pause(1500)
+    expect(panels()).toHaveLength(1)
+    await press('r', 300)
+    await type('the rest of my message')
+  }
+
+  it('sends nothing with the first Enter, and is told why', async () => {
+    await comesMidway()
+    await press('Enter', 900)
+    expect(answer).not.toHaveBeenCalled()
+    expect(field().textContent).toBe('the rest of my message')
+    expect(footer()).toContain('This question came while you were writing.')
+    await press('Enter', 1200)
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('has seen it after a pause: one Enter answers', async () => {
+    await comesMidway()
+    await press('Enter', 2000)
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('has no message to go on with: one Enter answers', async () => {
+    state.draft = ''
+    await comesMidway()
+    await press('Enter', 900)
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('hears why Enter waits after the question closed elsewhere', async () => {
+    await show()
+    await arrives(ask())
+    await strike('g')
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    expect(field().textContent).toBe('half a thought')
+    await press('Enter')
+    expect(appended).not.toHaveBeenCalled()
+    expect(footer()).toContain('The question closed. Press Enter again')
+    await press('Enter', 600)
+    expect(appended).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a question that arrives while the person types', () => {
   it('waits until they pause, and the message is set aside whole', async () => {
     await show()
@@ -131,6 +197,7 @@ describe('a question that arrives while the person types', () => {
     await type('a fig')
     await act(async () => void field().dispatchEvent(early))
     expect(answer).not.toHaveBeenCalled()
+    expect(footer()).toContain('This question came while you were writing.')
     await enter()
     expect(answer).toHaveBeenCalledTimes(1)
   })
@@ -261,7 +328,6 @@ describe('a question that arrives while the person types', () => {
     settle('q1', { outcome: 'withdrawn' })
     await rings()
     expect(field().textContent).toContain('half a thought')
-    const footer = () => document.querySelector('footer')?.textContent
     expect(footer()).toContain('What you typed is with your message.')
     await enter()
     await pause(600)

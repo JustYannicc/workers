@@ -273,6 +273,27 @@ describe('read from the disk only after its box has gone', () => {
     expect(calls('delete')).toHaveLength(0)
   })
 
+  // Prevents: a file that goes out unseen, or that the next one drops.
+  it('shows in the box, which holds the answer to the same question', async () => {
+    await show()
+    await arrives(ask({ questions: [{ ...tree, multiSelect: true }] }))
+    await type('see these')
+    await act(async () => {
+      await pick('two.txt')
+      button('Pear').click()
+    })
+    await read()
+    expect(field().textContent).toContain('two.txt')
+    await attach('three.txt')
+    await click('Submit answer')
+    await settled()
+    expect(calls('delete')).toHaveLength(0)
+    expect(sent()[0][0].attachments).toMatchObject([
+      { name: 'two.txt' },
+      { name: 'three.txt' },
+    ])
+  })
+
   it('joins the message alone, once the answer is out', async () => {
     await show()
     await arrives(ask())

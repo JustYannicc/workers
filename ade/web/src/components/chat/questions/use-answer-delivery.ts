@@ -14,6 +14,19 @@ import {
 /** Answers on their way, whichever view of the chat sent them. */
 const onTheirWay = new Set<string>()
 
+/** The chats on screen, to read their questions again once one is through or
+ *  has failed: the view that sent it may be gone by then. */
+const views = new Set<{ sessionId: string; refresh: () => void }>()
+
+export function onDelivered(
+  sessionId: string,
+  refresh: () => void,
+): () => void {
+  const view = { sessionId, refresh }
+  views.add(view)
+  return () => void views.delete(view)
+}
+
 /** `null` is a dismissal. */
 type Sent = readonly AskAnswer[] | null
 
@@ -120,6 +133,9 @@ export function useAnswerDelivery({
         writeDraft(key, { error: errText(error) })
       } finally {
         onTheirWay.delete(key)
+        for (const view of views) {
+          if (view.sessionId === sessionId) view.refresh()
+        }
       }
     },
   )
