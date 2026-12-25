@@ -588,7 +588,13 @@ describe('"Merge when ready" beside the button', () => {
     await press('Actions for o/r#9')
     await act(async () => mergeItem()?.click())
     expect(mergeItem()?.getAttribute('aria-label')).toBe(
-      sureLabel('turn-on-auto-merge', 'c0ffee1', 'main', 'github', true),
+      sureLabel('turn-on-auto-merge', {
+        commit: 'c0ffee1',
+        base: 'main',
+        method: 'squash',
+        provider: 'github',
+        queues: true,
+      }),
     )
     expect(mergeItem()?.textContent).not.toContain('squashed')
   })

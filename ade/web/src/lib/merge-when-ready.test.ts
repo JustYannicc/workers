@@ -41,6 +41,12 @@ const answering =
       : { exitCode: 1, stderr: checks ?? NONE, stdout: '' }
   }
 
+const merging = {
+  commit: asked.head,
+  base: 'main',
+  method: 'squash',
+  provider: 'github',
+}
 /** GitHub, with the pull request as it is now and its answer to a merge. */
 const github = (now: object | null, stderr = '') =>
   vi.fn(async (args: string[]) =>
@@ -140,13 +146,33 @@ describe('mergeNow', () => {
 describe('mergeQuestion', () => {
   it('names the commit, the branch, the way and what a push does', () => {
     const { question, note, what } = mergeQuestion(pr, asked)
-    expect(question).toBe(
-      sureLabel('turn-on-auto-merge', asked.head, 'main', 'github'),
-    )
-    expect(note).toBe('Now at abcdef0, squashed.')
+    expect(question).toBe(sureLabel('turn-on-auto-merge', merging))
+    expect(note).toBe('Now at abcdef0.')
     expect(what).toBe(
       `${autoMergeLabel('squash')}: o/r#7, commit abcdef0 into main. ${autoMergeWaits('github')}`,
     )
+  })
+
+  it.each(['CLEAN', 'HAS_HOOKS', 'UNSTABLE'])(
+    'is about a merge now when it is %s',
+    (status) => {
+      const { question, note, what } = mergeQuestion(pr, { ...asked, status })
+      expect(question).toBe(sureLabel('merge', merging))
+      expect(note).toBe('It is merged now.')
+      expect(what).toBe('Squash and merge: o/r#7, commit abcdef0 into main.')
+    },
+  )
+
+  it('speaks of the merge queue, and of no way to merge, where there is one', () => {
+    const later = mergeQuestion(pr, asked, true)
+    const queues = { ...merging, queues: true }
+    expect(later.question).toBe(sureLabel('turn-on-auto-merge', queues))
+    expect(later.note).toBe('Now at abcdef0.')
+    expect(later.what).toContain(autoMergeWaits('github', true))
+    const now = mergeQuestion(pr, { ...asked, status: 'CLEAN' }, true)
+    expect(now.question).toBe(sureLabel('merge', queues))
+    for (const words of [...Object.values(later), ...Object.values(now)])
+      expect(words).not.toMatch(/squash/i)
   })
 })
 

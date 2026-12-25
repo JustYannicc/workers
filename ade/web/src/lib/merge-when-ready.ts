@@ -259,16 +259,26 @@ export function mergeQuestion(
     : queues
       ? 'Add to the merge queue'
       : methodLabel('squash')
-  const waits = !now ? autoMergeWaits('github') : queues ? QUEUE_WAITS : ''
+  const waits = !now
+    ? autoMergeWaits('github', queues)
+    : queues
+      ? QUEUE_WAITS
+      : ''
   return {
     /** What the second click does. */
-    question: sureLabel(does, head, base, 'github', queues),
+    question: sureLabel(does, {
+      commit: head,
+      base,
+      method: 'squash',
+      provider: 'github',
+      queues,
+    }),
     /** What the question leaves out. */
-    note: queues
+    note: !now
       ? `Now at ${commit}.`
-      : now
-        ? 'It is squashed and merged now.'
-        : `Now at ${commit}, squashed.`,
+      : queues
+        ? 'It is merged when its turn comes.'
+        : 'It is merged now.',
     /** All of it, before the first click too. */
     what: `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}. ${waits}`.trim(),
   }

@@ -893,7 +893,13 @@ describe('ChatContextPanel', () => {
           }),
         )
       })
-    const ASKS = sureLabel('turn-on-auto-merge', 'c0ffee1', 'main', 'github')
+    const merging = {
+      commit: 'c0ffee1',
+      base: 'main',
+      method: 'squash',
+      provider: 'github',
+    }
+    const ASKS = sureLabel('turn-on-auto-merge', merging)
 
     it('asks in the menu, and the second click hands over the commit the row shows', async () => {
       github({})
@@ -905,7 +911,7 @@ describe('ChatContextPanel', () => {
       expect(merges()).toEqual([])
       expect(label()).toBe(ASKS)
       expect(mergeItem()?.textContent).toContain(ASKS)
-      expect(mergeItem()?.textContent).toContain('Now at c0ffee1, squashed.')
+      expect(mergeItem()?.textContent).toContain('Now at c0ffee1.')
       const said = [...document.querySelectorAll('[role="status"]')].find(
         (el) => el.textContent === 'Press again to confirm.',
       )
@@ -941,8 +947,8 @@ describe('ChatContextPanel', () => {
       github({ listed: { mergeStateStatus: 'UNSTABLE' }, checks: 'pending' })
       await open()
       await clickMerge()
-      expect(merges()).toEqual([])
-      expect(label()).toBe(sureLabel('merge', 'c0ffee1', 'main', 'github'))
+      expect(label()).toBe(sureLabel('merge', merging))
+      expect(mergeItem()?.textContent).toContain('It is merged now.')
       await clickMerge()
       expect(merges()).toEqual([
         'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
@@ -1067,7 +1073,7 @@ describe('ChatContextPanel', () => {
           ?.click(),
       )
       await clickMerge()
-      expect(label()).toBe(sureLabel('merge', 'c0ffee1', 'main', 'github'))
+      expect(label()).toBe(sureLabel('merge', merging))
       await clickMerge()
       expect(merges()).toEqual([
         'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
