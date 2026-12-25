@@ -1,11 +1,18 @@
-import { createContext, type ReactNode, use, useEffect, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  use,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { runAction } from '../api/calls'
 import type { ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
 import { opensDialog } from './allowed-actions'
 import { draftsKey } from './files/review-drafts'
 import { isThere, type Outcome, outcomeOf } from './outcome'
-import { alone, setLast, useWrites } from './writes'
+import { alone, dropOpen, keepOpen, setLast, useWrites } from './writes'
 
 export type Extra = Record<string, unknown>
 
@@ -34,8 +41,8 @@ export interface ItemActions {
   moved: 'head' | 'base' | null
   /** One write at a time. */
   busy: ItemAction | null
-  outcome: Outcome | null
-  dismiss: () => void
+  /** What became of the last write, and of those nobody knows about yet. */
+  outcomes: (Outcome & { dismiss: () => void })[]
   /** `about`: the entry of the conversation. */
   run: (
     action: ItemAction,
@@ -66,21 +73,29 @@ export function ItemActionsProvider({
   latest,
   service,
   moved,
+  me,
   readAgain,
   children,
 }: Pick<ItemActions, 'worker' | 'answer' | 'service' | 'moved'> & {
   /** As it is now, also when newer commits wait. */
   latest: ItemAnswer
+  /** The person's `id` at the service, where it is known. */
+  me?: string | null
   /** `null` when it couldn't be read. */
   readAgain: () => Promise<ItemAnswer | null>
   children: ReactNode
 }) {
   const key = draftsKey(worker, answer.item.id)
-  const { busy, last } = useWrites(key)
+  const { busy, last, open } = useWrites(key)
+  // The newest reading, also between the steps of one review.
+  const newest = useRef(latest)
+  useEffect(() => {
+    newest.current = latest
+  }, [latest])
   const [question, setQuestion] = useState<Question | null>(null)
 
   const run: ItemActions['run'] = async (action, what = {}, about, onDone) => {
-    const before = latest
+    const before = newest.current
     const nothing = {
       action,
       extra: {},
@@ -112,9 +127,12 @@ export function ItemActionsProvider({
         failure = error ?? new Error('No answer came.')
       }
       const after = await readAgain()
+      if (after) newest.current = after
       const facts = { action, extra, about, before, failure, said }
-      outcome = outcomeOf({ ...facts, after })
-      setLast(key, { ...facts, outcome, onDone })
+      outcome = outcomeOf({ ...facts, after, me })
+      const written = { ...facts, outcome, onDone }
+      if (outcome.became === 'unsure') keepOpen(key, written)
+      else setLast(key, written)
       if (isThere(outcome)) onDone?.()
     })
     // Said like everything else: who pressed it has to know.
@@ -123,21 +141,20 @@ export function ItemActionsProvider({
   }
 
   // A later reading can still show what no answer came for.
-  const isLate = last?.outcome.became === 'unsure' && latest !== last.before
-  const outcome = isLate
-    ? outcomeOf({ ...last, after: latest })
-    : (last?.outcome ?? null)
-  const settled = isLate && outcome?.became === 'done' ? last : null
   useEffect(() => {
-    if (!settled) return
-    setLast(key, {
-      ...settled,
-      outcome: outcomeOf({ ...settled, after: latest }),
-    })
-    // Neither the dialog nor the box may offer it once more.
-    settled.onDone?.()
-    setQuestion(null)
-  }, [settled, key, latest])
+    for (const one of open) {
+      if (one.before === latest) continue
+      const outcome = outcomeOf({ ...one, after: latest, me })
+      if (outcome.became === 'unsure') continue
+      dropOpen(key, one)
+      setLast(key, { ...one, outcome })
+      if (isThere(outcome)) one.onDone?.()
+      // Asked once more meanwhile: what became of it stands above.
+      setQuestion((now) =>
+        now?.action.action === one.action.action ? null : now,
+      )
+    }
+  }, [open, key, latest, me])
 
   const ask = (next: Question) => {
     setLast(key, null)
@@ -150,8 +167,13 @@ export function ItemActionsProvider({
     drafts: key,
     moved,
     busy,
-    outcome,
-    dismiss: () => setLast(key, null),
+    outcomes: [
+      ...(last ? [{ ...last.outcome, dismiss: () => setLast(key, null) }] : []),
+      ...open.map((one) => ({
+        ...one.outcome,
+        dismiss: () => dropOpen(key, one),
+      })),
+    ],
     run,
     ask,
     start: (action, about) => {

@@ -121,12 +121,10 @@ export function ItemDetail({
     [worker],
     visible,
   )
-  const service =
-    sources.find(
-      ({ host, provider }) => host === item?.host && provider === item.provider,
-    )?.name ??
-    item?.host ??
-    worker
+  const here = sources.filter(
+    ({ host, provider }) => host === item?.host && provider === item.provider,
+  )
+  const service = here[0]?.name ?? item?.host ?? worker
   const failed = error ? problemOf(error) : null
 
   const props: DetailProps = {
@@ -149,6 +147,8 @@ export function ItemDetail({
             answer={answer}
             latest={latest}
             service={service}
+            // With two accounts at one host nobody knows which one wrote.
+            me={here.length === 1 ? here[0].me : null}
             moved={moved}
             readAgain={async () => {
               void queries.invalidateQueries({

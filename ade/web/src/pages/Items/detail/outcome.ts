@@ -17,7 +17,7 @@ export interface Outcome {
   text: string
   problem?: Problem
   /** What became of the words that went along. */
-  note?: 'posted' | 'missing'
+  note?: 'posted' | 'missing' | 'unknown'
 }
 
 /** The field for a comment that goes along with another action. */
@@ -59,28 +59,43 @@ const isAt = (one: OnLines, other: OnLines | null | undefined) =>
     ? other.old_line === one.old_line
     : other.new_line === one.new_line)
 
+/** Whether everything said lately is there to be compared with. */
+const isWhole = ({ late, unread }: ItemAnswer) =>
+  !late && !unread.some((part) => part === 'threads' || part === 'comments')
+
 /**
- * Whether all of it is there since; `null` when that can't be told, because
- * what is new comes in another markup than it was written in.
+ * Whether all of it is there since, said by this person; `null` when that
+ * can't be told. Each new entry counts for one of the words only.
  */
 function areNew(
   words: readonly { body: string; on?: OnLines }[],
   before: ItemAnswer,
   after: ItemAnswer,
+  me: string | null | undefined,
 ): boolean | null {
   const known = new Set(said(before.talk).map(({ id }) => id))
-  const fresh = said(after.talk).filter(({ id }) => !known.has(id))
-  const all = words.every(({ body, on }) =>
-    fresh.some(
+  const isMine = ({ who }: Talk | TalkReply) =>
+    !me || !who || who.id.toLowerCase() === me.toLowerCase()
+  const fresh = said(after.talk).filter(
+    (one) => !known.has(one.id) && isMine(one),
+  )
+  const left = [...fresh]
+  const all = words.every(({ body, on }) => {
+    const at = left.findIndex(
       (one) =>
         one.body?.value.trim() === body &&
         (!on || !isTalk(one) || isAt(on, one.on)),
-    ),
+    )
+    if (at < 0) return false
+    left.splice(at, 1)
+    return true
+  })
+  // Without a name anybody could have said it.
+  if (all) return me ? true : null
+  const canCompare = left.every(
+    ({ body }) => !body || (body.markup === 'markdown' && !body.cut),
   )
-  if (all) return true
-  return fresh.some(({ body }) => body && body.markup !== 'markdown')
-    ? null
-    : false
+  return isWhole(after) && canCompare ? false : null
 }
 
 /** Whether the item shows it now; `null` when it can't be told from it. */
@@ -91,6 +106,7 @@ export function showsIt(
   after: ItemAnswer,
   /** The entry of the conversation it was about. */
   about?: string,
+  me?: string | null,
 ): boolean | null {
   const { action, input } = whole
   const { category } = after.item.state
@@ -114,7 +130,7 @@ export function showsIt(
     case 'comment':
     case 'review': {
       const words = saidWith(whole, extra)
-      return words.length > 0 ? areNew(words, before, after) : null
+      return words.length > 0 ? areNew(words, before, after, me) : null
     }
     case 'approve': {
       const has = ({ can }: ItemAnswer) =>
@@ -150,7 +166,7 @@ interface WriteAnswer {
 
 /** There now: what was written for it can go from its box. */
 export const isThere = ({ became, note }: Outcome) =>
-  note === 'posted' || (became === 'done' && note !== 'missing')
+  note === 'posted' || (became === 'done' && note === undefined)
 
 /**
  * What became of a write, from its failure and from the item as it is now.
@@ -164,6 +180,7 @@ export function outcomeOf({
   failure,
   said,
   about,
+  me,
 }: {
   action: ItemAction
   extra: Record<string, unknown>
@@ -174,17 +191,15 @@ export function outcomeOf({
   /** What the function answered. */
   said?: unknown
   about?: string
+  /** The person's `id` at the service. */
+  me?: string | null
 }): Outcome {
   const { done, label } = wordsOf(action)
   if (failure === null) {
     const { note, unchanged } = (said ?? {}) as WriteAnswer
     if (!note && !unchanged) return { became: 'done', text: done }
-    const words = saidWith(action, extra)
-    // Only what is sure: a wrong "not sent" would have it sent once more.
-    const isMissing =
-      words.length > 0 &&
-      (unchanged === true ||
-        (after !== null && areNew(words, before, after) === false))
+    // A `note` alone says it ended well: a step that failed is `half_done`.
+    const isMissing = unchanged === true && saidWith(action, extra).length > 0
     return {
       became: 'done',
       text: [
@@ -198,17 +213,24 @@ export function outcomeOf({
     }
   }
   const problem = problemOf(failure)
-  const shows = after && showsIt(action, extra, before, after, about)
-  const isAlong = text(extra[NOTE]) !== '' && shows !== null
-  const posted =
-    after && isAlong ? areNew(saidWith(action, extra), before, after) : null
-  if (posted !== null) {
+  const isLost = gotNoAnswer(failure)
+  const isWords = action.action === 'comment' || action.action === 'review'
+  // Words that were refused aren't there, whoever says the same by chance.
+  const shows =
+    after && (isLost || !isWords)
+      ? showsIt(action, extra, before, after, about, me)
+      : null
+  if (after && shows !== null && text(extra[NOTE])) {
+    const posted = areNew(saidWith(action, extra), before, after, me)
     if (shows && !posted)
       return {
         became: 'done',
-        text: `${done} But the comment isn't there: ${problem.message}`,
+        text:
+          posted === false
+            ? `${done} But the comment isn't there: ${problem.message}`
+            : `${done} Whether your comment is there can't be told. Look before you send it again.`,
         problem,
-        note: 'missing',
+        note: posted === false ? 'missing' : 'unknown',
       }
     if (!shows && posted)
       return {
@@ -236,7 +258,7 @@ export function outcomeOf({
       text: `Only a part of it was done: ${problem.message}`,
       problem,
     }
-  if (gotNoAnswer(failure))
+  if (isLost)
     return shows
       ? { became: 'done', text: `${done} The answer got lost on the way.` }
       : {

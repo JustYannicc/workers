@@ -329,3 +329,47 @@ it('sends nothing twice from behind a question', async () => {
     ),
   ).toEqual([['Second']])
 })
+
+it('sends what was changed in the question, and no summary twice', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa', [{ ...REVIEW, asks: true }]))
+  await commentOn('a.ts', 2, 'Why?')
+  await act(async () => setAnswer(KEY, SUMMARY, 'Old'))
+  await press('Finish review')
+  await press('Send 1 comment')
+  const box = document.querySelector<HTMLTextAreaElement>(
+    '[role=dialog] textarea',
+  )
+  const type = (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set?.call(box, text)
+      box?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const confirm = () =>
+    act(async () =>
+      document
+        .querySelector<HTMLElement>('[role=dialog] [type=submit]')
+        ?.click(),
+    )
+  await type('New')
+  await confirm()
+  await settle()
+  expect(calls.runAction.mock.calls[0][1]).toMatchObject({
+    body: 'New',
+    comments: [{ body: 'Why?' }],
+  })
+
+  // This time another window sends the summary while the question stands.
+  calls.runAction.mockClear()
+  await commentOn('a.ts', 3, 'And this?')
+  await act(async () => setAnswer(KEY, SUMMARY, 'Again'))
+  await press('Finish review')
+  await press('Send 1 comment')
+  elsewhere((drafts) => ({ ...drafts, answers: {} }))
+  await confirm()
+  await settle()
+  expect(calls.runAction).not.toHaveBeenCalled()
+})

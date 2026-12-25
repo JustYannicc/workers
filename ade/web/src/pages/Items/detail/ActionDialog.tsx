@@ -11,7 +11,7 @@ import { ActionField } from './ActionField'
 import { wordsOf } from './allowed-actions'
 import { summarizeChecks } from './checks'
 import { type Extra, type Question, useItemActions } from './item-actions'
-import { NOTE } from './outcome'
+import { NOTE, type Outcome } from './outcome'
 
 const isEmpty = (value: unknown) =>
   value === undefined ||
@@ -41,7 +41,10 @@ export function ActionDialog({
   question: Question
   onClose: () => void
 }) {
-  const { answer, busy, moved, outcome, run } = useItemActions()
+  const { answer, busy, moved, run } = useItemActions()
+  /** What became of the last press. */
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const [isPosted, setPosted] = useState(false)
   const { item, checks } = answer
   const { label, danger } = wordsOf(action)
   const [values, setValues] = useState<Extra>(filled)
@@ -85,13 +88,28 @@ export function ActionDialog({
         .filter(([, value]) => !isEmpty(value)),
     )
     const send = () => {
-      const now = still ? still() : {}
-      return now && { ...extra, ...now }
+      // What went along is there already; only the action itself is left.
+      if (isPosted || !still) return extra
+      const now = still()
+      return (
+        now &&
+        Object.fromEntries(
+          Object.entries({ ...extra, ...now }).filter(
+            ([, value]) => !isEmpty(value),
+          ),
+        )
+      )
     }
-    const { became, note } = await run(action, send, about, onDone)
+    const became = await run(action, send, about, onDone)
+    setOutcome(became)
+    const { note } = became
     // It is there already: sending it once more would say it twice.
-    if (note === 'posted') setValues((now) => ({ ...now, [NOTE]: '' }))
-    if (became === 'done') onClose()
+    if (note === 'posted') {
+      setPosted(true)
+      setValues((now) => ({ ...now, [NOTE]: '' }))
+    }
+    // Without an answer it stands above the tabs until the item tells.
+    if (became.became === 'done' || became.became === 'unsure') onClose()
   }
 
   return (
@@ -176,11 +194,7 @@ export function ActionDialog({
             data-agent-confirm={confirms}
             disabled={!ready || !!busy || over}
           >
-            {busy
-              ? 'Working…'
-              : outcome?.became === 'unsure'
-                ? `${label} once more`
-                : label.replace(/…$/, '')}
+            {busy ? 'Working…' : label.replace(/…$/, '')}
           </Button>
         </div>
       </FormDialogContent>
