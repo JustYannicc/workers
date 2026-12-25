@@ -53,21 +53,33 @@ export function useMessageCite(name: string, id: string): Cite | null {
 /** Lines that end with nothing else on them: a fence, a table row, a heading. */
 const OWN_LINE = /^\s*(?:`{3,}|~{3,}|\||#{1,6}\s)/
 
-/** `text` with `token` at `at`, touching nothing that has a meaning there. */
-function insertToken(text: string, at: number, token: string): string {
-  const head = text.slice(0, at)
-  const rest = text.slice(at)
+/**
+ * `text` with `tokens` in the place of the blank stretch from `from` to `to`,
+ * touching nothing that has a meaning there.
+ */
+function insertTokens(
+  text: string,
+  from: number,
+  to: number,
+  tokens: readonly string[],
+): string {
+  const head = text.slice(0, from)
+  const rest = text.slice(to)
   const lineBefore = head.slice(head.lastIndexOf('\n') + 1)
   const lineEnds = rest === '' || rest.startsWith('\n')
   // A line's own start or end stays what it is, so the card gets a paragraph.
-  if (lineBefore.trim() === '' || (lineEnds && OWN_LINE.test(lineBefore))) {
+  if (
+    lineBefore.trim() === '' ||
+    (lineEnds && OWN_LINE.test(lineBefore)) ||
+    text.slice(from, to).includes('\n')
+  ) {
     const above = head.trimEnd()
     const below = rest.replace(/^(?:[ \t]*\n)+/, '')
-    return `${above}${above ? '\n\n' : ''}${token}${below ? '\n\n' : ''}${below}`
+    return `${above}${above ? '\n\n' : ''}${tokens.join('\n\n')}${below ? '\n\n' : ''}${below}`
   }
   const lead = /\s$/.test(head) ? '' : ' '
   const trail = lineEnds || /^\s/.test(rest) ? '' : ' '
-  return `${head}${lead}${token}${trail}${rest}`
+  return `${head}${lead}${tokens.join(' ')}${trail}${rest}`
 }
 
 /**
@@ -89,9 +101,18 @@ export function wordsWithCites(
     const at = Math.min(attachment.offset ?? text.length, text.length)
     return [{ at, token: `@cite(id=${JSON.stringify(attachment.id)})` }]
   })
+  // Cites with only blanks between them go in together.
+  const groups: Array<{ from: number; to: number; tokens: string[] }> = []
+  for (const { at, token } of placed.sort((a, b) => a.at - b.at)) {
+    const last = groups.at(-1)
+    if (last && text.slice(last.to, at).trim() === '') {
+      last.to = at
+      last.tokens.push(token)
+    } else groups.push({ from: at, to: at, tokens: [token] })
+  }
   let out = text
-  for (const { at, token } of placed.sort((a, b) => a.at - b.at).reverse()) {
-    out = insertToken(out, at, token)
+  for (const { from, to, tokens } of groups.reverse()) {
+    out = insertTokens(out, from, to, tokens)
   }
   return { text: out, cites }
 }

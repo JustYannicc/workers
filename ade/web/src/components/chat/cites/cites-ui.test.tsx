@@ -285,6 +285,60 @@ describe('the bar', () => {
     },
   )
 
+  it('stays under a press and under the focus while a reply scrolls', async () => {
+    await show()
+    await mark('b')
+    // The message has a Copy of its own.
+    const copy = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-selection-toolbar] button',
+        ),
+      ].at(-1)
+    const scroll = () =>
+      act(async () => {
+        document
+          .querySelector('[data-message-list]')
+          ?.dispatchEvent(new Event('scroll'))
+      })
+    const press = (type: string) =>
+      act(async () => {
+        const init = { bubbles: true, cancelable: true, isPrimary: true }
+        copy()?.dispatchEvent(new PointerEvent(type, init))
+      })
+    const bar = document.querySelector('[data-selection-toolbar]')
+    await press('pointerdown')
+    await scroll()
+    await wait()
+    expect(document.querySelector('[data-selection-toolbar]')).toBe(bar)
+    await press('pointerup')
+    // The press is over: the bar moves with the text again.
+    await scroll()
+    await wait()
+    expect(document.querySelector('[data-selection-toolbar]')).toBe(bar)
+    await act(async () => copy()?.focus())
+    await scroll()
+    await wait()
+    expect(document.activeElement).toBe(copy())
+  })
+
+  it('does not read the message again on every scroll', async () => {
+    await show()
+    await mark('b')
+    const reads = vi.spyOn(Range.prototype, 'cloneContents')
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        document
+          .querySelector('[data-message-list]')
+          ?.dispatchEvent(new Event('scroll'))
+      })
+      await wait()
+    }
+    expect(document.querySelector('[data-selection-toolbar]')).not.toBeNull()
+    expect(reads).not.toHaveBeenCalled()
+    reads.mockRestore()
+  })
+
   it('stays through a scroll, and goes when its text is out of sight', async () => {
     await show()
     await mark('b')
@@ -519,6 +573,45 @@ describe.each([
     expect(document.activeElement).toBe(other)
   })
 
+  it('pastes a copied message into code without its quote in words', async () => {
+    // jsdom has none, and the classic composer asks for the real thing.
+    vi.stubGlobal('ClipboardEvent', class extends Event {})
+    await render({ initialText: '```\ncode\n```' })
+    const data = new Map([
+      ['text/plain', 'Look at\n\nQuote from a reply:\n> cache first'],
+      [
+        'application/x-iii-prompt',
+        JSON.stringify({
+          v: 1,
+          token: 'gone',
+          text: 'Look at',
+          attachments: [{ name: 'q', type: CITE_MIME, size: 1, offset: 7 }],
+        }),
+      ],
+    ])
+    const editor = document.querySelector<HTMLElement>(
+      '[contenteditable="true"]',
+    )
+    await act(async () => editor?.focus())
+    await act(async () => {
+      const event = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      const clipboardData = {
+        getData: (type: string) => data.get(type) ?? '',
+        types: [...data.keys()],
+        files: [],
+        items: [],
+      }
+      Object.assign(event, { clipboardData })
+      editor?.dispatchEvent(event)
+    })
+    await wait()
+    expect(editor?.textContent).toContain('Look at')
+    expect(editor?.textContent).not.toContain('Quote from a reply')
+  })
+
   it('gets another comment later', async () => {
     await render({
       initialText: 'why is  slow',
@@ -599,6 +692,23 @@ describe('a sent message', () => {
     expect(put('ab cd', 2)).toBe(`ab ${token} cd`)
     expect(put('ab', 2)).toBe(`ab ${token}`)
     expect(put('', 0)).toBe(token)
+  })
+
+  it('keeps several quotes in a row in their order', () => {
+    const three = (text: string, offsets: number[]) =>
+      wordsWithCites(
+        text,
+        offsets.map((offset, i) => ({
+          ...citeAttachment(cite, `${i}`),
+          offset,
+        })),
+      ).text.replace(/@cite\(id="(\d)"\)/g, '<$1>')
+    const text = 'Compare these:\n\n   \n\nWhich is right?'
+    const own = 'Compare these:\n\n<0>\n\n<1>\n\n<2>\n\nWhich is right?'
+    expect(three(text, [16, 17, 18])).toBe(own)
+    expect(three(text, [16, 16, 19])).toBe(own)
+    expect(three('ab cd', [2, 2, 3])).toBe('ab <0> <1> <2> cd')
+    expect(three('ab cd ef', [2, 5])).toBe('ab <0> cd <1> ef')
   })
 
   it('keeps files above the words, and a written token as text', async () => {

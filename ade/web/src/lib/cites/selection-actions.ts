@@ -147,14 +147,15 @@ export function intersectSelectionRects(
 export function observeSelectionActions({
   element,
   getActionElement,
-  restoreAfterScroll = false,
+  onMoved,
   immediateMultiClick = false,
   onSelection,
   onDismiss,
 }: {
   element: HTMLElement
   getActionElement?: () => HTMLElement | null
-  restoreAfterScroll?: boolean
+  /** The selection scrolled along; without it, a scroll dismisses the actions. */
+  onMoved?: () => void
   /**
    * Show double- and triple-click selections at once instead of waiting out the multi-click
    * interval. The action must then sit clear of the spot where a following click lands.
@@ -175,6 +176,8 @@ export function observeSelectionActions({
   let timer: number | null = null
   let frame: number | null = null
   let touch = false
+  // An action is being pressed or has the focus: it stays where it is.
+  let acting = false
 
   const isActionTarget = (target: EventTarget | null) =>
     target !== null && (getActionElement?.()?.contains(target as Node) ?? false)
@@ -186,7 +189,7 @@ export function observeSelectionActions({
   }
   const cancel = () => {
     cancelPending()
-    pointerDown = gestureActive = false
+    pointerDown = gestureActive = acting = false
     dismissed = true
     restorable = restoreOnFocus = false
   }
@@ -229,9 +232,11 @@ export function observeSelectionActions({
     if (!event.isPrimary) return
     if (isActionTarget(event.target)) {
       cancel()
+      acting = true
       return
     }
     cancelPending()
+    acting = false
     pointerDown = event.button === 0
     const inside = element.contains(event.target as Node)
     gestureActive = false
@@ -252,6 +257,12 @@ export function observeSelectionActions({
     // Preventing pointerdown (for example on a toolbar) can suppress mouseup.
     if (!event.isPrimary || event.button !== 0) return
     pointerDown = false
+    if (acting && !isActionTarget(document.activeElement)) {
+      // The press is over; an action that left the selection goes on with it.
+      acting = dismissed = false
+      restorable = true
+      return
+    }
     if (event.pointerType === 'touch') endTouch()
   }
   const onMouseUp = (event: MouseEvent) => {
@@ -287,8 +298,11 @@ export function observeSelectionActions({
     }
   }
   const onFocusIn = (event: FocusEvent) => {
-    if (isActionTarget(event.target)) cancel()
-    else if (!pointerDown && getActionElement?.()) dismiss()
+    if (isActionTarget(event.target)) {
+      cancel()
+      acting = true
+    } else if (!pointerDown && getActionElement?.()) dismiss()
+    else acting = false
   }
   const onBlur = () => {
     // Focus inside the action element cancels the observer while its actions stay shown.
@@ -302,13 +316,14 @@ export function observeSelectionActions({
     schedule(0, release)
   }
   const onScroll = () => {
+    if (acting) return
     cancelPending()
     release = null
-    if (restoreAfterScroll && !pointerDown && !dismissed && restorable) {
+    if (onMoved && !pointerDown && !dismissed && restorable) {
       // The actions move along: hidden, they would blink through every reply.
       frame = view.requestAnimationFrame(() => {
         frame = null
-        onSelection(null)
+        onMoved()
       })
       return
     }

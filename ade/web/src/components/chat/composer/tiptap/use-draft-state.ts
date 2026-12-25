@@ -344,8 +344,11 @@ export function useDraftState(
             blank ? 'start' : 'caret',
           ),
         )
-        // Chips alone carry no words; else the words paste as any text.
-        return !words
+        // Chips alone carry no words; else the words paste as any text. The
+        // clipboard's own text would bring the quotes a second time.
+        if (payload.text === undefined) return !words
+        editor.insertText(words)
+        return true
       }
       const ids = payload.attachments.map(() => uid())
       editor.insertText(

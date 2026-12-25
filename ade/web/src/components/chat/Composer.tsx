@@ -1119,6 +1119,12 @@ export function Composer({
         event.preventDefault()
         return true
       }
+      // The clipboard's own text would bring the quotes a second time.
+      if (payload.text !== undefined) {
+        event.preventDefault()
+        $getSelection()?.insertRawText(words)
+        return true
+      }
       return false
     }
     // The words go in now with a chip at each file's place, drawn once the

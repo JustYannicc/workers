@@ -48,6 +48,18 @@ interface Marked {
   >
 }
 
+type Taken = Omit<Marked, 'placement'> & { ends: ReturnType<typeof endsOf> }
+
+/** Where a selection starts and ends, to see whether it is still the same. */
+function endsOf(selection: Selection | null) {
+  return [
+    selection?.anchorNode,
+    selection?.anchorOffset,
+    selection?.focusNode,
+    selection?.focusOffset,
+  ]
+}
+
 /** What can be done with text marked in the transcript under `rootRef`. */
 export function SelectionToolbar({
   rootRef,
@@ -113,34 +125,48 @@ export function SelectionToolbar({
     toolbar.style.top = `${position.y}px`
   })
 
-  const read = useEffectEvent((release: SelectionPoint | null) => {
-    const viewport = rootRef.current?.querySelector<HTMLElement>(TRANSCRIPT)
-    const captured =
-      viewport && captureSelection(viewport, document.getSelection())
-    const found =
-      captured && citeOfSelection(captured, messagesRef.current, sessionId)
-    const bounds = viewport?.getBoundingClientRect()
-    if (
-      !viewport ||
-      !found ||
-      !bounds ||
-      !isVisible(captured.range, viewport)
-    ) {
+  // What was taken from the selection, to follow a scroll without reading the
+  // message again on every frame.
+  const takenRef = useRef<Taken | null>(null)
+  const place = (release: SelectionPoint | null) => {
+    const taken = takenRef.current
+    if (!taken || !isVisible(taken.anchor.range, taken.anchor.viewport)) {
       setMarked(null)
       return
     }
+    const { source, range, viewport } = taken.anchor
     setMarked({
-      ...found,
-      anchor: { source: captured.source, range: captured.range, viewport },
+      ...taken,
       placement: {
-        bounds,
-        selection: captured.range.getBoundingClientRect(),
+        bounds: viewport.getBoundingClientRect(),
+        selection: range.getBoundingClientRect(),
         // The message's own edge, so selections without a release point share
         // one column.
-        anchorLeft: captured.source.getBoundingClientRect().left,
+        anchorLeft: source.getBoundingClientRect().left,
         release,
       },
     })
+  }
+  const read = useEffectEvent((release: SelectionPoint | null) => {
+    const viewport = rootRef.current?.querySelector<HTMLElement>(TRANSCRIPT)
+    const selection = document.getSelection()
+    const captured = viewport && captureSelection(viewport, selection)
+    const found =
+      captured && citeOfSelection(captured, messagesRef.current, sessionId)
+    takenRef.current = found
+      ? {
+          ...found,
+          anchor: { source: captured.source, range: captured.range, viewport },
+          ends: endsOf(selection),
+        }
+      : null
+    place(release)
+  })
+  const follow = useEffectEvent(() => {
+    const ends = endsOf(document.getSelection())
+    const same = takenRef.current?.ends.every((end, i) => end === ends[i])
+    if (same) place(null)
+    else read(null)
   })
 
   useEffect(() => {
@@ -149,7 +175,7 @@ export function SelectionToolbar({
     const actions = observeSelectionActions({
       element: root,
       getActionElement: () => toolbarRef.current,
-      restoreAfterScroll: true,
+      onMoved: () => follow(),
       immediateMultiClick: true,
       onSelection: (release) => read(release),
       onDismiss: () => {
