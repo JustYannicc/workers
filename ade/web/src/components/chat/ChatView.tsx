@@ -53,6 +53,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useNextPrompt } from '@/hooks/use-next-prompt'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -171,6 +172,7 @@ import {
   type ProviderListEntry,
   preferredStartingModel,
 } from '@/lib/models-catalog'
+import { parseNextPromptSetting } from '@/lib/next-prompt'
 import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
@@ -411,6 +413,8 @@ interface ChatViewProps {
   modelOptions: ModelOption[]
   catalogLoading?: boolean
   density?: 'route' | 'dock'
+  /** False while its pane is mounted behind another one. */
+  visible?: boolean
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
   /** Close the hosting pane — the header's standard ✕ when present. */
@@ -549,6 +553,7 @@ export function ChatView({
   modelOptions: contextModelOptions,
   catalogLoading: contextCatalogLoading,
   density = 'route',
+  visible = true,
   panelTitle,
   onRequestClose,
   commands,
@@ -4846,6 +4851,21 @@ export function ChatView({
       </>
     ) : undefined
 
+  const suggestion = useNextPrompt(
+    conversation,
+    parseNextPromptSetting(chatSettings.settings) === true &&
+      visible &&
+      !side &&
+      !readOnly &&
+      !conversation.draft &&
+      !conversation.parentId &&
+      !harnessBlocked &&
+      !isStreaming &&
+      !serverWorking &&
+      !isWaitingOnAnswer(conversation, false) &&
+      queuedStrip.length === 0,
+  )
+
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
     chat: {
@@ -4864,6 +4884,7 @@ export function ChatView({
           conversation.agentProfile,
           conversation.messages.length > 0,
         ),
+      suggestion,
       inputLabel: side?.placeholder,
       autoFocus:
         (caret === 'box' ||

@@ -20,6 +20,10 @@
 
 ### Added
 
+- **The empty composer suggests what you might write next.** After a reply it stands there in grey:
+  Tab, →, or the arrow on a phone takes it as text, Escape or typing is rid of it, and nothing is
+  sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
+  it off.
 - **A lock on the send button.** Click the shackle on it, and Enter adds a line instead of sending,
   until you open it again; also with Ctrl+L on a Mac, Alt+L elsewhere, or by resting a finger on the
   button. It belongs to one chat, in this browser.

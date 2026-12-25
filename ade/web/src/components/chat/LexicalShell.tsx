@@ -39,6 +39,7 @@ import {
   PASTE_COMMAND,
 } from 'lexical'
 import {
+  type ReactNode,
   type RefObject,
   useEffect,
   useLayoutEffect,
@@ -89,6 +90,8 @@ interface LexicalShellProps {
   /** The send lock is closed: what would send adds a line. */
   sendLocked?: boolean
   placeholder?: string
+  /** Drawn in the placeholder's place; `placeholder` stays its words. */
+  placeholderView?: ReactNode
   /**
    * The textbox's accessible name (default `message composer`); its
    * placeholder is exposed as `aria-placeholder` either way. A side chat's
@@ -675,6 +678,7 @@ export function LexicalShell({
   onSubmit,
   sendLocked = false,
   placeholder = 'Send a message…',
+  placeholderView,
   ariaLabel = 'message composer',
   disabled,
   autoFocus,
@@ -726,7 +730,7 @@ export function LexicalShell({
                 data-keybindings-allow={WORKSPACE_KEYS_WHILE_SEARCHING}
                 placeholder={
                   <div className="composer-placeholder px-3 py-2">
-                    {placeholder}
+                    {placeholderView ?? placeholder}
                   </div>
                 }
                 className="composer-editor px-3 py-2"
