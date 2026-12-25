@@ -841,11 +841,14 @@ export function ChatContextPanel({
       ) ?? null,
   })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
-  const { read: readOnePr, withRead, problemOf } = useReadOnOpen(withGh)
+  const { read: readOnePr, isRead, withRead, problemOf } = useReadOnOpen(withGh)
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
-      .filter((pr) => !pr.state && !readKeys.has(`${pr.repo}#${pr.number}`))
+      .filter(
+        (pr) =>
+          !pr.state && !readKeys.has(`${pr.repo}#${pr.number}`) && !isRead(pr),
+      )
       .map((pr) => `${pr.repo}#${pr.number}`),
   )
   // One that is linked has the state it was last read with: nobody else having
@@ -1911,8 +1914,8 @@ export function ChatContextPanel({
                     canWrite={ghVia !== null}
                     problem={problemOf(pr)}
                     onOpen={() => {
-                      const isRead = readKeys.has(pullRequestKey(pr))
-                      if (ghVia && !(isRead && pr.merge)) void readOnePr(pr)
+                      const isListed = readKeys.has(pullRequestKey(pr))
+                      if (ghVia && !(isListed && pr.merge)) void readOnePr(pr)
                     }}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
