@@ -336,6 +336,7 @@ export function holdLexicalPlace(
     text.slice(from, to) === taken ? { from, to } : { from: to, to }
 
   return {
+    alive: () => editor.getRootElement() !== null,
     around() {
       const at = range()
       return {

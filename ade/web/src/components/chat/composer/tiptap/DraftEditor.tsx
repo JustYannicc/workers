@@ -5,6 +5,7 @@ import type { Editor } from '@tiptap/core'
 import { type EditorState, Selection } from '@tiptap/pm/state'
 import { EditorContent, useEditor } from '@tiptap/react'
 import {
+  type ReactNode,
   type Ref,
   useEffect,
   useImperativeHandle,
@@ -83,11 +84,15 @@ interface DraftEditorProps {
   initialText: string
   initialChips: readonly DraftChip[]
   placeholder: string
+  /** Drawn in the placeholder's place; `placeholder` stays its words. */
+  placeholderView?: ReactNode
   ariaLabel: string
   disabled: boolean
   autoFocus: boolean
   chips: ComposerChips
   keys: ComposerKeyHandlers
+  /** The editor on the page; another one after a slow start. */
+  onEditor?: (editor: Editor | null) => void
   /** The person changed the draft: its text, and the chips now in it. */
   onChange: (text: string, chips: string[], places?: DraftPlaces) => void
   /** True = the paste was taken (files, a copied prompt). */
@@ -105,6 +110,15 @@ const NO_MODIFIERS = {
 
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index])
+
+/**
+ * TipTap takes an editor away that isn't on the page a millisecond after it was
+ * made, and makes another. On a slow start the first commit still holds the
+ * old one, whose `view` throws.
+ */
+function onPage(editor: Editor | null): Editor | null {
+  return editor && !editor.isDestroyed ? editor : null
+}
 
 /** A long draft opens where the caret is, at its end. */
 function showEnd(editor: Editor): void {
@@ -289,8 +303,9 @@ export function DraftEditor(props: DraftEditorProps) {
 
   // Before paint, so the draft never shows an empty composer first.
   useLayoutEffect(() => {
-    editorRef.current = editor
-    if (!editor) return
+    editorRef.current = onPage(editor)
+    latest.current.onEditor?.(editorRef.current)
+    if (!editor || !editorRef.current) return
     const { tr, doc } = editor.state
     editor.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
     showEnd(editor)
@@ -299,22 +314,22 @@ export function DraftEditor(props: DraftEditorProps) {
   useEditable(editor, disabled)
   // Also when it is asked for later: a chat that was not ready when it opened.
   useEffect(() => {
-    if (autoFocus) editor?.view.focus()
+    if (autoFocus) onPage(editor)?.view.focus()
   }, [editor, autoFocus])
 
   useLayoutEffect(() => {
-    editor?.view.setProps({ attributes })
+    onPage(editor)?.view.setProps({ attributes })
   }, [editor, attributes])
 
   useImperativeHandle(
     ref,
     () => ({
-      focus: () => editor?.view.focus(),
+      focus: () => onPage(editor)?.view.focus(),
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
       places: () => known.current.places,
       load: (text, placed = []) => {
-        if (!editor) return
+        if (!onPage(editor)) return
         opened.current = openWithChips(editor.schema, text, placed)
         loadDraft(editor, opened.current)
         const { doc } = opened.current
@@ -327,10 +342,10 @@ export function DraftEditor(props: DraftEditorProps) {
         setEmpty(text === '' && placed.length === 0)
       },
       insertText: (text, chips) => {
-        if (editor) insertDraftText(editor, text, { chips })
+        if (onPage(editor)) insertDraftText(editor, text, { chips })
       },
       append: (text, inline, keepCaret) => {
-        if (!editor) return
+        if (!onPage(editor)) return
         const write = () => {
           caretToEnd(editor, !inline)
           const before = editor.state.selection.$from.nodeBefore
@@ -344,17 +359,20 @@ export function DraftEditor(props: DraftEditorProps) {
         }
       },
       insertChips: (ids, placement, spaced) => {
-        if (editor) insertChips(editor, ids, placement, spaced)
+        if (onPage(editor)) insertChips(editor, ids, placement, spaced)
       },
       removeChips: (ids) => {
-        if (editor) removeChips(editor, ids)
+        if (onPage(editor)) removeChips(editor, ids)
       },
-      text: () => (editor ? draftText(editor.state.doc, opened.current) : null),
-      holdPlace: (at) =>
-        editor && !editor.isDestroyed
-          ? holdEditorPlace(editor, () => opened.current, at)
-          : null,
-      editor: () => editor,
+      text: () => {
+        const live = onPage(editor)
+        return live && draftText(live.state.doc, opened.current)
+      },
+      holdPlace: (at) => {
+        const live = onPage(editor)
+        return live && holdEditorPlace(live, () => opened.current, at)
+      },
+      editor: () => onPage(editor),
     }),
     [editor],
   )
@@ -365,7 +383,7 @@ export function DraftEditor(props: DraftEditorProps) {
         <EditorContent editor={editor} />
         {empty ? (
           <div aria-hidden className="composer-placeholder px-3 py-2">
-            {placeholder}
+            {props.placeholderView ?? placeholder}
           </div>
         ) : null}
       </div>

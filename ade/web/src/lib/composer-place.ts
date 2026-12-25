@@ -50,6 +50,8 @@ export interface SavedPlace {
 
 /** A place in an editor on screen. */
 export interface EditorPlace {
+  /** False once its editor was replaced by another one. */
+  alive(): boolean
   around(): PlaceAround
   insert(text: string, dictation?: Dictation): void
   saved(): SavedPlace
@@ -298,7 +300,12 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
   }
   /** The chat's editor, if it is on screen and can be written to. */
   const onScreen = (): 'yes' | 'no' | 'not yet' => {
-    if (place.here) return 'yes'
+    if (place.here?.alive()) return 'yes'
+    if (place.here) {
+      place.saved = place.here.saved()
+      place.here.release()
+      place.here = null
+    }
     const again = [...keepers.values()].filter(
       ({ chatId }) => chatId !== undefined && chatId === place.chatId,
     )

@@ -77,6 +77,7 @@ export function holdEditorPlace(
         },
   )
   return {
+    alive: () => !editor.isDestroyed,
     around: () => place.around(),
     insert(text: string, dictation?: Dictation) {
       const range = place.range()

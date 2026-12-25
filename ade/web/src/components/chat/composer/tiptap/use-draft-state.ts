@@ -57,8 +57,12 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  /** The send lock is closed: nothing written here goes out. */
+  sendLocked: boolean,
 ) {
   const { chat, draft, send } = host
+  const sendLockedRef = useRef(sendLocked)
+  sendLockedRef.current = sendLocked
   // Handlers outlive the render that made them; they read the host here.
   const hostRef = useRef(host)
   useLayoutEffect(() => {
@@ -120,6 +124,16 @@ export function useDraftState(
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
   const waitsForFiles = useRef<string | null>(null)
+  // Closing the send lock takes back a send that waits, also one that was
+  // decided before the chat opened.
+  useEffect(() => {
+    if (!sendLocked) return
+    waiting.current = null
+    hostRef.current.send.claimDraftSend()
+    if (waitsForFiles.current === null) return
+    waitsForFiles.current = null
+    setNotice(null)
+  }, [sendLocked])
 
   const read = useCallback((): ComposerSubmitPayload => {
     // An unchanged draft keeps its own spelling, unless files sit in it:
@@ -143,6 +157,7 @@ export function useDraftState(
 
   const submit = useCallback(
     (beforeSend?: () => void) => {
+      if (sendLockedRef.current) return
       const { send: now, queue } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
@@ -504,11 +519,13 @@ export function useDraftState(
         write()
         // An answer goes out on its own, past the editor: it is nobody's
         // draft. Until the chat can send, it waits where the person sees it
-        // if nothing is written there, else beside what is.
+        // if nothing is written there, else beside what is. The send lock
+        // holds what is in the editor, and an answer is not locked.
         const { send: now, draft: seed } = hostRef.current
         if (readyRef.current) {
           now.submit({ text, attachments: [] })
         } else if (
+          sendLockedRef.current ||
           browsedRef.current !== null ||
           textRef.current.trim() !== '' ||
           filesRef.current.length > 0
