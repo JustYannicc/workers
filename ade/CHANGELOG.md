@@ -250,6 +250,10 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **A call that waits for your approval is one row again.** When its approval and its entry in the
+  transcript arrived at the same moment, it showed twice: once as still running, once with the
+  buttons. It also did in a chat open in two places, and after a re-read of the transcript, which
+  could lose the buttons instead.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

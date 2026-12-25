@@ -1378,6 +1378,44 @@ export function isCallSettled(row: FunctionCallMessage): boolean {
 }
 
 /**
+ * Put the state of `call`, a row made from an approval, on the newest row
+ * `messages` has for the same call of the same chat; null when it has none.
+ * That row keeps its id and its words, and a settled one stays as it is: the
+ * approval can be delivered after the call ran. A row without a chat belongs
+ * to `chatId`, the chat it is shown in.
+ */
+export function foldCallRow(
+  messages: Message[],
+  call: FunctionCallMessage,
+  chatId: string,
+): Message[] | null {
+  if (!call.functionCallId) return null
+  const chat = call.sessionId ?? chatId
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]
+    if (
+      row.role !== 'function-call' ||
+      row.functionCallId !== call.functionCallId ||
+      (row.sessionId ?? chatId) !== chat
+    )
+      continue
+    if (isCallSettled(row)) return messages
+    const { pendingApproval, running, namespace, filesystemAccess } = call
+    const next = [...messages]
+    next[i] = {
+      ...row,
+      pendingApproval,
+      running,
+      sessionId: chat,
+      namespace,
+      filesystemAccess,
+    }
+    return next
+  }
+  return null
+}
+
+/**
  * Patch the function-call row matching `functionCallId`. Returns the same
  * array when no row matched (caller may then append a fallback row).
  */

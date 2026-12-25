@@ -2646,14 +2646,7 @@ export function ChatView({
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
       if (event.kind === 'fcall-start') {
-        const existing = event.functionCallId
-          ? messagesRef.current.find(
-              (message): message is FunctionCallMessage =>
-                message.role === 'function-call' &&
-                message.functionCallId === event.functionCallId,
-            )
-          : undefined
-        const announcementId = event.functionCallId ?? existing?.id
+        const announcementId = event.functionCallId
         if (
           !announcementId ||
           !announcedApprovalIdsRef.current.has(announcementId)
@@ -2669,20 +2662,7 @@ export function ChatView({
             ),
           )
         }
-        if (existing) {
-          // Delivered after the call already ran (unordered against the
-          // transcript's events): the prompt must not reopen.
-          if (isCallSettled(existing)) return
-          onPatchMessage(conversation.id, existing.id, {
-            pendingApproval: true,
-            running: false,
-            functionCallId: event.functionCallId,
-            sessionId: event.sessionId,
-            namespace: event.namespace,
-            filesystemAccess: event.filesystemAccess,
-          })
-          return
-        }
+        // The chat folds this into the row it has for the call, if any.
         const message: FunctionCallMessage = {
           id: uid(),
           role: 'function-call',
@@ -3862,6 +3842,19 @@ export function ChatView({
       let thoughtBuffer = ''
       let fcallId: string | null = null
       const fcallMap = new Map<string, string>()
+      // A row this stream appended may have been folded into the entry's.
+      const rowIdOfCall = (callId: string): string | undefined => {
+        const appended = [...fcallMap].find(([, id]) => id === callId)?.[0]
+        const rows = messagesRef.current
+        if (appended && rows.some((m) => m.id === appended)) return appended
+        return (
+          rows
+            .filter(
+              (m) => m.role === 'function-call' && m.functionCallId === callId,
+            )
+            .at(-1)?.id ?? appended
+        )
+      }
       let assistantId: string | null = null
       let assistantBuffer = ''
       let streamEndedNormally = false
@@ -3934,32 +3927,6 @@ export function ChatView({
               break
             }
             case 'fcall-start': {
-              if (event.functionCallId) {
-                // Dedupe against rows created earlier in this stream AND
-                // rows the session-events reconciler derived from the
-                // assistant entry's function_call blocks.
-                const existing =
-                  [...fcallMap.entries()].find(
-                    ([, fcid]) => fcid === event.functionCallId,
-                  )?.[0] ??
-                  messagesRef.current.find(
-                    (m) =>
-                      m.role === 'function-call' &&
-                      m.functionCallId === event.functionCallId,
-                  )?.id
-                if (existing) {
-                  onPatchMessage(conversationId, existing, {
-                    pendingApproval: event.pendingApproval,
-                    running: !event.pendingApproval,
-                    functionCallId: event.functionCallId,
-                    sessionId: event.sessionId,
-                    namespace: event.namespace,
-                    filesystemAccess: event.filesystemAccess,
-                  })
-                  fcallId = existing
-                  break
-                }
-              }
               if (assistantId) {
                 onPatchMessage(conversationId, assistantId, {
                   streaming: false,
@@ -3991,15 +3958,7 @@ export function ChatView({
               // Prefer targeting by functionCallId (parallel batches end out
               // of order; the row may also be an entry-derived segment).
               const targetId: string | null = event.functionCallId
-                ? ([...fcallMap.entries()].find(
-                    ([, fcid]) => fcid === event.functionCallId,
-                  )?.[0] ??
-                  messagesRef.current.find(
-                    (m) =>
-                      m.role === 'function-call' &&
-                      m.functionCallId === event.functionCallId,
-                  )?.id ??
-                  null)
+                ? (rowIdOfCall(event.functionCallId) ?? null)
                 : fcallId
               if (!targetId) break
               onPatchMessage(conversationId, targetId, {
@@ -4013,15 +3972,7 @@ export function ChatView({
               break
             }
             case 'fcall-approval-cleared': {
-              const clearedId =
-                [...fcallMap.entries()].find(
-                  ([, fcid]) => fcid === event.functionCallId,
-                )?.[0] ??
-                messagesRef.current.find(
-                  (m) =>
-                    m.role === 'function-call' &&
-                    m.functionCallId === event.functionCallId,
-                )?.id
+              const clearedId = rowIdOfCall(event.functionCallId)
               if (clearedId) {
                 const cleared = messagesRef.current.find(
                   (m): m is FunctionCallMessage =>
@@ -4206,7 +4157,9 @@ export function ChatView({
           onPatchMessage(conversationId, thoughtId, { streaming: false })
         }
         if (fcallId) {
-          onPatchMessage(conversationId, fcallId, { running: false })
+          const callId = fcallMap.get(fcallId)
+          const rowId = (callId && rowIdOfCall(callId)) || fcallId
+          onPatchMessage(conversationId, rowId, { running: false })
         }
         if (assistantId) {
           onPatchMessage(conversationId, assistantId, { streaming: false })
