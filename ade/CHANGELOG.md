@@ -54,7 +54,8 @@
   failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
   off. Undo gives an earlier time back. Snoozing the open chat goes on to the next one; a sleeping
   chat you open says how long is left, with "Wake now". "Woke" stays on a row until you open the
-  chat. Needs a session-manager with `session::snooze`; with an older one nothing changes.
+  chat. Needs a session-manager with `session::snooze` and a harness with the Needs-you index; with
+  older ones nothing changes.
 - **A Working section, if you want one.** "Working section" in the list's view options moves the chats
   at work into a folded section below the others, the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you

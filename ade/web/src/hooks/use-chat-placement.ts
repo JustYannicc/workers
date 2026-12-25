@@ -5,6 +5,7 @@
  * fields (`snoozed`, `chatGroup`), so an event from any device shows at once.
  */
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { createBurst } from '@/lib/burst'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { type ChatSnooze, snoozeHolds, snoozeIn } from '@/lib/chat-snooze'
 import { joinedCopies } from '@/lib/joined-copies'
@@ -19,6 +20,8 @@ import type { MetaUpdatedEvent, SessionMeta } from '@/lib/sessions/types'
 import type { Conversation } from '@/types/chat'
 import { groupMarks, useChatGrouping } from './use-chat-grouping'
 import { usePlacedSessions } from './use-placed-sessions'
+
+type Burst = ReturnType<typeof createBurst>
 
 /** Asleep until then, for good (`{}`), or awake (`null`). */
 export type SnoozeWish = { until?: number } | null
@@ -37,8 +40,9 @@ export const NO_SNOOZING: ChatSnoozing = {
   set: async () => ({}),
 }
 
-const snoozeMarks = () =>
+const snoozeMarks = (soon: Burst) =>
   createSessionMarks<ChatSnooze>({
+    soon,
     of: snoozeIn,
     same: (a, b) => a.at === b.at && a.until === b.until,
   })
@@ -48,9 +52,12 @@ const snoozeMarks = () =>
  * object for the store's life, so it can be used above the hook below.
  */
 export function createChatPlaces() {
-  const snoozes = snoozeMarks()
-  const groups = groupMarks()
+  const soon = createBurst()
+  const snoozes = snoozeMarks(soon)
+  const groups = groupMarks(soon)
   return {
+    /** Do it together with what the last events changed. */
+    soon,
     snoozes,
     groups,
     /** A read of sessions begins; what comes back is told with their records. */
@@ -95,7 +102,9 @@ export function useChatPlacement({
   beginRead: () => (metas: readonly SessionMeta[]) => void
   readAgain: (id: string) => void
 }) {
-  const available = useKnownChatCapabilities().snooze && enabled
+  // A harness without the Needs-you list wakes no chat that asks something.
+  const { snooze, needsYou } = useKnownChatCapabilities()
+  const available = snooze && needsYou && enabled
   const version = useSyncExternalStore(snoozes.subscribe, snoozes.getSnapshot)
   usePlacedSessions({
     enabled: available,

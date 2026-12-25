@@ -5,6 +5,8 @@ import type { SessionMeta } from '@/lib/sessions/types'
 
 const RETRY_MS = 2_000
 const RETRY_AT_MOST_MS = 60_000
+/** As many as the store reads by itself at a time (`nextRevalidationBatch`). */
+const READ_AT_ONCE = 50
 
 /**
  * Reads every session of one kind each time the list was read from its top.
@@ -37,6 +39,12 @@ export function usePlacedSessions<Mark>({
     if (!enabled || listReads === 0) return
     let over = false
     let retry: ReturnType<typeof setTimeout> | undefined
+    // Another device may have taken a big group apart meanwhile.
+    const askAbout = (ids: readonly string[]) => {
+      for (const id of ids.slice(0, READ_AT_ONCE)) latest.current.readAgain(id)
+      const rest = ids.slice(READ_AT_ONCE)
+      if (rest.length > 0) retry = setTimeout(() => askAbout(rest), RETRY_MS)
+    }
     const read = (delay: number) => {
       const add = latest.current.beginRead()
       const began = marks.begin()
@@ -46,12 +54,12 @@ export function usePlacedSessions<Mark>({
           add(sessions)
           if (!complete) return
           const found = new Set(sessions.map((meta) => meta.session_id))
-          for (const id of marks.marked()) {
+          const missing = marks.marked().filter((id) => {
             const mark = marks.known(id)
-            if (found.has(id) || marks.newsSince(id, began)) continue
-            if (mark !== undefined && latest.current.holds(id, mark))
-              latest.current.readAgain(id)
-          }
+            if (found.has(id) || marks.newsSince(id, began)) return false
+            return mark !== undefined && latest.current.holds(id, mark)
+          })
+          askAbout(missing)
         },
         // The list itself still has the newest of them.
         () => {

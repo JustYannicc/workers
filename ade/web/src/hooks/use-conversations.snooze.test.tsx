@@ -54,8 +54,8 @@ function Probe() {
   api = useConversations(undefined, false, true)
   return null
 }
-async function boot(snooze = true) {
-  setChatCapabilitiesForTests({ ...NO_CHAT_CAPABILITIES, loaded: true, snooze })
+async function boot(can: object = { snooze: true, needsYou: true }) {
+  setChatCapabilitiesForTests({ ...NO_CHAT_CAPABILITIES, loaded: true, ...can })
   root = createRoot(document.createElement('div'))
   await act(async () => root.render(<Probe />))
   await act(async () => {})
@@ -63,9 +63,8 @@ async function boot(snooze = true) {
 const until = (id: string) =>
   api.conversations.find((c) => c.id === id)?.snoozed?.until
 const heard = (id: string, snoozed: object | undefined, timestamp: number) =>
-  act(async () =>
-    vi
-      .mocked(subscribeSessionDirectory)
+  act(async () => {
+    vi.mocked(subscribeSessionDirectory)
       .mock.calls.at(-1)?.[1]
       .onMetaUpdated?.({
         session_id: id,
@@ -73,8 +72,10 @@ const heard = (id: string, snoozed: object | undefined, timestamp: number) =>
         description: '',
         metadata: snoozed ? { snoozed } : {},
         timestamp,
-      }),
-  )
+      })
+    // Events are taken together, a moment later.
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
 const reconnect = async () => {
   await act(async () => connect('reconnecting'))
   await act(async () => connect('connected'))
@@ -220,9 +221,27 @@ describe('snoozes of other devices', () => {
   })
 })
 
+it('reads a chat of which two events of one moment disagree', async () => {
+  await boot()
+  await heard('a', { at: 60, until: LATER }, 60)
+  vi.mocked(getSession).mockClear()
+  await heard('a', undefined, 60)
+  expect(vi.mocked(getSession).mock.calls).toEqual([['a']])
+  expect(until('a')).toBeUndefined()
+})
+
+it('a harness that can’t say who waits has no snooze: it would wake nobody', async () => {
+  vi.mocked(listSessions).mockResolvedValue([session('a', { at: 1 })])
+  await boot({ snooze: true })
+  expect(listSnoozedSessions).not.toHaveBeenCalled()
+  expect(api.snoozing.available).toBe(false)
+  // One that another device put to sleep stands where it can be seen.
+  expect(api.conversations.every((c) => !('snoozed' in c))).toBe(true)
+})
+
 it('an engine without snooze is asked for nothing, and shows none', async () => {
   vi.mocked(listSessions).mockResolvedValue([session('a', { at: 1 })])
-  await boot(false)
+  await boot({ needsYou: true })
   expect(listSnoozedSessions).not.toHaveBeenCalled()
   expect(api.snoozing.available).toBe(false)
   expect(api.conversations.every((c) => !('snoozed' in c))).toBe(true)

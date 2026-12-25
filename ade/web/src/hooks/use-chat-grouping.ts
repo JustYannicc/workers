@@ -57,8 +57,9 @@ export const NO_GROUPING: ChatGrouping = {
   list: async () => [],
 }
 
-export const groupMarks = () =>
+export const groupMarks = (soon: (run: () => void) => void) =>
   createSessionMarks<ChatGroup>({
+    soon,
     of: chatGroupIn,
     same: (a, b) => sameChatGroup(a, b) && a.revision === b.revision,
   })

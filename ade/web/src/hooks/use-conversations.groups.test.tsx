@@ -52,8 +52,11 @@ const session = (id: string, chat_group?: ChatGroup): SessionMeta => ({
   updated_at: 1,
   message_count: 2,
 })
+/** Each list that was worked out, by its identity. */
+const lists = new Set<unknown>()
 function Probe() {
   api = useConversations(undefined, false, true)
+  lists.add(api.conversations)
   return null
 }
 async function boot(chatGroups = true) {
@@ -70,23 +73,33 @@ const groupOf = (id: string) =>
   api.conversations.find((c) => c.id === id)?.chatGroup
 const directory = () =>
   vi.mocked(subscribeSessionDirectory).mock.calls.at(-1)?.[1]
+const event = (
+  id: string,
+  group: ChatGroup | undefined,
+  timestamp: number,
+) => ({
+  session_id: id,
+  title: id,
+  description: '',
+  metadata: group ? { chat_group: group } : {},
+  timestamp,
+})
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const heard = (id: string, group: ChatGroup | undefined, timestamp: number) =>
-  act(async () =>
-    directory()?.onMetaUpdated?.({
-      session_id: id,
-      title: id,
-      description: '',
-      metadata: group ? { chat_group: group } : {},
-      timestamp,
-    }),
-  )
+  act(async () => {
+    directory()?.onMetaUpdated?.(event(id, group, timestamp))
+    // Events are taken together, a moment later.
+    await wait(40)
+  })
+let connect: (state: string) => void
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   localStorage.clear()
   vi.mocked(getIiiClient).mockResolvedValue({
-    addConnectionStateListener: (listener: (state: string) => void) => {
+    addConnectionStateListener: (listener: typeof connect) => {
+      connect = listener
       listener('connected')
       return () => {}
     },
@@ -197,6 +210,86 @@ describe('the groups the engine keeps', () => {
     })
     expect(members).toEqual(['a', 'b', 'far', 'archived'])
     expect(groupOf('a')).toBeUndefined()
+  })
+
+  it('take one change of a big group as one, and read no chat for it', async () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `m${i}`)
+    vi.mocked(listSessions).mockResolvedValue(ids.map((id) => session(id, red)))
+    await boot()
+    vi.mocked(getSession).mockClear()
+    lists.clear()
+    const next = { ...red, name: 'Ruby', revision: 2 }
+    // Each event comes by itself, as over a socket.
+    for (const id of ids)
+      await act(async () => directory()?.onMetaUpdated?.(event(id, next, 10)))
+    // Longer than the time of a chat is read back after.
+    await act(async () => wait(700))
+    expect(ids.every((id) => groupOf(id)?.name === 'Ruby')).toBe(true)
+    expect(getSession).not.toHaveBeenCalled()
+    expect(lists.size).toBeLessThanOrEqual(3)
+    // Its name changed: that does move its time.
+    await act(async () => {
+      directory()?.onMetaUpdated?.({ ...event('m1', red, 20), title: 'new' })
+      await wait(700)
+    })
+    expect(vi.mocked(getSession).mock.calls).toEqual([['m1']])
+  })
+
+  it('ask in batches about chats that left while nobody listened', async () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `z${i + 100}`)
+    const members = ids.map((id) => session(id, red))
+    vi.mocked(listGroupedSessions).mockResolvedValue({
+      sessions: members,
+      complete: true,
+    })
+    vi.mocked(listSessions).mockResolvedValue([])
+    await boot()
+    expect(groupOf('z100')).toEqual(red)
+    vi.useFakeTimers()
+    try {
+      let answer = (_: { sessions: SessionMeta[]; complete: boolean }) => {}
+      vi.mocked(listGroupedSessions).mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+      )
+      await act(async () => connect('reconnecting'))
+      await act(async () => connect('connected'))
+      await act(async () => vi.advanceTimersByTimeAsync(0))
+      // The store has gone through a batch of its own by now.
+      vi.mocked(getSession).mockClear()
+      await act(async () => answer({ sessions: [], complete: true }))
+      expect(vi.mocked(getSession).mock.calls.length).toBeLessThanOrEqual(50)
+      await act(async () => vi.advanceTimersByTimeAsync(10_000))
+      expect(ids.filter((id) => groupOf(id))).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('do not ask about a chat they heard of during the read', async () => {
+    await boot()
+    let answer = (_: { sessions: SessionMeta[]; complete: boolean }) => {}
+    vi.mocked(listGroupedSessions).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    // Past the end of the list, so nobody else asks about it either.
+    vi.mocked(listSessions).mockResolvedValue([session('a', red), session('b')])
+    await act(async () => connect('reconnecting'))
+    await act(async () => connect('connected'))
+    await act(async () => {})
+    await heard('b', red, 50)
+    vi.mocked(getSession).mockClear()
+    await act(async () =>
+      answer({
+        sessions: [session('a', red), session('far', red)],
+        complete: true,
+      }),
+    )
+    expect(getSession).not.toHaveBeenCalled()
+    expect(groupOf('b')).toEqual(red)
   })
 
   it('are nowhere on an engine without them', async () => {

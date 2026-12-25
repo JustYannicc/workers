@@ -89,6 +89,7 @@ import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { onlyMoved } from '@/lib/only-moved'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -3462,14 +3463,19 @@ export function useConversations(
           }
           const known = current !== undefined
           const next = current && applyConversationMetadataEvent(current, event)
+          const moved = current !== undefined && onlyMoved(current, event)
           // Like editMeta: an edit before the next render builds on this event.
           if (next)
             conversationsRef.current = conversationsRef.current.map((c) =>
               c === current ? next : c,
             )
-          patchConversation(event.session_id, (conversation) =>
-            applyConversationMetadataEvent(conversation, event),
-          )
+          const patch = () =>
+            patchConversation(event.session_id, (conversation) =>
+              applyConversationMetadataEvent(conversation, event),
+            )
+          // A group is one event for each member: the list takes them together.
+          if (moved) places.soon(patch)
+          else patch()
           // A harness move re-roots the chat without going through
           // setWorkingDir: that would write the root back and make the
           // agent's worktree the folder for new chats.
@@ -3479,8 +3485,9 @@ export function useConversations(
               keepPath: movedTo,
             })
           // The row's time is the session's updated_at, never this event's
-          // (an archive or an unarchive keeps it).
-          if (known && !archiveChanged) readUpdatedAt(event.session_id)
+          // (an archive, a snooze and a group keep it).
+          if (known && !archiveChanged && !moved)
+            readUpdatedAt(event.session_id)
           if (!known) {
             const requireWatched =
               (watchCountsRef.current.get(event.session_id) ?? 0) > 0
