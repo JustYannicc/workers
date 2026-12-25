@@ -269,7 +269,7 @@ async fn a_list_that_is_cut_is_named() {
 /// With nothing to wait for, `gh pr merge --auto` merges at once.
 #[tokio::test]
 async fn auto_merge_is_offered_while_there_is_something_to_wait_for() {
-    let day = Day::new().await;
+    let day = day(|_| {}).await;
     for (state, waits) in [
         ("UNKNOWN", true),
         ("BLOCKED", true),
