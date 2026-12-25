@@ -198,7 +198,7 @@ mod tests {
         }
     }
 
-    // Rows of its list as of December 2026, with a level nobody knows.
+    // Rows as its list has them, with a level nobody knows.
     // Prevents: a new model on the 128K defaults, with no level to pick.
     #[test]
     fn what_a_row_says_wins_and_a_new_model_needs_no_table() {
