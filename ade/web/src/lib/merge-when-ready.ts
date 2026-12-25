@@ -6,7 +6,11 @@
  */
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
-import { newerCommit, whyNoMerge } from '@/lib/pull-request-button'
+import {
+  type AskedMerge,
+  changedSince,
+  whyNoMerge,
+} from '@/lib/pull-request-button'
 import {
   type GhPullRequest,
   type GhRunner,
@@ -186,19 +190,26 @@ export function mergeNowQuestion(
   }
 }
 
+/** It again, if it still is what the question showed. GitHub itself only
+    refuses a newer commit, not another branch to go into. */
+async function readAgain(gh: GhRunner, pr: PullRequestRef, asked: AskedMerge) {
+  const now = await readMergeSubject(gh, pr)
+  const problem = 'problem' in now ? now.problem : changedSince(asked, now)
+  return problem === null ? now : { problem }
+}
+
 /**
  * Merge it now, if it still is what the question showed; the error text, or
- * null when it went through. GitHub refuses a newer commit as well.
+ * null when it went through.
  */
 export async function mergeNow(
   gh: GhRunner,
   pr: PullRequestRef,
-  { head }: Pick<MergeSubject, 'head'>,
+  asked: AskedMerge,
   method: MergeMethod,
 ): Promise<string | null> {
-  const now = await readMergeSubject(gh, pr)
+  const now = await readAgain(gh, pr, asked)
   if ('problem' in now) return now.problem
-  if (now.head !== head) return newerCommit(now.head)
   if (now.blocked) return `${now.blocked} Nothing was merged.`
   return runGh(gh, [
     'pr',
@@ -208,7 +219,7 @@ export async function mergeNow(
     pr.repo,
     `--${method}`,
     '--match-head-commit',
-    head,
+    asked.head,
   ])
 }
 
@@ -225,15 +236,17 @@ export function mergeQuestion(pr: PullRequestRef, subject: MergeSubject) {
 }
 
 /**
- * Hand it over to GitHub; the error text, or null when it went through.
- * GitHub refuses when `head` is no longer the newest commit. ponytail: it
- * squashes, as these repositories do; one that forbids it says so.
+ * Hand it over to GitHub, if it still is what the question showed; the error
+ * text, or null when it went through. ponytail: it squashes, as these
+ * repositories do; one that forbids it says so.
  */
-export function mergeWhenReady(
+export async function mergeWhenReady(
   gh: GhRunner,
   pr: PullRequestRef,
-  head: string,
+  asked: AskedMerge,
 ): Promise<string | null> {
+  const now = await readAgain(gh, pr, asked)
+  if ('problem' in now) return now.problem
   return runGh(gh, [
     'pr',
     'merge',
@@ -243,6 +256,6 @@ export function mergeWhenReady(
     '--auto',
     '--squash',
     '--match-head-commit',
-    head,
+    asked.head,
   ])
 }

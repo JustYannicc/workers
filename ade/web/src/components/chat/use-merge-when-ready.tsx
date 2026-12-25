@@ -22,7 +22,7 @@ import {
 export function useMergeWhenReady(
   onMerged: () => void,
   /** Why a merge now is no longer right, as the panel sees it since. */
-  whyNot: (pr: PullRequestRef, head: string) => string | null,
+  whyNot: (pr: PullRequestRef, subject: MergeSubject) => string | null,
 ): {
   /**
    * Opens the question; answers why there is none to ask, else null. `now`
@@ -90,7 +90,7 @@ export function useMergeWhenReady(
       }}
       title={question?.title ?? ''}
       description={question?.description}
-      blocked={asked?.method ? whyNot(asked.pr, asked.subject.head) : null}
+      blocked={asked?.method ? whyNot(asked.pr, asked.subject) : null}
       confirmLabel={asked?.method ? 'Merge' : 'Merge when ready'}
       busyLabel={asked?.method ? 'Merging…' : 'Telling GitHub…'}
       // It stays open until GitHub has answered, so a refusal is seen.
@@ -99,7 +99,7 @@ export function useMergeWhenReady(
         const { gh, pr, subject, method } = asked
         const error = await (method
           ? mergeNow(gh, pr, subject, method)
-          : mergeWhenReady(gh, pr, subject.head))
+          : mergeWhenReady(gh, pr, subject))
         if (error) throw new Error(error)
         onMerged()
       }}

@@ -406,6 +406,18 @@ describe('Merge', () => {
     expect(question()?.textContent).toContain('A newer commit, badcafe')
   })
 
+  it('does not merge into another branch than the one it named', async () => {
+    await render()
+    await press('Merge #9')
+    Object.assign(github.pr, { baseRefName: 'release' })
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(wrote()).toEqual([])
+    expect(question()?.textContent).toContain('It goes into release now')
+    await reread()
+    expect(confirm()?.disabled).toBe(true)
+  })
+
   it('takes the answer away once it is no longer right', async () => {
     await render()
     await press('Merge #9')

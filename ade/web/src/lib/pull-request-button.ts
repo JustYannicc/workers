@@ -75,21 +75,34 @@ export function whyNoMerge(
   return mergeBlocked(merge, onTopOf)
 }
 
-export const newerCommit = (head: string) =>
+const newerCommit = (head: string) =>
   `A newer commit, ${head.slice(0, 7)}, was pushed meanwhile. Close this and look at it first.`
 
-/** The same for a question about commit `head`, as the row is by now. */
+const otherBase = (asked: string, now: string) =>
+  `It goes into ${now} now, no longer into ${asked}. Close this and look at it first.`
+
+/** The commit and the branch it goes into: what a question asked about. */
+export type AskedMerge = Pick<MergeFacts, 'head' | 'base'>
+
+/** Why `now` is no longer what was asked about. */
+export function changedSince(asked: AskedMerge, now: AskedMerge) {
+  if (now.head !== asked.head) return newerCommit(now.head)
+  return now.base === asked.base ? null : otherBase(asked.base, now.base)
+}
+
+/** The same for a question about `asked`, as the row is by now. */
 export function whyNoLonger(
   pr: PullRequestRow | undefined,
-  head: string,
+  asked: AskedMerge,
   onTopOf?: number,
 ): string | null {
   if (!pr?.merge) return null
   if (pr.checksRead === false)
     return "GitHub doesn't answer now, so nobody knows how it stands."
   if (pr.state !== 'open') return `It is ${pr.state} now.`
-  if (pr.merge.head !== head) return newerCommit(pr.merge.head)
-  return whyNoMerge(pr.merge, pr.checks, onTopOf)
+  return (
+    changedSince(asked, pr.merge) ?? whyNoMerge(pr.merge, pr.checks, onTopOf)
+  )
 }
 
 /** What GitHub or its rules have against a merge now. */

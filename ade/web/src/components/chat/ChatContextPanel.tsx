@@ -891,10 +891,10 @@ export function ChatContextPanel({
   // only take the answer away.
   const { ask: askToMerge, dialog: mergeDialog } = useMergeWhenReady(
     rereadPrs,
-    (asked, head) => {
+    (asked, subject) => {
       const key = pullRequestKey(asked)
       const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
-      return whyNoLonger(row, head, row && builtOn(row, listedPrs))
+      return whyNoLonger(row, subject, row && builtOn(row, listedPrs))
     },
   )
   const writePrTask = async (
