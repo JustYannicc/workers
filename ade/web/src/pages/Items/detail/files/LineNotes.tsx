@@ -1,5 +1,6 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { MessageSquare, Trash2, TriangleAlert } from '@iii-workers/icons'
+import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { CommentForm } from './CommentForm'
@@ -10,7 +11,9 @@ import {
   changeDrafts,
   type DraftComment,
   dropComments,
+  isOld,
   keepComment,
+  moveComment,
   useDrafts,
 } from './review-drafts'
 import { CARD, ThreadCard } from './ThreadCard'
@@ -53,12 +56,12 @@ function NoPatch({ why, item }: { why: string; item: CodeItem }) {
 }
 
 /** Said wherever a comment was written on an earlier commit. */
-function MayHaveChanged() {
+function Earlier({ children }: { children: ReactNode }) {
   return (
-    <p className="mt-1 flex items-center gap-1.5 text-xs text-warn">
+    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-warn">
       <TriangleAlert aria-hidden className="size-4 shrink-0" />
-      Written before the last push. These lines may have changed.
-    </p>
+      Written on an earlier commit{children}
+    </div>
   )
 }
 
@@ -69,7 +72,8 @@ export function DraftCard({
   draft: DraftComment
   showPlace?: boolean
 }) {
-  const { drafts, head } = useCode()
+  const { drafts, read, again } = useCode()
+  const now = again.get(id)
   return (
     <div className={`${CARD} border-dashed`}>
       <div className="flex items-center gap-2 text-xs text-ink-faint">
@@ -89,14 +93,27 @@ export function DraftCard({
       <p dir="auto" className="mt-1 whitespace-pre-wrap break-words">
         {body}
       </p>
-      {on.head_sha === head ? null : <MayHaveChanged />}
+      {isOld(on, read) ? (
+        <Earlier>
+          , so it isn’t sent.
+          {now ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => moveComment(drafts, id, now)}
+            >
+              Place it on the same line
+            </Button>
+          ) : null}
+        </Earlier>
+      ) : null}
     </div>
   )
 }
 
 /** The comment being written, on its line or, without one, in the review. */
 export function Writing() {
-  const { drafts, head } = useCode()
+  const { drafts, read } = useCode()
   const { writing } = useDrafts(drafts)
   if (!writing) return null
   const place = `${writing.on.path}, ${lineWords(writing.on)}`
@@ -107,6 +124,7 @@ export function Writing() {
         label={`Comment on ${place}`}
         submit="Add to review"
         text={writing.body}
+        discards
         onText={(body) =>
           changeDrafts(drafts, (now) =>
             now.writing ? { ...now, writing: { ...now.writing, body } } : now,
@@ -115,7 +133,9 @@ export function Writing() {
         onSubmit={() => keepComment(drafts)}
         onCancel={() => changeDrafts(drafts, ({ writing: _, ...rest }) => rest)}
       />
-      {writing.on.head_sha === head ? null : <MayHaveChanged />}
+      {isOld(writing.on, read) ? (
+        <Earlier>. These lines may have changed.</Earlier>
+      ) : null}
     </div>
   )
 }

@@ -53,8 +53,15 @@ export async function sendComments(
   }
 }
 
+/** Said where a button is grey because another write is under way. */
+export const STILL_SENDING = 'Something is still being sent.'
+
+/** Nothing was sent, and the message says why. */
+export class NotSent extends Error {}
+
 /** What went wrong with a write. Without an answer nobody knows if it did. */
 export function failureOf(error: unknown): string {
+  if (error instanceof NotSent) return error.message
   const { code, message } = problemOf(error)
   if (gotNoAnswer(error))
     return `No clear answer came, so it may have arrived. Look before you send it again. (${message})`

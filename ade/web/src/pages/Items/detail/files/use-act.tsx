@@ -1,40 +1,49 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { runAction } from '../../api/calls'
 import type { Item, ItemAction } from '../../types'
+import { alone } from '../writes'
+import { NotSent } from './actions'
+import { draftsKey } from './review-drafts'
 
 interface Question {
   title: string
   answer: (yes: boolean) => void
 }
 
-/** Runs what `can` offers: asks first where it must, reads again after. */
+/**
+ * Does what `can` offers: asks first where it must, one write of the item at a
+ * time, and reads again after.
+ */
 export function useAct(worker: string, item: Item) {
   const queries = useQueryClient()
   const [question, setQuestion] = useState<Question | null>(null)
-  const readAgain = () => {
-    for (const what of ['item', 'files'])
-      void queries.invalidateQueries({
-        queryKey: ['items', what, worker, item.id],
-      })
-  }
   const ask = (action: ItemAction, title: string): Promise<boolean> =>
     action.asks
       ? new Promise((answer) => setQuestion({ title, answer }))
       : Promise.resolve(true)
+  /**
+   * `false` when the person called it off. `work` has to read the drafts
+   * itself: another window may have sent them while this one asked.
+   */
   const act = async (
     action: ItemAction,
-    extra: Record<string, unknown>,
     title: string,
-  ) => {
+    work: () => Promise<void>,
+  ): Promise<boolean> => {
     if (!(await ask(action, title))) return false
-    try {
-      await runAction(action, extra)
-      return true
-    } finally {
-      readAgain()
-    }
+    const begun = await alone(draftsKey(worker, item.id), action, () =>
+      work().finally(() => {
+        // Not the files: the patches of a commit stay as they are.
+        for (const what of ['item', 'threads'])
+          void queries.invalidateQueries({
+            queryKey: ['items', what, worker, item.id],
+          })
+      }),
+    )
+    if (!begun)
+      throw new NotSent('Something else is still being sent. Nothing was sent.')
+    return true
   }
   const dialog = (
     <ConfirmDialog
@@ -48,5 +57,5 @@ export function useAct(worker: string, item: Item) {
       onCancel={() => question?.answer(false)}
     />
   )
-  return { act, ask, readAgain, dialog }
+  return { act, dialog }
 }

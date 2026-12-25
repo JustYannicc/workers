@@ -1,224 +1,25 @@
 // @vitest-environment jsdom
-import type { CodeViewItem } from '@pierre/diffs'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, Fragment, type ReactNode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type {
-  ChangedFile,
-  FilesAnswer,
-  ItemAction,
-  ItemAnswer,
-  Talk,
-} from '../../types'
-import type { Notes } from './threads'
-
-const calls = vi.hoisted(() => ({
-  callWorker: vi.fn(),
-  runAction: vi.fn(),
-  comment: (_id: string, _line: number) => {},
-}))
-vi.mock('../../api/calls', async (original) => ({
-  ...(await original<object>()),
-  callWorker: calls.callWorker,
-  runAction: calls.runAction,
-}))
-// The viewer needs a layout; its slots are what is tested here.
-vi.mock('@pierre/diffs/react', () => ({
-  CodeView: (props: {
-    items: CodeViewItem<Notes>[]
-    options: { onLineSelectionEnd: (range: object, context: object) => void }
-    renderHeaderPrefix: (item: object) => ReactNode
-    renderHeaderMetadata: (item: object) => ReactNode
-    renderAnnotation: (note: object, item: object) => ReactNode
-    renderCodeViewFooter: () => ReactNode
-  }) => {
-    calls.comment = (id, line) =>
-      props.options.onLineSelectionEnd(
-        { start: line, end: line, side: 'additions', endSide: 'additions' },
-        { item: props.items.find((item) => item.id === id) },
-      )
-    return (
-      <div>
-        {props.items.map((item) => (
-          <section key={item.id} data-file={item.id}>
-            {props.renderHeaderPrefix(item)}
-            {props.renderHeaderMetadata(item)}
-            {item.collapsed
-              ? null
-              : item.annotations?.map((note) => (
-                  <Fragment key={note.lineNumber}>
-                    {props.renderAnnotation(note, item)}
-                  </Fragment>
-                ))}
-          </section>
-        ))}
-        {props.renderCodeViewFooter()}
-      </div>
-    )
-  },
-}))
-
-const { FilesTab } = await import('./FilesTab')
-
-const action = (name: string, more: Partial<ItemAction> = {}): ItemAction => ({
-  action: name,
-  function_id: `made-up::${name}`,
-  input: { id: 'x' },
-  asks: false,
-  ...more,
-})
-const REVIEW = action('review', {
-  needs: [
-    { field: 'body', name: 'Review', required: false },
-    {
-      field: 'comments',
-      name: 'Comments',
-      required: false,
-      of: 'line_comments',
-    },
-  ],
-})
-const COMMENT = action('comment', {
-  needs: [
-    { field: 'text', name: 'Comment', required: true },
-    { field: 'on', name: 'Line', required: false, of: 'line' },
-  ],
-})
-
-const file = (path: string, more: Partial<ChangedFile> = {}): ChangedFile => ({
-  path,
-  status: 'modified',
-  additions: 1,
-  deletions: 0,
-  patch: '@@ -1,2 +1,3 @@\n one\n+two\n three',
-  viewed: false,
-  can: [
-    action('view_file', {
-      needs: [{ field: 'viewed', name: 'Seen', required: true, of: 'boolean' }],
-    }),
-  ],
-  ...more,
-})
-const part = (files: ChangedFile[], more: Partial<FilesAnswer> = {}) => ({
-  head_sha: 'aaa',
-  version: 'v1',
-  files,
-  total: files.length,
-  threads: [],
-  problems: [],
-  read_at: '2026-12-01T00:00:00Z',
-  refresh_after_ms: 60_000,
-  ...more,
-})
-const answerAt = (
-  head_sha: string,
-  can: ItemAction[] = [REVIEW],
-): ItemAnswer => ({
-  item: {
-    id: 'pull_request:git.example.com/pier/crane#1',
-    kind: 'pull_request',
-    provider: 'made-up',
-    host: 'git.example.com',
-    scope: 'pier/crane',
-    key: '1',
-    label: '#1',
-    url: 'https://git.example.com/pier/crane/1',
-    title: 'Lift more',
-    state: { category: 'open' },
-    created_at: '2026-12-01T00:00:00Z',
-    updated_at: '2026-12-01T00:00:00Z',
-    branch: { head: 'lift', base: 'main', head_sha },
-  },
-  body: { markup: 'markdown', value: '' },
-  talk: [],
-  can,
-  unread: [],
-  problems: [],
-  read_at: '2026-12-01T00:00:00Z',
-  refresh_after_ms: 60_000,
-})
-
-let root: Root
-let place: HTMLElement
-let nearTheEnd: () => void
-
-beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const seen = new Set<IntersectionObserverCallback>()
-  nearTheEnd = () => {
-    for (const callback of [...seen])
-      callback(
-        [{ isIntersecting: true }] as IntersectionObserverEntry[],
-        null as never,
-      )
-  }
-  vi.stubGlobal(
-    'IntersectionObserver',
-    class {
-      constructor(private callback: IntersectionObserverCallback) {}
-      observe() {
-        seen.add(this.callback)
-      }
-      disconnect() {
-        seen.delete(this.callback)
-      }
-    },
-  )
-  localStorage.clear()
-  calls.callWorker.mockReset()
-  calls.runAction.mockReset().mockResolvedValue({})
-  place = document.body.appendChild(document.createElement('div'))
-  root = createRoot(place)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  document.body.replaceChildren()
-  vi.unstubAllGlobals()
-})
-
-const settle = () =>
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  })
-async function show(answer: ItemAnswer, client = new QueryClient()) {
-  await act(async () =>
-    root.render(
-      <QueryClientProvider client={client}>
-        <FilesTab worker="made-up" answer={answer} visible />
-      </QueryClientProvider>,
-    ),
-  )
-  await settle()
-}
-const button = (name: string | RegExp) => {
-  const all = [...document.querySelectorAll<HTMLElement>('button')]
-  const found = all.find((one) => {
-    const label = one.getAttribute('aria-label') ?? one.textContent ?? ''
-    return typeof name === 'string' ? label === name : name.test(label)
-  })
-  if (!found) throw new Error(`No button ${name}`)
-  return found
-}
-const press = async (name: string | RegExp) => {
-  await act(async () => button(name).click())
-  await settle()
-}
-const write = async (text: string) => {
-  const box = place.querySelector('textarea') as HTMLTextAreaElement
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      'value',
-    )?.set?.call(box, text)
-    box.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-}
-const commentOn = async (path: string, line: number, text: string) => {
-  await act(async () => calls.comment(path, line))
-  await write(text)
-  await press('Add to review')
-}
+import { act } from 'react'
+import { expect, it } from 'vitest'
+import type { Talk } from '../../types'
+import {
+  action,
+  answerAt,
+  button,
+  COMMENT,
+  calls,
+  commentOn,
+  file,
+  nearTheEnd,
+  part,
+  place,
+  press,
+  REVIEW,
+  reload,
+  settle,
+  show,
+  write,
+} from './files-tab.fixtures'
 
 it('stops after a part that fails, and goes on when asked to', async () => {
   calls.callWorker
@@ -314,10 +115,9 @@ it('keeps what was written over a reload and a push, and says so', async () => {
   await commentOn('a.ts', 2, 'Kept')
   await act(async () => calls.comment('a.ts', 3))
   await write('Half a sen')
-  expect(place.textContent).not.toContain('may have changed')
+  expect(place.textContent).not.toContain('earlier commit')
 
-  await act(async () => root.unmount())
-  root = createRoot(place)
+  await reload()
   calls.callWorker.mockResolvedValue(
     part([file('a.ts', { patch: '@@ -1,1 +1,2 @@\n one\n+two' })], {
       head_sha: 'bbb',
@@ -325,7 +125,7 @@ it('keeps what was written over a reload and a push, and says so', async () => {
   )
   await show(answerAt('bbb'))
   expect(place.textContent).toContain('Kept')
-  expect(place.textContent).toContain('may have changed')
+  expect(place.textContent).toContain('Written on an earlier commit')
   // Its line is gone, so it is written on below the code.
   expect(place.querySelector('textarea')?.value).toBe('Half a sen')
 })
@@ -398,4 +198,125 @@ it('shows one commit alone, without ticks and comments', async () => {
   expect(place.querySelector('[data-file="b.ts"]')).not.toBeNull()
   expect(place.querySelector('[role=checkbox]')).toBeNull()
   expect(() => button('Comment on a line')).toThrow()
+})
+
+it('reads what is said again after a write, and never the patches', async () => {
+  const talk = (resolved: boolean): Talk => ({
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    on: { path: 'a.ts', new_line: 2, head_sha: 'aaa' },
+    resolved,
+    can: [action('resolve')],
+  })
+  let resolved = false
+  calls.callWorker.mockImplementation(async (_worker, _name, { patches }) =>
+    part([file('a.ts', patches ? {} : { patch: null, viewed: resolved })], {
+      threads: [talk(resolved)],
+      more_threads: resolved ? 2 : 0,
+    }),
+  )
+  await show(answerAt('aaa'))
+  expect(calls.callWorker).toHaveBeenCalledTimes(1)
+  calls.runAction.mockImplementation(async () => {
+    resolved = true
+  })
+  await press('Resolve')
+  expect(calls.callWorker.mock.calls.slice(1)).toEqual([
+    ['made-up', 'files', { id: answerAt('aaa').item.id, head_sha: 'aaa' }],
+  ])
+  // The tick came along, and the patch is still there.
+  expect(place.textContent).toContain('1 / 1 viewed')
+  expect(place.textContent).toContain('2 more conversations')
+  await press('Unfold a.ts')
+  expect(button('Open again')).toBeTruthy()
+  expect(button('Comment on a line')).toBeTruthy()
+})
+
+it('keeps a tick that was made while the conversations are read', async () => {
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    can: [action('resolve')],
+  }
+  let viewed = false
+  const waiting: (() => void)[] = []
+  calls.callWorker.mockImplementation((_worker, _name, { patches }) => {
+    const answer = part([file('a.ts', { viewed })], { threads: [talk] })
+    if (patches) return Promise.resolve(answer)
+    return new Promise((resolve) => waiting.push(() => resolve(answer)))
+  })
+  calls.runAction.mockImplementation(async ({ action: name }) => {
+    if (name === 'view_file') viewed = true
+  })
+  await show(answerAt('aaa'))
+  await press(/^Conversations not on/)
+  await press('Resolve')
+  await act(async () =>
+    place.querySelector<HTMLElement>('[role=checkbox]')?.click(),
+  )
+  await settle()
+  await act(async () => {
+    for (const answer of waiting) answer()
+  })
+  await settle()
+  expect(place.textContent).toContain('1 / 1 viewed')
+})
+
+it('reads the patches again when it goes into another branch now', async () => {
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    can: [action('resolve')],
+  }
+  let version = 'v1'
+  calls.callWorker.mockImplementation(async () =>
+    part([file(`${version}.ts`)], { version, threads: [talk] }),
+  )
+  await show(answerAt('aaa'))
+  version = 'v2'
+  await press(/^Conversations not on/)
+  await press('Resolve')
+  expect(place.querySelector('[data-file="v2.ts"]')).not.toBeNull()
+  // The first part, what is said, and the first part again.
+  expect(calls.callWorker).toHaveBeenCalledTimes(3)
+})
+
+it('says what it can’t show, and whitespace only where it is that', async () => {
+  localStorage.setItem('iii::diff-prefs', '{"diffIgnoreWhitespace":true}')
+  const url = 'https://git.example.com/pier/crane/file'
+  calls.callWorker.mockResolvedValue(
+    part([
+      file('space.ts', { patch: '@@ -1 +1 @@\n-one\n+ one' }),
+      file('merge.ts', {
+        patch: '@@@ -1,1 -1,1 +1,2 @@@\n  one\n++two',
+        url,
+      }),
+      file('broken.ts', { patch: '@@ what @@\n+two' }),
+    ]),
+  )
+  await show(answerAt('aaa'))
+  const said = (path: string) =>
+    place.querySelector(`[data-file="${path}"]`)?.textContent
+  expect(said('space.ts')).toContain('Only whitespace has changed.')
+  for (const path of ['merge.ts', 'broken.ts']) {
+    expect(said(path)).toContain('This change can’t be shown here.')
+    expect(said(path)).not.toContain('whitespace')
+  }
+  expect(place.querySelector(`a[href="${url}"]`)).not.toBeNull()
+})
+
+it('says why a deleted file has no lines', async () => {
+  const none = { patch: null, no_patch: 'none' as const }
+  calls.callWorker.mockResolvedValue(
+    part([
+      file('gone.ts', { ...none, status: 'removed', additions: 0 }),
+      file('new.ts', { ...none, status: 'added', additions: 0 }),
+    ]),
+  )
+  await show(answerAt('aaa'))
+  expect(place.textContent).toContain('A deleted file that was empty')
+  expect(place.textContent).toContain('A new file that is empty')
 })

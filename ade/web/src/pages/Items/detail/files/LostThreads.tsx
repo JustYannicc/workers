@@ -5,7 +5,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { Talk } from '../../types'
 import { useCode } from './code-context'
-import { anchorOf, lineWords } from './lines'
+import { lineWords } from './lines'
 import { OpenThere } from './OpenThere'
 import { ThreadCard } from './ThreadCard'
 
@@ -49,8 +49,9 @@ export function LostThreads({
                 <div key={thread.id}>
                   {thread.on ? (
                     <p className="truncate px-3 text-xs text-ink-faint">
-                      {thread.on.path}
-                      {anchorOf(thread.on) ? `, ${lineWords(thread.on)}` : ''}
+                      {[thread.on.path, lineWords(thread.on)]
+                        .filter(Boolean)
+                        .join(', ')}
                     </p>
                   ) : null}
                   <ThreadCard thread={thread} />

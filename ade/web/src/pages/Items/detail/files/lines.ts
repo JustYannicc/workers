@@ -2,13 +2,19 @@
 import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
 import type { ChangedFile, OnLines } from '../../types'
 import { parsePatch } from './patch'
+import type { DraftComment, ReadDiff } from './review-drafts'
 
-export type Side = NonNullable<SelectedLineRange['side']>
+type Side = NonNullable<SelectedLineRange['side']>
+
+interface Place {
+  side: Side
+  line: number
+}
 
 /** Only lines of a hunk can hold a conversation. */
 export function isInDiff(
   diff: FileDiffMetadata,
-  { side, line }: { side: Side; line: number },
+  { side, line }: Place,
 ): boolean {
   return diff.hunks.some((hunk) =>
     side === 'deletions'
@@ -60,40 +66,64 @@ export function linesOf(diff: FileDiffMetadata): DiffLine[] {
 }
 
 /** Where a line stands in the viewer: an unchanged one on the new side. */
-export function placeOf(line: DiffLine): { side: Side; line: number } {
+export function placeOf(line: DiffLine): Place {
   return line.new === undefined
     ? { side: 'deletions', line: line.old ?? 0 }
     : { side: 'additions', line: line.new }
 }
 
 /** The same for the lines of a conversation; `null` for one on a whole file. */
-export function anchorOf(on: OnLines): { side: Side; line: number } | null {
+export function anchorOf(on: OnLines): Place | null {
   if (on.new_line != null) return { side: 'additions', line: on.new_line }
   if (on.old_line != null) return { side: 'deletions', line: on.old_line }
   return null
 }
 
+/** The first of several lines: on the last one's side where it has one there. */
+function startOf(on: OnLines): Place | null {
+  const { new_line, start_new_line, start_old_line } = on
+  const added: Place | null =
+    start_new_line == null ? null : { side: 'additions', line: start_new_line }
+  const removed: Place | null =
+    start_old_line == null ? null : { side: 'deletions', line: start_old_line }
+  return new_line != null ? (added ?? removed) : (removed ?? added)
+}
+
+/** What the lines say, on one side where both ends have it. */
+function textOf(span: readonly DiffLine[]): string {
+  const [first, last] = [span[0], span[span.length - 1]]
+  const side = (['new', 'old'] as const).find(
+    (one) => first[one] !== undefined && last[one] !== undefined,
+  )
+  return span
+    .filter((line) => !side || line[side] !== undefined)
+    .map(({ text }) => text)
+    .join('')
+}
+
 /**
- * What a comment on the selected lines is on, for the service. `null` when
- * they aren't all in one hunk: no service takes a comment there.
+ * What a comment on the selected lines is on, for the service, and what they
+ * say. `null` when they aren't all in one hunk: no service takes a comment
+ * there.
  */
 export function onOf(
   file: ChangedFile,
   range: SelectedLineRange,
-  read: { head_sha: string; version?: string | null },
-): OnLines | null {
+  read: ReadDiff,
+): { on: OnLines; lines: string } | null {
   // From the whole patch: with whitespace hidden, a changed pair looks like
   // an unchanged line.
-  const lines = linesOf(parsePatch(file))
+  const all = linesOf(parsePatch(file))
   const indexOf = (side: Side | undefined, number: number) =>
-    lines.findIndex((line) =>
+    all.findIndex((line) =>
       side === 'deletions' ? line.old === number : line.new === number,
     )
   const one = indexOf(range.side, range.start)
   const other = indexOf(range.endSide ?? range.side, range.end)
   if (one < 0 || other < 0) return null
-  const first = lines[Math.min(one, other)]
-  const last = lines[Math.max(one, other)]
+  const span = all.slice(Math.min(one, other), Math.max(one, other) + 1)
+  const first = span[0]
+  const last = span[span.length - 1]
   if (first.hunk !== last.hunk) return null
   const on: OnLines = {
     path: file.path,
@@ -103,28 +133,51 @@ export function onOf(
     ...(last.old === undefined ? {} : { old_line: last.old }),
     ...(last.new === undefined ? {} : { new_line: last.new }),
   }
-  if (one === other) return on
-  // The first selected line that is on the last one's side.
-  const chosen = lines.slice(Math.min(one, other), Math.max(one, other) + 1)
-  const side = last.new === undefined ? 'old' : 'new'
-  const start = chosen.find((line) => line[side] !== undefined)
-  if (!start || start === last) return on
-  if (last.old !== undefined && start.old !== undefined)
-    on.start_old_line = start.old
-  if (last.new !== undefined && start.new !== undefined)
-    on.start_new_line = start.new
-  return on
+  if (first !== last) {
+    // On the last one's side, or on the only one it has: all that is marked
+    // is sent.
+    if (last.old !== undefined || first.new === undefined)
+      on.start_old_line = first.old
+    if (last.new !== undefined || first.old === undefined)
+      on.start_new_line = first.new
+  }
+  return { on, lines: textOf(span) }
 }
 
-/** `12`, or `8 to 12`. */
+/**
+ * The same lines in the diff on the screen, for a comment written on another
+ * one; `null` when they no longer say the same.
+ */
+export function placeAgain(
+  file: ChangedFile,
+  { on, lines }: Pick<DraftComment, 'on' | 'lines'>,
+  read: ReadDiff,
+): OnLines | null {
+  const end = anchorOf(on)
+  if (!end || lines === undefined) return null
+  const start = startOf(on) ?? end
+  const range = {
+    start: start.line,
+    side: start.side,
+    end: end.line,
+    endSide: end.side,
+  }
+  const now = onOf(file, range, read)
+  return now?.lines === lines ? now.on : null
+}
+
+/** `line 12`, `lines 8 to 12`, or `old line 8 to line 12`. */
 export function lineWords(on: OnLines): string {
-  const isNew = on.new_line != null
-  const end = isNew ? on.new_line : on.old_line
-  const start = isNew ? on.start_new_line : on.start_old_line
-  const which = isNew ? '' : 'old '
-  return start == null || start === end
-    ? `${which}line ${end}`
-    : `${which}lines ${start} to ${end}`
+  const end = anchorOf(on)
+  if (!end) return ''
+  const start = startOf(on) ?? end
+  const old = ({ side }: Place) => (side === 'deletions' ? 'old ' : '')
+  const last = `${old(end)}line ${end.line}`
+  if (start.side !== end.side)
+    return `${old(start)}line ${start.line} to ${last}`
+  return start.line === end.line
+    ? last
+    : `${old(end)}lines ${start.line} to ${end.line}`
 }
 
 /**

@@ -1,6 +1,7 @@
 import type { CodeViewDiffItem } from '@pierre/diffs'
 import { createContext, use } from 'react'
-import type { ChangedFile, ItemAction, ItemAnswer } from '../../types'
+import type { ChangedFile, ItemAction, ItemAnswer, OnLines } from '../../types'
+import type { ReadDiff } from './review-drafts'
 import type { Notes } from './threads'
 
 /** A file in the viewer, with what its head shows. */
@@ -17,7 +18,10 @@ export interface Code {
   answer: ItemAnswer
   /** Where the drafts of this item are kept. */
   drafts: string
-  head: string
+  /** The whole change as it was read, also while one commit is shown. */
+  read: ReadDiff
+  /** Where a comment on an earlier commit can go now, by its id. */
+  again: ReadonlyMap<string, OnLines>
   canComment: boolean
   /** Folds or unfolds one file. */
   fold: (path: string, folded: boolean) => void
@@ -26,12 +30,11 @@ export interface Code {
   load: (path: string) => void
   /** Starts to choose lines with the keyboard. */
   choose: (path: string) => void
-  /** Does it, after a question where the action wants one; `false`: it was
-   * called off. Then the item is read again, whatever became of it. */
+  /** One write, see `use-act.tsx`. */
   act: (
     action: ItemAction,
-    extra: Record<string, unknown>,
     title: string,
+    work: () => Promise<void>,
   ) => Promise<boolean>
   next: {
     more: boolean

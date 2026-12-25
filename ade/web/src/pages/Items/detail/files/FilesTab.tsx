@@ -28,7 +28,13 @@ import { NO_FOLDS, withFold } from './folds'
 import { LostThreads } from './LostThreads'
 import { oldTextOf, onOf } from './lines'
 import { ReviewBar } from './ReviewBar'
-import { changeDrafts, draftsKey, NO_DRAFTS, useDrafts } from './review-drafts'
+import {
+  changeDrafts,
+  draftsKey,
+  NO_DRAFTS,
+  type ReadDiff,
+  useDrafts,
+} from './review-drafts'
 import { useAct } from './use-act'
 import { useCodeFiles } from './use-code-files'
 import { useCodeItems } from './use-code-items'
@@ -71,17 +77,19 @@ export function FilesTab({
   // One that a force-push took away counts as all of them.
   const commit = commits.find(({ sha }) => sha === chosen)
 
-  const { act, ask, readAgain, dialog } = useAct(worker, item)
+  const { act, dialog } = useAct(worker, item)
   const { isViewed, hasChanged, tick } = useTicks(worker, item.id, setNotice)
   const code = useCodeFiles(worker, item.id, head, commit?.sha, visible)
-  const { query, files, problem, first, threads, large, load } = code
+  const { query, files, problem, first, whole, said, large, load } = code
+  const read: ReadDiff = whole ?? { head_sha: head ?? '' }
   const written = useDrafts(drafts)
   const hideWhitespace = whitespace ?? prefs.diffIgnoreWhitespace
-  const { items, lost, writingIsLost } = useCodeItems({
+  const { items, lost, writingIsLost, again } = useCodeItems({
     files,
     large,
-    threads,
+    threads: said.threads,
     drafts: commit ? NO_DRAFTS : written,
+    read,
     folds,
     hideWhitespace,
     isViewed,
@@ -152,7 +160,8 @@ export function FilesTab({
   const context: Code = {
     answer,
     drafts,
-    head: first.head_sha,
+    read,
+    again,
     canComment: canComment && !written.writing,
     fold,
     tick: (file, viewed) => {
@@ -184,12 +193,17 @@ export function FilesTab({
 
   const comment = (path: string, range: SelectedLineRange) => {
     const file = items.find(({ id }) => id === path)?.file
-    const on = file && onOf(file, range, first)
+    const found = file && onOf(file, range, first)
     setNotice(
-      on ? null : 'A comment goes on lines of one changed part, not around it.',
+      found
+        ? null
+        : 'A comment goes on lines of one changed part, not around it.',
     )
-    if (on)
-      changeDrafts(drafts, (now) => ({ ...now, writing: { on, body: '' } }))
+    if (found)
+      changeDrafts(drafts, (now) => ({
+        ...now,
+        writing: { ...found, body: '' },
+      }))
   }
   const loadLines = async (diff: FileDiffMetadata) => {
     try {
@@ -219,6 +233,8 @@ export function FilesTab({
     isViewed,
     onSelect: select,
   }
+  // Not when only the next part failed: that is said at the end.
+  const isOldCode = problem !== null && !query.isFetchNextPageError
   const hasTicks = files.some((file) => findAction(file.can, 'view_file'))
   const allFolded = items.every(({ collapsed }) => collapsed)
   return (
@@ -242,24 +258,28 @@ export function FilesTab({
         />
         <Troubles
           texts={[
-            ...(query.data?.pages ?? []).flatMap(({ problems }) =>
+            ...[...(query.data?.pages ?? []), said].flatMap(({ problems }) =>
               problems.map(({ message }) => message),
             ),
-            ...(first.late
-              ? [`Read a while ago: ${first.late.problem.message}`]
+            ...(said.late
+              ? [`Read a while ago: ${said.late.problem.message}`]
               : []),
-            ...(problem && !query.isFetchNextPageError
-              ? [`This may be old: ${problem.message}`]
+            ...(isOldCode ? [`This may be old: ${problem.message}`] : []),
+            ...(said.failed
+              ? [`The conversations may be old: ${said.failed.message}`]
               : []),
             ...(notice ? [notice] : []),
           ]}
           onRetry={
-            problem && !query.isFetchNextPageError
-              ? () => void query.refetch()
+            isOldCode || said.failed
+              ? () => {
+                  if (isOldCode) void query.refetch()
+                  if (said.failed) said.readAgain()
+                }
               : undefined
           }
         />
-        <LostThreads threads={lost} missing={first.more_threads ?? 0} />
+        <LostThreads threads={lost} missing={said.missing} />
         <div className="flex min-h-0 flex-1">
           <DiffView
             ref={view}
@@ -278,8 +298,6 @@ export function FilesTab({
         </div>
         <ReviewBar
           way={way}
-          ask={ask}
-          readAgain={readAgain}
           writingIsLost={writingIsLost || (!!commit && !!written.writing)}
         />
       </div>

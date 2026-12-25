@@ -1,17 +1,20 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { Circle, CircleCheck } from '@iii-workers/icons'
 import { useState } from 'react'
-import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
-import { Markdown } from '@/lib/markdown'
+import { runAction } from '../../api/calls'
 import { Age, PersonLabel } from '../../list/presentation'
-import type { ItemText, Talk, TalkReply } from '../../types'
+import type { ItemAction, Talk, TalkReply } from '../../types'
 import { findAction } from '../allowed-actions'
 import { clearDraft, useDraft } from '../drafts'
-import { failureOf, textField } from './actions'
+import { SaidText } from '../SaidText'
+import { useWrites } from '../writes'
+import { failureOf, NotSent, STILL_SENDING, textField } from './actions'
 import { CommentForm } from './CommentForm'
 import { useCode } from './code-context'
 import { OpenThere } from './OpenThere'
+import { ReasonButton } from './ReasonButton'
+import { readDrafts } from './review-drafts'
 
 export const CARD =
   'mx-3 my-2 rounded-lg border border-border bg-panel p-3 text-body text-ink'
@@ -22,7 +25,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
   const [written, setWritten] = useDraft(drafts, thread.id)
   const [open, setOpen] = useState(!thread.resolved)
   const [writing, setWriting] = useState(written !== '')
-  const [busy, setBusy] = useState(false)
+  const waits = useWrites(drafts).busy ? STILL_SENDING : undefined
   const [failed, setFailed] = useState<string | null>(null)
   const reply = findAction(thread.can, 'comment')
   const resolve = findAction(thread.can, 'resolve')
@@ -33,15 +36,23 @@ export function ThreadCard({ thread }: { thread: Talk }) {
   /** Whether it was done. A failure stays in sight, and so does the text. */
   const doIt = async (...args: Parameters<typeof act>) => {
     setFailed(null)
-    setBusy(true)
     try {
       return await act(...args)
     } catch (error) {
       setFailed(failureOf(error))
       return false
-    } finally {
-      setBusy(false)
     }
+  }
+  const answer = async (action: ItemAction) => {
+    const done = await doIt(action, 'Post this answer?', async () => {
+      if (readDrafts(drafts).answers[thread.id] !== written)
+        throw new NotSent(
+          'This answer was sent or changed in another window. Nothing was sent.',
+        )
+      await runAction(action, { [textField(action)]: written.trim() })
+      clearDraft(drafts, thread.id, written)
+    })
+    if (done) setWriting(false)
   }
 
   return (
@@ -62,24 +73,23 @@ export function ThreadCard({ thread }: { thread: Talk }) {
         </Pressable>
         {thread.on?.outdated ? <span>Outdated</span> : null}
         {resolve ? (
-          <Button
+          <ReasonButton
             size="xs"
             variant="ghost"
             className="ml-auto"
-            disabled={busy || !!resolve.blocked}
-            title={resolve.blocked?.why}
+            why={resolve.blocked?.why ?? waits}
             onClick={() =>
               void doIt(
                 resolve,
-                {},
                 thread.resolved
                   ? 'Open this conversation again?'
                   : 'Resolve this conversation?',
+                async () => void (await runAction(resolve)),
               )
             }
           >
             {thread.resolved ? 'Open again' : 'Resolve'}
-          </Button>
+          </ReasonButton>
         ) : null}
       </div>
       {open ? (
@@ -114,24 +124,19 @@ export function ThreadCard({ thread }: { thread: Talk }) {
               submit="Answer"
               text={written}
               onText={setWritten}
+              why={reply.blocked?.why ?? waits}
               onCancel={() => setWriting(false)}
-              onSubmit={async () => {
-                const extra = { [textField(reply)]: written.trim() }
-                if (!(await doIt(reply, extra, 'Post this answer?'))) return
-                clearDraft(drafts, thread.id, written)
-                setWriting(false)
-              }}
+              onSubmit={() => answer(reply)}
             />
           ) : (
-            <Button
+            <ReasonButton
               size="xs"
               variant="ghost"
-              disabled={!!reply.blocked}
-              title={reply.blocked?.why}
+              why={reply.blocked?.why}
               onClick={() => setWriting(true)}
             >
               {written ? 'Go on with your answer' : 'Answer'}
-            </Button>
+            </ReasonButton>
           )}
         </div>
       ) : null}
@@ -142,20 +147,5 @@ export function ThreadCard({ thread }: { thread: Talk }) {
 function Said({ body, hidden }: Pick<TalkReply, 'body' | 'hidden'>) {
   if (hidden)
     return <p className="mt-1 text-xs text-ink-faint">Hidden: {hidden}</p>
-  return body ? <Words {...body} /> : null
-}
-
-function Words({ markup, value, cut }: ItemText) {
-  return (
-    <div className="chat-prose [&_p:first-child]:mt-0! [&_p:last-child]:mb-0! mt-1 min-w-0 text-body">
-      {markup === 'markdown' ? (
-        <Markdown>{value}</Markdown>
-      ) : (
-        <p className="whitespace-pre-wrap">{value}</p>
-      )}
-      {cut ? (
-        <p className="text-xs text-ink-faint">The rest is on the service.</p>
-      ) : null}
-    </div>
-  )
+  return body ? <SaidText text={body} className="mt-1 text-body" /> : null
 }

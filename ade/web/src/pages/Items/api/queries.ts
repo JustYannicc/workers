@@ -143,6 +143,12 @@ export function useItemFiles(
   })
 }
 
+export const threadsKey = (
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+) => [ROOT, 'threads', worker, id, headSha]
+
 /**
  * The threads and ticks as they are now, without the patches: those can't
  * change for one commit, and are far more to send. Starts with what the first
@@ -155,7 +161,7 @@ export function useItemThreads(
   first: FilesAnswer | undefined,
   visible: boolean,
 ) {
-  const queryKey = [ROOT, 'threads', worker, id, headSha]
+  const queryKey = threadsKey(worker, id, headSha)
   return useQuery({
     queryKey,
     queryFn: () =>

@@ -5,6 +5,7 @@ import {
   MessageSquare,
   MessageSquarePlus,
 } from '@iii-workers/icons'
+import { useId } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { IconButton } from '@/components/ui/IconButton'
@@ -68,6 +69,7 @@ export function FileMeta({ item }: { item: CodeItem }) {
 
 function ViewedBox({ item: { file, viewed, changed } }: { item: CodeItem }) {
   const { tick } = useCode()
+  const reason = useId()
   const action = findAction(file.can, 'view_file')
   if (!action) return null
   const why = action.blocked?.why
@@ -79,9 +81,15 @@ function ViewedBox({ item: { file, viewed, changed } }: { item: CodeItem }) {
           changed ? `Viewed ${file.path}, changed since` : `Viewed ${file.path}`
         }
         checked={viewed}
+        aria-describedby={why ? reason : undefined}
         disabled={!!why}
         onCheckedChange={(next) => tick(file, next)}
       />
+      {why ? (
+        <span id={reason} className="sr-only">
+          {why}
+        </span>
+      ) : null}
       {changed ? (
         <span className="text-warn">Changed</span>
       ) : (

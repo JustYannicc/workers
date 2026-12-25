@@ -1,5 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { KeyCombo } from '@/components/ui/KeyCombo'
@@ -10,6 +10,8 @@ export function CommentForm({
   onText,
   label,
   submit,
+  why,
+  discards = false,
   onSubmit,
   onCancel,
 }: {
@@ -18,13 +20,19 @@ export function CommentForm({
   label: string
   /** The word on the button. */
   submit: string
+  /** Why it can't be sent now. */
+  why?: string
+  /** Cancelling throws the text away: Escape then only leaves the field. */
+  discards?: boolean
   /** While a promise runs, nothing can be sent a second time. */
   onSubmit: () => void | Promise<void>
   onCancel: () => void
 }) {
   const [sending, setSending] = useState(false)
+  const reason = useId()
+  const waits = sending ? undefined : why
   const send = async () => {
-    if (sending || !text.trim()) return
+    if (sending || why || !text.trim()) return
     setSending(true)
     try {
       await onSubmit()
@@ -47,7 +55,8 @@ export function CommentForm({
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
-            onCancel()
+            if (discards && text.trim()) event.currentTarget.blur()
+            else onCancel()
           } else if (
             event.key === 'Enter' &&
             (event.metaKey || event.ctrlKey)
@@ -59,14 +68,21 @@ export function CommentForm({
       />
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         <span className="mr-auto text-meta text-ink-ghost">
-          <KeyCombo binding="mod+enter" /> to send
+          {waits ? (
+            <span id={reason}>{waits}</span>
+          ) : (
+            <>
+              <KeyCombo binding="mod+enter" /> to send
+            </>
+          )}
         </span>
         <Button size="xs" variant="ghost" onClick={onCancel}>
-          Cancel
+          {discards && text.trim() ? 'Discard' : 'Cancel'}
         </Button>
         <Button
           size="xs"
-          disabled={sending || !text.trim()}
+          disabled={sending || !!why || !text.trim()}
+          aria-describedby={waits ? reason : undefined}
           onClick={() => void send()}
         >
           {sending ? 'Sending…' : submit}

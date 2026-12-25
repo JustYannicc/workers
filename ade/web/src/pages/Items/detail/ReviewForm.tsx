@@ -1,4 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
+import { useQueryClient } from '@tanstack/react-query'
 import { type RefObject, useId, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -9,8 +10,16 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Textarea } from '@/components/shadcn/textarea'
+import { threadsKey } from '../api/queries'
+import type { FilesAnswer } from '../types'
 import { clearDraft, REVIEW, useDraft } from './drafts'
-import { dropComments, useDrafts } from './files/review-drafts'
+import {
+  type DraftComment,
+  dropComments,
+  forDiff,
+  readDrafts,
+  useDrafts,
+} from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { reviewSteps, verdictsOf } from './review-steps'
 
@@ -22,9 +31,20 @@ export function ReviewForm({
   textarea: RefObject<HTMLTextAreaElement | null>
   onSent: () => void
 }) {
-  const { answer, drafts, busy, run, ask } = useItemActions()
+  const { worker, answer, drafts, busy, run, ask } = useItemActions()
   const [text, setText] = useDraft(drafts, REVIEW)
-  const { comments } = useDrafts(drafts)
+  const { comments: all } = useDrafts(drafts)
+  const queries = useQueryClient()
+  const head = answer.item.branch?.head_sha ?? ''
+  /** Those that can still go to their lines in the code as it is loaded. */
+  const placed = (waiting: readonly DraftComment[]) =>
+    forDiff(waiting, {
+      head_sha: head,
+      version: queries.getQueryData<FilesAnswer>(
+        threadsKey(worker, answer.item.id, head),
+      )?.version,
+    })
+  const { ready: comments, old } = placed(all)
   const verdicts = verdictsOf(answer.can)
   const [picked, setPicked] = useState(verdicts[0]?.id)
   const label = useId()
@@ -54,7 +74,17 @@ export function ReviewForm({
         })
         return onSent()
       }
-      const { became } = await run(action, extra, undefined, () => {
+      const still = () => {
+        const { ready: waiting } = placed(readDrafts(drafts).comments)
+        const mine = waiting.filter(({ id }) => sent.includes(id))
+        if (mine.length === sent.length) return extra
+        const isEmpty =
+          mine.length === 0 &&
+          (step !== steps.at(-1) || (!words && verdict.id !== 'approve'))
+        if (isEmpty) return null
+        return reviewSteps(answer.can, verdict, words, mine)[0].extra
+      }
+      const { became } = await run(action, still, undefined, () => {
         dropComments(drafts, sent)
         if (step === steps.at(-1)) clearDraft(drafts, REVIEW, text)
       })
@@ -89,6 +119,9 @@ export function ReviewForm({
       <p className="text-xs text-ink-faint">
         {comments.length > 0
           ? `With ${comments.length === 1 ? '1 comment' : `${comments.length} comments`} on lines. `
+          : null}
+        {old.length > 0
+          ? `${old.length === 1 ? '1 was' : `${old.length} were`} written on an earlier commit and stay${old.length === 1 ? 's' : ''} in the code tab. `
           : null}
         It is for commit <code>{answer.item.branch?.head_sha.slice(0, 7)}</code>
         .

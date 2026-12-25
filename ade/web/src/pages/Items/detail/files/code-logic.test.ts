@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ChangedFile, OnLines, Talk } from '../../types'
 import { isFolded, NO_FOLDS, withFold } from './folds'
-import { linesOf, oldTextOf, onOf } from './lines'
+import { linesOf, lineWords, oldTextOf, onOf, placeAgain } from './lines'
 import { parsePatch, whyNoPatch } from './patch'
+import { forDiff } from './review-drafts'
 import { placeNotes, threadsByPath } from './threads'
 import { createTicks } from './ticks'
 import { treeRows } from './tree'
@@ -98,7 +99,7 @@ describe('the lines a comment is on', () => {
     side: 'additions' | 'deletions',
     end = start,
     endSide = side,
-  ) => onOf(changed(), { start, side, end, endSide }, READ)
+  ) => onOf(changed(), { start, side, end, endSide }, READ)?.on ?? null
 
   it('has the new line, the old one, or both', () => {
     const base = { path: 'src/a.ts', head_sha: 'aaa', version: 'v7' }
@@ -113,6 +114,75 @@ describe('the lines a comment is on', () => {
     expect(at(3, 'additions', 1)).toMatchObject(range)
     expect(at(4, 'additions', 12)).toBeNull()
     expect(at(8, 'additions')).toBeNull()
+  })
+
+  it('takes all that is marked, also from one side to the other', () => {
+    const mixed = at(2, 'deletions', 3, 'additions')
+    expect(mixed).toEqual({
+      path: 'src/a.ts',
+      ...READ,
+      start_old_line: 2,
+      new_line: 3,
+    })
+    expect(mixed && lineWords(mixed)).toBe('old line 2 to line 3')
+    // From an added line to one that is removed further down.
+    const patch = '@@ -1,3 +1,3 @@\n+new\n one\n-two\n three'
+    const range = {
+      start: 1,
+      side: 'additions',
+      end: 2,
+      endSide: 'deletions',
+    } as const
+    expect(onOf(changed({ patch }), range, READ)?.on).toEqual({
+      path: 'src/a.ts',
+      ...READ,
+      start_new_line: 1,
+      old_line: 2,
+    })
+  })
+})
+
+describe('a comment on an earlier commit', () => {
+  const NEXT = { head_sha: 'bbb', version: 'v7' }
+  const on = (start: number, end: number) => {
+    const found = onOf(
+      changed(),
+      { start, end, side: 'additions', endSide: 'additions' },
+      READ,
+    )
+    if (!found) throw new Error('Not in the diff')
+    return found
+  }
+
+  it('is left out of what is sent, also when only the base is another', () => {
+    const draft = (id: string, read: typeof READ) => ({
+      id,
+      body: id,
+      on: { path: 'src/a.ts', new_line: 3, ...read },
+    })
+    const all = [
+      draft('now', NEXT),
+      draft('earlier', READ),
+      draft('other base', { ...NEXT, version: 'v6' }),
+    ]
+    const { ready, old } = forDiff(all, NEXT)
+    expect(ready.map(({ id }) => id)).toEqual(['now'])
+    expect(old.map(({ id }) => id)).toEqual(['earlier', 'other base'])
+    // One without a version isn't known to be of another diff.
+    expect(forDiff(all, { head_sha: 'bbb' }).ready).toHaveLength(2)
+  })
+
+  it('goes on the same lines again only while they say the same', () => {
+    const other = changed({ patch: PATCH.replace('two and a half', 'three') })
+    expect(placeAgain(changed(), on(2, 3), NEXT)).toEqual({
+      ...on(2, 3).on,
+      head_sha: 'bbb',
+    })
+    expect(placeAgain(other, on(2, 3), NEXT)).toBeNull()
+    expect(placeAgain(other, on(2, 2), NEXT)).not.toBeNull()
+    // The same number, but it is no longer in the diff.
+    const gone = changed({ patch: '@@ -20 +20 @@\n-a\n+b' })
+    expect(placeAgain(gone, on(2, 2), NEXT)).toBeNull()
   })
 })
 

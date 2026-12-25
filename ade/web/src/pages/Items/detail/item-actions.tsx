@@ -34,7 +34,9 @@ export interface ItemActions {
   /** `about`: the entry of the conversation. */
   run: (
     action: ItemAction,
-    extra?: Extra,
+    /** As a function when it comes from drafts: another window may have sent
+     * them by the time this one may write. `null`: nothing is left to send. */
+    extra?: Extra | (() => Extra | null),
     about?: string,
     /** Once it is there, however late that is known. */
     onDone?: () => void,
@@ -72,7 +74,7 @@ export function ItemActionsProvider({
   const { busy, last } = useWrites(key)
   const [question, setQuestion] = useState<Question | null>(null)
 
-  const run: ItemActions['run'] = async (action, extra = {}, about, onDone) => {
+  const run: ItemActions['run'] = async (action, what = {}, about, onDone) => {
     const before = latest
     let outcome: Outcome = {
       became: 'refused',
@@ -80,6 +82,11 @@ export function ItemActionsProvider({
     }
     await alone(key, action, async () => {
       setLast(key, null)
+      const extra = typeof what === 'function' ? what() : what
+      if (extra === null) {
+        outcome = { became: 'done', text: 'It was sent from another window.' }
+        return
+      }
       let failure: unknown = null
       let said: unknown = null
       try {

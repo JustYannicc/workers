@@ -1,11 +1,12 @@
 import type { FileDiffMetadata } from '@pierre/diffs'
 import { useState } from 'react'
-import type { ChangedFile, Talk } from '../../types'
+import type { ChangedFile, OnLines, Talk } from '../../types'
 import type { CodeItem } from './code-context'
 import { type Folds, isFolded } from './folds'
 import { createKeeper } from './keep'
+import { placeAgain } from './lines'
 import { parsePatch, whyNoPatch } from './patch'
-import type { ReviewDrafts } from './review-drafts'
+import { isOld, type ReadDiff, type ReviewDrafts } from './review-drafts'
 import { placeNotes, threadsByPath } from './threads'
 
 interface Large {
@@ -20,6 +21,7 @@ export function useCodeItems({
   large,
   threads,
   drafts,
+  read,
   folds,
   hideWhitespace,
   isViewed,
@@ -30,13 +32,22 @@ export function useCodeItems({
   large: ReadonlyMap<string, Large>
   threads: readonly Talk[]
   drafts: ReviewDrafts
+  read: ReadDiff
   folds: Folds
   hideWhitespace: boolean
   isViewed: (file: ChangedFile) => boolean
   hasChanged: (file: ChangedFile) => boolean
-}): { items: CodeItem[]; lost: Talk[]; writingIsLost: boolean } {
+}): {
+  items: CodeItem[]
+  lost: Talk[]
+  writingIsLost: boolean
+  /** Where comments on an earlier commit can go now, by their id. */
+  again: Map<string, OnLines>
+} {
   const [keepDiff] = useState(() => createKeeper<FileDiffMetadata>())
   const [keepItem] = useState(() => createKeeper<CodeItem>())
+  const [keepPlace] = useState(() => createKeeper<OnLines | null>())
+  const again = new Map<string, OnLines>()
   const byPath = threadsByPath(files, threads)
   const lost = threads.filter(
     ({ on }) =>
@@ -51,20 +62,33 @@ export function useCodeItems({
     const file = whole?.file
       ? { ...listed, patch: whole.file.patch, no_patch: whole.file.no_patch }
       : listed
-    const read = (quiet: boolean) =>
+    const parsed = (quiet: boolean) =>
       keepDiff(
         `${quiet ? 'quiet' : 'whole'} ${path}`,
         [file.patch, file.status, file.was],
         () => parsePatch(file, quiet),
       )
-    const diff = read(hideWhitespace)
+    const diff = parsed(hideWhitespace)
     const placed = placeNotes(file, diff, byPath.get(path) ?? [], drafts)
     lost.push(...placed.lost)
+    for (const draft of drafts.comments) {
+      if (draft.on.path !== path || !isOld(draft.on, read)) continue
+      const on = keepPlace(
+        draft.id,
+        [draft, file.patch, read.head_sha, read.version],
+        () => placeAgain(file, draft, read),
+      )
+      if (on) again.set(draft.id, on)
+    }
 
     const why =
       whole?.failed ??
       whyNoPatch(file) ??
-      (diff.hunks.length === 0 ? 'Only whitespace has changed.' : null)
+      (diff.hunks.length > 0
+        ? null
+        : hideWhitespace && parsed(false).hunks.length > 0
+          ? 'Only whitespace has changed.'
+          : 'This change can’t be shown here.')
     const viewed = isViewed(listed)
     const changed = hasChanged(listed)
     const loading = whole?.loading ?? false
@@ -95,11 +119,12 @@ export function useCodeItems({
         id: path,
         type: 'diff',
         fileDiff: diff,
-        // Line 0 stands above the lines, also when there are none.
+        // Line 0 stands above the lines, also when there are none. A deleted
+        // file has nothing on the new side, not even this.
         annotations: why
           ? [
               {
-                side: 'additions',
+                side: file.status === 'removed' ? 'deletions' : 'additions',
                 lineNumber: 0,
                 metadata: { threads: [], drafts: [], why },
               },
@@ -121,5 +146,6 @@ export function useCodeItems({
     items: keepList('', items, () => items),
     lost,
     writingIsLost,
+    again,
   }
 }

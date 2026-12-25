@@ -4,13 +4,21 @@ import type { LineComment, OnLines } from '../../types'
 
 export interface DraftComment extends LineComment {
   id: string
+  /** What its lines said when it was written. */
+  lines?: string
+}
+
+/** Which diff is on the screen. */
+export interface ReadDiff {
+  head_sha: string
+  version?: string | null
 }
 
 /** What somebody has written on one item and not sent. */
 export interface ReviewDrafts {
   comments: DraftComment[]
   /** The comment being written; it stands on a line like the others. */
-  writing?: { on: OnLines; body: string }
+  writing?: Omit<DraftComment, 'id'>
   /** Answers being written, by the id of their thread. */
   answers: Record<string, string>
 }
@@ -87,7 +95,7 @@ export function keepComment(key: string): void {
   changeDrafts(key, ({ writing, ...drafts }) => {
     const body = writing?.body.trim()
     if (!writing || !body) return drafts
-    const comment = { id: crypto.randomUUID(), on: writing.on, body }
+    const comment = { ...writing, id: crypto.randomUUID(), body }
     return { ...drafts, comments: [...drafts.comments, comment] }
   })
 }
@@ -97,6 +105,35 @@ export function dropComments(key: string, ids: readonly string[]): void {
     ...drafts,
     comments: drafts.comments.filter(({ id }) => !ids.includes(id)),
   }))
+}
+
+/** Puts one on the diff that is on the screen now. */
+export function moveComment(key: string, id: string, on: OnLines): void {
+  changeDrafts(key, (drafts) => ({
+    ...drafts,
+    comments: drafts.comments.map((one) =>
+      one.id === id ? { ...one, on } : one,
+    ),
+  }))
+}
+
+/** Written on another diff than this one: a service refuses it. */
+export const isOld = (on: OnLines, read: ReadDiff): boolean =>
+  on.head_sha !== read.head_sha ||
+  (!!on.version && !!read.version && on.version !== read.version)
+
+/**
+ * The comments that can be sent for a diff, and those that stay: with an old
+ * one among them, a service refuses the whole review.
+ */
+export function forDiff(
+  comments: readonly DraftComment[],
+  read: ReadDiff,
+): { ready: DraftComment[]; old: DraftComment[] } {
+  return {
+    ready: comments.filter(({ on }) => !isOld(on, read)),
+    old: comments.filter(({ on }) => isOld(on, read)),
+  }
 }
 
 export function setAnswer(key: string, thread: string, body: string): void {

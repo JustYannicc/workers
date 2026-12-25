@@ -6,6 +6,16 @@ import { findAction } from '../allowed-actions'
 import { failureOf } from './actions'
 import { createTicks } from './ticks'
 
+const withTick = (answer: FilesAnswer, path: string, viewed: boolean) =>
+  answer.files.some((file) => file.path === path)
+    ? {
+        ...answer,
+        files: answer.files.map((file) =>
+          file.path === path ? { ...file, viewed, changed_since: false } : file,
+        ),
+      }
+    : answer
+
 /** The "Viewed" boxes of one item. */
 export function useTicks(
   worker: string,
@@ -15,26 +25,24 @@ export function useTicks(
   const queries = useQueryClient()
   const [ticks] = useState(() =>
     createTicks({
-      done: (path, viewed) =>
+      done: (path, viewed) => {
         queries.setQueriesData<InfiniteData<FilesAnswer>>(
           { queryKey: ['items', 'files', worker, id] },
           (data) =>
             data && {
               ...data,
-              pages: data.pages.map((page) =>
-                page.files.some((file) => file.path === path)
-                  ? {
-                      ...page,
-                      files: page.files.map((file) =>
-                        file.path === path
-                          ? { ...file, viewed, changed_since: false }
-                          : file,
-                      ),
-                    }
-                  : page,
-              ),
+              pages: data.pages.map((page) => withTick(page, path, viewed)),
             },
-        ),
+        )
+        const threads = { queryKey: ['items', 'threads', worker, id] }
+        // One that began before this tick would take it back.
+        const isReading = queries.isFetching(threads) > 0
+        queries.setQueriesData<FilesAnswer>(
+          threads,
+          (data) => data && withTick(data, path, viewed),
+        )
+        if (isReading) void queries.invalidateQueries(threads)
+      },
       failed: (path, error) =>
         onFailure(`“Viewed” wasn’t kept for ${path}. ${failureOf(error)}`),
     }),
