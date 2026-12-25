@@ -26,6 +26,7 @@ import {
   insertLines,
   markAsDictation,
   markPlace,
+  sharedMarks,
   takesLines,
 } from './place'
 
@@ -108,7 +109,6 @@ function putWords(
   editor: Editor,
   text: string,
   range: { from: number; to: number },
-  marks: readonly Mark[],
   write: () => void,
   dictation?: Dictation,
 ): EditorWords {
@@ -136,12 +136,20 @@ function putWords(
         $from.parent.type === kind &&
         $from.sameParent(doc.resolve(at.to))
       const blocks = wasLine && !isLine ? blocksOf(editor, at) : null
+      // The line they stood in front of takes the sentence in again.
+      const line =
+        blocks && !next.includes('\n') && blocks.to < at.to
+          ? { from: at.to, to: at.to }
+          : null
       const swap = () =>
-        blocks
-          ? rewriteBlocks(editor, next, blocks, dictation)
-          : writeWords(editor, next, at, marks, dictation)
+        line && blocks
+          ? insertLines(editor, next, line, [], dictation, blocks)
+          : blocks
+            ? rewriteBlocks(editor, next, blocks, dictation)
+            : writeWords(editor, next, at, sharedMarks(doc, at), dictation)
       words.release()
-      words = followWords(editor, blocks ?? at, () =>
+      const over = line && blocks ? { from: blocks.from, to: at.to } : blocks
+      words = followWords(editor, over ?? at, () =>
         keepingSelection(editor, swap),
       )
       remember(next)
@@ -186,7 +194,7 @@ export function holdEditorPlace(
       const put = place.followed()
         ? write
         : () => keepingSelection(editor, write)
-      return putWords(editor, text, range, marks, put, dictation)
+      return putWords(editor, text, range, put, dictation)
     },
     saved() {
       const { doc } = editor.state
