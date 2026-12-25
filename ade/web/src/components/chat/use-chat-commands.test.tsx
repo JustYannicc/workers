@@ -71,6 +71,7 @@ async function chat(over: Partial<Host> = {}) {
       modelFixed: null,
       clearFixed: null,
       goalFixed: null,
+      openUsageLimits: null,
       ...host,
       ...over,
     })
@@ -329,4 +330,28 @@ it('leaves every other message alone', async () => {
   }
   await chat({ enabled: false })
   expect(await run('/side why?')).toBe(false)
+})
+
+describe('/usage-limits', () => {
+  const names = () => current.commands.map(({ command }) => command)
+  const typed = (text: string) => ({ text, attachments: [] })
+
+  it('is there only where somebody knows the limits', async () => {
+    await chat()
+    expect(names()).not.toContain('/usage-limits')
+    expect(current.run(typed('/usage-limits'))).not.toBe(true)
+    await chat({ openUsageLimits: vi.fn() })
+    expect(names()).toContain('/usage-limits')
+  })
+
+  it('opens them and sends nothing; with words behind it, it is a message', async () => {
+    const openUsageLimits = vi.fn()
+    await chat({ openUsageLimits })
+    await act(async () => void (await current.run(typed('/usage-limits '))))
+    expect(openUsageLimits).toHaveBeenCalledTimes(1)
+    expect(host.giveBack).not.toHaveBeenCalled()
+    const sent = current.run(typed('/usage-limits what does that mean'))
+    expect(await sent).toBeFalsy()
+    expect(openUsageLimits).toHaveBeenCalledTimes(1)
+  })
 })

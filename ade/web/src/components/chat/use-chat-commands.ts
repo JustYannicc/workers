@@ -54,6 +54,8 @@ interface ChatCommandsHost {
   /** Why the model can't be changed now. */
   modelFixed: string | null
   openModelPicker: () => void
+  /** Shows how much of this chat's plan is used; null where nobody knows. */
+  openUsageLimits: (() => void) | null
   /** Why no fresh session can start now. */
   clearFixed: string | null
   /** The next message starts a fresh session. */
@@ -78,7 +80,8 @@ interface ChatCommandsHost {
 /**
  * The `/` commands this page carries out itself: `/model` opens the picker,
  * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
- * `/clear` has the next message start a fresh session. `/goal` shows, pauses,
+ * `/clear` has the next message start a fresh session, `/usage-limits` shows
+ * how much of the plan is used. `/goal` shows, pauses,
  * resumes and clears the chat's goal; with other words it is the message that
  * sets one, and the harness reads it. A command that a worker
  * brings runs there, for the person, and only fills the composer.
@@ -90,6 +93,7 @@ export function useChatCommands(host: ChatCommandsHost): {
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const { openModelPicker, clearFixed, armFreshSession, goalFixed } = host
+  const { openUsageLimits } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
@@ -130,6 +134,17 @@ export function useChatCommands(host: ChatCommandsHost): {
         alone: true,
         run: armFreshSession,
       },
+      ...(openUsageLimits
+        ? [
+            {
+              command: '/usage-limits',
+              description:
+                'Show how much of the plan is used, and when it is back',
+              alone: true,
+              run: openUsageLimits,
+            },
+          ]
+        : []),
       ...(goalFixed === undefined
         ? []
         : [
@@ -152,6 +167,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     openModelPicker,
     clearFixed,
     armFreshSession,
+    openUsageLimits,
     goalFixed,
   ])
 
