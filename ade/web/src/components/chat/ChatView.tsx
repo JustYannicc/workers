@@ -56,6 +56,7 @@ import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
+import { useUsageLimits } from '@/hooks/use-usage-limits'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
@@ -358,6 +359,7 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
+import { UsageLimitsPanel } from './UsageLimitsPanel'
 import {
   type AwaitingQuestion,
   useAwaitingQuestions,
@@ -2887,6 +2889,10 @@ export function ChatView({
       onScreenRef.current = false
     }
   }, [])
+  const usageLimits = useUsageLimits(
+    clearHarness.id === DEFAULT_HARNESS_ID ? chatProvider : clearHarness.id,
+    backend.id === 'real' && !readOnly,
+  )
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
     harness: harnessUi ? harnessId : undefined,
@@ -2902,6 +2908,7 @@ export function ChatView({
         : // The picker opens to look too, and says why nothing can change.
           null,
     openModelPicker: askForModel,
+    openUsageLimits: usageLimits.open,
     clearFixed:
       cannotClear ??
       (conversation.parentId && !side
@@ -5798,6 +5805,13 @@ export function ChatView({
                 >
                   {side.metaLine}
                 </p>
+              ) : null}
+              {usageLimits.shown ? (
+                <UsageLimitsPanel
+                  limits={usageLimits.shown}
+                  current={accountResolution?.account ?? null}
+                  onClose={usageLimits.close}
+                />
               ) : null}
               {limitCard ? (
                 <LimitCard
