@@ -10,6 +10,7 @@ import {
   speedOf,
 } from '@/components/chat/model-picker/lib/iii-models'
 import type { ProviderOptionSelection } from '@/components/chat/model-picker/lib/types'
+import { getIiiClient } from '@/lib/iii-client'
 import {
   DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
@@ -111,4 +112,48 @@ export function toSelection(
     model: option.id,
     ...(options.length > 0 ? { options } : {}),
   }
+}
+
+export const NEW_CHAT_MODEL_FN = 'harness::new-chat-model'
+
+/** What a new chat starts on now. */
+export interface NewChatStart {
+  selection: ModelSelection
+  /** The default the fallback stands in for, out of usage until `resetsAt`. */
+  outOfUsage?: { selection: ModelSelection; resetsAt?: number }
+}
+
+export function parseNewChatStart(raw: unknown): NewChatStart | null {
+  const row = record(raw)
+  const selection = parseModelSelection(row?.selection)
+  if (!selection) return null
+  const out = record(row?.out_of_usage)
+  const instead = parseModelSelection(out?.selection)
+  return {
+    selection,
+    ...(instead
+      ? {
+          outOfUsage: {
+            selection: instead,
+            ...(typeof out?.resets_at_ms === 'number'
+              ? { resetsAt: out.resets_at_ms }
+              : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+/** Null when nothing is set, or nothing of it can run. */
+export async function readNewChatStart(input: {
+  projectId?: string
+  root?: string
+}): Promise<NewChatStart | null> {
+  const client = await getIiiClient()
+  return parseNewChatStart(
+    await client.call(NEW_CHAT_MODEL_FN, {
+      ...(input.projectId ? { project_id: input.projectId } : {}),
+      ...(input.root ? { root: input.root } : {}),
+    }),
+  )
 }

@@ -53,6 +53,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useNewChatStart } from '@/hooks/use-new-chat-start'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -504,6 +505,7 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
 const NO_PROVIDERS: ProviderListEntry[] = []
+const NO_SEAT = () => {}
 
 /**
  * The Stops of each chat so far: a send compares the count before and after
@@ -774,6 +776,29 @@ export function ChatView({
   }
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
+  // An unsent chat nobody touched starts on the model set for new chats.
+  const { newChats } = chatSettings
+  useNewChatStart({
+    chat:
+      newChats &&
+      conversationsCtx &&
+      conversation.draft &&
+      !side &&
+      conversation.messages.length === 0 &&
+      conversation.seatedBy !== 'picked' &&
+      !conversation.agentProfile?.model
+        ? {
+            id: conversation.id,
+            projectId: conversation.projectId ?? undefined,
+            root: conversation.workingDir ?? undefined,
+          }
+        : null,
+    settings: JSON.stringify([
+      newChats,
+      chatProjects.projects.map((project) => project.new_chats),
+    ]),
+    seat: conversationsCtx?.seatNewChat ?? NO_SEAT,
+  })
   // The conversation's side chats as this tab's session list has them:
   // their activity re-reads the context items (titles, counts, running).
   const listedConversations = conversationsCtx?.conversations
@@ -1198,6 +1223,26 @@ export function ChatView({
   // not say whose they are: then all of them stay in the pill.
   const pickerAgent =
     agentModel && agentOptions?.view.model === agentModel ? agentOptions : null
+  // The default for new chats brings options along; an agent that keeps its own
+  // gets them written once it lists them.
+  const seatedOptions =
+    agentKeepsOptions &&
+    conversation.draft &&
+    conversation.seatedBy === 'default' &&
+    conversation.modelOptions?.length
+      ? JSON.stringify([
+          conversation.id,
+          effectiveModel,
+          conversation.modelOptions,
+        ])
+      : null
+  const writtenOptions = useRef<string | null>(null)
+  useEffect(() => {
+    if (!seatedOptions || !pickerAgent) return
+    if (writtenOptions.current === seatedOptions) return
+    writtenOptions.current = seatedOptions
+    pickForAgent(pickerAgent, JSON.parse(seatedOptions)[2])
+  }, [seatedOptions, pickerAgent])
   const pickerOptions = useMemo(
     () =>
       agentKeepsOptions
@@ -4787,6 +4832,7 @@ export function ChatView({
                 (entry.id === DEFAULT_HARNESS_ID
                   ? conversationsCtx.newChatModel()
                   : null),
+              true,
             )
             applyHarnessPick({ model, effort })
             return { asks: false }

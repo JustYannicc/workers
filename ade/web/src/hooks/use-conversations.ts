@@ -85,6 +85,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { chatFields, type NewChatStart } from '@/lib/new-chats'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -350,6 +351,10 @@ export function emptyConversation(
     updatedAt: now,
   }
 }
+
+/** The person chose something of an unsent chat's model: it is theirs now. */
+const picked = (c: Conversation): Conversation =>
+  c.draft && c.seatedBy !== 'picked' ? { ...c, seatedBy: 'picked' } : c
 
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
@@ -1558,7 +1563,9 @@ export function applyCatalogModelFallback(
   let changed = false
   const next = conversations.map((c) => {
     // The list is iii's, and another harness's models are never in it.
-    // Foreign drafts get their model from ChatView's starting-model effect.
+    // Foreign drafts get their model from ChatView's starting-model effect,
+    // and one on the default for new chats from the harness.
+    if (c.seatedBy === 'default') return c
     if (c.harness && c.harness !== DEFAULT_HARNESS_ID) return c
     if (c.model && missingNow.has(c.model)) return c
     if (
@@ -1960,7 +1967,18 @@ export interface ConversationsApi {
    * stays, and a repeat (or the metadata event of the switch) changes
    * nothing.
    */
-  setHarness: (id: string, harness: string, model?: ModelId | null) => void
+  /** `picked`: the person chose it, so the default for new chats lets it be. */
+  setHarness: (
+    id: string,
+    harness: string,
+    model?: ModelId | null,
+    picked?: boolean,
+  ) => void
+  /**
+   * Put an unsent chat nobody touched on the model new chats start on; null
+   * takes one that was on it back to the model used last.
+   */
+  seatNewChat: (id: string, start: NewChatStart | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -4295,7 +4313,7 @@ export function useConversations(
 
   const setModel = useCallback(
     (id: string, model: ModelId) => {
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { model }))
+      editMeta(id, (c) => picked(applyConversationMetadataPatch(c, { model })))
       saveLastModel(model)
     },
     [editMeta],
@@ -4303,7 +4321,9 @@ export function useConversations(
 
   const setThinkingLevel = useCallback(
     (id: string, thinkingLevel: ThinkingLevel) => {
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { thinkingLevel }))
+      editMeta(id, (c) =>
+        picked(applyConversationMetadataPatch(c, { thinkingLevel })),
+      )
       saveLastThinkingLevel(thinkingLevel)
     },
     [editMeta],
@@ -4311,7 +4331,7 @@ export function useConversations(
 
   const setSpeed = useCallback(
     (id: string, speed: SpeedLevel) => {
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { speed }))
+      editMeta(id, (c) => picked(applyConversationMetadataPatch(c, { speed })))
       saveLastSpeed(speed)
     },
     [editMeta],
@@ -4319,7 +4339,9 @@ export function useConversations(
 
   const setModelOptions = useCallback(
     (id: string, modelOptions: ProviderOptionSelection[] | undefined) =>
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { modelOptions })),
+      editMeta(id, (c) =>
+        picked(applyConversationMetadataPatch(c, { modelOptions })),
+      ),
     [editMeta],
   )
 
@@ -4387,14 +4409,16 @@ export function useConversations(
   )
 
   const setHarness = useCallback(
-    (id: string, harness: string, model?: ModelId | null) => {
+    (id: string, harness: string, model?: ModelId | null, byPerson = false) => {
       const edit = (c: Conversation): Conversation => {
         if (c.draft) {
           // Same harness, other model: a draft moving onto the harness's own
           // starting model, which is not the person's pick and is not saved as one.
-          return c.harness !== harness || c.model !== (model ?? null)
+          return byPerson ||
+            c.harness !== harness ||
+            c.model !== (model ?? null)
             ? {
-                ...c,
+                ...(byPerson ? picked(c) : c),
                 harness,
                 model: model ?? null,
                 // Another agent may have options of the same name.
@@ -4426,6 +4450,58 @@ export function useConversations(
       patchConversation(id, edit)
     },
     [patchConversation],
+  )
+
+  const seatNewChat = useCallback(
+    (id: string, start: NewChatStart | null) => {
+      const offered = offeredNow(catalogSig)
+      const edit = (c: Conversation): Conversation => {
+        if (!c.draft || c.messages.length > 0) return c
+        if (c.seatedBy === 'picked' || c.agentProfile?.model) return c
+        // A profile's own effort counts for more than the default's.
+        const level = c.agentProfile?.reasoningEffort
+        if (!start) {
+          return c.seatedBy !== 'default'
+            ? c
+            : {
+                ...c,
+                harness: getHarnessCatalog().default,
+                model: startingModel(
+                  loadLastModel(offered),
+                  offered,
+                  preferredModel,
+                  firstCatalogKey,
+                ),
+                thinkingLevel:
+                  level ??
+                  loadLastThinkingLevel(offered) ??
+                  DEFAULT_THINKING_LEVEL,
+                speed: loadLastSpeed() ?? DEFAULT_SPEED,
+                modelOptions: undefined,
+                seatedBy: undefined,
+              }
+        }
+        const { harness, model, options } = start.selection
+        const fields = chatFields(options)
+        return {
+          ...c,
+          harness,
+          model,
+          thinkingLevel: level ?? fields.thinkingLevel,
+          speed: fields.speed,
+          modelOptions:
+            fields.modelOptions.length > 0
+              ? [...fields.modelOptions]
+              : undefined,
+          seatedBy: 'default',
+        }
+      }
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
+      )
+      patchConversation(id, edit)
+    },
+    [patchConversation, catalogSig, preferredModel, firstCatalogKey],
   )
 
   const setSkills = useCallback(
@@ -5059,6 +5135,7 @@ export function useConversations(
     setAgentProfile,
     setSkills,
     setHarness,
+    seatNewChat,
     setWorkingDir,
     prefillWorkingDir,
     chooseNoProject,
