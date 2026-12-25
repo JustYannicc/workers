@@ -219,6 +219,13 @@ describe('the bar', () => {
       root.render(<Bar html={`<div data-message-list>${html}</div>`} />),
     )
   }
+  // A busy machine takes longer than one look.
+  const barIsThere = () =>
+    vi.waitFor(async () => {
+      await wait()
+      if (!document.querySelector('[data-selection-toolbar]'))
+        throw new Error('no bar')
+    })
   const mark = async (selector: string) => {
     const node = textIn(document.body, selector)
     await act(async () => {
@@ -227,12 +234,7 @@ describe('the bar', () => {
       select(node, 0, node, node.textContent?.length ?? 0)
       document.dispatchEvent(new Event('selectionchange'))
     })
-    // A busy machine takes longer than one look.
-    await vi.waitFor(async () => {
-      await wait()
-      if (!document.querySelector('[data-selection-toolbar]'))
-        throw new Error('no bar')
-    })
+    await barIsThere()
   }
 
   it('cites what is marked, and goes', async () => {
@@ -285,8 +287,7 @@ describe('the bar', () => {
       await act(async () => {
         node.parentElement?.dispatchEvent(new PointerEvent(end, touch))
       })
-      await wait()
-      expect(document.querySelector('[data-selection-toolbar]')).not.toBeNull()
+      await barIsThere()
     },
   )
 
@@ -617,22 +618,42 @@ describe.each([
     expect(editor?.textContent).not.toContain('Quote from a reply')
   })
 
-  it('is read in full before it goes, when it comes from elsewhere', async () => {
-    const text = `${'A long description. '.repeat(100)}The end.`
-    const source = { kind: 'page', url: 'https://example.com/7', title: '#7' }
-    await render({
-      initialAttachments: [
-        citeAttachment({ version: 1, text, source } as Cite, 'p'),
-      ],
-    })
-    const chip = [...document.querySelectorAll('button')].find((one) =>
-      one.getAttribute('aria-label')?.includes('Show all of it'),
-    )
-    await act(async () => chip?.click())
-    await wait()
-    const whole = document.querySelector('[aria-label="The whole quote"]')
-    expect(whole?.textContent).toBe(text)
-  })
+  it.each([
+    [
+      'a page',
+      { kind: 'page', url: 'https://example.com/7', title: '#7' },
+      'https://example.com/7',
+    ],
+    [
+      'a diff',
+      {
+        kind: 'diff',
+        path: 'src/pears.ts',
+        from: { line: 4, side: 'after' },
+        to: { line: 4, side: 'after' },
+        diff: '-const pears = 1\n+const pears = 2',
+      },
+      '+const pears = 2',
+    ],
+  ])(
+    'from %s is read in full before it goes, with all it takes along',
+    async (_name, source, along) => {
+      const text = `${'A long description. '.repeat(100)}The end.`
+      await render({
+        initialAttachments: [
+          citeAttachment({ version: 1, text, source } as Cite, 'p'),
+        ],
+      })
+      const chip = [...document.querySelectorAll('button')].find((one) =>
+        one.getAttribute('aria-label')?.includes('Show all of it'),
+      )
+      await act(async () => chip?.click())
+      await wait()
+      const whole = document.querySelector('[aria-label="The whole quote"]')
+      expect(whole?.querySelector('[data-cite-text]')?.textContent).toBe(text)
+      expect(whole?.textContent).toContain(along)
+    },
+  )
 
   it('gets another comment later', async () => {
     await render({

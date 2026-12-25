@@ -19,6 +19,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import {
   type Cite,
   citeAttachment,
+  isKnownSource,
   MAX_COMMENT_CHARS,
   withComment,
 } from '@/lib/cites/cite'
@@ -90,6 +91,48 @@ function CommentButton(props: ComponentProps<typeof Pressable>) {
       {...props}
       className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
     />
+  )
+}
+
+/** The rest of what a quote that isn't from the chat takes along. */
+function sourceText({ source }: Cite): string {
+  if (!isKnownSource(source)) return JSON.stringify(source)
+  switch (source.kind) {
+    case 'page':
+      return source.url
+    case 'code':
+      return `${source.path}, lines ${source.from_line} to ${source.to_line}`
+    case 'diff':
+      return source.path
+    case 'terminal':
+      return `${source.name}, lines ${source.from_line} to ${source.to_line}`
+    case 'reply':
+      return ''
+  }
+}
+
+/** All of it, before it goes: the agent gets the text around a diff too. */
+function WholeQuote({ cite }: { cite: Cite }) {
+  const { source } = cite
+  const around =
+    isKnownSource(source) && source.kind === 'diff' ? source.diff : ''
+  return (
+    <div className="flex max-h-[50dvh] flex-col gap-2 overflow-y-auto text-sm">
+      {/* Not a link: a quote can come from anywhere. */}
+      <p className="text-ink-faint wrap-anywhere">{sourceText(cite)}</p>
+      <div
+        dir="auto"
+        data-cite-text=""
+        className="whitespace-pre-wrap wrap-anywhere"
+      >
+        {cite.text}
+      </div>
+      {around !== '' && around !== cite.text ? (
+        <pre className="border-t border-edge pt-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
+          {around}
+        </pre>
+      ) : null}
+    </div>
   )
 }
 
@@ -210,13 +253,9 @@ export function CiteChip({
             className="w-120 max-w-[calc(100vw-1rem)]"
             side="top"
             align="start"
+            onPointerDown={(event) => event.stopPropagation()}
           >
-            <div
-              dir="auto"
-              className="max-h-[50dvh] overflow-y-auto text-sm whitespace-pre-wrap wrap-anywhere"
-            >
-              {cite.text}
-            </div>
+            <WholeQuote cite={cite} />
           </PopoverContent>
         </Popover>
       )}
