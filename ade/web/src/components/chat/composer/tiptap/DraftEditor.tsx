@@ -3,6 +3,7 @@
 
 import type { Editor } from '@tiptap/core'
 import { type EditorState, Selection } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 import { EditorContent, useEditor } from '@tiptap/react'
 import {
   type ReactNode,
@@ -48,6 +49,9 @@ import './draft-editor.css'
 
 export interface DraftEditorHandle {
   focus: () => void
+  hasFocus: () => boolean
+  /** Whether ↑ or ↓ would leave the text: the caret is on its outer line. */
+  isAtEdge: (direction: 'up' | 'down') => boolean
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
   /** Open another draft; it starts its own undo history. */
@@ -108,6 +112,15 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  */
 function onPage(editor: Editor | null): Editor | null {
   return editor && !editor.isDestroyed ? editor : null
+}
+
+function isAtEdge(view: EditorView, direction: 'up' | 'down'): boolean {
+  const { selection, doc } = view.state
+  if (!selection.empty) return false
+  const edge = (direction === 'up' ? Selection.atStart : Selection.atEnd)(doc)
+  return (
+    selection.$from.sameParent(edge.$from) && view.endOfTextblock(direction)
+  )
 }
 
 /** A long draft opens where the caret is, at its end. */
@@ -306,6 +319,11 @@ export function DraftEditor(props: DraftEditorProps) {
     ref,
     () => ({
       focus: () => onPage(editor)?.view.focus(),
+      hasFocus: () => onPage(editor)?.view.hasFocus() ?? false,
+      isAtEdge: (direction) => {
+        const shown = onPage(editor)
+        return shown !== null && isAtEdge(shown.view, direction)
+      },
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
       load: (text, placed = []) => {

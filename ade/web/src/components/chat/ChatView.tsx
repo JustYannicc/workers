@@ -305,7 +305,12 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import type {
+  ComposerHost,
+  ComposerSentHost,
+  ComposerSubmitPayload,
+} from './composer/host'
+import { sentPrompts } from './composer/tiptap/prompt-history'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
@@ -5001,6 +5006,15 @@ export function ChatView({
       queuedStrip.length === 0,
   )
 
+  const loadOlder = conversationsCtx?.loadOlderMessages
+  const hasOlder = conversation.history?.hasMore === true
+  const sentHost: ComposerSentHost = {
+    prompts: () => sentPrompts(messagesRef.current),
+    loadEarlier:
+      loadOlder && hasOlder ? () => void loadOlder(conversation.id) : undefined,
+    loadingEarlier: conversation.history?.loadingOlder === true,
+  }
+
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
     chat: {
@@ -5111,6 +5125,7 @@ export function ChatView({
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },
+    sent: side ? undefined : sentHost,
     queue: backend.removeQueued
       ? {
           messages: queuedForEdit,

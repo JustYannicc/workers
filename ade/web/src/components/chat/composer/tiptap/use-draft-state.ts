@@ -34,10 +34,11 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from '../../queue-history'
-import type { ComposerHost, ComposerSubmitPayload } from '../host'
+import type { ComposerHost, ComposerSubmitPayload, SentPrompt } from '../host'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
+import { filesLeftBehind, stepPrompt } from './prompt-history'
 
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
   void offset
@@ -79,6 +80,8 @@ export function useDraftState(
 
   // The queued message in the editor; `null` = the person's own draft.
   const browsedRef = useRef<string | null>(null)
+  // The sent message in the box; the person's own again once they change it.
+  const recalled = useRef<SentPrompt | null>(null)
   // Each browse is numbered, so a late answer never settles a newer one.
   const browseCount = useRef(0)
   const browse = useCallback((id: string | null) => {
@@ -176,6 +179,8 @@ export function useDraftState(
         if (empty) return
         beforeSend?.()
         now.submit(payload)
+        if (recalled.current) setNotice(null)
+        recalled.current = null
       }
       clear()
       hostRef.current.draft.onTextChange('')
@@ -204,6 +209,10 @@ export function useDraftState(
     (text: string, ids: string[]) => {
       textRef.current = text
       setHasText(text.trim() !== '')
+      if (recalled.current && text === '') {
+        recalled.current = null
+        setNotice(null)
+      }
       if (waiting.current !== text) waiting.current = null
       if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
         waitsForFiles.current = null
@@ -408,18 +417,73 @@ export function useDraftState(
     if (id !== null && !queued?.some((message) => message.id === id)) drop()
   }, [queued, drop])
 
+  // ↑ for a message that isn't loaded yet, and the words it was pressed on.
+  const waitsForEarlier = useRef<string | null>(null)
+  const recall = useCallback(
+    (direction: 'up' | 'down'): boolean => {
+      const { sent, draft: own } = hostRef.current
+      const editor = editorRef.current
+      // Files here, or on their way, make it a draft of the person's own.
+      if (!sent || filesRef.current.length > 0 || arriving.current > 0) {
+        return false
+      }
+      const at =
+        recalled.current?.text === textRef.current ? recalled.current : null
+      if (at ? !editor?.isAtEdge(direction) : textRef.current !== '') {
+        return false
+      }
+      const next = stepPrompt(sent.prompts(), at, direction)
+      if (next === undefined) {
+        if (direction === 'down' || !sent.loadEarlier) return false
+        waitsForEarlier.current = textRef.current
+        sent.loadEarlier()
+        return true
+      }
+      recalled.current = next
+      waiting.current = null
+      waitsForEarlier.current = null
+      const text = next?.text ?? ''
+      textRef.current = text
+      setHasText(text !== '')
+      editor?.load(text)
+      own.onTextChange(text)
+      setNotice(next ? filesLeftBehind(next.files) : null)
+      return true
+    },
+    [editorRef],
+  )
+
+  const loadingEarlier = host.sent?.loadingEarlier
+  useEffect(() => {
+    if (loadingEarlier) return
+    const words = waitsForEarlier.current
+    waitsForEarlier.current = null
+    // Only where the person still waits for it.
+    if (words === null || words !== textRef.current) return
+    if (!editorRef.current?.hasFocus()) return
+    const prompts = hostRef.current.sent?.prompts() ?? []
+    const at = recalled.current?.text === words ? recalled.current : null
+    if (stepPrompt(prompts, at, 'up')) recall('up')
+  }, [loadingEarlier, editorRef, recall])
+
   const history = useCallback(
-    (direction: 'up' | 'down') =>
-      load(
-        nextHistoryTarget(
-          hostRef.current.queue?.messages ?? [],
-          browsedRef.current,
-          textRef.current,
-          direction,
-          filesRef.current,
-        ),
-      ),
-    [load],
+    (direction: 'up' | 'down') => {
+      const queued = hostRef.current.queue?.messages ?? []
+      // What waits comes first: it is taken out of the queue, and one that
+      // was sent is only copied, so one key must not mix them.
+      return queued.length > 0 || browsedRef.current !== null
+        ? load(
+            nextHistoryTarget(
+              queued,
+              browsedRef.current,
+              textRef.current,
+              direction,
+              filesRef.current,
+            ),
+          )
+        : recall(direction)
+    },
+    [load, recall],
   )
 
   // The queue's Edit. A request already here on mount was answered before.

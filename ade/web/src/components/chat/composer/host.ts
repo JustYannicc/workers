@@ -230,6 +230,23 @@ export interface ComposerQueueHost {
   onAbandon: (id: string, payload: ComposerSubmitPayload) => void
 }
 
+/** A message the person sent, as ↑ brings it back: its words only. */
+export interface SentPrompt {
+  id: string
+  text: string
+  /** How many files it had; they stay behind. */
+  files: number
+}
+
+/** What was sent in this chat before, for ↑ in an empty composer. */
+export interface ComposerSentHost {
+  /** Oldest first. Read on each press: the chat goes on meanwhile. */
+  prompts: () => readonly SentPrompt[]
+  /** Load what is before them; absent when that is all. */
+  loadEarlier?: () => void
+  loadingEarlier?: boolean
+}
+
 /** The per-chat choices beside the model. */
 export interface ComposerOptionsHost {
   permissions: {
@@ -273,6 +290,7 @@ export interface ComposerHost {
   send: ComposerSendHost
   /** Absent when the backend cannot take a message back out of its queue. */
   queue?: ComposerQueueHost
+  sent?: ComposerSentHost
   /** Which queued message the composer holds; `null` = the draft. */
   onBrowseQueued: (id: string | null) => void
   /**
