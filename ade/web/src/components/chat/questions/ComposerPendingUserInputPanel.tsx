@@ -132,6 +132,14 @@ function ComposerPendingUserInputCard({
     [activeQuestion?.id, responseDisabled],
   )
 
+  // Words typed right after a pick take its place: they are not done with yet.
+  useEffect(() => {
+    if (!customAnswerActive || autoAdvanceTimerRef.current === null) return
+    window.clearTimeout(autoAdvanceTimerRef.current)
+    autoAdvanceTimerRef.current = null
+    setOptimisticSingleSelect(null)
+  }, [customAnswerActive])
+
   const handleOptionSelection = (questionId: string, optionValue: string) => {
     if (responseDisabled) return
     if (activeQuestion?.multiSelect) {

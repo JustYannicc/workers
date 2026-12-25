@@ -64,13 +64,19 @@ beforeEach(() => {
   })
 })
 afterEach(() => vi.mocked(Date.now).mockRestore())
+const jump = (ms: number) => {
+  now += ms
+  const due = timers.filter(({ at }) => at <= now)
+  timers = timers.filter(({ at }) => at > now)
+  for (const { run } of due) run()
+}
+/** The page runs, and nobody types. */
 const pause = (ms: number) =>
   act(async () => {
-    now += ms
-    const due = timers.filter(({ at }) => at <= now)
-    timers = timers.filter(({ at }) => at > now)
-    for (const { run } of due) run()
+    for (let left = ms; left > 0; left -= 100) jump(Math.min(left, 100))
   })
+/** The page is stuck: the time goes by, and it hears of nothing. */
+const stall = (ms: number) => act(async () => jump(ms))
 
 describe('a question that arrives while the person types', () => {
   it('waits until they pause, and the message is set aside whole', async () => {
@@ -89,6 +95,74 @@ describe('a question that arrives while the person types', () => {
     expect(panels()).toHaveLength(1)
     expect(field().textContent).toBe('')
     expect(state.draft).toBe('half a thought, and the rest')
+  })
+
+  it.each([1600, 5000])(
+    'waits although the page was stuck for %i ms: nobody paused',
+    async (ms) => {
+      await show()
+      await strike('t')
+      await stall(ms)
+      await arrives(ask())
+      expect(panels()).toHaveLength(0)
+      // Held already, and stuck once more.
+      await stall(ms)
+      expect(panels()).toHaveLength(0)
+      await type('half a thought, and the rest')
+      expect(state.draft).toBe('half a thought, and the rest')
+      await strike('t')
+      await pause(1500)
+      expect(panels()).toHaveLength(1)
+    },
+  )
+
+  it('is not answered by an Enter from before it was there', async () => {
+    await show()
+    const early = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      bubbles: true,
+      cancelable: true,
+    })
+    // As browsers stamp it; jsdom counts from another start.
+    Object.defineProperty(early, 'timeStamp', { value: performance.now() })
+    await arrives(ask())
+    await type('a fig')
+    await act(async () => void field().dispatchEvent(early))
+    expect(answer).not.toHaveBeenCalled()
+    await enter()
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('answered here, lets the next message go without a pause', async () => {
+    await show()
+    await arrives(ask())
+    await type('a fig')
+    await enter()
+    expect(panels()).toHaveLength(0)
+    await strike('g')
+    await pause(600)
+    await type('the next message')
+    await strike('e')
+    await enter()
+    expect(appended).toHaveBeenCalledTimes(1)
+  })
+
+  it('that closes before it was shown lets go what a page sent meanwhile', async () => {
+    await show()
+    await strike('t')
+    await arrives(ask())
+    await act(async () =>
+      insertIntoComposer('Start the tour', { submit: true }),
+    )
+    expect(appended).not.toHaveBeenCalled()
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    await pause(600)
+    expect(appended.mock.calls.map((call) => call[1].content)).toContain(
+      'Start the tour',
+    )
   })
 
   it('comes when the person sends, and their message stays unsent', async () => {

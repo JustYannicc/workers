@@ -134,6 +134,8 @@ export function setUpTestChat(mocks: Mocks) {
   // Each draws the whole chat: slow beside other tests, and one that is cut
   // off fails those after it.
   vi.setConfig({ testTimeout: 30_000 })
+  // The editors scroll to the caret, and jsdom has no layout.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     localStorage.clear()

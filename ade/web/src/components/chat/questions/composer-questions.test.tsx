@@ -89,6 +89,18 @@ describe('a question in the composer', () => {
     expect(panels()).toHaveLength(0)
   })
 
+  it('waits for words that follow a pick at once', async () => {
+    await show()
+    await arrives(ask({ questions: [tree, place] }))
+    await click('Pear')
+    await type('n')
+    await advanced()
+    expect(answer).not.toHaveBeenCalled()
+    expect(panels()[0].textContent).toContain('Which tree?')
+    expect(button('Pear').getAttribute('aria-pressed')).toBe('false')
+    expect(field().textContent).toBe('n')
+  })
+
   it('takes several ticks, and Enter in an empty field submits them', async () => {
     await show()
     await arrives(ask({ questions: [{ ...tree, multiSelect: true }] }))

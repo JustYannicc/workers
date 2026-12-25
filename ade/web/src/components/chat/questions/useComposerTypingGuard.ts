@@ -19,6 +19,7 @@ import {
   createComposerTypingGuardState,
   updateComposerTypingGuard,
 } from './composerTypingGuard'
+import { createPageClock } from './page-clock'
 import { isAnswerBox, isFileInputOf } from './question-keys'
 
 const EVENTS = [
@@ -56,6 +57,8 @@ export function useComposerTypingGuard(
 ): ComposerTypingGuard {
   const [initial] = useState(createComposerTypingGuardState)
   const guard = useRef(initial)
+  const [clock] = useState(createPageClock)
+  useEffect(() => clock.stop, [clock])
   const composing = useRef(false)
   const choosingFile = useRef(false)
   const [{ seen, held }, setKnown] =
@@ -73,12 +76,16 @@ export function useComposerTypingGuard(
     },
     [],
   )
+  const typed = useCallback(() => {
+    clock.run(COMPOSER_TYPING_IDLE_MS)
+    dispatch({ type: 'type', now: clock.now() })
+  }, [clock, dispatch])
   /** Choosing a character or a file is typing, however long it takes. */
   const stillBusy = useCallback(() => {
     if (!composing.current && !choosingFile.current) return
     dispatch({ type: 'focus' })
-    dispatch({ type: 'type', now: Date.now() })
-  }, [dispatch])
+    typed()
+  }, [dispatch, typed])
 
   const hear = useStableCallback((event: Event) => {
     if (event.type === 'pointerdown') {
@@ -87,7 +94,7 @@ export function useComposerTypingGuard(
     }
     if (isFileInputOf(event.target, chatRef.current)) {
       choosingFile.current = event.type === 'click'
-      if (event.type !== 'focusout') dispatch({ type: 'type', now: Date.now() })
+      if (event.type !== 'focusout') typed()
       return
     }
     if (['click', 'change', 'cancel'].includes(event.type)) return
@@ -101,7 +108,6 @@ export function useComposerTypingGuard(
     choosingFile.current = false
     if (event.type === 'compositionstart') composing.current = true
     if (event.type === 'compositionend') composing.current = false
-    const typed = () => dispatch({ type: 'type', now: Date.now() })
     if (event.type !== 'keydown') return typed()
     const key = event as KeyboardEvent
     // Sending isn't typing: a second try must not make the wait longer.
@@ -123,8 +129,8 @@ export function useComposerTypingGuard(
 
   const typingFor = useCallback(() => {
     stillBusy()
-    return guard.current.lastTypedAt + COMPOSER_TYPING_IDLE_MS - Date.now()
-  }, [stillBusy])
+    return guard.current.lastTypedAt + COMPOSER_TYPING_IDLE_MS - clock.now()
+  }, [clock, stillBusy])
 
   useEffect(() => {
     if (held.size === 0) return
@@ -141,9 +147,9 @@ export function useComposerTypingGuard(
   const onRequests = useCallback(
     (requestIds: readonly string[]) => {
       stillBusy()
-      dispatch({ type: 'requests', requestIds, now: Date.now() })
+      dispatch({ type: 'requests', requestIds, now: clock.now() })
     },
-    [stillBusy, dispatch],
+    [clock, stillBusy, dispatch],
   )
   const onSend = useCallback(() => dispatch({ type: 'send' }), [dispatch])
   return useMemo(

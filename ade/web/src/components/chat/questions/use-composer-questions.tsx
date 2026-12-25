@@ -132,11 +132,8 @@ export function useComposerQuestions(
   })
 
   const guard = useComposerTypingGuard(chatRef)
-  const { notice, forgetNotice, onEntries, deliver } = useAnswerDelivery({
-    sessionId,
-    giveBack,
-    notify,
-  })
+  const { notice, forgetNotice, onEntries, deliver, closedHere } =
+    useAnswerDelivery({ sessionId, giveBack, notify })
   const { entries, failed, refresh } = useQuestionEntries({
     backend,
     sessionId,
@@ -166,7 +163,7 @@ export function useComposerQuestions(
   const { questionId, index, sending } = shown
   const entry = entries?.find((each) => each.questionId === questionId) ?? null
   const question = entry?.questions[index] ?? null
-  const landed = useLanded(questionId, guard)
+  const landed = useLanded(questionId, guard, closedHere)
   useSendKeyLetGo(questionId, chatRef)
   const messageKept = useMessageKept(options.getMessage, questionId, generation)
 
@@ -204,6 +201,8 @@ export function useComposerQuestions(
     notify,
   })
   const box = useAnswerBox(shown, sessionId, chatRef, setReseeds)
+  /** Files an answer box has said it holds: a late one is none of them. */
+  const boxFiles = useRef(new Set<string>())
   const [noSends] = useState<NoSends>(() => ({
     heldSends: { current: [] },
     claimDraftSend: () => undefined,
@@ -374,19 +373,24 @@ export function useComposerQuestions(
         initialAttachments: [...(shown.seed.files ?? [])],
         onAttachmentsChange: (attachments, { reason }) => {
           if (!isShown()) {
-            // Read from the disk only now, after the box was replaced.
+            // Read from the disk only now, after the box was replaced. The box
+            // names the others too, or no longer: they have their place.
             if (reason !== 'attach') return
+            const late = attachments.filter(
+              ({ id }) =>
+                !boxFiles.current.has(id) &&
+                !shown.seed.files?.some((each) => each.id === id),
+            )
+            for (const file of late) boxFiles.current.add(file.id)
             if (!isClosed(key) && entry.takesFiles) {
-              changeFiles(sessionId, key, index, attachments)
+              const { files = [] } = readDraft(key).answers[index] ?? {}
+              changeFiles(sessionId, key, index, [...files, ...late])
               return
             }
-            const there = options.getMessage().attachments ?? []
-            const late = attachments.filter(
-              (file) => !there.some((each) => each.id === file.id),
-            )
             if (late.length > 0) addToMessage({ text: '', attachments: late })
             return
           }
+          for (const file of attachments) boxFiles.current.add(file.id)
           if (entry.takesFiles && question.freeText) {
             box.current.files = filesStamp(attachments)
             changeFiles(sessionId, key, index, attachments)

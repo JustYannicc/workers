@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** Files go with an answer the way they go with a message, or it says why not. */
 
@@ -241,6 +241,51 @@ it('read from the disk only after the question closed, joins the message', async
   await act(async () => read())
   await settled()
   expect(state.files).toMatchObject([{ name: 'plan.txt' }])
+})
+
+describe('read from the disk only after its box has gone', () => {
+  const pick = async (name: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[type=file]')
+    if (!input) throw new Error('no attach button')
+    const files = [new File(['x'], name, { type: 'text/plain' })]
+    Object.defineProperty(input, 'files', { configurable: true, value: files })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  const read = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+
+  it('joins the files of its answer', async () => {
+    await show()
+    await arrives(ask({ questions: [tree, { ...tree, header: 'Place' }] }))
+    await type('see these')
+    await attach('one.txt')
+    await act(async () => {
+      await pick('two.txt')
+      button('Next question').click()
+    })
+    await read()
+    await click('Previous question')
+    await settled()
+    expect(field().textContent).toContain('one.txt')
+    expect(field().textContent).toContain('two.txt')
+    expect(calls('delete')).toHaveLength(0)
+  })
+
+  it('joins the message alone, once the answer is out', async () => {
+    await show()
+    await arrives(ask())
+    await type('see this')
+    await attach('one.txt')
+    await act(async () => {
+      await pick('two.txt')
+      button('Submit answer').click()
+    })
+    await read()
+    expect(sent()[0][0].attachments).toMatchObject([{ name: 'one.txt' }])
+    expect(state.files).toMatchObject([{ name: 'two.txt' }])
+  })
 })
 
 it('stored by another upload meanwhile is not stored again', async () => {

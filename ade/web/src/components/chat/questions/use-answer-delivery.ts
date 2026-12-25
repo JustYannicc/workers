@@ -53,6 +53,8 @@ export function useAnswerDelivery({
   notify: (text: string) => void
 }) {
   const attempts = useRef(new Map<string, Sent>())
+  /** Whether the last question to close was answered or dismissed here. */
+  const settledHere = useRef(false)
   /** What became of a question that closed other than the person meant. */
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -60,6 +62,7 @@ export function useAnswerDelivery({
     (key: string, entry: AskEntry | undefined) => {
       const sent = attempts.current.get(key)
       attempts.current.delete(key)
+      settledHere.current = sent !== undefined && counted(sent, entry)
       const unsent = settleDraft(key, entry)
       if (sent !== undefined) {
         if (!counted(sent, entry)) setNotice(LATE)
@@ -106,6 +109,7 @@ export function useAnswerDelivery({
         attempts.current.set(key, sent)
         const settled = await call(sent)
         attempts.current.delete(key)
+        settledHere.current = true
         giveBack(settleDraft(key, settled))
         if (settled.outcome === 'not_delivered') {
           notify('Your answer did not reach the agent: it had stopped waiting.')
@@ -125,5 +129,6 @@ export function useAnswerDelivery({
     forgetNotice: useCallback(() => setNotice(null), []),
     onEntries,
     deliver,
+    closedHere: useCallback(() => settledHere.current, []),
   }
 }
