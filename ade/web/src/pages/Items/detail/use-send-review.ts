@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { threadsKey } from '../api/queries'
+import { useQueryClient } from '@tanstack/react-query'
+import { threadsKey, useReadThreads } from '../api/queries'
 import type { FilesAnswer } from '../types'
 import {
   type DraftComment,
@@ -25,9 +25,8 @@ export function useSendReview() {
     waiting: readonly DraftComment[],
     files: FilesAnswer | undefined,
   ) => forDiff(waiting, { head_sha: head, version: files?.version })
-  // Only looks at what the code tab has read.
   const queryKey = threadsKey(worker, answer.item.id, head)
-  const { data } = useQuery<FilesAnswer>({ queryKey, enabled: false })
+  const data = useReadThreads(worker, answer.item.id, head)
   const { ready, old } = placed(comments, data)
 
   /** False when something went wrong; the rest then stays where it is. */

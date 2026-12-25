@@ -4,13 +4,17 @@ import { menuGroups, primaryOf } from './allowed-actions'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { joinTalk, putBefore } from './earlier-talk'
 import { missingWords, noticesOf } from './notice-words'
-import { beforeOf, outcomeOf } from './outcome'
+import { outcomeOf as outcome } from './outcome'
 import { adfText, readableMarkdown } from './readable-markdown'
 import { reviewSteps, verdictsOf } from './review-steps'
+import { beforeOf } from './said-since'
 import { keepSeen, movedTo } from './seen-commit'
 import { newestFirst, timelineRows } from './talk-order'
 
 const LINE = { path: 'a.ts', new_line: 3, head_sha: HEAD }
+const SENT = Date.parse('2026-12-01T09:59:30Z')
+const outcomeOf = (facts: Omit<Parameters<typeof outcome>[0], 'at'>) =>
+  outcome({ at: SENT, ...facts })
 const merge = act('merge', {
   asks: true,
   blocked: { why: 'A review is missing.' },
@@ -245,7 +249,55 @@ describe('what became of a write', () => {
     const older = at('old', { at: '2026-11-01T10:00:00Z' })
     expect(sent([older])).toBe('unsure')
     const partly = answerWith({ unread: ['comments'] })
-    expect(sent([at('new')], undefined, partly)).toBe('unsure')
+    expect(sent([older], undefined, partly)).toBe('unsure')
+    expect(sent([at('new')], undefined, partly)).toBe('done')
+    // Too many threads to read say nothing about a plain comment.
+    const many = answerWith({ unread: ['threads'] })
+    expect(sent([at('new')], undefined, many)).toBe('done')
+    // Only the start of a long one comes back.
+    const start = { markup: 'markdown', value: 'Do…', cut: true }
+    expect(sent([at('new', { body: start })])).toBe('done')
+  })
+
+  it('knows a comment on a line that a push has moved', () => {
+    const review = act('comment', {
+      needs: [{ field: 'on', name: 'Line', required: false, of: 'line' }],
+    })
+    const at = (on: object) =>
+      outcomeOf({
+        action: review,
+        extra: { body: 'Done', on: LINE },
+        before: beforeOf(before),
+        after: answerWith({
+          talk: [
+            said('new', {
+              kind: 'thread',
+              body: { markup: 'markdown', value: 'Done' },
+              on: { ...LINE, ...on },
+            }),
+          ],
+        }),
+        failure: lost,
+        me: 'mira',
+      }).became
+    expect(at({ new_line: 8 })).toBe('unsure')
+    expect(at({ new_line: 8, head_sha: NEWER })).toBe('done')
+    expect(at({ path: 'b.ts', head_sha: NEWER })).toBe('unsure')
+  })
+
+  it('believes the item when the second step went well all the same', () => {
+    const note = { markup: 'markdown', value: 'Not needed' }
+    const both = answerWith(
+      { talk: [said('new', { body: note })] },
+      { state: { category: 'closed' } },
+    )
+    const half = { code: 'half_done', message: 'The comment may be there.' }
+    const extra = { comment: 'Not needed' }
+    expect(became(both, half, extra)).toMatchObject({
+      became: 'done',
+      note: 'posted',
+    })
+    expect(became(closed, half, extra).became).toBe('unsure')
   })
 
   it('doesn’t take a merge for having left the queue', () => {

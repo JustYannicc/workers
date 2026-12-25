@@ -12,7 +12,8 @@ import { wordsOf } from './allowed-actions'
 import { summarizeChecks } from './checks'
 import { keepWords } from './drafts'
 import { type Extra, type Question, useItemActions } from './item-actions'
-import { isThere, NOTE, type Outcome } from './outcome'
+import { isThere, type Outcome } from './outcome'
+import { NOTE } from './said-since'
 
 const isEmpty = (value: unknown) =>
   value === undefined ||

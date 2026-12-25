@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act as settle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { threadsKey } from '../api/queries'
 import type { ItemAnswer } from '../types'
 import { act, answerWith, said } from './detail.fixtures'
 import { COMMENT, useDraft } from './drafts'
@@ -11,7 +12,7 @@ import { useEarlierTalk } from './earlier-talk'
 import { draftsKey, readDrafts, setAnswer } from './files/review-drafts'
 import { ItemActionsProvider, useItemActions } from './item-actions'
 import { addOpen } from './open-writes'
-import { beforeOf, NOTE } from './outcome'
+import { beforeOf, NOTE } from './said-since'
 import { alone } from './writes'
 
 const calls = vi.hoisted(() => ({ runAction: vi.fn(), callWorker: vi.fn() }))
@@ -60,6 +61,20 @@ function Box() {
         }
       >
         close with it
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          ask({
+            action: act('close', {
+              asks: true,
+              needs: [{ field: NOTE, name: 'Comment', required: false }],
+            }),
+            filled: {},
+          })
+        }
+      >
+        close from the menu
       </button>
       <output>
         {busy ? 'on its way' : outcomes.map(({ text }) => text).join(' | ')}
@@ -230,6 +245,54 @@ it('knows after a reload that a comment may have gone out', async () => {
   expect(readDrafts(KEY).answers[COMMENT]).toBeUndefined()
 })
 
+it('takes sent words out from below others in the box', async () => {
+  calls.runAction.mockRejectedValueOnce(LOST)
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Begun'))
+  // From the menu: the dialog doesn't start with what is in the box.
+  await press('close from the menu')
+  await type('Not needed')
+  await submit()
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Begun\n\nNot needed')
+  await show(answerWith({ talk: [mine()] }, closed))
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Begun')
+})
+
+it('finds an answer in a thread that only the code tab has', async () => {
+  const thread = (replies: ItemAnswer['talk'] = []) =>
+    said('old', { kind: 'thread', replies })
+  const code = (read_at: string, talk: ItemAnswer['talk']) =>
+    settle(async () => {
+      const { id, branch } = answerWith().item
+      queries.setQueryData(threadsKey('made-up', id, branch?.head_sha), {
+        read_at,
+        threads: talk,
+      })
+    })
+  await show(answerWith())
+  await code('2027-01-01T00:00:00Z', [thread()])
+  await settle(async () => {
+    setAnswer(KEY, 'old', 'Not needed')
+    const before = beforeOf(now)
+    addOpen(KEY, {
+      id: 'lost',
+      at: Date.now(),
+      action: comment,
+      extra: { body: 'Not needed' },
+      about: 'old',
+      before,
+      from: {},
+      since: before.read_at,
+      failure: LOST,
+      text: 'It may be there.',
+    })
+  })
+  expect(shown()).toContain('It may be there.')
+  await code('2027-01-02T00:00:00Z', [thread([mine()])])
+  expect(shown()).toContain('The comment is posted.')
+  expect(readDrafts(KEY).answers.old).toBeUndefined()
+})
+
 it('lets no older reading say what became of it', async () => {
   const off = act('stop_auto_merge')
   await show(answerWith({ can: [off] }))
@@ -352,19 +415,21 @@ it('keeps a comment the answer says was not sent', async () => {
   }
   await settle(async () =>
     root.render(
-      <ItemActionsProvider
-        worker="made-up"
-        answer={answerWith()}
-        latest={answerWith()}
-        service="Harbor"
-        me="mira"
-        moved={null}
-        readAgain={async () =>
-          answerWith({}, { state: { category: 'closed' } })
-        }
-      >
-        <Close />
-      </ItemActionsProvider>,
+      <QueryClientProvider client={queries}>
+        <ItemActionsProvider
+          worker="made-up"
+          answer={answerWith()}
+          latest={answerWith()}
+          service="Harbor"
+          me="mira"
+          moved={null}
+          readAgain={async () =>
+            answerWith({}, { state: { category: 'closed' } })
+          }
+        >
+          <Close />
+        </ItemActionsProvider>
+      </QueryClientProvider>,
     ),
   )
   await press('with a comment')
