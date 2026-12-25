@@ -371,6 +371,7 @@ import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { OpenInEditorControl, useOpenInEditorCommand } from './OpenInEditor'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -5393,6 +5394,7 @@ export function ChatView({
     conversation.agentProfile?.name,
   ])
 
+  useOpenInEditorCommand(commands, conversationWorkingDir)
   const worktreePicker = worktreeEnabled
     ? { enabled: true, onPick: handlePickWorktree }
     : undefined
@@ -5822,7 +5824,9 @@ export function ChatView({
           className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
           onClose={onRequestClose}
           actions={
-            readOnly ? undefined : (
+            readOnly ? (
+              <OpenInEditorControl folder={conversationWorkingDir} />
+            ) : (
               <div className="flex items-center gap-1.5 font-sans text-sm">
                 {/* Header read-outs share ONE surface. This system draws no
  lines (index.css:44-52 — rule/rule-2 are transparent in both
@@ -5847,6 +5851,7 @@ export function ChatView({
                     />
                   )}
                 </div>
+                <OpenInEditorControl folder={conversationWorkingDir} />
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it
