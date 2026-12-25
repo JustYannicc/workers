@@ -348,6 +348,11 @@ export function ChatSettingsSheet({
     if (openAt === 'settings') navigation.back()
     else handleOpenChange(false)
   }
+  // Once a worker's control was here it stays, whatever page is shown and also
+  // after this closes: one that is making a worktree still moves the chat.
+  const hadControls = useRef(false)
+  if (open && showWorkingDir && projectControls) hadControls.current = true
+  const keeps = hadControls.current && Boolean(projectControls)
   const menu = presentation === 'menu'
   const ModeIcon = permissionModeLoading
     ? Shield
@@ -499,8 +504,13 @@ export function ChatSettingsSheet({
         </SettingsSection>
       ) : null}
 
-      {showWorkingDir && onWorkingDirChange ? (
-        <SettingsSection id="chat-settings-environment" label="Environment">
+      {(showWorkingDir || keeps) && onWorkingDirChange ? (
+        <SettingsSection
+          id="chat-settings-environment"
+          label="Environment"
+          // The folder is in sight elsewhere, and a control still at work here.
+          className={showWorkingDir ? undefined : 'hidden'}
+        >
           <SheetMenuRow
             label="Working directory"
             value={
@@ -762,9 +772,9 @@ export function ChatSettingsSheet({
           if (id !== null) onQuietControl?.(id)
         }}
         atList={page === 'settings'}
-        // As in the row above the composer: a worker's control that is making
-        // a worktree still moves the chat there after this closes.
-        keepMounted={showWorkingDir && !!projectControls}
+        // From the start where it lists the folder: mounted on opening, its own
+        // first focus would take the caret from the choice it was opened for.
+        keepMounted={keeps || (showWorkingDir && !!projectControls)}
         className={
           page === 'directory' ? 'h-[min(24rem,var(--available-height))]' : ''
         }
@@ -790,6 +800,7 @@ export function ChatSettingsSheet({
   return (
     <BottomSheet open={open} onOpenChange={handleOpenChange}>
       <BottomSheetContent
+        keepMounted={keeps}
         className={cn(
           'mx-auto max-w-115',
           page === 'directory' && 'h-[min(36rem,calc(100dvh-1.5rem))]',
@@ -799,8 +810,11 @@ export function ChatSettingsSheet({
         )}
       >
         <div ref={contentRef} className="contents">
-          {page === 'settings' ? (
+          {page === 'settings' || keeps ? (
             <SheetPage
+              className={page === 'settings' ? undefined : 'hidden'}
+              // The page in sight names the sheet.
+              dialogSemantics={page === 'settings'}
               title="Chat settings"
               description={offReason ?? 'Applies to your next message.'}
               contentClassName="space-y-5 px-4 pb-1"
