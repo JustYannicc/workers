@@ -64,7 +64,12 @@ function PrimaryAction() {
     )
   if (primary.kind === 'link') {
     const link = (
-      <ServiceLink size="xs" aria-label={`${primary.label} on ${service}`}>
+      <ServiceLink
+        size="xs"
+        // Not the thing to do as long as it can't go in.
+        variant={answer.item.merge?.state === 'ready' ? 'default' : 'secondary'}
+        aria-label={`${primary.label} on ${service}`}
+      >
         {primary.label}
         <span className="@max-md/item:hidden"> on {service}</span>
         <ExternalLink aria-hidden />
