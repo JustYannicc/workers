@@ -1,0 +1,46 @@
+{
+  "description": "Internal: called by the harness when a held call ended without a decision (purge its pending record).",
+  "function_id": "approval::on-call-ended",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The held call that ended.",
+    "properties": {
+      "ended_at": {
+        "description": "When the call ended (ms epoch). A record written after that is a later hold's and stays.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "function_call_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "ended_at",
+      "function_call_id",
+      "session_id",
+      "turn_id"
+    ],
+    "title": "CallEndedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Acknowledgement returned by the internal observer targets (`on-config-change`, `on-session-deleted`, `on-turn-completed`) whose result is not consumed by callers — kept typed so the response schema is concrete rather than the permissive `AnyValue` (\"unknown\") schema a `Value` return would emit.",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "EventAck",
+    "type": "object"
+  }
+}

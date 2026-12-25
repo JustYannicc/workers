@@ -21,6 +21,8 @@ pub const CREATED_FN: &str = "approval::on-pending-created";
 pub const RESOLVED_FN: &str = "approval::on-pending-resolved";
 pub const LIST_PENDING_FN: &str = "approval::list-pending";
 pub const RESOLVE_FN: &str = "approval::resolve";
+/// Told of a held call that ended without a decision ([`spawn_calls_ended`]).
+pub const CALL_ENDED_FN: &str = "approval::on-call-ended";
 /// The observer target of both approval events.
 pub const ON_APPROVAL_ID: &str = "harness::needs-you::on-approval";
 /// `approval::list-pending`'s largest page.
@@ -60,6 +62,89 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
         }
         _ => {}
     }
+}
+
+/// How often, and how far apart, [`spawn_calls_ended`] tries: for 25 s.
+const ENDED_ATTEMPTS: u32 = 6;
+#[cfg(not(test))]
+const ENDED_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const ENDED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Tell the gate that `calls` of a turn end now without its decision while the
+/// turn goes on, so that their cards go. In the background: a card that stays
+/// can no longer run anything, and it goes with the turn at the latest. So it
+/// does with a gate too old to have the function. Any call can have one: the
+/// gate also asks about a folder after a call ran.
+pub fn spawn_calls_ended(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    calls: Vec<String>,
+) -> tokio::task::JoinHandle<()> {
+    let ended_at = AgentMessage::now_ms();
+    let deps = deps.clone();
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        for call in calls {
+            for attempt in 0..ENDED_ATTEMPTS {
+                if attempt > 0 {
+                    tokio::time::sleep(ENDED_RETRY).await;
+                }
+                match tell_ended(&deps, &session_id, &turn_id, &call, ended_at).await {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::debug!(%session_id, call, %error, "could not tell approval-gate that a held call ended");
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// One try. `Ok(true)` when nothing is left to tell, `Ok(false)` while the gate
+/// does not have the function.
+async fn tell_ended(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call: &str,
+    ended_at: i64,
+) -> Result<bool, String> {
+    if deps.function_known_absent(CALL_ENDED_FN).await {
+        return Ok(false);
+    }
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    // Cards of calls that ended are removed, a later hold's card stays.
+    let record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms)
+        .await
+        .map_err(|error| error.to_string())?;
+    let held_again = record.is_some_and(|record| {
+        record.turn_id == turn_id
+            && record
+                .calls
+                .get(call)
+                .is_some_and(|held| held.state == crate::types::turn::CallState::Pending)
+    });
+    if held_again {
+        return Ok(true);
+    }
+    deps.iii
+        .call(iii_sdk::protocol::CallRequest {
+            function_id: CALL_ENDED_FN.into(),
+            payload: json!({
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "function_call_id": call,
+                "ended_at": ended_at,
+            }),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await
+        .map(|_| true)
+        .map_err(|error| error.to_string())
 }
 
 /// What the gate holds, as read.

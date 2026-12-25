@@ -23,6 +23,7 @@ operational contract).
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
+| `approval::on-call-ended` | harness only | A held call ended without a decision while its turn goes on (the harness died while it ran): `{ session_id, turn_id, function_call_id, ended_at }`. Purges its pending record; one written after `ended_at` is a later hold of the same id and stays. Fails when the record cannot be read or removed. Never call directly. |
 
 Errors use `code: message` with codes `approval/invalid_payload`,
 `approval/state_unavailable`, `approval/harness_unavailable`. An unknown

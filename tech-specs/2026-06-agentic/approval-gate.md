@@ -497,6 +497,9 @@ Internal (trigger handlers; not called directly):
 - `approval::on-session-deleted` — `session::deleted` handler (purge settings + pending records).
 - `approval::on-turn-completed` — `harness::turn-completed` handler (purge the turn's pending
   records).
+- `approval::on-call-ended` — called by the harness when a held call ended without a decision while
+  its turn goes on (purge that call's pending record, outcome `aborted`; a later hold of the same
+  id stays).
 - `approval::sweep` — cron handler (expire pending records past `expires_at`).
 
 ## Triggers

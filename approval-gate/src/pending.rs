@@ -1,9 +1,10 @@
 //! The pending inbox records: `approval_pending/<session_id>/<function_call_id>`.
 //! Deliberately ephemeral — a record exists only while a call is held.
 //! Every record has an explicit deletion path (resolve, turn/session
-//! purge), which is what keeps `state::list` O(live holds). One exception:
-//! a floor-refused allow the harness had already settled clears a leftover
-//! record to a `null` it does not delete (`resolve::settle_leftover`), which
+//! purge), which is what keeps `state::list` O(live holds). Two exceptions:
+//! a floor-refused allow the harness had already settled
+//! (`resolve::settle_leftover`), and a held call that ended without a decision
+//! (`on_call_ended`), clear the record to a `null` they do not delete, which
 //! readers skip and no purge reaches.
 
 use iii_sdk::errors::Error;

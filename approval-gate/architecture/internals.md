@@ -166,11 +166,13 @@ Two scopes, both with explicit deletion paths:
 
 | Scope/key | Created | Deleted by |
 |---|---|---|
-| `approval_pending/<sid>/<cid>` | in-hook, before `hold` returns | resolve · `harness::on-turn-completed` · `session::on-deleted` |
+| `approval_pending/<sid>/<cid>` | in-hook, before `hold` returns | resolve · `approval::on-call-ended` · `harness::on-turn-completed` · `session::on-deleted` |
 | `approval_settings/<sid>` | first user mutation (lazy; reads never write) | `session::on-deleted` · `approval::clear-settings` |
 
-All three pending-deletion paths funnel through
-`pending::delete_with_gate`, which is where exactly-once emission is decided:
+`approval::on-call-ended` removes the record it read with one compare-and-set to
+`null`, so a later hold under the same key stays. The other three deletion paths
+funnel through `pending::delete_with_gate`, which is where exactly-once emission
+is decided:
 
 1. `state::set { value: null }` — the engine swaps the value under its write
    lock and returns the prior one. **This is the atomic gate**: across any
