@@ -110,7 +110,7 @@ pub(crate) fn gate_asked(deps: &Deps, answered: bool) {
     };
     if was_gone {
         // What was kept back while it was away can be settled now.
-        hear(deps, Heard::AllWaits);
+        hear(deps, Heard::Waits);
     }
 }
 
@@ -142,18 +142,15 @@ async fn take_in(deps: &Deps, heard: Heard) {
     step(deps, heard).await;
 }
 
-/// What waits in `chat` by the Needs-you index; while approval-gate is away,
+/// What waits in `chat`, its sub-agents and its side chats by the Needs-you index; while approval-gate is away,
 /// with the calls it held before.
 fn waiting(deps: &Deps, state: &State, chat: &str, now: i64) -> Items {
-    let request = crate::needs_you::ListRequest {
-        root_session_id: Some(chat.to_owned()),
-        session_id: None,
-    };
     let mut items: Items = deps
         .needs_you
-        .list(&request)
+        .list(&Default::default())
         .items
         .into_iter()
+        .filter(|item| item.main_session_id == chat)
         .map(|item| {
             let waiting = Waiting {
                 kind: item.kind,
@@ -177,7 +174,7 @@ fn all_waits(deps: &Deps, state: &State, now: i64) -> Vec<(String, Items)> {
     let index = deps.needs_you.list(&Default::default()).items;
     let chats: BTreeSet<String> = index
         .into_iter()
-        .map(|item| item.root_session_id)
+        .map(|item| item.main_session_id)
         .chain(state.waiting_chats().cloned())
         .collect();
     chats
@@ -192,14 +189,12 @@ fn all_waits(deps: &Deps, state: &State, now: i64) -> Vec<(String, Items)> {
 /// Everything `heard` is, as events, with the index read under the lock: the
 /// last one sees the last change.
 fn events(deps: &Deps, state: &State, heard: Heard, now: i64) -> Vec<Event> {
-    let waits = |(chat, items)| Event::Waits { chat, items };
     match heard {
         Heard::Event(event) => vec![event],
-        Heard::Waits(chat) => {
-            let items = waiting(deps, state, &chat, now);
-            vec![waits((chat, items))]
-        }
-        Heard::AllWaits => all_waits(deps, state, now).into_iter().map(waits).collect(),
+        Heard::Waits => all_waits(deps, state, now)
+            .into_iter()
+            .map(|(chat, items)| Event::Waits { chat, items })
+            .collect(),
         Heard::Restarted => vec![Event::Restarted {
             waits: all_waits(deps, state, now),
         }],

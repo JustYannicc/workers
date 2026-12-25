@@ -971,6 +971,7 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     if events.is_empty() {
         return;
     }
+    crate::notices::waits_changed(deps);
     let mut looked = std::collections::BTreeSet::new();
     for event in &events {
         if event.op == NeedsYouOp::Set
@@ -978,7 +979,6 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         {
             crate::snooze::wake(deps, &conversation, since);
         }
-        crate::notices::waits_changed(deps, &event.root_session_id);
         // Before anybody can answer it, and once for the whole conversation.
         if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;

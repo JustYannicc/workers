@@ -2306,12 +2306,14 @@ async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
 async fn what_waits_reaches_the_phone_without_a_word_of_the_conversation() {
     const PHONE: &str = "my-phone::notice";
     let fake = Fake::with_conversation().await;
+    // Asked in a side chat, told of the conversation the person knows.
+    let side_chat = fake.open().await.session_id;
     let mut cfg = (*fake.deps.cfg().await).clone();
     cfg.notices.phone_function = Some(PHONE.into());
     cfg.notices.phone = crate::notices::PhoneChoice::NeedsYou;
     *fake.deps.config.write().await = Arc::new(cfg);
     crate::notices::start(fake.deps.clone()).await;
-    gate(&fake, crate::needs_you::approvals::CREATED_FN, MAIN).await;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &side_chat).await;
     // Two seconds of patience come first.
     for _ in 0..1_000 {
         if !fake.calls_to(PHONE).is_empty() {
@@ -2326,6 +2328,7 @@ async fn what_waits_reaches_the_phone_without_a_word_of_the_conversation() {
         .list(&Default::default())
         .items
         .remove(0);
+    assert_eq!(item.session_id, side_chat);
     assert_eq!(
         call,
         json!({

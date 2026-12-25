@@ -30,10 +30,8 @@ const PARENT_KEY: &str = "parent_session_id";
 #[derive(Debug, Clone)]
 pub(super) enum Heard {
     Event(Event),
-    /// Something changed in what waits in this conversation.
-    Waits(String),
-    /// Compare everything with the Needs-you index.
-    AllWaits,
+    /// The Needs-you index changed: compare everything with it.
+    Waits,
     /// The state was just read.
     Restarted,
     Ended(Ending),
@@ -108,9 +106,9 @@ pub(crate) fn chat_deleted(deps: &Deps, session_id: &str) {
     super::hear(deps, Heard::Event(Event::Deleted { chat }));
 }
 
-/// What waits in the conversation of `root` changed.
-pub(crate) fn waits_changed(deps: &Deps, root: &str) {
-    super::hear(deps, Heard::Waits(root.to_owned()));
+/// What waits on the person changed.
+pub(crate) fn waits_changed(deps: &Deps) {
+    super::hear(deps, Heard::Waits);
 }
 
 /// The end of a turn with what `session-manager` says of its conversation.

@@ -2820,6 +2820,8 @@ about it. `id` stays the same while a conversation's notice is replaced.
 `revision` rises with every change, over a restart and a lost state too: it is
 at least the time in milliseconds.
 
+`session_id` is the main conversation, also when a sub-agent or a side chat asks.
+
 **What makes one.** An item of the Needs-you index that isn't settled within 2
 seconds; a turn of a main conversation that failed, or is done and has nothing
 after it. A turn the person stopped makes none, nor does a sub-agent's, a side
