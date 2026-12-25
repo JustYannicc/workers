@@ -251,7 +251,10 @@ it('and a message that is only a file', async () => {
   await pressEnter()
   expect(sent()).toEqual([])
   await checked()
-  await act(async () => vi.waitFor(() => expect(stream).toHaveBeenCalled()))
+  await vi.waitFor(async () => {
+    await settle()
+    expect(stream).toHaveBeenCalled()
+  })
   expect(stream).toHaveBeenCalledOnce()
   expect(JSON.stringify(stream.mock.calls[0])).toContain('plan.txt')
 })
@@ -398,9 +401,10 @@ it('a second message does not overtake one whose file still goes up', async () =
   expect(editor().textContent).toContain('second')
   await act(async () => stored())
   // The file is read for the model on the way, which takes as long as it takes.
-  await act(async () =>
-    vi.waitFor(() => expect(queueMessage).toHaveBeenCalled()),
-  )
+  await vi.waitFor(async () => {
+    await settle()
+    expect(queueMessage).toHaveBeenCalled()
+  })
   expect(turn).toHaveBeenCalledOnce()
   expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(['second'])
   expect(turn.mock.invocationCallOrder[0]).toBeLessThan(

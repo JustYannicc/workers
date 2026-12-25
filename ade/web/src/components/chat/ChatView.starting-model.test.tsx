@@ -265,7 +265,13 @@ it('a message waits for the starting model, and only while one comes', async () 
     submitBlocked: true,
     holdSubmit: true,
   })
+  // Read, but not on the chat yet.
   mocks.staleHarness = null
+  await open(switched)
+  expect(mocks.composer).toMatchObject({
+    submitBlocked: true,
+    holdSubmit: true,
+  })
   await open({ ...switched, model: 'claude-code::one' })
   expect(mocks.composer).toMatchObject({
     submitBlocked: false,
