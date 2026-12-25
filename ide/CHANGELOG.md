@@ -12,8 +12,9 @@
   nobody asks or observes. The answer names the `localhost` the ports are on, for
   a worker that may run elsewhere.
   `shell::servers::stop {id, asked?}` is the person's click and ends one server
-  with what it started, never its agent, terminal or iii (`also_ends` has the
-  ports of others that end with it);
+  with what it started, never iii, a terminal or an agent that iii started; of
+  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
+  their names (`also_ends` has the ports of others that end with it);
   `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
   only. Linux and macOS.
 - **A job says when a person stopped it.** `shell::status` and

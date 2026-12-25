@@ -393,7 +393,7 @@ localhost? }`, sorted by port:
 | `from` | `agent`, `terminal` or `script` (a project's script; `job_id` names it). |
 | `job_id` | The background job it runs in, for `shell::status`. Absent wherever the chat is withheld. |
 | `group` | Names its process group, to compare with another worker's list of commands that has the same key (`iii_processes::group_key`). Absent when the group's first process has ended. |
-| `can_stop`, `why_not` | `false` when a signal to its process group would also reach a part of iii, an agent or a terminal's shell, with the reason in words. |
+| `can_stop`, `why_not` | `false` when a signal to its process group would also reach a part of iii, an agent or a terminal's shell, or when the system doesn't let the worker look into it, with the reason in words. An agent is known when iii started it. Of those somebody starts by hand, Claude Code, Codex, OpenCode and Gemini CLI are known by their program's name; any other is a program like the rest, and ends with a server in its group. |
 | `also_ends` | The ports of the other servers in its process group, which end with it, sorted. Counted are all that could be listed, whichever chat they belong to and also without `{ all: true }`. Left out when there are none. |
 | `ask_first` | It, or one that ends with it, was started from no chat: stop it only after a question to the person that names the program and its folder. |
 
