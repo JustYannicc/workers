@@ -351,6 +351,69 @@ async fn a_stop_leaves_the_queue_where_it_is() {
     assert_eq!(resumed(&stack).await.unwrap(), 2);
 }
 
+// Prevents: a stop that is not the console's, as `/stop` in a terminal or a parent's,
+// writing what waits into the chat, where the person takes it for sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_stop_leaves_it_there_too() {
+    let stack = waiting().await;
+    // Its client could not release it: it goes into the chat, as before.
+    let other = request("s", "other client", Some("k3"), None);
+    handle_call(&stack.deps, other).await.unwrap();
+
+    assert!(after_a_stop::stop(&stack).await);
+    // This one had reached the harness, and only gets to the queue now.
+    let before = stack.deps.cancels.stopped_at(after_a_stop::FIRST).unwrap() - 1;
+    let mut late = request("s", "late", Some("k4"), None);
+    late.options.as_mut().unwrap().hold_on_restart = true;
+    let direct = DeliveryChannel::Direct;
+    let late = handle_with_delivery_lock(&stack.deps, late, false, direct, false, Some(before));
+    Box::pin(late).await.unwrap();
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+
+    assert!(after_a_stop::started(&stack).is_empty());
+    let all = ["e_idem_k1", "e_idem_k2", "e_idem_k4"];
+    assert_eq!(held(&stack).await, all);
+    let in_chat = transcript(&stack);
+    assert!(in_chat.contains(&"e_idem_k3".to_string()), "{in_chat:?}");
+    assert!(
+        !all.iter().any(|id| in_chat.contains(&id.to_string())),
+        "{in_chat:?}"
+    );
+}
+
+// Prevents: a turn that fails before it sees the stop, which only its signal tells of,
+// writing what waits into the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_fails_after_a_stop_leaves_it_there_too() {
+    let stack = waiting().await;
+    let running = turn(&stack).await;
+    crate::held_queue::hold_at_end(&stack.deps, &running).await;
+    assert!(held(&stack).await.is_empty(), "nobody stopped it");
+
+    let asked_at = stack.deps.cancels.tick(None);
+    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at);
+    crate::held_queue::hold_at_end(&stack.deps, &running).await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: what a person wrote after a plain stop waiting with the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_plain_stop_takes_the_others_along() {
+    let stack = waiting().await;
+    assert!(after_a_stop::stop(&stack).await);
+    write(&stack, "third", "k3").await;
+
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+
+    assert!(held(&stack).await.is_empty());
+    assert_eq!(after_a_stop::started(&stack).len(), 1);
+    assert_eq!(
+        transcript(&stack)[1..],
+        ["e_idem_k1", "e_idem_k2", "e_idem_k3"]
+    );
+}
+
 // Prevents: the queue going out after all, because the turn had just ended by
 // itself when the Stop came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -562,5 +625,24 @@ async fn a_stop_during_a_release_leaves_them_held() {
         assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?} {writes}");
         let written = transcript(&stack);
         assert!(!written.contains(&"e_idem_k1".to_string()), "{written:?}");
+    }
+}
+
+// Prevents: what is paused sending itself because the store could not say
+// whether the message answers a card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_leaves_them_held_while_the_cards_cannot_be_read() {
+    for after in [TurnStatus::Completed, TurnStatus::Running] {
+        let stack = restarted(after).await;
+        stack.data.lock().unwrap().unlisted = Some(crate::ask_store::SCOPE);
+
+        write(&stack, "What about the hedge?", "k3").await;
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?}");
+        // The next one takes them along.
+        stack.data.lock().unwrap().unlisted = None;
+        write(&stack, "And the gate?", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
     }
 }

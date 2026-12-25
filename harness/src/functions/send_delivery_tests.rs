@@ -45,6 +45,8 @@ struct Data {
     fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// The state scope that cannot be listed for as long as it is named here.
+    unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -157,6 +159,9 @@ impl Data {
                 }
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
+            }
+            "state::list" | "harness::state::list" if self.unlisted == Some(scope) => {
+                Err("list unavailable".into())
             }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state

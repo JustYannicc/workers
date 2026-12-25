@@ -304,6 +304,34 @@ async fn a_held_notice_that_is_told_again_stays_held() {
     assert_eq!(held(&stack).await, 1);
 }
 
+// Prevents: the next message going out after somebody stopped the agent in its own
+// terminal, and the queue standing still because its worker changed the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_stopped_outside_iii_holds_the_queue() {
+    for (by, goes_on) in [
+        // A worker from before the field.
+        (None, true),
+        (Some("person"), false),
+        // One from after this harness.
+        (Some("somebody"), false),
+        (Some("switch"), true),
+        (Some("agent"), true),
+    ] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        write(&stack, "running", "k0").await;
+        write(&stack, "first", "k1").await;
+
+        let turn_id = stack.record("s1").await.turn_id;
+        let ended = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+            "status": "cancelled", "stopped_by": by });
+        assert!(report(&stack.deps, report_req(ended)).await.unwrap().ok);
+
+        assert_eq!(given(&stack).len(), if goes_on { 2 } else { 1 }, "{by:?}");
+        assert_eq!(held(&stack).await, usize::from(!goes_on), "{by:?}");
+    }
+}
+
 // Prevents: an agent whose own work shows no turn any more, because its worker's
 // notice of it was held and nobody knows to release it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

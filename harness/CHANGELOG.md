@@ -12,9 +12,16 @@
   Without the option nothing changes.
 - **A Stop can leave the queue where it is.** `harness::stop_and_hold
   {session_id, on_their_way?}`, internal, holds those messages the same way and
-  then stops the turn. In an iii chat `harness::stop` is unchanged. In a chat
-  another harness runs, every stop now holds what waits, a parent's stop of its
-  sub-agent too: its end used to start the next message.
+  then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
+  those messages too, instead of writing them into the chat unanswered. In a chat
+  another harness runs, every stop holds all that waits: its end used to start the
+  next message, so the agent went on. An agent that somebody stops in its own
+  terminal counts when its worker says so (`harness::turn::report` →
+  `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
+  before. A client without a Resume needs no change if it sends the person's
+  messages with an `idempotency_key`: the next one sends what is held. A parent that
+  stopped its sub-agent sends a task again that is still wanted; what a caller wants
+  to run after a stop, it sends after the stop.
 - **`/clear` starts a fresh session in the same chat.** The history stays on
   screen, and the agent starts with nothing from before. It works from every
   client, in iii's own loop and in the harnesses that declare `clear`. Before,

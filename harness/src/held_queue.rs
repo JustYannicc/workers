@@ -7,9 +7,10 @@
 //! takes it in. A turn the restart cut goes on by itself, and the held ones
 //! still wait after it.
 //!
-//! A person's Stop holds them the same way
-//! ([`crate::functions::stop_and_hold`]). In a session another harness runs, every
-//! stop does, whoever asked for it ([`hold_all`]).
+//! A Stop holds them the same way, whoever asks for it: a person in the console
+//! ([`crate::functions::stop_and_hold`]), `harness::stop`, or a parent that stops its
+//! sub-agent ([`hold_at_end`]). In a session another harness runs, that goes for all
+//! that waits ([`hold_all`]).
 //!
 //! Two things release them: [`resume`] (`harness::resume_queued`, a client's
 //! Resume button), and the person's next message. An agent's message, a
@@ -121,6 +122,24 @@ fn is_from(row: &QueuedMessage, first: &QueuedMessage) -> bool {
     (row.queued_at, &row.id) >= (first.queued_at, &first.id)
 }
 
+/// A stopped turn ends: hold what waited at the stop, whoever asked for it, before the
+/// turn writes the queue into the transcript. Not when the person wrote since: the
+/// next turn answers that, and the rest along with it.
+pub(crate) fn hold_at_end<'a>(deps: &'a Deps, record: &'a TurnRecord) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        // A turn that fails before it sees the stop has not noted it.
+        let asked_at = record
+            .stopped_at
+            .max(deps.cancels.stopped_at(&record.turn_id));
+        let Some(asked_at) = asked_at.filter(|at| !record.written_since(*at)) else {
+            return;
+        };
+        if let Err(error) = hold_session(deps, &record.session_id, asked_at).await {
+            tracing::warn!(session_id = %record.session_id, %error, "could not hold the queue of a stopped turn");
+        }
+    })
+}
+
 /// Nothing says when a notification came: it counts as before. So does a message with
 /// a stamp from before a restart that set the clock back.
 fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
@@ -189,9 +208,9 @@ async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage
 }
 
 /// The held messages that go along with the person's message `text`: none when
-/// it is their answer to an open card, which is about the card alone. An
-/// unreadable queue answers none: they stay held, and the send that asked goes
-/// on without them.
+/// it is their answer to an open card, which is about the card alone, or when
+/// the cards cannot be read. An unreadable queue answers none too: they stay
+/// held, and the send that asked goes on without them.
 pub(crate) fn going_along<'a>(
     deps: &'a Deps,
     session_id: &'a str,
