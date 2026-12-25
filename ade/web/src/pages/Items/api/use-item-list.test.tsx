@@ -135,9 +135,10 @@ it('keeps the rows of a place that can’t be read, and says every problem', asy
   await pass(60_000)
   expect(keys()).toEqual(['1', '9'])
   expect(list.late).toHaveLength(1)
+  // The one that could be read is no longer listed: that is news.
   first = answer({ problems: [problem('quay/gone'), problem('quay/other')] })
   await pass(60_000)
-  expect(keys()).toEqual(['1', '9'])
+  expect(keys()).toEqual(['9'])
   expect(list.problems.map(({ place }) => place)).toEqual([
     'quay/gone',
     'quay/other',
@@ -159,6 +160,13 @@ it('keeps the rows of an account that fails, and only those', async () => {
   }
   // One of the first account was merged, the second doesn't answer.
   first = answer({ items: [item('1')], problems: [down] })
+  await pass(60_000)
+  expect(keys()).toEqual(['1', '7'])
+  // Whose problem it is isn't known yet: nothing goes.
+  first = answer({
+    items: [item('1')],
+    problems: [{ ...down, source: 's3' }],
+  })
   await pass(60_000)
   expect(keys()).toEqual(['1', '7'])
   // An end of what the service lists is no failure.

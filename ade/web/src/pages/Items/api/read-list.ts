@@ -10,7 +10,11 @@ const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 type SourceOf = (worker: string, id: string) => Source | undefined
 
 /** Whether a problem is why a row couldn't be read. */
-function isAbout(problem: Problem, item: Item, source?: Source): boolean {
+function isAbout(
+  problem: Problem,
+  item: Item,
+  find: (id: string) => Source | undefined,
+): boolean {
   const { code, place, account } = problem
   // The service has said all it says: what isn't there may be gone.
   if (code === 'unsupported' || code === 'invalid') return false
@@ -18,10 +22,12 @@ function isAbout(problem: Problem, item: Item, source?: Source): boolean {
     return [item.scope, `${item.host}/${item.scope}`].some((name) =>
       sameWord(name, place),
     )
+  const source = problem.source ? find(problem.source) : undefined
   if (source && !sameWord(source.host, item.host)) return false
   const whose = account ?? source?.account
   if (whose && item.account) return sameWord(whose, item.account)
-  return !!source
+  // Not known whose it is: rather shown as old than gone.
+  return true
 }
 
 /**
@@ -36,21 +42,18 @@ function withKept(
 ): WorkerPage {
   const { items, problems } = answer
   if (!kept || problems.length === 0) return { worker, answer }
-  // Nothing but problems: what was there is still the better news.
-  if (items.length === 0) return { worker, failed: problems, kept }
   const known = new Set(items.map(({ id }) => id))
   const unread = kept.items.filter(
     (item) =>
       !known.has(item.id) &&
       problems.some((problem) =>
-        isAbout(
-          problem,
-          item,
-          problem.source ? sourceOf(worker, problem.source) : undefined,
-        ),
+        isAbout(problem, item, (id) => sourceOf(worker, id)),
       ),
   )
   if (unread.length === 0) return { worker, answer }
+  // Nothing but problems: what was there is still the better news.
+  if (items.length === 0)
+    return { worker, failed: problems, kept: { ...kept, items: unread } }
   return {
     worker,
     answer: {

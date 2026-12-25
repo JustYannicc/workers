@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ItemAnswer } from '../types'
 import { menuGroups, primaryOf } from './allowed-actions'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { joinTalk, putBefore } from './earlier-talk'
@@ -107,7 +108,7 @@ describe('what became of a write', () => {
     after: typeof before | null,
     failure: unknown,
     extra: Record<string, unknown> = {},
-  ) => outcomeOf({ action: close, extra, before, after, failure })
+  ) => outcomeOf({ action: close, extra, before, after, failure, me: 'mira' })
 
   it('looks after a timeout, and says when it is not known', () => {
     expect(became(closed, lost).became).toBe('done')
@@ -137,10 +138,53 @@ describe('what became of a write', () => {
         said,
       })
     expect(answered({ unchanged: true }).note).toBe('missing')
-    // Written in one markup, given back in another: it can't be compared.
-    const adf = { markup: 'adf', value: '{}' }
-    const there = answerWith({ talk: [said('mine', { body: adf })] })
-    expect(answered({ note: 'It was slow.' }, there).note).toBeUndefined()
+    // A sentence beside it says that it ended well.
+    expect(answered({ note: 'It was slow.' }).note).toBeUndefined()
+  })
+
+  it('takes only what this person has said since for theirs', () => {
+    const review = act('review', {
+      needs: [
+        { field: 'body', name: 'Review', required: false },
+        {
+          field: 'comments',
+          name: 'Comments',
+          required: false,
+          of: 'line_comments',
+        },
+      ],
+    })
+    const on = { path: 'a.ts', new_line: 2, head_sha: HEAD }
+    const at = (id: string, more = {}) =>
+      said(id, { body: { markup: 'markdown', value: 'Good' }, on, ...more })
+    const later = (talk: ReturnType<typeof said>[], more = {}) =>
+      answerWith({ talk, ...more })
+    const sent = (
+      then: ItemAnswer,
+      extra: object = { body: 'Good' },
+      failure: unknown = lost,
+      me: string | null = 'mira',
+    ) =>
+      outcomeOf({
+        action: review,
+        extra: extra as Record<string, unknown>,
+        before,
+        after: then,
+        failure,
+        me,
+      }).became
+    expect(sent(later([at('mine')]))).toBe('done')
+    const other = at('other', { who: { id: 'bo', name: 'Bo' } })
+    expect(sent(later([other]))).toBe('unsure')
+    // Who is signed in isn't known: then neither is whose words these are.
+    expect(sent(later([at('mine')]), undefined, lost, null)).toBe('unsure')
+    // Refused, though the same words were said a moment ago.
+    const refused = { code: 'forbidden', message: 'No.' }
+    expect(sent(later([at('mine')]), undefined, refused)).toBe('refused')
+    // Two alike on one line, and only one of them arrived.
+    const twice = { comments: [1, 2].map(() => ({ on, body: 'Good' })) }
+    expect(sent(later([at('one')]), twice)).toBe('unsure')
+    expect(sent(later([at('one'), at('two')]), twice)).toBe('done')
   })
 
   it('never takes half of it for done', () => {

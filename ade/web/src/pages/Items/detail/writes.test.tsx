@@ -24,7 +24,7 @@ const KEY = draftsKey('made-up', answerWith().item.id)
 const LOST = { code: 'timeout', message: 'No answer in 30 seconds.' }
 
 function Box() {
-  const { run, ask, outcome, busy } = useItemActions()
+  const { run, ask, outcomes, busy } = useItemActions()
   const [text, setText] = useDraft(KEY, COMMENT)
   const done = () => setText('')
   return (
@@ -43,7 +43,26 @@ function Box() {
       >
         close it
       </button>
-      <output>{busy ? 'on its way' : outcome?.text}</output>
+      <button
+        type="button"
+        onClick={() =>
+          ask({
+            action: act('close', {
+              asks: true,
+              needs: [{ field: NOTE, name: 'Comment', required: false }],
+            }),
+            filled: { [NOTE]: text },
+            still: () =>
+              readDrafts(KEY).answers[COMMENT] === text ? {} : null,
+            onDone: done,
+          })
+        }
+      >
+        close with it
+      </button>
+      <output>
+        {busy ? 'on its way' : outcomes.map(({ text }) => text).join(' | ')}
+      </output>
     </>
   )
 }
@@ -61,6 +80,7 @@ async function show(latest: ItemAnswer) {
           answer={latest}
           latest={latest}
           service="Harbor"
+          me="mira"
           moved={null}
           readAgain={async () => now}
         >
@@ -132,19 +152,65 @@ it('still says what became of it after another item was open', async () => {
   expect(readDrafts(KEY).answers[COMMENT]).toBeUndefined()
 })
 
-it('closes the question once it turns out to be done', async () => {
+const submit = () =>
+  settle(async () =>
+    document.querySelector<HTMLElement>('[type=submit]')?.click(),
+  )
+const closed = { state: { category: 'closed' as const } }
+const mine = (more = {}) =>
+  said('mine', { body: { markup: 'markdown', value: 'Not needed' }, ...more })
+
+it('asks no second time while nobody knows, and says what became of it', async () => {
   calls.runAction.mockRejectedValue(LOST)
   await show(answerWith())
   await press('close it')
-  await settle(async () =>
-    document.querySelector<HTMLElement>('[type=submit]')?.click(),
-  )
-  expect(document.querySelector('[role=dialog]')?.textContent).toContain(
-    'may have been done',
-  )
-  await show(answerWith({}, { state: { category: 'closed' } }))
+  await submit()
   expect(document.querySelector('[role=dialog]')).toBeNull()
-  expect(calls.runAction).toHaveBeenCalledTimes(1)
+  expect(shown()).toContain('may have been done')
+  // Another write doesn't make it forgotten.
+  calls.runAction.mockResolvedValue({})
+  await press('send')
+  expect(shown()).toContain('may have been done')
+  await show(answerWith({}, closed))
+  expect(shown()).toContain('It is closed.')
+  expect(shown()).not.toContain('may have been done')
+})
+
+it('keeps or drops a comment by what a late reading shows of it', async () => {
+  calls.runAction.mockRejectedValue(LOST)
+  const comes = async (later: ItemAnswer) => {
+    await show(answerWith())
+    await settle(async () => setAnswer(KEY, COMMENT, 'Not needed'))
+    await press('close with it')
+    await submit()
+    await show(later)
+    return readDrafts(KEY).answers[COMMENT]
+  }
+  // Closed, but nobody sees the comment: it isn't thrown away.
+  expect(await comes(answerWith({}, closed))).toBe('Not needed')
+  expect(shown()).toContain("the comment isn't there")
+  // The comment is there, though it isn't closed: it isn't offered again.
+  expect(await comes(answerWith({ talk: [mine()] }))).toBeUndefined()
+  expect(shown()).toContain('The comment is posted')
+})
+
+it('closes all the same after its comment went out alone', async () => {
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Not needed'))
+  now = answerWith({ talk: [mine()] })
+  calls.runAction.mockRejectedValueOnce({ code: 'forbidden', message: 'No.' })
+  await press('close with it')
+  await submit()
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+    'The comment is posted',
+  )
+  now = answerWith({ talk: [mine()] }, closed)
+  await submit()
+  expect(calls.runAction.mock.calls.map(([, extra]) => extra)).toEqual([
+    { comment: 'Not needed' },
+    {},
+  ])
+  expect(document.querySelector('[role=dialog]')).toBeNull()
 })
 
 it('keeps a comment the answer says was not sent', async () => {
@@ -175,6 +241,7 @@ it('keeps a comment the answer says was not sent', async () => {
         answer={answerWith()}
         latest={answerWith()}
         service="Harbor"
+        me="mira"
         moved={null}
         readAgain={async () =>
           answerWith({}, { state: { category: 'closed' } })

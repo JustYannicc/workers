@@ -20,9 +20,11 @@ export interface Written {
 interface Writes {
   busy: ItemAction | null
   last: Written | null
+  /** No answer came, and nobody knows yet: kept until the item tells. */
+  open: readonly Written[]
 }
 
-const NONE: Writes = { busy: null, last: null }
+const NONE: Writes = { busy: null, last: null, open: [] }
 
 // Not in a component: somebody who opens another item while a comment is on
 // its way still learns what became of it.
@@ -48,6 +50,14 @@ export function useWrites(key: string): Writes {
 
 export const setLast = (key: string, last: Written | null) =>
   change(key, { last })
+
+export const keepOpen = (key: string, one: Written) =>
+  change(key, { open: [...(writes.get(key)?.open ?? []), one] })
+
+export const dropOpen = (key: string, one: Written) =>
+  change(key, {
+    open: (writes.get(key)?.open ?? []).filter((other) => other !== one),
+  })
 
 /**
  * Runs one write of an item at a time: from any tab of it, and from any window

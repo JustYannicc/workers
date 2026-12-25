@@ -219,6 +219,7 @@ export async function show(answer: ItemAnswer, client = new QueryClient()) {
           answer={answer}
           latest={answer}
           service="Made-up"
+          me="mira"
           moved={null}
           readAgain={async () => {
             await client.invalidateQueries({ queryKey: ['items', 'threads'] })

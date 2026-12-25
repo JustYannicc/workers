@@ -61,7 +61,8 @@ export interface Step {
 
 const plain = ({ on, body }: DraftComment): LineComment => ({ on, body })
 
-const linesField = ({ needs }: ItemAction) =>
+/** The field for several comments on lines. */
+export const lineField = ({ needs }: ItemAction) =>
   needs?.find((need) => need.of === 'line_comments')?.field
 
 /** The comments on lines, with a summary where the service takes both. */
@@ -98,7 +99,7 @@ export function reviewSteps(
   comments: readonly DraftComment[],
 ): Step[] {
   const extra = { ...fixed, ...(text ? { [textField(action)]: text } : {}) }
-  const field = linesField(action)
+  const field = lineField(action)
   if (comments.length === 0) return [{ action, extra, sent: [] }]
   if (field)
     return [

@@ -42,6 +42,8 @@ export function ReviewBar({
     }
     const isSent = await send(
       (mine) => commentSteps(way, mine, along),
+      () =>
+        !way.together || (readDrafts(key).answers[REVIEW] ?? '') === summary,
       () => clearDraft(key, REVIEW, summary),
     )
     if (isSent) setOpen(false)

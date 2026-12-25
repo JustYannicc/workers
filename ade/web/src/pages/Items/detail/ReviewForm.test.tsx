@@ -71,6 +71,7 @@ beforeEach(async () => {
           answer={answer}
           latest={answer}
           service="Harbor"
+          me="mira"
           moved={null}
           readAgain={async () => answer}
         >

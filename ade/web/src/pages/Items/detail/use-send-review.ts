@@ -9,7 +9,7 @@ import {
   useDrafts,
 } from './files/review-drafts'
 import { useItemActions } from './item-actions'
-import type { Step } from './review-steps'
+import { lineField, type Step } from './review-steps'
 
 /**
  * Sends the comments on lines that wait, each of them once, wherever that is
@@ -33,6 +33,8 @@ export function useSendReview() {
   /** False when something went wrong; the rest then stays where it is. */
   const send = async (
     build: (comments: readonly DraftComment[]) => Step[],
+    /** Whether the words that go along are still as they were when asked. */
+    isStill: () => boolean,
     /** Once all of it is there. */
     onDone: () => void,
   ): Promise<boolean> => {
@@ -42,6 +44,7 @@ export function useSendReview() {
       // Read again when it is this window's turn: another one may have sent
       // some of them, also while a question stood here.
       const still = () => {
+        if (step === steps.at(-1) && !isStill()) return null
         const mine = placed(readDrafts(drafts).comments).ready.filter(
           ({ id }) => step.sent.includes(id),
         )
@@ -56,7 +59,13 @@ export function useSendReview() {
       }
       const { action, extra } = step
       if (action.asks) {
-        ask({ action, filled: extra, still, onDone: done })
+        // The person can change the rest in the dialog: that counts.
+        const field = lineField(action)
+        const lines = () => {
+          const now = still()
+          return now && (field ? { [field]: now[field] } : {})
+        }
+        ask({ action, filled: extra, still: lines, onDone: done })
         return true
       }
       const { became } = await run(action, still, undefined, done)

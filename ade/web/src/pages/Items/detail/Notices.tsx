@@ -56,24 +56,25 @@ export function News({
 }: {
   /** Loads the newer commits. */ onLoad: () => void
 }) {
-  const { answer, moved, outcome, dismiss } = useItemActions()
+  const { answer, moved, outcomes } = useItemActions()
   const { branch } = answer.item
-  if (!outcome && !moved) return null
+  if (outcomes.length === 0 && !moved) return null
   return (
     <div className="space-y-1.5 px-4 pb-2">
-      {outcome ? (
+      {outcomes.map(({ became, text, dismiss }) => (
         <Strip
-          tone={OUTCOMES[outcome.became]}
-          role={outcome.became === 'done' ? 'status' : 'alert'}
+          key={text}
+          tone={OUTCOMES[became]}
+          role={became === 'done' ? 'status' : 'alert'}
           action={
             <IconButton label="Dismiss" size="xs" onClick={dismiss}>
               <X />
             </IconButton>
           }
         >
-          {outcome.text}
+          {text}
         </Strip>
-      ) : null}
+      ))}
       {moved && branch ? (
         <Strip
           tone="warn"

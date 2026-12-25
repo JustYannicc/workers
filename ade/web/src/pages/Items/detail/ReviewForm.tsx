@@ -10,7 +10,7 @@ import {
 } from '@/components/shadcn/select'
 import { Textarea } from '@/components/shadcn/textarea'
 import { clearDraft, REVIEW, useDraft } from './drafts'
-import type { DraftComment } from './files/review-drafts'
+import { type DraftComment, readDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { reviewSteps, verdictsOf } from './review-steps'
 import { useSendReview } from './use-send-review'
@@ -45,7 +45,11 @@ export function ReviewForm({
       mine.length === 0 && !words && verdict.id !== 'approve'
         ? []
         : reviewSteps(answer.can, verdict, words, mine)
-    if (await send(build, () => clearDraft(drafts, REVIEW, text))) onSent()
+    const isStill = () => (readDrafts(drafts).answers[REVIEW] ?? '') === text
+    const isSent = await send(build, isStill, () =>
+      clearDraft(drafts, REVIEW, text),
+    )
+    if (isSent) onSent()
   }
   const items = verdicts.map(({ id, name }) => ({ value: id, label: name }))
   return (
