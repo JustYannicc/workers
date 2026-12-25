@@ -487,7 +487,10 @@ holds the rule (a file the worker cannot read is left as it is), and
 removing again retries it.
 
 A folder Claude Code does not trust yet opens a trust card (v2: what the
-folder sets up, a fresh clone, outside your projects). The MCP server names
+folder and the Git project it is in set up, hooks and tools allowed without
+asking among it, a fresh clone, outside your projects). `counts_for` names what
+a yes covers: Claude Code trusts the whole Git project, for a worktree its main
+project, and plain folders inside. The MCP server names
 it lists are clipped (64 characters each, about 600 in all, then "and N
 more"), and they, the clone's remote and the folder's display name are
 sanitized like any card text; "outside your projects" compares resolved
