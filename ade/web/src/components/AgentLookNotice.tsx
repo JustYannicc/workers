@@ -55,9 +55,10 @@ function Answers({ look }: { look: Look }) {
 }
 
 /**
- * The same as a floating note under the menu bar, like `ConnectionNotice`: it
- * moves nothing, so an open approval stays where it is, and it is there again
- * after a reload until one of the two is pressed.
+ * The same as a floating note. It moves nothing, so an open approval stays
+ * where it is, and it is there again after a reload until one of the two is
+ * pressed. As that can take a while it lies over no buttons: at the foot of the
+ * sidebar, and on a phone below the chat's header.
  */
 export function AgentLookNotice() {
   const [{ agentLook }] = useAppearance()
@@ -70,7 +71,7 @@ export function AgentLookNotice() {
       {agentLook ? (
         <section
           aria-label="Look changed by an agent"
-          className="fixed top-14 left-1/2 z-40 flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg bg-popover px-4 py-2 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+          className="fixed inset-x-4 top-30 z-40 flex rounded-lg sm:top-auto sm:right-auto sm:bottom-4 sm:left-4 sm:w-49 bg-popover px-4 py-2 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
         >
           <AgentLook />
         </section>

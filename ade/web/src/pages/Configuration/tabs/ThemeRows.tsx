@@ -181,13 +181,13 @@ function ThemeChoice({
           )}
         >
           <Preview theme={theme} mode={mode} />
-          <span className="flex min-w-0 items-baseline gap-1.5 px-1 pb-0.5">
-            <span className="truncate">
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 px-1 pb-0.5">
+            <span className="max-w-full truncate">
               <bdi>{theme.name}</bdi>
             </span>
             {/* A name can look like one of iii's; this can't. */}
             {isBuiltIn(theme.id) ? null : (
-              <span className="ml-auto shrink-0 text-xs text-ink-ghost">
+              <span className="shrink-0 text-xs text-ink-ghost">
                 {theme.by_agent ? 'by an agent' : 'yours'}
               </span>
             )}
