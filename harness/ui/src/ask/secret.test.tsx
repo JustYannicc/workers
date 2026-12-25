@@ -146,7 +146,10 @@ function world(secret: Payload = {}) {
     connection,
     chat: at,
     sent: (id: string) => calls.filter((each) => each.id === id).map((each) => each.input),
-    announce: () => act(async () => observers.forEach((each) => each({ session_id: 's1' }))),
+    announce: () =>
+      act(async () => {
+        for (const each of observers) each({ session_id: 's1' })
+      }),
   }
 }
 type World = ReturnType<typeof world>
@@ -592,6 +595,44 @@ describe('typing', () => {
     await card.type('typed')
     expect((await paste(card.composer, KEY)).defaultPrevented).toBe(false)
     expect(card.field().value).toBe('typed')
+  })
+})
+
+describe('nothing from the card reaches the message box', () => {
+  /** The console leaves alone what comes from inside such an element. */
+  const isPrivate = (from: Element | null) => from?.closest('[data-private-entry]') != null
+
+  it('neither from its field nor from beside it, open or done', async () => {
+    const card = await open(world())
+    expect(isPrivate(card.field())).toBe(true)
+    expect(isPrivate(card.box.querySelector('pre'))).toBe(true)
+    expect(isPrivate(card.composer)).toBe(false)
+    // What a browser focuses on a press beside the field.
+    expect(card.box.querySelector('pre')?.closest<HTMLElement>('[tabindex]')?.tabIndex).toBe(-1)
+    await card.type(MARKER)
+    await card.submit()
+    await wait(0)
+    expect(card.box.querySelector('form')).toBeNull()
+    expect(isPrivate(card.box.querySelector('[role="status"]'))).toBe(true)
+  })
+
+  it('nor what is typed on while it is saving, when the field is gone', async () => {
+    const at = world()
+    let fail = () => {}
+    at.on['secrets::once::set'] = () =>
+      new Promise((_, reject) => {
+        fail = () => reject(new WireError('REFUSED'))
+      })
+    const card = await open(at)
+    await card.type(MARKER)
+    await act(async () => card.field().focus())
+    const before = card.field()
+    await card.submit()
+    expect(before.isConnected).toBe(false)
+    expect(isPrivate(document.activeElement)).toBe(true)
+    await act(async () => fail())
+    await wait(0)
+    expect(document.activeElement).toBe(card.field())
   })
 })
 

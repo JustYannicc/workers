@@ -1330,6 +1330,7 @@
 /* --- the private card for a secret ------------------------------------ */
 /* The question card's surface and widths. A closed card is one line. */
 [data-iii-ui="harness"] .harness-ui-secret {
+  outline: none;
   display: flex;
   flex-direction: column;
   min-width: 0;

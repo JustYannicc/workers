@@ -47,8 +47,9 @@ export function useSecretRequestPasteTarget(card: { readonly current: Element | 
   }, [])
 }
 
+/** Takes the focus itself, so that a click beside the field keeps it in the card. */
 export function SecretRequestFrame(props: ComponentProps<'form'>) {
-  return <form {...props} autoComplete="off" noValidate className="harness-ui-secret" />
+  return <form {...props} tabIndex={-1} autoComplete="off" noValidate className="harness-ui-secret" />
 }
 
 export function SecretRequestBody(props: { readonly children: ReactNode }) {

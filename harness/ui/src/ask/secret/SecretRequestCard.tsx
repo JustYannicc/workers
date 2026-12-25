@@ -245,7 +245,13 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
       />
     )
   }
-  return <div ref={card}>{content}</div>
+  return (
+    // The console sends what is typed or pasted outside a field to the message
+    // box, and saves that as a draft. Nothing from in here may go there.
+    <div ref={card} data-private-entry="">
+      {content}
+    </div>
+  )
 }
 
 function isEntry(value: unknown): value is AskEntry {
@@ -378,6 +384,10 @@ function PendingSecretRequestForm(props: {
     // A password field that leaves the page with text in it can prompt to save a login,
     // so the card is emptied before it closes; a failed answer puts the values back.
     const typed = values
+    // The field goes with its text. The caret stays in the card meanwhile: what
+    // the person types on must not reach the message box.
+    const form = formRef.current
+    if (form?.contains(form.ownerDocument.activeElement)) form.focus()
     setSubmitting(doing)
     setError(null)
     setValues({})
