@@ -9,6 +9,7 @@
 //! merge while GitHub still works out whether something holds it back, and
 //! GitHub lets such an account through then.
 
+mod along;
 mod around;
 mod checks;
 pub(super) mod closing;
@@ -28,11 +29,12 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use self::along::Along;
 use self::around::Around;
 use self::checks::Stop;
 use self::decision::{cannot, changes_github, is_unchecked, judge};
 pub(super) use self::look::documents;
-use self::look::{AGAIN_AFTER, About, Seen, is_working, look};
+use self::look::{AGAIN_AFTER, About, Ends, Seen, ends, is_working, look};
 use self::said::{TOO_LONG, Which, line, sets_off};
 use super::super::line::{Deploys, Heard, Held, whole};
 use super::super::pr::{MERGE_DESC, MERGE_ID, MergeRequest, merge_args};
@@ -49,6 +51,7 @@ use crate::events::{self, CalledEmitter};
 use crate::gh;
 use crate::reads::gh::failure;
 use crate::reads::who;
+use crate::repo::Repo;
 
 const ANY_ID: &str = "github::pr::merge-any";
 const ANY_DESC: &str = "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. Never gets past a protection of the branch.";
@@ -86,6 +89,10 @@ pub struct MergeResponse {
     /// True when there may be more: GitHub did not say all of it, or not in time.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deploys_unknown: bool,
+    /// The numbers of other pull requests that GitHub marks as merged with it: their
+    /// newest commits are among those of this one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also_merges: Vec<u64>,
 }
 
 // ---- the call ----
@@ -158,6 +165,7 @@ fn told(done: MergeResponse, heard: &Heard) -> MergeResponse {
         sets_off: sets_off(heard),
         deploys: deploys.sure.into_iter().chain(deploys.maybe).collect(),
         deploys_unknown: deploys.is_unknown,
+        also_merges: heard.along.clone().unwrap_or_default(),
         ..done
     }
 }
@@ -167,20 +175,53 @@ fn heard(
     call: &MergeRequest,
     seen: &Seen,
     around: Option<&Around>,
+    along: Option<Along>,
     deploys: Option<Deploys>,
 ) -> Heard {
     let item = seen.item();
+    let queue = item["isMergeQueueEnabled"].as_bool();
+    let along = match along::may(call, About::Asked, queue) {
+        true => along.map(|along| along.numbers),
+        false => Some(Vec::new()),
+    };
     let text = |field: &str| item[field].as_str().map(str::to_string);
     Heard {
         title: text("title"),
         base: text("baseRefName"),
-        queue: item["isMergeQueueEnabled"].as_bool(),
+        queue,
         github: changes_github(call, seen, around),
         unchecked: is_unchecked(seen, around),
         elsewhere: closing::elsewhere(seen).ok(),
+        along,
         deploys,
         ..Heard::default()
     }
+}
+
+async fn ends_by(
+    cfg: &Config,
+    to: &Repo,
+    number: u64,
+    until: tokio::time::Instant,
+) -> Option<Ends> {
+    let looked = tokio::time::timeout_at(until, ends(cfg, to, number)).await;
+    looked.ok()?.ok()?
+}
+
+/// The others that it takes along, if it can: none when GitHub does not say in time.
+async fn along_by(
+    cfg: &Config,
+    to: &Repo,
+    call: &MergeRequest,
+    about: About,
+    seen: &Seen,
+    ends: Option<&Ends>,
+    until: tokio::time::Instant,
+) -> Option<Along> {
+    let queue = seen.item()["isMergeQueueEnabled"].as_bool();
+    let ends = ends.filter(|ends| along::may(call, about, queue) && seen.is_about(ends))?;
+    let look = along::look(cfg, to, call.number, ends);
+    tokio::time::timeout_at(until, look).await.ok()?.ok()?
 }
 
 /// `asked`: a person was, since only `github::pr::merge-any` gets here so.
@@ -257,21 +298,42 @@ async fn merge(
     if let Some((code, why)) = cannot(&call, item, about) {
         return Err(failure(code, format!("{NOTHING} {why}")));
     }
+    let to = now.as_ref().unwrap_or(&written);
     // It decides something only where no check ran, and holds nothing up for long.
-    let (around, deploys) = match about {
-        About::Queue => (None, None),
-        _ => {
-            let to = now.as_ref().unwrap_or(&written);
-            let looks = around::look(cfg, to, call.number);
-            let looked = tokio::time::timeout(AROUND, looks).await;
-            let around = looked.ok().and_then(Result::ok);
-            let listed = rules::deploys(iii, to).await;
-            let deploys = deploys::look(cfg, to, around.as_ref(), listed, AROUND).await;
-            (around, Some(deploys))
+    let around = async {
+        if about == About::Queue {
+            return (None, None);
         }
+        let looks = around::look(cfg, to, call.number);
+        let looked = tokio::time::timeout(AROUND, looks).await;
+        let around = looked.ok().and_then(Result::ok);
+        let listed = rules::deploys(iii, to).await;
+        let deploys = deploys::look(cfg, to, around.as_ref(), listed, AROUND).await;
+        (around, Some(deploys))
     };
-    let heard = heard(&call, &seen, around.as_ref(), deploys);
-    if !asked && let Err(stop) = judge(&call, &seen, &standing, about, around.as_ref()) {
+    // Where a person decided, nobody has looked at its commits yet.
+    let until = tokio::time::Instant::now() + AROUND;
+    let along = async {
+        let ends = match asked {
+            true => ends_by(cfg, to, call.number, until).await,
+            false => seen.ends.clone(),
+        };
+        let along = along_by(cfg, to, &call, about, &seen, ends.as_ref(), until).await;
+        (ends, along)
+    };
+    let ((around, deploys), (ends, along)) = tokio::join!(around, along);
+    seen.ends = ends.filter(|ends| !asked || seen.is_about(ends));
+    let decided = judge(
+        &call,
+        &seen,
+        &standing,
+        about,
+        around.as_ref(),
+        along.as_ref(),
+    );
+    let heard = heard(&call, &seen, around.as_ref(), along, deploys);
+    let item = seen.item();
+    if !asked && let Err(stop) = decided {
         let why = stop.why();
         // The person is asked next, and reads what was seen here.
         if let Some(before) = account
@@ -385,10 +447,16 @@ async fn hear(
         let deploys = deploys::look(cfg, to, Some(&around), listed, left).await;
         Some((around, deploys))
     };
-    let (first, whole, around) = tokio::join!(seen(About::Asked), seen(About::Merge), around);
+    let whole = async {
+        let seen = seen(About::Merge).await?;
+        let ends = seen.ends.as_ref();
+        let along = along_by(cfg, to, call, About::Asked, &seen, ends, until).await;
+        Some((seen, along))
+    };
+    let (first, whole, around) = tokio::join!(seen(About::Asked), whole, around);
     let (around, deploys) = around.unzip();
-    match whole.or(first) {
-        Some(seen) => heard(call, &seen, around.as_ref(), deploys),
+    match whole.or(first.map(|seen| (seen, None))) {
+        Some((seen, along)) => heard(call, &seen, around.as_ref(), along, deploys),
         None => Heard {
             deploys,
             github: around.as_ref().and_then(Around::changes_github),
@@ -401,7 +469,7 @@ async fn hear(
 
 fn open_desc() -> String {
     format!(
-        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository, and merges the commit that head_sha names, which it needs. What it deploys and whether it changes .github decides nothing: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
+        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository and merges no pull request of somebody else along, and merges the commit that head_sha names, which it needs. What it deploys and whether it changes .github decides nothing: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
     )
 }
 

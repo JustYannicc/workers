@@ -104,10 +104,12 @@ fn seen(data: Value) -> Seen {
         ends: Some(Ends {
             name: "backoff".into(),
             head: HEAD.into(),
+            into: "main".into(),
             tip: BASE.into(),
             since: Some(SINCE.into()),
             is_line: true,
             messages: Some(vec!["Work".into()]),
+            commits: Some(vec![HEAD.into()]),
         }),
         invited: json!([]),
         at: Some("2026-12-18T17:26:00Z".parse().unwrap()),
@@ -128,7 +130,8 @@ fn judged_with(
         About::Queue => Standing::Queues("R".into(), bot()),
         _ => Standing::Merges("R".into()),
     };
-    judge(&call(more), seen, &standing, about, around)
+    let none = Along::default();
+    judge(&call(more), seen, &standing, about, around, Some(&none))
 }
 
 fn decided(data: Value, more: Value, about: About) -> Result<(), Stop> {
@@ -148,6 +151,10 @@ fn with(at: &str, value: Value) -> Value {
     let mut data = good();
     set(&mut data, at, value);
     data
+}
+
+fn asks_since(data: Value, why: &str) {
+    assert_eq!(merges(data), Err(Stop::Asks(why.into())));
 }
 
 /// Every condition once broken, once `null` and once left out.
@@ -225,10 +232,18 @@ fn everything_has_to_hold_and_be_told() {
     let fields = unsaid.pointer_mut(ITEM).unwrap().as_object_mut().unwrap();
     fields.remove("reviewDecision");
     assert!(merges(unsaid).is_err());
+    // Pushed between the two looks: its checks are those of the new commit, and the
+    // messages that were read are not.
+    let mut pushed = with(&item("headRefOid"), json!(BASE));
+    set(&mut pushed, &format!("{COMMIT}/oid"), json!(BASE));
+    asks_since(pushed, "it changed while it was looked at");
     // Where it goes has to be told, and which branch that is decides nothing.
-    let next = with(&item("baseRefName"), json!("next"));
-    assert_eq!(merges(next.clone()), Ok(()));
-    assert!(decided(next, json!({}), About::Queue).is_err());
+    let mut next = seen(with(&item("baseRefName"), json!("next")));
+    // It was sent there while it was looked at.
+    assert!(judged(&next, json!({}), About::Merge).is_err());
+    next.ends.as_mut().unwrap().into = "next".into();
+    assert_eq!(judged(&next, json!({}), About::Merge), Ok(()));
+    assert!(judged(&next, json!({}), About::Queue).is_err());
     assert!(merges(with(&item("baseRefName"), Value::Null)).is_err());
     // So it is with what GitHub runs by itself: a bot looks at that itself.
     let changes = with(&format!("{COMMIT}/tree"), root("new"));
@@ -303,7 +318,16 @@ fn others_who_can_write_ask() {
 #[test]
 fn the_reason_begins_with_the_pull_request() {
     let place = Standing::Asks("the repository is not listed".into());
-    let why = |data: Value| judge(&call(json!({})), &seen(data), &place, About::Merge, None);
+    let why = |data: Value| {
+        judge(
+            &call(json!({})),
+            &seen(data),
+            &place,
+            About::Merge,
+            None,
+            None,
+        )
+    };
     assert_eq!(
         why(good()),
         Err(Stop::Asks("the repository is not listed".into()))
@@ -610,7 +634,7 @@ fn a_look_counts_for_the_two_that_were_compared() {
 fn one_line_of_commits_is_told_whole() {
     let of = |more: Value| {
         let mut found = json!({
-            "since": SINCE, "total": 2, "parents": [1, 1], "messages": ["One", "Two"]
+            "since": SINCE, "total": 2, "parents": [1, 1], "messages": ["One", "Two"], "shas": [SINCE, HEAD]
         });
         let fields = more.as_object().unwrap().clone();
         found.as_object_mut().unwrap().extend(fields);
@@ -619,6 +643,15 @@ fn one_line_of_commits_is_told_whole() {
     let told = of(json!({})).unwrap();
     assert_eq!((told.since.as_str(), told.is_line), (SINCE, true));
     assert_eq!(told.messages, Some(vec!["One".into(), "Two".into()]));
+    assert_eq!(told.commits, Some(vec![SINCE.into(), HEAD.into()]));
+    for part in [
+        json!({ "total": 3 }),
+        json!({ "shas": [HEAD] }),
+        json!({ "shas": [HEAD, null] }),
+        json!({ "shas": null }),
+    ] {
+        assert_eq!(of(part.clone()).unwrap().commits, None, "{part}");
+    }
     let none = of(json!({ "total": 0, "parents": [], "messages": [] })).unwrap();
     assert_eq!((none.is_line, none.messages), (true, Some(Vec::new())));
     for (odd, has_messages) in [
@@ -638,6 +671,52 @@ fn one_line_of_commits_is_told_whole() {
     }
     for part in ["since", "parents", "messages"] {
         assert_eq!(of(json!({ part: null })), None, "{part}");
+    }
+}
+
+/// With its commits the others are in as well, and with new ones they are not.
+#[test]
+fn what_goes_along_is_known_or_asked_about() {
+    let quiet = Along {
+        numbers: vec![481],
+        asks: None,
+    };
+    let strange = Along {
+        asks: Some("it also merges #481, which is somebody else's".into()),
+        ..quiet.clone()
+    };
+    let queued = with(&format!("{ITEM}/isMergeQueueEnabled"), json!(true));
+    for (method, about, data, matters) in [
+        ("merge", About::Merge, good(), true),
+        ("squash", About::Merge, good(), false),
+        ("rebase", About::Merge, good(), false),
+        // Somebody else decides how.
+        ("squash", About::Queue, good(), true),
+        ("squash", About::Merge, queued, true),
+    ] {
+        let call = call(json!({ "method": method }));
+        let seen = seen(data);
+        let standing = match about {
+            About::Queue => Standing::Queues("R".into(), bot()),
+            _ => Standing::Merges("R".into()),
+        };
+        let got = |along: Option<&Along>| judge(&call, &seen, &standing, about, None, along);
+        let why = |got: Result<(), Stop>| match got {
+            Err(Stop::Asks(why)) => why,
+            other => format!("{other:?}"),
+        };
+        assert_eq!(
+            why(got(Some(&strange))).contains("#481"),
+            matters,
+            "{method} {about:?}"
+        );
+        assert_eq!(
+            why(got(None)) == along::NOT_TOLD,
+            matters,
+            "{method} {about:?}"
+        );
+        let is_queue = seen.item()["isMergeQueueEnabled"] == true;
+        assert_eq!(got(Some(&quiet)).is_ok(), !is_queue, "{method} {about:?}");
     }
 }
 
@@ -670,6 +749,7 @@ fn the_line_says_what_a_merge_does_beside() {
         github: Some(true),
         elsewhere: Some(false),
         unchecked: true,
+        along: Some(Vec::new()),
         deploys: Some(Deploys {
             sure: vec!["Shop".into()],
             maybe: vec!["Release".into()],
@@ -697,7 +777,112 @@ fn the_line_says_what_a_merge_does_beside() {
     };
     assert_eq!(sets_off(&quiet), None);
     let unknown = "may deploy, change .github or close issues elsewhere";
-    assert_eq!(sets_off(&nothing).unwrap(), unknown);
+    assert_eq!(
+        sets_off(&nothing).unwrap(),
+        format!("{unknown}, may merge others along")
+    );
+    // The others that go along, as many as there is room for: a squash has none.
+    let merge = |repo: &str, along: Option<Vec<u64>>, more: Value| {
+        let heard = Heard {
+            along,
+            ..known.clone()
+        };
+        let mut all = json!({ "method": "merge" });
+        let more = more.as_object().unwrap().clone();
+        all.as_object_mut().unwrap().extend(more);
+        let said = line(&read(repo, all), &heard, Some(false), Which::Open).unwrap();
+        said.split_once(", merge commit")
+            .expect("how")
+            .1
+            .to_string()
+    };
+    let some = |many: u64| Some((1..=many).collect::<Vec<u64>>());
+    let shop_of = |along| merge("acme/shop", along, json!({}));
+    assert_eq!(shop_of(some(0)), ", no check ran");
+    assert_eq!(shop_of(some(2)), ", no check ran, also merges #1, #2");
+    assert_eq!(shop_of(None), ", no check ran, may merge others along");
+    let many = shop_of(some(99));
+    assert!(
+        many.contains(", also merges #1, #2, ") && many.ends_with(" more"),
+        "{many}"
+    );
+    let tight = json!({ "auto": true, "delete_branch": true });
+    let tight = read(&format!("a/{}", "r".repeat(22)), {
+        let mut all = tight;
+        all["method"] = json!("merge");
+        all
+    });
+    for along in [some(99), None] {
+        let heard = Heard {
+            along,
+            ..Heard::default()
+        };
+        let said = line(&tight, &heard, None, Which::Open).unwrap();
+        assert!(said.ends_with(" landing bot and more"), "{said}");
+    }
+    // With the longest name that is taken too, whatever else there is to say.
+    let named = |length: usize| {
+        read(
+            &format!("a/{}", "r".repeat(length)),
+            json!({ "method": "merge" }),
+        )
+    };
+    let deploys = |sure: &[&str]| Deploys {
+        sure: sure.iter().map(|name| name.to_string()).collect(),
+        maybe: vec!["Release".into()],
+        is_unknown: false,
+    };
+    for which in [Which::Open, Which::Any] {
+        let fits = |length: &usize| line(&named(*length), &nothing, None, which).is_some();
+        let longest = named((1..120).rev().find(fits).expect("a name"));
+        for told in [None, Some(deploys(&[])), Some(deploys(&["Shop"]))] {
+            for (github, elsewhere, bot) in [
+                (None, None, None),
+                (None, Some(true), None),
+                (Some(true), None, Some(true)),
+                (Some(true), Some(true), Some(true)),
+            ] {
+                for along in [some(99), None] {
+                    let heard = Heard {
+                        deploys: told.clone(),
+                        github,
+                        elsewhere,
+                        along,
+                        ..Heard::default()
+                    };
+                    let said = line(&longest, &heard, bot, which).unwrap();
+                    let is_told = [" and more", ", also merges #", ", may merge others along"];
+                    assert!(is_told.iter().any(|words| said.contains(words)), "{said}");
+                    assert!(
+                        said.chars().count() <= super::super::super::line::LINE,
+                        "{said}"
+                    );
+                }
+            }
+        }
+    }
+    let along = Heard {
+        along: some(2),
+        ..all.clone()
+    };
+    assert_eq!(
+        says(&along, Some(true), Which::Open),
+        says(&all, Some(true), Which::Open)
+    );
+    let queued = Heard {
+        queue: Some(true),
+        ..along.clone()
+    };
+    let said = line(&shop, &queued, None, Which::Any).unwrap();
+    assert!(
+        said.contains(", by merge queue") && said.contains(", also merges #1, #2"),
+        "{said}"
+    );
+    assert!(
+        sets_off(&along)
+            .unwrap()
+            .contains(", also merges #1, #2, no check ran")
+    );
     // A call without the branch: it is told where there is room, and said if not.
     let mut open = read("acme/shop", json!({}));
     open.base = None;

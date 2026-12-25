@@ -381,10 +381,12 @@ pub(super) mod tests {
         let ends = |head: &str, tip: &str| Ends {
             name: "backoff".into(),
             head: head.into(),
+            into: "main".into(),
             tip: tip.into(),
             since: None,
             is_line: true,
             messages: None,
+            commits: None,
         };
         let some = around([&[], &[], &[]], &[]);
         assert!(some.is_about(&ends(HEAD, "b")));

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use super::super::super::pr::MergeRequest;
 use super::super::super::writes::whole_commit;
 use super::github::{Github, of_github};
-use super::{around, checks, landing, owner};
+use super::{along, around, checks, landing, owner};
 use crate::config::Config;
 use crate::reads::gh::{args, graphql, graphql_at, push_host, rest, run};
 use crate::repo::Repo;
@@ -100,7 +100,7 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
 const ENDS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
   r0: repository(owner: $owner, name: $name) {
     item: issueOrPullRequest(number: $number) {
-      ... on PullRequest { headRefName headRefOid baseRef { target { oid } } }
+      ... on PullRequest { headRefName headRefOid baseRefName baseRef { target { oid } } }
     }
   }
 }";
@@ -118,6 +118,7 @@ pub(in super::super) fn documents() -> Vec<(&'static str, String)> {
     ];
     all.extend(around::documents());
     all.extend(checks::documents());
+    all.extend(along::documents());
     all
 }
 
@@ -128,7 +129,8 @@ pub(super) struct Ends {
     /// The branch it comes from, and its newest commit.
     pub name: String,
     pub head: String,
-    /// The newest commit of the branch it goes into.
+    /// The branch it goes into, and the newest commit of that.
+    pub into: String,
     pub tip: String,
     /// Where the two split off, by GitHub: one such commit, if there are more.
     pub since: Option<String>,
@@ -137,6 +139,8 @@ pub(super) struct Ends {
     pub is_line: bool,
     /// The message of each commit it brings: none unless GitHub gave all of them.
     pub messages: Option<Vec<String>>,
+    /// The id of each of them, by the same measure.
+    pub commits: Option<Vec<String>>,
 }
 
 /// What GitHub said, and whether that is all that was asked.
@@ -158,6 +162,12 @@ impl Seen {
     pub(super) fn item(&self) -> &Value {
         &self.data["r0"]["item"]
     }
+    /// Whether the pull request is still what `ends` says: what its commits are, and
+    /// what is on the newest one, are two looks.
+    pub(super) fn is_about(&self, ends: &Ends) -> bool {
+        let item = self.item();
+        item["headRefOid"] == ends.head.as_str() && item["baseRefName"] == ends.into.as_str()
+    }
 }
 
 /// What GitHub's comparison of two commits says.
@@ -169,19 +179,24 @@ pub(super) struct Compared {
     pub is_line: bool,
     /// The message of each of those, when these are all.
     pub messages: Option<Vec<String>>,
+    /// The id of each, when these are all.
+    pub commits: Option<Vec<String>>,
 }
 
 pub(super) fn compared(found: &Value) -> Option<Compared> {
     let parents = found["parents"].as_array()?;
     let is_whole = found["total"] == parents.len();
-    let messages = found["messages"].as_array()?.iter();
-    let messages: Option<Vec<_>> = messages
-        .map(|one| one.as_str().map(str::to_string))
-        .collect();
+    let all = |texts: &Value| {
+        let texts = texts.as_array()?.iter();
+        let texts: Option<Vec<_>> = texts.map(|one| one.as_str().map(str::to_string)).collect();
+        texts.filter(|all| is_whole && all.len() == parents.len())
+    };
+    found["messages"].as_array()?;
     Some(Compared {
         since: found["since"].as_str()?.to_string(),
         is_line: is_whole && parents.iter().all(|many| *many == 1),
-        messages: messages.filter(|all| is_whole && all.len() == parents.len()),
+        messages: all(&found["messages"]),
+        commits: all(&found["shas"]),
     })
 }
 
@@ -192,7 +207,7 @@ async fn compare(cfg: &Config, to: &Repo, tip: &str, head: &str) -> Option<Compa
     let (host, owner, name) = to.parts();
     // One page, the longest there is. With more commits it asks.
     let path = format!("repos/{owner}/{name}/compare/{tip}...{head}?per_page=250");
-    const ASKS: &str = "{since: .merge_base_commit.sha, total: .total_commits, parents: [.commits[].parents | length], messages: [.commits[].commit.message]}";
+    const ASKS: &str = "{since: .merge_base_commit.sha, total: .total_commits, parents: [.commits[].parents | length], messages: [.commits[].commit.message], shas: [.commits[].sha]}";
     let mut args = args(["api", &path, "--jq", ASKS]);
     push_host(&mut args, host);
     let out = run(cfg, &args, None).await.ok()?;
@@ -203,28 +218,36 @@ async fn compare(cfg: &Config, to: &Repo, tip: &str, head: &str) -> Option<Compa
 }
 
 /// None when GitHub does not say what its ends are.
-async fn ends(cfg: &Config, to: &Repo, vars: Value) -> Result<Option<Ends>, Error> {
+pub(super) async fn ends(cfg: &Config, to: &Repo, number: u64) -> Result<Option<Ends>, Error> {
+    let (_, owner, name) = to.parts();
+    let vars = json!({ "owner": owner, "name": name, "number": number });
     let found = graphql(cfg, to.parts().0, ENDS_QUERY, vars).await?;
     let item = &found.data["r0"]["item"];
     let told = [
         &item["headRefName"],
         &item["headRefOid"],
+        &item["baseRefName"],
         &item["baseRef"]["target"]["oid"],
     ];
-    let [Some(name), Some(head), Some(tip)] = told.map(|told| told.as_str().map(str::to_string))
+    let [Some(name), Some(head), Some(into), Some(tip)] =
+        told.map(|told| told.as_str().map(str::to_string))
     else {
         return Ok(None);
     };
     let compared = compare(cfg, to, &tip, &head).await;
     let is_line = compared.as_ref().is_some_and(|it| it.is_line);
-    let (since, messages) = compared.map_or((None, None), |it| (Some(it.since), it.messages));
+    let (since, messages, commits) = compared.map_or((None, None, None), |it| {
+        (Some(it.since), it.messages, it.commits)
+    });
     Ok(Some(Ends {
         name,
         head,
+        into,
         tip,
         since,
         is_line,
         messages,
+        commits,
     }))
 }
 
@@ -247,7 +270,7 @@ pub(super) async fn look(
         async {
             match about {
                 About::Asked => Ok(None),
-                _ => ends(cfg, to, Value::Object(vars.clone())).await,
+                _ => ends(cfg, to, call.number).await,
             }
         },
         async {

@@ -74,6 +74,15 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "description": "What came of a merge.",
     "properties": {
+      "also_merges": {
+        "description": "The numbers of other pull requests that GitHub marks as merged with it: their newest commits are among those of this one.",
+        "items": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
       "deploys": {
         "description": "What it deploys, or may once something else went well: workflows and environments by their names, and what the configuration says of it.",
         "items": {
@@ -113,6 +122,7 @@
       }
     },
     "required": [
+      "also_merges",
       "deploys",
       "deploys_unknown",
       "output",

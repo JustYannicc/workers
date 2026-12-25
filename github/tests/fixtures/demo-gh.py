@@ -1058,6 +1058,21 @@ def comment(day, item, body, now, kind='IssueComment', **more):
     return f"https://github.com/acme/{item['repo']}/{'pull' if item['kind'] == 'pr' else 'issues'}/{item['number']}#issuecomment-{row['fullDatabaseId']}"
 
 
+def brought(state, head):
+    """The commits that a branch brings: made-up ones and its newest, unless `compared` has them."""
+    compared = state.get('compared', {})
+    before = [f'{n:040x}' for n, _ in enumerate(compared.get('parents', [1, 1, 1])[1:])]
+    return compared.get('shas', [*before, head])
+
+
+def merge_along(state, graph, item, now):
+    """With the commits themselves every other pull request whose newest one is among them is in as well."""
+    commits, base = brought(state, oid(item['sha'])), item.get('base', 'main')
+    for i in state['items']:
+        if i['kind'] == 'pr' and i['repo'] == item['repo'] and i['state'] == 'OPEN' and i.get('base', 'main') == base and oid(i['sha']) in commits:
+            merge_in(state, graph, i, now)
+
+
 def merge_in(state, graph, item, now):
     item.update(state='MERGED', into=item.get('base', 'main'), mergedAt=iso(now), closedAt=iso(now), mergedBy=state['login'], mergeSha='e81f0d2', auto=None)
     item['talk'].append({'__typename': 'MergedEvent', 'createdAt': iso(now), 'actor': state['login'], 'commit': {'abbreviatedOid': 'e81f0d2'}})
@@ -1123,7 +1138,7 @@ def rest(state, graph, now, args, stdin):
         if state.get('uncompared'):
             refuse(404, 'Not Found')
         found = {'since': '5' * 40, 'total': 3, 'parents': [1, 1, 1], **state.get('compared', {})}
-        print(json.dumps({'messages': ['Work'] * len(found['parents']), **found}))
+        print(json.dumps({'messages': ['Work'] * len(found['parents']), 'shas': brought(state, m[2]), **found}))
         state.update(state.pop('after_compare', {}))
         for i in state['items']:
             i.update(i.pop('after_compare', {}))
@@ -1330,6 +1345,8 @@ def command(state, graph, now, argv, stdin):
         elif node['mergeStateStatus'] in ('CLEAN', 'UNSTABLE', 'HAS_HOOKS') or node['mergeStateStatus'] == 'UNKNOWN' and '--auto' not in f:
             # Also what GitHub has not worked out yet: whoever may go past a protection gets past it so.
             merge_in(state, graph, item, now)
+            if '--merge' in f:
+                merge_along(state, graph, item, now)
         elif '--auto' in f:
             item['auto'] = 'MERGE' if '--merge' in f else 'REBASE' if '--rebase' in f else 'SQUASH'
         else:

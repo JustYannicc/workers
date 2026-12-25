@@ -1,0 +1,9 @@
+query($owner: String!, $name: String!, $base: String!) {
+  viewer { id }
+  r0: repository(owner: $owner, name: $name) {
+    open: pullRequests(baseRefName: $base, states: OPEN, first: 100) {
+      totalCount
+      nodes { number headRefOid author { ... on User { id } ... on Bot { id } } }
+    }
+  }
+}

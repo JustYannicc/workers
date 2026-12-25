@@ -413,6 +413,13 @@ say counts as missing:
   the text or the message of a commit. Issues of its own repository are closed.
 - With `delete_branch`, no other open pull request comes from that branch or goes
   into it.
+- It merges no other pull request along that is somebody else's, or that closes an
+  issue of another repository. With `method: merge` the commits themselves reach the
+  branch, and GitHub marks every open pull request into it as merged whose newest
+  commit is among them, whatever its own checks and reviews say. One of the
+  account's own goes along, and that is said. `squash` and `rebase` make new
+  commits, so there is none. The worker looks at up to 100 open pull requests into
+  that branch and at up to 250 commits: with more of either it asks.
 
 Both functions need `head_sha`, the whole id of the commit that was read, and merge
 that one or nothing (`--match-head-commit`). Without it `github::pr::merge` answers
@@ -427,8 +434,8 @@ that it changes `.github` (what GitHub runs by itself), that no check ran, and w
 branch it goes into. `github::pr::merge` has a describer for that too,
 `github::pr::merge::describe`, so that a gate which asks can show it. A person who
 lets a chat merge by itself reads it in the answer: `sets_off` has the words, such as
-`deploys "Shop", may deploy "Release", changes .github`. `deploys` has the names
-alone, and `deploys_unknown: true` says that there may be more. A `rebase` may always
+`deploys "Shop", may deploy "Release", changes .github, also merges #13`. `deploys`
+has the names alone, `also_merges` the numbers, and `deploys_unknown: true` says that there may be more. A `rebase` may always
 change `.github`: it brings in each commit by itself, also one that a later one takes
 back. The names come from here:
 
@@ -643,6 +650,11 @@ approval gate is in between.
   base moves in that moment. When the branch takes back a change of `.github` just
   then, the merge can bring it in again. Right after a push GitHub may not have
   the workflows yet that are about to start.
+- What a merge deploys is looked for behind its push alone. Two more things start
+  workflows and are not seen, so nothing is said of them: the merge closes its pull
+  request (`pull_request` with the type `closed`), and when the branch it goes into
+  is itself what another open pull request comes from, that one gets a new commit
+  (`synchronize`), with every check and preview that it has.
 - When the repository deletes branches by itself after a merge, GitHub sends the
   pull requests that go into such a branch to another one.
 - Everything else that can change where a pull request goes waits for no merge:

@@ -1,0 +1,13 @@
+query($owner: String!, $name: String!) {
+  r0: repository(owner: $owner, name: $name) {
+    id nameWithOwner
+    p0: pullRequest(number: 7) {
+      headRefName title body
+      closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } }
+    }
+    p1: pullRequest(number: 8) {
+      headRefName title body
+      closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } }
+    }
+  }
+}

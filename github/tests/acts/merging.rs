@@ -541,6 +541,99 @@ async fn what_is_special_about_a_merge_is_said_and_not_asked() {
     );
 }
 
+/// The newest commit of #481 is one of those that #482 brings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_merged_along_is_said_or_asked_about() {
+    const BELOW: &str = "a7733e1000000000000000000000000000000000";
+    let stacked = |who: &str, body: &str| {
+        let (who, body) = (who.to_string(), body.to_string());
+        move |s: &mut Value| {
+            s["compared"] = json!({ "total": 2, "parents": [1, 1], "shas": [BELOW, HEAD] });
+            let other = the(s, 481);
+            other["sha"] = json!("a7733e1");
+            other["author"] = json!(who);
+            other["body"] = json!(body);
+        }
+    };
+    let own = || stacked("ana", "The first step.");
+    let (day, start) = a_day(listed()).await;
+    let state_of = |number: u64| the(&mut read(&day.state()), number)["state"].clone();
+    let merge = json!({ "method": "merge" });
+    for (id, describer, call) in [
+        (OPEN, "github::pr::merge::describe", call(merge.clone())),
+        (
+            ANY,
+            "github::pr::merge-any::describe",
+            read_as(merge.clone()),
+        ),
+    ] {
+        day.change(|s| {
+            *s = start.clone();
+            own()(s);
+        });
+        let held = json!({ "arguments": call, "within_ms": 4_000 });
+        let said = day.call(describer, held).await;
+        let words = said["summary"].as_str().unwrap();
+        assert!(
+            words.ends_with(", merge commit, also merges #481"),
+            "{words}"
+        );
+        let done = day.call(id, call).await;
+        assert_eq!(done["also_merges"], json!([481]), "{done}");
+        assert_eq!(done["sets_off"], "also merges #481");
+        assert_eq!(
+            (state_of(482), state_of(481)),
+            (json!("MERGED"), json!("MERGED"))
+        );
+    }
+    // A squash and a rebase bring new commits.
+    for method in ["squash", "rebase"] {
+        let call = call(json!({ "method": method }));
+        let done = day.tried(&start, own(), OPEN, &call).await.0.unwrap();
+        assert!(done.get("also_merges").is_none(), "{done}");
+        assert_eq!(state_of(481), "OPEN", "{method}");
+    }
+    let quiet = |s: &mut Value| {
+        own()(s);
+        s["withheld_parts"] = json!(["r0.open"]);
+    };
+    let elsewhere = stacked("ana", "Fixes acme/engine#12");
+    let theirs = stacked("leo", "The first step.");
+    for (with, why) in [
+        (
+            &theirs as &dyn Fn(&mut Value),
+            "#481, which is somebody else's",
+        ),
+        (
+            &elsewhere,
+            "#481, which closes issues in other repositories",
+        ),
+        (&quiet, "does not say which other pull requests"),
+    ] {
+        let said = day
+            .stays_open(&start, with, OPEN, &call(merge.clone()))
+            .await;
+        assert!(
+            said.contains("ask_first") && said.contains(why),
+            "{why}: {said}"
+        );
+        assert_eq!(state_of(481), "OPEN");
+    }
+    // A person may.
+    let done = day
+        .tried(&start, &theirs, ANY, &read_as(merge))
+        .await
+        .0
+        .unwrap();
+    assert_eq!(done["also_merges"], json!([481]), "{done}");
+    // How a bot merges nobody knows.
+    let (day, start) = a_day(with_a_bot()).await;
+    let said = day
+        .stays_open(&start, &theirs, OPEN, &call(json!({})))
+        .await;
+    assert!(said.contains("somebody else's"), "{said}");
+}
+
 /// GitHub waits for what a branch requires. Else gh merges at once, while the
 /// checks still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

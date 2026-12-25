@@ -8,6 +8,8 @@ pub(super) const TOO_LONG: &str =
 /// A merge queue decides how it merges.
 const QUEUE: &str = ", by merge queue";
 const UNCHECKED: &str = ", no check ran";
+/// The least that is said of others that are merged with it.
+const AND_MORE: &str = " and more";
 
 /// Which of the two functions it is about: a bot that lands there gets it from the
 /// one, and is gone past by the other.
@@ -90,6 +92,30 @@ fn most_beside(which: Which) -> usize {
     most
 }
 
+/// Which others are merged with it, in at most so many letters: as many numbers as
+/// fit, or that there are some. Nothing when not even that fits.
+fn beside_it(along: Option<&[u64]>, most: usize) -> String {
+    let with = |shown: usize, all: &[u64]| {
+        let numbers: Vec<String> = all[..shown].iter().map(|n| format!("#{n}")).collect();
+        let more = match all.len() - shown {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        format!(", also merges {}{more}", numbers.join(", "))
+    };
+    let mut ways: Vec<String> = match along {
+        Some([]) => return String::new(),
+        Some(all) => (1..=all.len())
+            .rev()
+            .map(|shown| with(shown, all))
+            .collect(),
+        None => vec![", may merge others along".to_string()],
+    };
+    ways.push(AND_MORE.into());
+    let fits = ways.into_iter().find(|way| long(way) <= most);
+    fits.unwrap_or_default()
+}
+
 /// What is merged, which commit and into what: whole, or none. What it does beside
 /// that. Then the title and why it asks, as far as they fit. `bot`: whether one
 /// lands there. What is not known is said as well.
@@ -118,7 +144,10 @@ pub(super) fn line(
     if is_auto {
         after.push_str(", now or later, with new pushes");
     }
-    let kept = long(method).max(long(QUEUE)) + most_beside(which);
+    // A queue decides that itself, and then it is said where there is room for it.
+    let keeps_commits = matches!(call.method, MergeMethod::Merge);
+    let of_along = if keeps_commits { long(AND_MORE) } else { 0 };
+    let kept = long(method).max(long(QUEUE)) + most_beside(which) + of_along;
     let fixed = long(&line) + long(&how) + long(&after) + kept;
     let fits = |into: &String| fixed + long(into) <= LINE;
     let into = match (&call.base, &heard.base) {
@@ -137,15 +166,23 @@ pub(super) fn line(
     });
     how.push_str(&after);
 
-    let mut left = LINE - fixed - long(&into);
+    // What the words beside it leave of their room, but for what their names may take.
+    let words = long(&beside(heard, bot, which, 0)) + Deploys::LEAST;
+    let mut left = LINE - fixed - long(&into) + most_beside(which).saturating_sub(words);
     if heard.unchecked && left >= long(UNCHECKED) {
         how.push_str(UNCHECKED);
         left -= long(UNCHECKED);
     }
+    let along = match keeps_commits || heard.queue == Some(true) {
+        true => beside_it(heard.along.as_deref(), (of_along + left).min(60)),
+        false => String::new(),
+    };
+    left = left + of_along - long(&along);
     // The names of what it deploys come before the title, which gets half of it.
     let title = heard.title.as_deref().map(|title| quoted(title, 60));
     let of_title = title.map_or(0, |title| 1 + long(&title)).min(left / 2);
     how.push_str(&beside(heard, bot, which, Deploys::LEAST + left - of_title));
+    how.push_str(&along);
 
     let mut left = LINE.checked_sub(long(&line) + long(&how))?;
     if let Some(title) = heard.title.as_ref().filter(|_| left > 12) {
@@ -172,6 +209,7 @@ pub(super) fn line(
 /// merge, and that is known.
 pub(super) fn sets_off(heard: &Heard) -> Option<String> {
     let unchecked = if heard.unchecked { UNCHECKED } else { "" };
-    let all = beside(heard, Some(false), Which::Any, usize::MAX) + unchecked;
+    let along = beside_it(heard.along.as_deref(), usize::MAX);
+    let all = beside(heard, Some(false), Which::Any, usize::MAX) + &along + unchecked;
     all.strip_prefix(", ").map(str::to_string)
 }

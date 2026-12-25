@@ -78,7 +78,7 @@ pub(crate) struct Heard {
     pub why: Option<String>,
     /// Whether the branch has a merge queue: for a merge alone too.
     pub queue: Option<bool>,
-    /// The branch it goes into: for a merge alone, like the next four.
+    /// The branch it goes into: for a merge alone, like the next five.
     pub base: Option<String>,
     /// Whether it changes what GitHub runs by itself.
     pub github: Option<bool>,
@@ -86,6 +86,8 @@ pub(crate) struct Heard {
     pub unchecked: bool,
     /// Whether it closes issues of other repositories.
     pub elsewhere: Option<bool>,
+    /// The other pull requests that are merged with it.
+    pub along: Option<Vec<u64>>,
     /// The labels that are on the pull request: none are on an issue here.
     pub labels: Option<Vec<String>>,
     /// What a merge deploys: none while nobody looked.

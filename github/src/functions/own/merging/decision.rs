@@ -7,6 +7,7 @@ use super::super::super::line::whole;
 use super::super::super::pr::{MergeMethod, MergeRequest};
 use super::super::super::rules::Standing;
 use super::super::super::writes::{BASE_MOVED, HEAD_MOVED};
+use super::along::{self, Along};
 use super::around::Around;
 use super::checks::{self, Stop, Whose};
 use super::closing;
@@ -130,18 +131,23 @@ fn is_only(item: &Value) -> bool {
 }
 
 /// Whether it is merged, or queued, without a question, or why not: first what is
-/// open on it, then the place. `around`: what is known of the workflows there.
+/// open on it, then the place. `around`: what is known of the workflows there, and
+/// `along`: of the other pull requests that it merges.
 pub(super) fn judge(
     call: &MergeRequest,
     seen: &Seen,
     standing: &Standing,
     about: About,
     around: Option<&Around>,
+    along: Option<&Along>,
 ) -> Result<(), Stop> {
     if !seen.whole {
         return Err(Stop::Asks("GitHub kept a part of its answer back".into()));
     }
-    match (itself(call, seen, about, around), place(seen, standing)) {
+    match (
+        itself(call, seen, about, around, along),
+        place(seen, standing),
+    ) {
         (is, Ok(())) => is,
         (Ok(()), Err(there)) => Err(Stop::Asks(there)),
         // What is open may pass by itself, and the place does not.
@@ -174,6 +180,7 @@ fn itself(
     seen: &Seen,
     about: About,
     around: Option<&Around>,
+    along: Option<&Along>,
 ) -> Result<(), Stop> {
     let asks = |why: &str| Err(Stop::Asks(why.into()));
     let (there, item) = (seen.there(), seen.item());
@@ -189,18 +196,24 @@ fn itself(
         }
         Err(Github::NotTold) => return asks("GitHub does not say whether it changes .github"),
     }
-    // What its commits say, and what is on the newest one, are two looks.
-    if seen
-        .ends
-        .as_ref()
-        .is_some_and(|ends| item["headRefOid"] != ends.head.as_str())
-    {
-        return asks("something was pushed while it was looked at");
+    // The checks are those of the newest commit.
+    let is_newest = newest(item)["oid"] == item["headRefOid"];
+    if !is_newest || seen.ends.as_ref().is_some_and(|ends| !seen.is_about(ends)) {
+        return asks("it changed while it was looked at");
     }
     match closing::elsewhere(seen) {
         Ok(false) => {}
         Ok(true) => return asks(closing::CLOSES),
         Err(why) => return asks(why),
+    }
+    if along::may(call, about, item["isMergeQueueEnabled"].as_bool()) {
+        match along {
+            Some(Along { asks: None, .. }) => {}
+            Some(Along {
+                asks: Some(why), ..
+            }) => return asks(why),
+            None => return asks(along::NOT_TOLD),
+        }
     }
     // A bot that lands there runs the checks itself. Elsewhere none is needed when no
     // workflow listens to what this one changes.

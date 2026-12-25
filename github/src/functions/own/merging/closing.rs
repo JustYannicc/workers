@@ -18,7 +18,17 @@ pub(in super::super) const MAYBE: &str = ", may close issues elsewhere";
 /// Whether it does, or why nobody can tell. One that is known to does, whatever
 /// else GitHub left out.
 pub(super) fn elsewhere(seen: &Seen) -> Result<bool, &'static str> {
-    let (there, item) = (seen.there(), seen.item());
+    let ends = seen.ends.as_ref();
+    let messages = ends.and_then(|ends| ends.messages.as_deref());
+    of(seen.there(), seen.item(), messages)
+}
+
+/// The same for one pull request of a repository, with the messages of its commits.
+pub(super) fn of(
+    there: &Value,
+    item: &Value,
+    messages: Option<&[String]>,
+) -> Result<bool, &'static str> {
     let tied = &item["closingIssuesReferences"];
     let nodes = tied["nodes"].as_array();
     let (Some(here), Some(name)) = (there["id"].as_str(), there["nameWithOwner"].as_str()) else {
@@ -28,7 +38,6 @@ pub(super) fn elsewhere(seen: &Seen) -> Result<bool, &'static str> {
     if nodes.is_some_and(|nodes| nodes.iter().any(is_other)) {
         return Ok(true);
     }
-    let messages = seen.ends.as_ref().and_then(|ends| ends.messages.as_ref());
     let (head, title) = (item["headRefName"].as_str(), item["title"].as_str());
     // `null` for one without a text.
     let body = item["body"].as_str().unwrap_or_default();
