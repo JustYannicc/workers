@@ -409,6 +409,45 @@ clock, a spinner, a film. Where that leaves nothing to go by, because the act wa
 made on what moves, most of the screen does, or the next act came too soon,
 `changed` is absent and `unsure` says why.
 
+## SnapShots
+
+Press both Shift keys in any app on this Mac, and a picture of its front window
+lands in the draft of the chat you used last. You write your question and send
+it; nothing is sent by itself. It is off until you turn on **SnapShots** in the
+worker's settings, where you can also pick Control, Option or Command.
+
+- **Only that window**, never the whole screen. A larger one is scaled down to
+  2560 × 1600. When it shows a dialog, the dialog alone.
+- **macOS asks for Screen Recording** the first time. The worker sees which
+  modifier keys are down and how many keys were typed, never which keys, so it
+  needs no Input Monitoring. Two capitals typed with one Shift after the other
+  don't count as the shortcut.
+- **Its text**, if you turn that on too: a text file beside the picture, with
+  what the window says to a screen reader. Password fields are left out, and so
+  is the whole text when it can't be told which window it belongs to. It needs
+  Accessibility; without it the picture comes alone. A picture shows what the
+  window shows.
+- **The apps of known password managers are never captured**, nor are the apps
+  you name in the settings, nor a window whose app forbids pictures of it.
+  Passwords shown elsewhere, such as in a browser's settings, are not known to
+  be some.
+- **When none can be taken** you hear macOS's error sound, and a notification
+  says why. macOS lists it under Script Editor, and shows it if you allow that
+  one to notify.
+- **One console page gets it**, the one you used last. With none open it waits
+  in the worker's memory, and lands in the draft of the next page you open.
+  After an hour, or when the worker restarts, it is gone.
+- **No agent can take one, or get one here.** Every `computer::snapshots::*`
+  function and the event `computer::on-snapshot` refuse conversations. As
+  everywhere in this worker, a program that connects to iii by itself counts as
+  a person: iii tells no app from a script. Once in a draft, it is an attachment
+  like any other.
+
+Pages use `waiting`, `claim { id, used_ms_ago }`, `read { id, offset }` and
+`done { id }`. SnapShots need the worker on the Mac itself, and the web console:
+the iii app has no way yet to get a file into its draft. Windows and Linux can't
+take them for now.
+
 ## Configuration
 
 Stored in the `configuration` worker under the `computer` key; every field is
@@ -442,6 +481,10 @@ computer:
   journal_picture_days: 0    # days the before/after pictures are kept on disk (0-30); 0 = in memory only
   journal_picture_mb: 512    # most those pictures take on disk; the oldest leave first
   data_dir: ./data/computer  # the journal's folder, relative to the project or absolute; read when the worker starts
+  snapshots: false           # a shortcut in any Mac app puts a picture of its front window into your chat's draft
+  snapshots_shortcut: shift  # the key to press on both sides at once: shift, control, option or command
+  snapshots_text: false      # add what the window says as a text file, without its password fields
+  snapshots_never: []        # more apps none is taken of, by name; password managers never are
 ```
 
 ## Sandbox desktop image
@@ -537,6 +580,7 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-acted` | none; filter on `input.session_id` | iii's default | one action: `{ id, session_id, computer, function, action, x?, y?, characters?, keys?, conversation?, run?, before?, after?, ok, settled, changed?, unsure?, timestamp, … }`. Told twice with the same `id`: as it lands, and once the screen settled (`settled: true`, with `changed`). What to observe instead of `computer::act` |
 | `computer::on-session-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, what: "hold" \| "run" \| "name" \| "screen", timestamp }` when what `computer::sessions::list` tells of it changed |
 | `computer::on-pointer` | none; filter on `input.session_id` | iii's default | `{ session_id, x, y, width, height, moves, timestamp }`: where the pointer is, in pixels of a screen of that size, while a person uses the live picture as a trackpad; up to 30 a second, and the one with more `moves` is the newer. An agent's observer is refused (`NOT_FOR_AGENTS`) |
+| `computer::on-snapshot` | none | iii's default | `{ id, timestamp }` when a person took a [SnapShot](#snapshots). For the page that puts it into a draft; an agent's observer is refused (`NOT_FOR_AGENTS`) |
 | `computer::on-frame-changed` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }` |
 | `computer::on-frame-event` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, frame, mime, width, height, timestamp }`: each new frame with the picture inside (base64), for a viewer that wants no second call |
 

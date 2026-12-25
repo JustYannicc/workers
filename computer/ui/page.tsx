@@ -5,7 +5,7 @@
  * stylesheet is its own `style` asset, computer/styles.css — the console
  * mounts and link-swaps it, styles-before-scripts on boot.
  *
- * `setup(host)` registers three contributions:
+ * `setup(host)` registers four contributions:
  * - src/page/ — the `computer` page: session rail plus a screencast-fed
  *   live desktop that forwards clicks, scroll and typing as `computer::act`;
  *   drill-in flow (list ⇄ viewport) when the pane is narrow.
@@ -14,6 +14,7 @@
  * - src/overlay/ — the live preview: corner desktops of the sessions an agent
  *   drives (`computer::act`, `computer::run`), like the browser and
  *   ios-simulator workers'; expanding one opens the page.
+ * - src/lib/snapshots — puts a person's SnapShots into the draft of a chat.
  *
  * The page declares its configuration id so the Console adds the standard
  * settings action. Its purpose-built form ships with the Console's shared
@@ -25,6 +26,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { createComputerRenderer } from './src/function-call-message'
+import { registerSnapshots } from './src/lib/snapshots'
 import { ComputerOverlay } from './src/overlay/ComputerOverlay'
 import { ComputerPage } from './src/page'
 import { registerComputerPalette } from './src/page/palette'
@@ -44,4 +46,6 @@ export default function setup(host: Host) {
   // A console without the overlays slot shows no preview; the page still
   // reaches every session.
   host.overlays?.register({ id: 'computer-live', render: () => <ComputerOverlay host={host} /> })
+
+  return registerSnapshots(host)
 }

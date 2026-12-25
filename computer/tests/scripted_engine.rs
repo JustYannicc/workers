@@ -545,6 +545,10 @@ async fn what_carries_typed_text_cannot_be_observed() {
             functions::JOURNAL_PICTURE_ID,
             functions::FRAME_ID,
             functions::LOOK_ID,
+            functions::SNAPSHOTS_WAITING_ID,
+            functions::SNAPSHOTS_CLAIM_ID,
+            functions::SNAPSHOTS_READ_ID,
+            functions::SNAPSHOTS_DONE_ID,
         ];
         if private.contains(&id) {
             assert_eq!(registration["observable"], false, "{registration}");
