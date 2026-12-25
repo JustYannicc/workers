@@ -1593,18 +1593,35 @@ fn was_open(entry: &Entry, sent_at: i64) -> bool {
 /// message as the answer, unless the message is the answer to the card of an
 /// agent that kept working. That agent may be told something else meanwhile, so
 /// its card closes only on a message with a line for each question, as the apps
-/// send an answer; of two such cards, on the one whose options the message names.
+/// send an answer. Such a message closes one card: the one whose options it
+/// names, else the one with the most questions. When two fit alike, all stay
+/// open for `harness::ask::answer`, which says which one it means.
 fn message_answers(open: &[&Entry], entry: &Entry, text: &str) -> bool {
-    if is_card_answer(entry, text) {
-        return true;
+    let any_named = open.iter().any(|card| is_card_answer(card, text));
+    let about_working = open
+        .iter()
+        .any(|card| card.keep_working && has_answer_lines(card, text));
+    if !about_working {
+        return if has_answer_lines(entry, text) {
+            is_card_answer(entry, text) || !any_named
+        } else {
+            !entry.keep_working
+        };
     }
-    if has_answer_lines(entry, text) {
-        return !open.iter().any(|other| is_card_answer(other, text));
-    }
-    !entry.keep_working
-        && !open
-            .iter()
-            .any(|other| other.keep_working && has_answer_lines(other, text))
+    let mut fits: Vec<&Entry> = open
+        .iter()
+        .copied()
+        .filter(|card| {
+            if any_named {
+                is_card_answer(card, text)
+            } else {
+                has_answer_lines(card, text)
+            }
+        })
+        .collect();
+    let most = fits.iter().map(|card| card.questions.len()).max();
+    fits.retain(|card| Some(card.questions.len()) == most);
+    matches!(fits[..], [only] if only.question_id == entry.question_id)
 }
 
 /// Whether `text` holds a `Header: ` line for each question of `entry`, in

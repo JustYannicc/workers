@@ -7,8 +7,10 @@
 - **A question can leave the agent working.** `harness::ask` takes
   `keep_working: true`: the turn goes on, and the answer joins it or starts a
   new one. The entry and the result details carry it. A turn that finishes with
-  a question still open now reads `awaiting answer`, and withdrawing the last
-  open question clears that. What the model reads about an ask now says, for
+  a question still open now reads `awaiting answer`. A chat message closes the
+  card of an agent that kept working only when it fits no other open card as
+  well; otherwise all stay open. Withdrawing the last
+  open question clears `awaiting answer`. What the model reads about an ask now says, for
   each mode, whether its turn ends. The entry keeps when its answer was given
   (`answered_at`), so a Stop pressed after it still holds when the delivery is
   late, for an hour and until the harness restarts.

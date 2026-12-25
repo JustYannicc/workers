@@ -1078,7 +1078,8 @@ index; a turn that completes with any question still open projects `done`
 with the reason `awaiting answer`, until it is answered, dismissed or
 withdrawn. Because the person may tell a working agent something else, a
 message answers this card only when it holds a `Header: ` line for every
-question (see "Answered by the next message").
+question, and no other open card fits it as well (see "Answered by the next
+message").
 
 **The turn ends on the question.** Without `keep_working`, a step that
 accepted an ask finalizes the turn without another model call, through the same
@@ -1191,7 +1192,8 @@ arrives as the person's next message, and the apps answer the card that way:
 an ordinary `harness::send` of its `Header: answer` lines. A person's send
 settles every open card of the iii model in that session asked before it was
 sent (a `keep_working` card only when the message has its `Header: ` lines, and
-then no card the message is not for), as
+then only the one card it fits best: the one whose options it names, else the one
+with the most questions; when two fit alike, none of them), as
 `answered` with `by: {channel: "message"}`, the message text as
 `answer_text` (at most 4,096 bytes) and no `answers`; `harness::on-ask-settled`
 fires and the card leaves the Needs-you index, and nothing is delivered (the
