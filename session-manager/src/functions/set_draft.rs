@@ -8,6 +8,8 @@
 //! `SessionMeta` returned by `session::get` / `session::list` (`draft`,
 //! `draft_attachments`); it is never touched by `session::set-meta`.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +28,10 @@ pub struct SetDraftRequest {
     /// Omit to leave the parked attachments unchanged — a text-only save must
     /// not drop them — or send `[]` to clear them.
     pub attachment_ids: Option<Vec<String>>,
+    /// Where each parked attachment stands in `draft`: a UTF-16 index, by
+    /// attachment id. Omitted with a changed text, the known places are
+    /// forgotten; ids that are not parked are left out.
+    pub attachment_offsets: Option<BTreeMap<String, u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

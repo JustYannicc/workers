@@ -5,6 +5,8 @@
  * attachments listed by metadata only (no base64 payload).
  */
 
+import { citeOf } from '@/lib/cites/cite'
+import { citeAsText } from '@/lib/cites/message'
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
@@ -39,13 +41,17 @@ function formatJson(value: unknown): string {
   }
 }
 
-function renderAttachments(attachments: readonly Attachment[]): string {
+function renderAttachments(all: readonly Attachment[]): string {
+  const cites = all.map(citeOf)
+  const attachments = all.filter((_, i) => !cites[i])
+  const quotes = cites.flatMap((cite) => (cite ? [citeAsText(cite)] : []))
+  if (attachments.length === 0) return quotes.join('\n\n')
   // dataUrl is intentionally omitted — base64 payloads would balloon the
   // markdown and aren't useful for an AI doing transcript analysis.
   const items = attachments.map(
     (a) => `\`${a.name}\` (${a.type || 'unknown'}, ${formatBytes(a.size)})`,
   )
-  return `**Attachments:** ${items.join(', ')}`
+  return [...quotes, `**Attachments:** ${items.join(', ')}`].join('\n\n')
 }
 
 function renderMessage(message: Message): string {
@@ -73,7 +79,7 @@ function renderMessage(message: Message): string {
     case 'system': {
       const tone = message.tone ? ` — ${message.tone}` : ''
       const kind =
-        message.kind === 'compaction'
+        message.kind === 'compaction' && !message.cleared
           ? ' (compaction)'
           : message.kind === 'turn-failure'
             ? ' (turn failure)'

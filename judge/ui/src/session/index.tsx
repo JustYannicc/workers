@@ -18,6 +18,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -197,6 +198,7 @@ export function JudgeSessionPicker({
   iii,
   metadata,
   setMetadata,
+  reportAtDefault,
   configurationPanel: ConfigurationPanel,
 }: ComposerControlProps & { iii: Engine; configurationPanel?: ComponentType<WorkerConfigurationPanelProps> }) {
   const raw = metadata[SESSION_PROVIDER_KEY]
@@ -647,6 +649,15 @@ export function JudgeSessionPicker({
           : effectiveEntry.problem
             ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
             : null
+
+  // Following the default without a warning, there is nothing to see in the
+  // toolbar. A list that could not be read may hide a problem, so it stays.
+  const atDefault = stored === undefined && !warning && !listError
+  // Not while the menu is open: its trigger would go from under it. Before the
+  // paint, so a new chat doesn't show the control for a moment.
+  useLayoutEffect(() => {
+    if (!open) reportAtDefault?.(atDefault)
+  }, [open, atDefault, reportAtDefault])
 
   const registered = new Set((providers ?? []).map((entry) => entry.provider))
   const problems = new Map(

@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
+import { type Cite, citeAttachment, citeOf } from '@/lib/cites/cite'
+import { parseCiteBlock } from '@/lib/cites/message'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
@@ -58,6 +60,7 @@ let settled: boolean[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   draft = {}
   said = []
   settled = []
@@ -75,6 +78,7 @@ beforeEach(() => {
       draft.text = text
     },
     getDraftAttachments: () => draft.attachments,
+    saveDraftNow: async () => true,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       draft.attachments = attachments
     },
@@ -98,12 +102,14 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
+/** 20 ms of the chat's own time, however long that takes here. */
 const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
   })
 
 let commands: PageCommand[]
@@ -185,6 +191,43 @@ it('without a model, the message is still in the composer', async () => {
 
 const working = { ...chat, status: 'working' as const }
 
+it('/compact does not run with files, and says so', async () => {
+  const sendCompactCommand = vi.fn(async () => {})
+  await open(chat, { id: 'real', sendCompactCommand })
+  await write('/compact keep the names', 'plan.txt')
+  await send()
+  expect(sendCompactCommand).not.toHaveBeenCalled()
+  expect(files()).toEqual(['plan.txt'])
+  expect(editor().textContent).toContain('/compact keep the names')
+  expect(said.some((m) => m.role === 'user')).toBe(false)
+})
+
+it('a quote goes out in the words and a block, and comes back if refused', async () => {
+  const cite: Cite = {
+    version: 1,
+    text: 'pears',
+    comment: 'why?',
+    source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 1 },
+  }
+  draft = { text: 'Look at', attachments: [citeAttachment(cite, 'c1')] }
+  const queueMessage = vi.fn().mockRejectedValue(new Error('no'))
+  await open(working, {
+    id: 'real',
+    queueMessage,
+    hasMessage: async () => false,
+  })
+  await send()
+  expect(queueMessage).toHaveBeenCalledOnce()
+  const [text, , options] = queueMessage.mock.calls[0]
+  expect(text).toContain('Look at')
+  expect(text).toContain('[quote 1]')
+  expect(options.attachedBlocks.map(parseCiteBlock)).toEqual([{ id: 1, cite }])
+  expect(options).not.toHaveProperty('attachedFiles')
+  expect(editor().textContent).toContain('Look at')
+  expect(editor().textContent).not.toContain('[quote 1]')
+  expect(draft.attachments?.map(citeOf)).toEqual([cite])
+})
+
 it('a message the queue refuses is back in the composer, and says why', async () => {
   // The browser SDK rejects with the wire error, not an Error.
   const queueMessage = vi.fn().mockRejectedValue({
@@ -234,8 +277,8 @@ it('a file goes back to its place in the sentence', async () => {
   expect(before).toMatch(/compare.*plan\.txt.*with the garden/)
   await send()
   expect(editor().textContent?.trim()).toBe(before?.trim())
-  // The place was for this once: the text can change from here on.
-  expect(draft.attachments?.[0]).not.toHaveProperty('offset')
+  // It is kept with the draft; each change of the text says it anew.
+  expect(draft.attachments?.[0]).toHaveProperty('offset', 'compare'.length)
 })
 
 it('a message the queue took although the call failed is not offered again', async () => {

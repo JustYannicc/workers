@@ -40,7 +40,6 @@ vi.mock('./ChatAside', () => ({
   CONTEXT_PANE_SHORTCUT: 'Mod+Alt+0',
   ChatAside: () => null,
   QuoteChip: () => null,
-  SelectionToolbar: () => null,
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),

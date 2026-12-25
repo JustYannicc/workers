@@ -25,9 +25,11 @@ import {
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
 import { base64ToBlob } from '@/lib/attachments/store'
+import { citeOf } from '@/lib/cites/cite'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
+import { CiteChip } from './cites/CiteChip'
 
 function chipIcon(type: string) {
   if (type === 'text/x-skill') return Blocks
@@ -99,7 +101,21 @@ export function isLazyImage(
   )
 }
 
-export function AttachmentChip({
+export function AttachmentChip(props: AttachmentChipProps) {
+  const cite = citeOf(props.attachment)
+  return cite && props.appearance === 'composer' ? (
+    <CiteChip
+      attachment={props.attachment}
+      cite={cite}
+      onRemove={props.onRemove}
+      className={props.className}
+    />
+  ) : (
+    <FileChip {...props} />
+  )
+}
+
+function FileChip({
   attachment,
   onRemove,
   sessionId,

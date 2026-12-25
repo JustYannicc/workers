@@ -114,6 +114,8 @@ export type SessionMeta = {
    * refresh rebuilds the composer chips from these.
    */
   draft_attachments?: AttachmentMeta[]
+  /** Where each of them stands in `draft` (UTF-16), by attachment id. */
+  draft_attachment_offsets?: Record<string, number>
   created_at: number
   updated_at: number
   message_count: number

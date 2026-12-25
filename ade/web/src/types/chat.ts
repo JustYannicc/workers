@@ -1,3 +1,7 @@
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
@@ -31,6 +35,13 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /**
+   * Everything that can be chosen for the model, as one list. Absent from a
+   * router or worker that only sends the fields above.
+   */
+  optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
+  /** A model its provider keeps for those who still use it: folded away. */
+  older?: boolean
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */
@@ -54,6 +65,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean
@@ -153,6 +168,9 @@ export interface UserMessage extends BaseMessage {
   role: 'user'
   content: string
   attachments?: Attachment[]
+  /** Client-only, while it waits in the queue: skills the person asked for in
+   *  words of their own. */
+  skills?: string[]
   notification?: boolean
   /**
    * Harness observer that produced a machine-authored notification. Live
@@ -170,6 +188,9 @@ export interface UserMessage extends BaseMessage {
    * never typed by anyone.
    */
   validation?: boolean
+  /** The turn of the chat's goal (`/goal`) this message starts: written by
+   *  the harness, never typed by anyone. */
+  goalTurn?: { turn: number; maxTurns?: number }
   /**
    * The firing event (or join inputs) `harness::spawn` appended to the task,
    * split off by the entry mapper: rendered as collapsible JSON, not prose.
@@ -442,6 +463,9 @@ export interface SystemMessage extends BaseMessage {
   provisional?: boolean
   summaryText?: string
   tokensBefore?: number
+  /** A `compaction` record that draws the line of a fresh session (`/clear`)
+   *  instead of summing up. */
+  cleared?: boolean
   /**
    * A `compaction` record's phase-3 fields (trigger, threshold, rule, the
    * context before and after, chat-projects contract C). Absent from older
@@ -596,6 +620,7 @@ export interface ConversationMetadataEdits {
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
   speed?: SpeedLevel
+  modelOptions?: ProviderOptionSelection[] | undefined
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -711,6 +736,12 @@ export interface Conversation {
    * like `thinkingLevel`. Sent only to models that advertise the tier.
    */
   speed?: SpeedLevel
+  /**
+   * What was chosen for the model beside its effort and speed (its context
+   * window, Ultracode), persisted as session metadata `model_options`. Absent
+   * until something was: then a send names none, and the model's own stand.
+   */
+  modelOptions?: ProviderOptionSelection[]
   /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),

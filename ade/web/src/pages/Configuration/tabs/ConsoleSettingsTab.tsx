@@ -50,7 +50,9 @@ import {
   saveCompletionBellEnabled,
   subscribeCompletionBellPreference,
 } from '@/lib/completion-bell'
+import { saveComposerChoice, useComposerChoice } from '@/lib/composer-choice'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { saveKeepFolderRow, useKeepFolderRow } from '@/lib/folder-row'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   type NewChatMode,
@@ -60,6 +62,10 @@ import {
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
+import {
+  saveSkillPhrasesOn,
+  useSkillPhrasesOn,
+} from '@/lib/skill-phrase-source'
 import {
   loadUiSoundsEnabled,
   playUiSound,
@@ -75,6 +81,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { NextPromptRow } from './NextPromptRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -170,6 +177,9 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const composer = useComposerChoice()
+  const keepFolderRow = useKeepFolderRow()
+  const skillPhrasesOn = useSkillPhrasesOn()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -472,6 +482,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <NextPromptRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
@@ -554,6 +565,46 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <SettingsRow
+            id={GENERAL_ANCHOR.composer}
+            label="Rich text composer"
+            description="Try the new message box. It shows bold, headings, lists and code as you type. Unsent messages stay when you switch."
+            control={
+              <Switch
+                aria-label="Rich text composer"
+                checked={composer === 'rich'}
+                onCheckedChange={(on) =>
+                  saveComposerChoice(on ? 'rich' : 'classic')
+                }
+              />
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.folderRow}
+            label="Keep folder and branch above the composer"
+            description="They stay there after a chat has started."
+            control={
+              <Switch
+                aria-label="Keep folder and branch above the composer"
+                checked={keepFolderRow}
+                onCheckedChange={saveKeepFolderRow}
+              />
+            }
+          />
+          {composer === 'rich' ? (
+            <SettingsRow
+              id={GENERAL_ANCHOR.skillPhrases}
+              label="Skill phrases"
+              description="“Babysit this PR” lights up and takes its skill along. Escape in the words takes it back. Each skill lists its own phrases."
+              control={
+                <Switch
+                  aria-label="Skill phrases"
+                  checked={skillPhrasesOn}
+                  onCheckedChange={saveSkillPhrasesOn}
+                />
+              }
+            />
+          ) : null}
         </SettingsList>
       </SettingsSection>
 
