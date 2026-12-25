@@ -2,19 +2,20 @@
 //! no name does here.
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, request};
+use crate::functions::harnesses::HarnessModelsResponse;
 use crate::functions::send::{handle, handle_call};
 use crate::projects::NewProject;
 use setting::{merge, validate, validate_project_setting};
 
-fn picked(harness: &str, model: &str, options: Value) -> Value {
+pub(super) fn picked(harness: &str, model: &str, options: Value) -> Value {
     json!({ "harness": harness, "model": model, "options": options })
 }
 
-fn selection(value: Value) -> Selection {
+pub(super) fn selection(value: Value) -> Selection {
     validate("default", &value).unwrap()
 }
 
-fn effort(level: &str) -> Value {
+pub(super) fn effort(level: &str) -> Value {
     json!([{ "id": "effort", "value": level }])
 }
 
@@ -214,7 +215,7 @@ fn a_chat_is_in_the_project_it_names_else_in_its_folders() {
 }
 
 /// `acp-fake` with a model list, and the setting `new_chats`.
-async fn stack(new_chats: Value) -> (Stack, tempfile::TempDir) {
+pub(super) async fn stack(new_chats: Value) -> (Stack, tempfile::TempDir) {
     let stack = Stack::new().await.with_fake_worker().await;
     {
         let mut data = stack.data.lock().unwrap();
@@ -235,7 +236,7 @@ async fn stack(new_chats: Value) -> (Stack, tempfile::TempDir) {
     (stack, dir)
 }
 
-async fn project(stack: &Stack, folder: &str, default: Value) {
+pub(super) async fn project(stack: &Stack, folder: &str, default: Value) {
     let path = stack.deps.cfg().await.projects_file_path.clone();
     let new = NewProject {
         name: "own".into(),
@@ -250,7 +251,7 @@ async fn project(stack: &Stack, folder: &str, default: Value) {
     projects.create(&path, new, None).await.unwrap();
 }
 
-const TURN: &str = "acp-fake::harness::turn";
+pub(super) const TURN: &str = "acp-fake::harness::turn";
 const SET: &str = "acp-fake::harness::options::set";
 
 // Prevents: a send without a model that fails, or that starts in iii, though

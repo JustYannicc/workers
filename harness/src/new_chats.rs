@@ -11,29 +11,32 @@
 //! from the model's `option_descriptors`.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::harnesses::{
-    self, HarnessModelsRequest, HarnessModelsResponse, HarnessState, III,
-};
-use crate::functions::model_options::{EFFORT, ModelOptionPick, PickValue};
+use crate::functions::harnesses::{self, HarnessModelsRequest, HarnessState, III};
+use crate::functions::model_options::{EFFORT, ModelOptionPick};
 use crate::functions::send::{SendOptions, SendRequest};
 use crate::projects::Project;
 
+mod fit;
 pub mod modes;
 pub mod setting;
+pub mod usage;
 
+use fit::{Fitted, fit};
 use modes::take_modes;
 use setting::{NewChats, Selection, own_default};
+use usage::OutOfUsage;
 
 pub const READ_ID: &str = "harness::new-chat-model";
 pub const READ_DESC: &str = "Internal control-plane: the model a new chat starts with, { project_id?, root?, harness? } -> \
-     { selection, source, out_of_usage?, person_only, skipped }. `selection` ({ harness, model: \"<provider>::<id>\", \
+     { selection, source, name, out_of_usage?, person_only, skipped }. `selection` ({ harness, model: \"<provider>::<id>\", \
      options: [{ id, value }] }, null when none is set or none can run) is what harness::send uses when \
-     a send names no model: the project's default, else the global one, without the options the model \
+     a send names no model: the project's default, else the global one, or the fallback while that one \
+     is out of usage (`out_of_usage` then says which, whose usage, and when it is back), without the options the model \
      does not have. `source` is project, global or fallback. `person_only` names its options that a chat \
      started by a schedule or an agent does not get. `skipped` lists the defaults passed over, \
      each with why: no_model, signed_out, no_harness, or other_harness when `harness` named another.";
@@ -67,16 +70,6 @@ pub struct Skipped {
     pub why: Why,
 }
 
-/// The default the fallback stands in for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct OutOfUsage {
-    pub selection: Selection,
-    pub source: Source,
-    /// When its provider has usage again, in unix milliseconds, where known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at_ms: Option<u64>,
-}
-
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct NewChatModelRequest {
     /// The chat's project; `"none"` for a chat kept out of any.
@@ -94,7 +87,11 @@ pub struct NewChatModelRequest {
 pub struct NewChatModelResponse {
     pub selection: Option<Selection>,
     pub source: Option<Source>,
-    /// The fallback was taken, because this default's provider is out of usage.
+    /// The selection's name on screen; empty without one.
+    pub name: String,
+    /// The selection is the fallback, because this default is out of usage. A
+    /// client that names the selection in its send hands this on as
+    /// `options.out_of_usage`, so the chat says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_usage: Option<OutOfUsage>,
     /// The ids of the selection's options that count only in a chat a person
@@ -116,95 +113,6 @@ fn project_of<'a>(
         Some(id) => projects.iter().find(|project| project.id == id),
         None => crate::projects::project_of(root?, projects),
     }
-}
-
-/// A default that can run: what its model has of it.
-#[derive(Debug, PartialEq)]
-struct Fitted {
-    selection: Selection,
-    /// The ids of its modes, which decide what an agent asks before it acts.
-    modes: Vec<String>,
-    /// [`NewChatModelResponse::person_only`].
-    person_only: Vec<String>,
-}
-
-impl Fitted {
-    /// As it was picked, where nothing says what the model has. An option of
-    /// another harness can then be anything, so none counts unwatched.
-    fn unread(selection: &Selection) -> Self {
-        let options = selection.options.iter();
-        let foreign = options.filter(|_| selection.harness != III);
-        Self {
-            selection: selection.clone(),
-            modes: Vec::new(),
-            person_only: foreign.map(|pick| pick.id.clone()).collect(),
-        }
-    }
-}
-
-/// `selection` held against its harness's list: what the model has of it, or
-/// why it cannot run. A list with no models says nothing.
-fn fit(selection: &Selection, list: &HarnessModelsResponse) -> Result<Fitted, Why> {
-    if list.models.is_empty() {
-        return Ok(Fitted::unread(selection));
-    }
-    let (provider, id) = selection.route();
-    let group = list.providers.iter().find(|group| group.id == provider);
-    if group.is_some_and(|group| group.configured == Some(false)) {
-        return Err(Why::SignedOut);
-    }
-    if group.is_some_and(|group| group.available == Some(false)) {
-        return Err(Why::NoModel);
-    }
-    let mut rows = list.models.iter();
-    let row = rows
-        .find(|row| row.provider == provider && row.id == id)
-        .ok_or(Why::NoModel)?;
-    // An older router describes nothing: then the model's provider judges.
-    let described = row.extra.get("option_descriptors");
-    let Some(described) = described.and_then(Value::as_array) else {
-        return Ok(Fitted::unread(selection));
-    };
-    let mut fitted = Fitted::unread(selection);
-    fitted.person_only.clear();
-    fitted.selection.options.retain(|pick| {
-        let mut options = described.iter();
-        let option = options.find(|option| option["id"] == pick.id.as_str());
-        let Some(option) = option.filter(|option| has(option, &pick.value)) else {
-            return false;
-        };
-        let mode = option["role"] == "mode";
-        if mode {
-            fitted.modes.push(pick.id.clone());
-        }
-        if mode || keeps_going(option, &pick.value) {
-            fitted.person_only.push(pick.id.clone());
-        }
-        true
-    });
-    Ok(fitted)
-}
-
-/// Whether the described `option` can have `value`.
-fn has(option: &Value, value: &PickValue) -> bool {
-    match value {
-        PickValue::Switch(_) => option["type"] == "boolean",
-        PickValue::Choice(choice) => chosen(option, choice).is_some(),
-    }
-}
-
-/// The row of `choice` in the described `option`.
-fn chosen<'a>(option: &'a Value, choice: &str) -> Option<&'a Value> {
-    let mut choices = option["options"].as_array()?.iter();
-    choices.find(|own| own["id"] == choice)
-}
-
-/// Whether the model goes on by itself at `value`, as its harness says.
-fn keeps_going(option: &Value, value: &PickValue) -> bool {
-    let PickValue::Choice(choice) = value else {
-        return false;
-    };
-    chosen(option, choice).is_some_and(|own| own["keeps_going"] == true)
 }
 
 /// [`fit`], with what the engine says now. What cannot be read is no reason to
@@ -235,21 +143,30 @@ async fn runs(deps: &Deps, selection: &Selection) -> Result<Fitted, Why> {
     }
 }
 
+/// Where a new chat starts.
+struct Place<'a> {
+    project: Option<&'a Project>,
+    /// The chat's metadata, which can name its account.
+    metadata: &'a Map<String, Value>,
+    /// Only a default on this harness.
+    only: Option<&'a str>,
+}
+
 /// The first default that can run: the project's, else the global one, with
-/// the ids of its modes. `only` passes over those on another harness.
+/// the ids of its modes.
 async fn choose(
     deps: &Deps,
-    project: Option<&Project>,
     global: &NewChats,
-    only: Option<&str>,
+    at: &Place<'_>,
 ) -> (NewChatModelResponse, Vec<String>) {
-    let own = project
+    let own = at
+        .project
         .and_then(own_default)
         .map(|own| (own, Source::Project));
     let global = global.default.clone().map(|own| (own, Source::Global));
     let mut skipped = Vec::new();
     for (selection, source) in own.into_iter().chain(global) {
-        let other = only.is_some_and(|only| only != selection.harness);
+        let other = at.only.is_some_and(|only| only != selection.harness);
         let judged = match other {
             true => Err(Why::OtherHarness),
             false => runs(deps, &selection).await,
@@ -259,6 +176,7 @@ async fn choose(
                 let answer = NewChatModelResponse {
                     selection: Some(fitted.selection),
                     source: Some(source),
+                    name: fitted.name,
                     person_only: fitted.person_only,
                     skipped,
                     ..Default::default()
@@ -277,6 +195,59 @@ async fn choose(
         ..Default::default()
     };
     (none, Vec::new())
+}
+
+/// [`choose`], or the fallback while the chosen default is out of usage and
+/// the fallback is not. Once, before a chat's first turn: at a limit it meets
+/// later, a chat stays on its model.
+async fn decide(
+    deps: &Deps,
+    global: &NewChats,
+    at: &Place<'_>,
+) -> (NewChatModelResponse, Vec<String>) {
+    let (answer, modes) = choose(deps, global, at).await;
+    match stand_in(deps, global.fallback.as_ref(), &answer, at).await {
+        Some(fallback) => fallback,
+        None => (answer, modes),
+    }
+}
+
+async fn stand_in(
+    deps: &Deps,
+    fallback: Option<&Selection>,
+    answer: &NewChatModelResponse,
+    at: &Place<'_>,
+) -> Option<(NewChatModelResponse, Vec<String>)> {
+    let fallback = fallback?;
+    let (selection, source) = (answer.selection.as_ref()?, answer.source?);
+    if at.only.is_some_and(|only| only != fallback.harness) {
+        return None;
+    }
+    let families = usage::families(deps).await;
+    let now = crate::accounts_facade::now_ms();
+    let used_up = |own: &Selection| usage::used_up(&families, own, at, now);
+    let limit = used_up(selection)?;
+    if used_up(fallback).is_some() {
+        return None;
+    }
+    let fitted = runs(deps, fallback).await.ok()?;
+    let out_of_usage = OutOfUsage {
+        selection: selection.clone(),
+        source,
+        name: answer.name.clone(),
+        using: fitted.name.clone(),
+        provider: limit.provider,
+        resets_at_ms: limit.resets_at_ms,
+    };
+    let answer = NewChatModelResponse {
+        selection: Some(fitted.selection),
+        source: Some(Source::Fallback),
+        name: fitted.name,
+        out_of_usage: Some(out_of_usage),
+        person_only: fitted.person_only,
+        skipped: answer.skipped.clone(),
+    };
+    Some((answer, fitted.modes))
 }
 
 /// The setting and the projects. Projects that cannot be read have no default
@@ -307,8 +278,12 @@ pub async fn read(
         request.root.as_deref(),
         &projects,
     );
-    let only = request.harness.as_deref().filter(|id| !id.is_empty());
-    Ok(choose(deps, project, &global, only).await.0)
+    let at = Place {
+        project,
+        metadata: &Map::new(),
+        only: request.harness.as_deref().filter(|id| !id.is_empty()),
+    };
+    Ok(decide(deps, &global, &at).await.0)
 }
 
 /// What a harness other than iii does not take from a send, or takes without
@@ -390,7 +365,7 @@ fn project_of_send<'a>(
 }
 
 /// A side chat or a sub-agent: it runs on its conversation's model.
-fn is_a_child(metadata: &serde_json::Map<String, Value>) -> bool {
+fn is_a_child(metadata: &Map<String, Value>) -> bool {
     let keys = [crate::side_chat::SIDE_CHAT_OF, "parent_session_id"];
     keys.iter()
         .any(|key| metadata.get(*key).is_some_and(Value::is_string))
@@ -462,10 +437,20 @@ pub(crate) async fn fill(
     let metadata = session.map(|session| Value::Object(session.metadata));
     let home = deps.cfg().await.resolved_default_filesystem_root();
     let project = project_of_send(req, metadata.as_ref(), home.as_deref(), &projects);
-    let (answer, modes) = choose(deps, project, &global, only.as_deref()).await;
+    let init = req.session.as_ref().and_then(|init| init.metadata.as_ref());
+    let own = metadata.as_ref().or(init).and_then(Value::as_object);
+    let none = Map::new();
+    let at = Place {
+        project,
+        metadata: own.unwrap_or(&none),
+        only: only.as_deref(),
+    };
+    let (answer, modes) = decide(deps, &global, &at).await;
     if let Some(mut selection) = answer.selection {
         let modes = take_modes(&mut selection, &modes, &answer.person_only, person);
         write(req, selection);
+        let options = req.options.get_or_insert_with(SendOptions::default);
+        options.out_of_usage = answer.out_of_usage;
         return Ok(modes);
     }
     // Another harness starts on its own model.

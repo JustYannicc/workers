@@ -53,25 +53,38 @@
       "OutOfUsage": {
         "description": "The default the fallback stands in for.",
         "properties": {
+          "name": {
+            "description": "The default's name on screen.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Whose usage is up, by the name of the accounts: \"Claude Code\".",
+            "type": "string"
+          },
           "resets_at_ms": {
-            "description": "When its provider has usage again, in unix milliseconds, where known.",
+            "description": "When it is back, in unix milliseconds.",
             "format": "uint64",
             "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
+            "type": "integer"
           },
           "selection": {
             "$ref": "#/definitions/Selection"
           },
           "source": {
             "$ref": "#/definitions/Source"
+          },
+          "using": {
+            "description": "The fallback's.",
+            "type": "string"
           }
         },
         "required": [
+          "name",
+          "provider",
+          "resets_at_ms",
           "selection",
-          "source"
+          "source",
+          "using"
         ],
         "type": "object"
       },
@@ -172,6 +185,10 @@
       }
     },
     "properties": {
+      "name": {
+        "description": "The selection's name on screen; empty without one.",
+        "type": "string"
+      },
       "out_of_usage": {
         "anyOf": [
           {
@@ -181,7 +198,7 @@
             "type": "null"
           }
         ],
-        "description": "The fallback was taken, because this default's provider is out of usage."
+        "description": "The selection is the fallback, because this default is out of usage. A client that names the selection in its send hands this on as `options.out_of_usage`, so the chat says it."
       },
       "person_only": {
         "description": "The ids of the selection's options that count only in a chat a person writes in: what an agent asks before it acts, and a level at which it goes on by itself (`keeps_going` in its row). A chat a schedule or an agent starts has the model's own there.",
@@ -218,6 +235,7 @@
       }
     },
     "required": [
+      "name",
       "person_only",
       "skipped"
     ],

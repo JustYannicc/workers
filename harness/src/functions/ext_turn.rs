@@ -685,6 +685,7 @@ pub async fn send(
             (response, row.entry_id)
         }
         (None, _) => {
+            let out_of_usage = options.out_of_usage.filter(|_| last.is_none());
             let entry_id =
                 keyed_entry.unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
             let refused = crate::new_chats::modes::set_modes(
@@ -706,6 +707,9 @@ pub async fn send(
             )
             .await?;
             let mut response = accepted(session_id.clone(), turn_id);
+            if let Some(out) = &out_of_usage {
+                crate::new_chats::usage::tell(deps, &session_id, &response.turn_id, out).await;
+            }
             if let Some(first) = refused.first() {
                 let message = format!(
                     "{} runs in its own mode, as it did not take the default's: {}",

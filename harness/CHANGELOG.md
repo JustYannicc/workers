@@ -10,8 +10,9 @@
   options. `harness::send` that names no model starts on the project's default,
   else the global one, on any harness, where it failed before; a profile's
   model and one the send names win. `harness::new-chat-model` answers the same
-  rule with the defaults it passed over and why. The fallback is stored and not
-  used yet.
+  rule with the defaults it passed over and why. While the default's account is
+  out of usage, a new chat starts on the fallback, if somebody set one, and a
+  notice in the chat says which model answers and why.
 - **What a person picks for a model, as one list.** `harness::send` takes
   `options.model_options`, `[{ id, value }]` from the model's
   `option_descriptors`: effort, speed, and whatever another harness offers.

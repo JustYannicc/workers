@@ -540,6 +540,13 @@ pub(crate) async fn owner_family(
     }
 }
 
+/// Every family with its accounts and their figures, as
+/// `harness::accounts::list` answers them.
+pub(crate) async fn families(deps: &Deps) -> Result<Vec<wire::Family>, HarnessError> {
+    let all = wire::ListRequest { harness: None };
+    Ok(handlers::list(deps, all).await?.harnesses)
+}
+
 /// Why a listing whose owner couldn't read its accounts can't decide a
 /// turn: the owner's words, else ours.
 fn unreadable_family(family: &wire::Family) -> Option<String> {

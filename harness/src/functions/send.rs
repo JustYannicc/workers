@@ -122,6 +122,11 @@ pub struct SendOptions {
     /// named. Omitted, the session keeps what it had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_options: Option<Vec<ModelOptionPick>>,
+    /// The send names the fallback model, because the default is out of usage:
+    /// `out_of_usage` as `harness::new-chat-model` answered it. The chat then
+    /// says so under its first message. A send that names no model needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_usage: Option<crate::new_chats::usage::OutOfUsage>,
     /// Ask the harness to pick the effort from the model's catalog row
     /// instead of naming one: `lowest` is the model's lowest reasoning effort
     /// (never `off`), or the provider default when the model offers no effort
@@ -1031,6 +1036,9 @@ async fn start_with_delivery_lock(
         ))
         .await?;
     }
+    let new = prev.is_none();
+    let options = req.options.as_ref().filter(|_| new);
+    let out_of_usage = options.and_then(|options| options.out_of_usage.clone());
     // A send naming only a provider starts on that provider's declared
     // default model (router-checked against its live catalog). One router
     // round trip, and only on the path that would otherwise fail.
@@ -1384,6 +1392,15 @@ async fn start_with_delivery_lock(
     }
     if let Some(prepared) = side_chat {
         crate::side_chat::after_send(deps, &session_id, prepared).await;
+    }
+    if let Some(out) = &out_of_usage {
+        Box::pin(crate::new_chats::usage::tell(
+            deps,
+            &session_id,
+            &outcome.turn_id,
+            out,
+        ))
+        .await;
     }
 
     Ok(StartOutcome {

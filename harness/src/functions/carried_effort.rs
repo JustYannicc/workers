@@ -78,14 +78,19 @@ pub(crate) async fn fit(
 /// the turn itself is right without it.
 pub(crate) async fn tell(deps: &Deps, session_id: &str, turn_id: &str, message: &str) {
     let data = json!({ "reason": "model_options", "message": message, "tone": "warn" });
-    let entry_id = format!("e_{turn_id}_effort");
+    note(deps, session_id, turn_id, "effort", data).await;
+}
+
+/// A notice under a turn, one for each `kind`: a repeat writes nothing new.
+pub(crate) async fn note(deps: &Deps, session_id: &str, turn_id: &str, kind: &str, data: Value) {
+    let entry_id = format!("e_{turn_id}_{kind}");
     let origin = crate::turn_loop::origin(turn_id);
     let session = deps.session().await;
     let written = session
         .append_custom(session_id, "notice", data, &entry_id, Some(&origin))
         .await;
     if let Err(error) = written {
-        tracing::warn!(session_id, %error, "could not say that the effort was dropped");
+        tracing::warn!(session_id, kind, %error, "a notice about the model was not written");
     }
 }
 

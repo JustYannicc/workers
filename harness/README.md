@@ -287,7 +287,7 @@ new_chats:                       # what a send that names no model starts a chat
     options:                     # picks from the model's option_descriptors; one left out is at the model's default
       - id: effort
         value: low
-  fallback: null                 # for while the default's provider is out of usage; stored, not used yet
+  fallback: null                 # the same shape: for new chats while the default is out of usage
 ```
 
 ## Anonymous usage reporting
@@ -1617,8 +1617,7 @@ reads.
 and always in the answer. A key left out of a patch stays, `null` clears it;
 another shape is `bad_setting`, with `field` naming it (`new_chats.default`).
 The model is not checked against the harness's list. A project may set its own
-default in its `new_chats`; the fallback is stored for when a default's
-provider is out of usage, and not used yet.
+default in its `new_chats`; the fallback is the engine's.
 
 **The model of a new chat.** `harness::send` that starts a chat and names
 neither a model nor a provider runs on the first of these that is there: the
@@ -1632,6 +1631,18 @@ with their own model. When a default is set and none can run, the send fails
 with `default_model_unavailable`, which names the model and why; without any
 default it fails as before.
 
+**The fallback** stands in for a default whose account is out of usage: the
+account the chat would run on (its own, its project's, the default one) has a
+full window that limits this model, read within the last hour, with its reset
+ahead. Paid use beyond the plan does not count as room. It is taken only where
+somebody set it, only before a chat's first turn, and only while it has room
+itself; else the default runs and meets its limit. A limit met later never
+moves a chat. The chat says it in a notice (`reason: "fallback_model"`, with
+`out_of_usage`), as in "Claude Code is out of usage, so this chat started on
+GPT-6 Astra instead of Opus 5.6." A client that names the fallback in its send
+hands `out_of_usage` on in `options`, for the same notice. It counts for chats
+that a schedule or an agent starts, too.
+
 An agent's mode decides what it asks before it acts, so it is set through the
 agent's own `options::set` before the first turn; one it refuses is in the
 answer's `refused_options` and in a notice, and the turn runs. A mode of the
@@ -1643,10 +1654,13 @@ itself. The options of an agent whose list cannot be read are held back the
 same way.
 
 `harness::new-chat-model { project_id?, root?, harness? }` (internal) answers
-what that rule says now: `{ selection, source, person_only, skipped }`,
-`source` being `project`, `global` or `null`, `person_only` the ids of the
-options that only a person's chats get, and `skipped` each default passed over
-with `why`: `no_model`, `signed_out`, `no_harness` or `other_harness`.
+what that rule says now: `{ selection, source, name, out_of_usage?,
+person_only, skipped }`, `source` being `project`, `global`, `fallback` or
+`null`, `name` the model's name on screen, `out_of_usage` the default the
+fallback stands in for (`{ selection, source, name, using, provider,
+resets_at_ms }`), `person_only` the ids of the options that only a person's
+chats get, and `skipped` each default passed over with `why`: `no_model`,
+`signed_out`, `no_harness` or `other_harness`.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
