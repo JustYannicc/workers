@@ -1,20 +1,27 @@
 import { RotateCcw } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   DefaultModelPicker,
   useSelectionNote,
 } from '@/components/chat/DefaultModelPicker'
+import { providerForModel } from '@/components/chat/model-picker-presentation'
 import { IconButton } from '@/components/ui/IconButton'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useHarnessModels } from '@/hooks/use-harness-models'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { errText } from '@/lib/errors'
-import { type HarnessCatalog, useHarnessCatalog } from '@/lib/harnesses'
+import {
+  DEFAULT_HARNESS_ID,
+  type HarnessCatalog,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import {
   type ModelSelection,
   type NewChats,
   parseNewChats,
   readPersonOnly,
+  readPlans,
 } from '@/lib/new-chats'
 import {
   SettingsList,
@@ -118,6 +125,59 @@ function useLevelForPeopleOnly(settings: object | null): boolean {
   return ids.includes('effort')
 }
 
+/** What the fallback is to be known for: money, and when it is not taken. */
+function useFallbackHint(
+  { default: usual, fallback }: NewChats,
+  catalog: HarnessCatalog,
+): string | null {
+  const harness = fallback?.harness ?? DEFAULT_HARNESS_ID
+  const ids = useMemo(() => [harness], [harness])
+  const { options } = useHarnessModels(ids)(harness)
+  const [plans, setPlans] = useState<string[] | null>(null)
+  const isSet = fallback !== null
+  useEffect(() => {
+    if (!isSet) return
+    let open = true
+    readPlans().then(
+      (next) => open && setPlans(next),
+      () => {
+        // Unknown: nothing is said of costs then.
+      },
+    )
+    return () => {
+      open = false
+    }
+  }, [isSet])
+  if (!fallback) return null
+  const entry = catalog.harnesses.find(({ id }) => id === harness)
+  const needsFull =
+    usual !== null &&
+    usual.harness !== harness &&
+    harness !== DEFAULT_HARNESS_ID &&
+    entry?.capabilities.mode_follows !== true
+  // Only of iii's own providers is it known that no plan means a key.
+  const perUse =
+    harness === DEFAULT_HARNESS_ID &&
+    plans !== null &&
+    !plans.includes(providerForModel(fallback.model) ?? '') &&
+    options.find(({ id }) => id === fallback.model)?.priced === true
+  return (
+    [
+      usual === null
+        ? 'Only counts where a default model is set, above or in a project.'
+        : null,
+      needsFull
+        ? `Only used in chats on Full, because ${entry?.name ?? harness} doesn’t follow iii’s permission levels.`
+        : null,
+      perUse ? 'Runs on an API key and costs per use.' : null,
+    ]
+      .filter(Boolean)
+      .join(' ') || null
+  )
+}
+
+const NOTHING: NewChats = { default: null, fallback: null }
+
 /**
  * Settings › New chats: the model they start on and the one that stands in
  * for it, as in T3 Code. Renders only on a harness that keeps them.
@@ -128,6 +188,7 @@ export function NewChatsSection() {
   const catalog = useHarnessCatalog(caps.harnesses)
   const { settings, newChats, setNewChats } = useChatSettings(real)
   const peopleOnly = useLevelForPeopleOnly(settings)
+  const fallbackHint = useFallbackHint(newChats ?? NOTHING, catalog)
   if (!newChats) return null
   const save = (key: keyof NewChats) => (next: ModelSelection | null) =>
     setNewChats({ [key]: next })
@@ -155,8 +216,9 @@ export function NewChatsSection() {
         <ModelRow
           id={GENERAL_ANCHOR.fallbackModel}
           label="Fallback model"
-          description="Used for new chats when the default model's provider is out of usage."
+          description="Used when the default's plan is used up, also if extra paid usage is on."
           none="None"
+          hint={fallbackHint}
           selection={newChats.fallback}
           catalog={catalog}
           onSave={save('fallback')}

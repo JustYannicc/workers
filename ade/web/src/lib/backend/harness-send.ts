@@ -58,8 +58,8 @@ export interface HarnessSendOptions {
   /** Provider-native options, namespaced by provider id. */
   provider_options?: Record<string, unknown>
   model_options?: Array<{ id: string; value: string | boolean }>
-  /** `harness::new-chat-model`'s, when the chat starts on the fallback. */
-  out_of_usage?: Record<string, unknown>
+  /** The chat starts on the fallback model; the harness checks it and says why. */
+  fallback?: boolean
   /** The harness picks the model's lowest effort; exclusive with the two above. */
   reasoning?: 'lowest'
   output?: HarnessOutputContract

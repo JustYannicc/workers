@@ -779,29 +779,6 @@ export function ChatView({
   const chatSettings = useChatSettings(realBackend)
   /** The chat whose fallback notice was put away. */
   const [fallbackSeen, setFallbackSeen] = useState<string | null>(null)
-  // An unsent chat nobody touched starts on the model set for new chats.
-  const { newChats } = chatSettings
-  useNewChatStart({
-    chat:
-      newChats &&
-      conversationsCtx &&
-      conversation.draft &&
-      !side &&
-      conversation.messages.length === 0 &&
-      conversation.seatedBy !== 'picked' &&
-      !conversation.agentProfile?.model
-        ? {
-            id: conversation.id,
-            projectId: conversation.projectId ?? undefined,
-            root: conversation.workingDir ?? undefined,
-          }
-        : null,
-    settings: JSON.stringify([
-      newChats,
-      chatProjects.projects.map((project) => project.new_chats),
-    ]),
-    seat: conversationsCtx?.seatNewChat ?? NO_SEAT,
-  })
   // The conversation's side chats as this tab's session list has them:
   // their activity re-reads the context items (titles, counts, running).
   const listedConversations = conversationsCtx?.conversations
@@ -2391,6 +2368,33 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  // An unsent chat nobody touched starts on the model set for new chats.
+  const { newChats } = chatSettings
+  useNewChatStart({
+    chat:
+      newChats &&
+      conversationsCtx &&
+      conversation.draft &&
+      !side &&
+      conversation.messages.length === 0 &&
+      conversation.seatedBy !== 'picked' &&
+      !conversation.agentProfile?.model
+        ? {
+            id: conversation.id,
+            projectId: conversation.projectId ?? undefined,
+            root: conversation.workingDir ?? undefined,
+            sessionId: conversation.id,
+          }
+        : null,
+    settings: JSON.stringify([
+      newChats,
+      chatProjects.projects.map((project) => project.new_chats),
+      // Once more when the harness has taken a new level.
+      approvalSettings.settings.mode,
+      approvalSettings.settings.mode_set_at,
+    ]),
+    seat: conversationsCtx?.seatNewChat ?? NO_SEAT,
+  })
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -2878,8 +2882,8 @@ export function ChatView({
       let turnOptions = picked instanceof Promise ? undefined : picked
       // Only what the chat starts with: the harness notes it in the chat.
       const startedOnFallback = conversation.draft
-        ? conversation.outOfUsage?.sent
-        : undefined
+        ? conversation.outOfUsage !== undefined
+        : false
       if (optionsChange || picked instanceof Promise) {
         const notSent = (why: string, err: unknown) => {
           restoreDraft(payload)
@@ -3396,7 +3400,7 @@ export function ChatView({
               thinkingLevel: sendThinkingLevel,
               speed: sendSpeed,
               modelOptions: turnOptions,
-              outOfUsage: startedOnFallback,
+              fallback: startedOnFallback,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -3470,7 +3474,7 @@ export function ChatView({
             thinkingLevel: sendThinkingLevel,
             speed: sendSpeed,
             modelOptions: turnOptions,
-            outOfUsage: startedOnFallback,
+            fallback: startedOnFallback,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),

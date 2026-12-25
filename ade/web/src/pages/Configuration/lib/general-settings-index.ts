@@ -220,7 +220,7 @@ const NEW_CHATS_FIELDS: SettingsSearchField[] = [
     key: 'fallback-model',
     label: 'Fallback model',
     trail: ['New chats'],
-    description: "Used when the default model's provider is out of usage.",
+    description: "Used when the default's plan is used up.",
     keywords: ['limit', 'usage', 'quota', 'default model'],
     anchor: A.fallbackModel,
   },

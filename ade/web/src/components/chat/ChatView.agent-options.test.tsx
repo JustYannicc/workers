@@ -468,7 +468,6 @@ describe("a send and the agent's options", () => {
         using: 'GPT',
         provider: 'P',
         resetsAt: null,
-        sent: { provider: 'P' },
       },
     }
     await render(seated, { backendId: 'real' }).onSubmit({
@@ -480,7 +479,7 @@ describe("a send and the agent's options", () => {
       'acp-codex/gpt',
       expect.objectContaining({
         modelOptions: web,
-        outOfUsage: { provider: 'P' },
+        fallback: true,
       }),
     )
   })

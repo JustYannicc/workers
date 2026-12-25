@@ -133,11 +133,26 @@ it('says why a chat starts on the fallback, and goes back to the default on requ
   await show()
   expect(draft()).toMatchObject({
     harness: 'acp-codex',
-    outOfUsage: { using: 'GPT-6 Astra', resetsAt: 9, sent: out_of_usage },
+    outOfUsage: { using: 'GPT-6 Astra', resetsAt: 9 },
   })
   const { selection } = draft().outOfUsage ?? { selection: DEFAULT }
   await act(async () => api.seatNewChat(draft().id, { selection }, true))
   await show('b')
   expect(draft()).toMatchObject({ model: OPUS, seatedBy: 'picked' })
+  expect(draft().outOfUsage).toBeUndefined()
+})
+
+it('forgets the fallback once an agent profile brings its own model', async () => {
+  call.mockResolvedValue({
+    selection: { harness: 'acp-codex', model: 'openai-codex::astra' },
+    source: 'fallback',
+    out_of_usage: { selection: DEFAULT, using: 'Astra', provider: 'P' },
+  })
+  await show()
+  expect(draft().outOfUsage).toBeDefined()
+  await act(async () =>
+    api.setAgentProfile(draft().id, { id: 'p', name: 'P', model: LAST }),
+  )
+  expect(draft()).toMatchObject({ model: LAST })
   expect(draft().outOfUsage).toBeUndefined()
 })

@@ -137,8 +137,6 @@ export interface OutOfUsage {
   using: string
   provider: string
   resetsAt: number | null
-  /** As it came: it goes back with the first message, for the chat's own note. */
-  sent: Record<string, unknown>
 }
 
 /** What a new chat starts on now. */
@@ -158,7 +156,6 @@ function parseOutOfUsage(raw: unknown): OutOfUsage | null {
     using: text(row.using),
     provider: text(row.provider),
     resetsAt: typeof row.resets_at_ms === 'number' ? row.resets_at_ms : null,
-    sent: row,
   }
 }
 
@@ -180,16 +177,37 @@ export async function readPersonOnly(): Promise<string[]> {
   return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []
 }
 
+/**
+ * What runs on a plan someone signed in with (`runs` of
+ * `harness::accounts::list`): a provider for iii's own loop, else a harness.
+ */
+export async function readPlans(): Promise<string[]> {
+  const client = await getIiiClient()
+  const families = record(
+    await client.call('harness::accounts::list', {}),
+  )?.harnesses
+  if (!Array.isArray(families)) throw new Error('no accounts')
+  return families.flatMap((family) => {
+    const runs = record(family)?.runs
+    return Array.isArray(runs)
+      ? runs.filter((id): id is string => typeof id === 'string')
+      : []
+  })
+}
+
 /** Null when nothing is set, or nothing of it can run. */
 export async function readNewChatStart(input: {
   projectId?: string
   root?: string
+  /** Its permission level decides whether the fallback may be another harness's. */
+  sessionId?: string
 }): Promise<NewChatStart | null> {
   const client = await getIiiClient()
   return parseNewChatStart(
     await client.call(NEW_CHAT_MODEL_FN, {
       ...(input.projectId ? { project_id: input.projectId } : {}),
       ...(input.root ? { root: input.root } : {}),
+      ...(input.sessionId ? { session_id: input.sessionId } : {}),
     }),
   )
 }

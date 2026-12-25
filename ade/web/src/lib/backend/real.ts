@@ -298,7 +298,7 @@ async function buildSendRequest(
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(opts?.modelOptions ? { model_options: [...opts.modelOptions] } : {}),
-      ...(opts?.outOfUsage ? { out_of_usage: opts.outOfUsage } : {}),
+      ...(opts?.fallback ? { fallback: true } : {}),
       ...(reasoning ? { reasoning } : {}),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },

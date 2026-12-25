@@ -14,7 +14,6 @@ const WHY: OutOfUsage = {
   using: 'GPT-6 Astra',
   provider: 'Claude Code',
   resetsAt: null,
-  sent: {},
 }
 const onUseDefault = vi.fn()
 const onDismiss = vi.fn()

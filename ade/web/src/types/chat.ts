@@ -42,6 +42,8 @@ export interface ModelOption {
   optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
   /** A model its provider keeps for those who still use it: folded away. */
   older?: boolean
+  /** Its provider lists a price for it, which a plan may cover all the same. */
+  priced?: boolean
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */

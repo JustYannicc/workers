@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { catalogRowsToModelOptions, parseModelRows } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
 import {
   chatFields,
@@ -74,4 +75,15 @@ describe('what new chats start on', () => {
       modelOptions: [],
     })
   })
+})
+
+it('knows a model with a price from a free or local one', () => {
+  const priced = (pricing?: unknown) =>
+    catalogRowsToModelOptions(
+      parseModelRows([{ id: 'm', provider: 'p', pricing }]),
+    )[0].priced
+  expect(priced({ input: 5, output: 0 })).toBe(true)
+  expect(priced({ input: 0, output: 0 })).toBeUndefined()
+  expect(priced(null)).toBeUndefined()
+  expect(priced()).toBeUndefined()
 })

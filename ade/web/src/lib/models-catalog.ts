@@ -24,7 +24,15 @@ export interface CatalogModelRow {
   option_descriptors?: ProviderOptionDescriptor[]
   /** The provider keeps it for those who still use it; absent means current. */
   legacy?: boolean
+  /** The row has a price above zero. */
+  priced?: boolean
 }
+
+/** Free and local models have no price, or zeros. */
+const hasPrice = (raw: unknown): boolean =>
+  raw !== null &&
+  typeof raw === 'object' &&
+  Object.values(raw).some((value) => typeof value === 'number' && value > 0)
 
 /** `speeds` rows other than `standard` (always implied), deduplicated. */
 export function parseSpeeds(value: unknown): SpeedOption[] | undefined {
@@ -131,6 +139,7 @@ export function parseModelRows(
       speeds,
       ...(option_descriptors ? { option_descriptors } : {}),
       ...(o.legacy === true ? { legacy: true } : {}),
+      ...(hasPrice(o.pricing) ? { priced: true } : {}),
     })
   }
   return out
@@ -195,6 +204,7 @@ export function catalogRowsToModelOptions(
       ? { optionDescriptors: m.option_descriptors }
       : {}),
     ...(m.legacy ? { older: true } : {}),
+    ...(m.priced ? { priced: true } : {}),
   }))
 }
 

@@ -114,7 +114,7 @@ const click = async (selector: string) => {
 const TRIGGER = '#settings-general-default-model [data-model-picker-trigger]'
 
 beforeEach(() => {
-  mocks.call.mockReset().mockResolvedValue({ person_only: [] })
+  mocks.call.mockReset().mockResolvedValue({ person_only: [], harnesses: [] })
   mocks.set.mockReset().mockImplementation(async ({ new_chats }) => ({
     ...base,
     new_chats: { default: null, fallback: null, ...new_chats },
@@ -237,4 +237,30 @@ it('asks again once the harness has stored the pick', async () => {
   await act(async () => store())
   await settle()
   expect(host.textContent).toContain('Schedules and chats')
+})
+
+it('says what the fallback costs, and when it is not taken', async () => {
+  const priced = { ...row('openai', 'sol'), priced: true }
+  mocks.models.mockImplementation(async (harness: string) => ({
+    providers: [],
+    rows: harness === 'iii' ? [priced] : [row('codex', 'astra')],
+  }))
+  const astra = { harness: 'acp-codex', model: 'codex::astra' }
+  const perUse = 'Runs on an API key and costs per use.'
+  await show({ default: astra, fallback: SOL })
+  expect(host.textContent).toContain(perUse)
+  // The same model on a plan somebody signed in with.
+  mocks.call.mockResolvedValue({ harnesses: [{ runs: ['openai'] }] })
+  await show({ default: astra, fallback: null })
+  await show({ default: astra, fallback: SOL })
+  expect(host.textContent).not.toContain(perUse)
+  // A harness that doesn't go by the chat's level.
+  await show({ default: SOL, fallback: astra })
+  expect(host.textContent).toContain(
+    'Only used in chats on Full, because Codex',
+  )
+  await show({ default: astra, fallback: astra })
+  expect(host.textContent).not.toContain('Only used in chats on Full')
+  await show({ default: null, fallback: astra })
+  expect(host.textContent).toContain('Only counts where a default model is set')
 })

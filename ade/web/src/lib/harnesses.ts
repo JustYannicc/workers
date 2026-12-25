@@ -56,6 +56,11 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /**
+   * What its agent asks goes by the chat's permission level, as in iii. Absent
+   * is no, but for iii itself.
+   */
+  mode_follows?: boolean
 }
 
 export interface HarnessEntry {
@@ -149,6 +154,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    ...(row.mode_follows === true ? { mode_follows: true } : {}),
   }
 }
 

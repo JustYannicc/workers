@@ -4402,9 +4402,13 @@ export function useConversations(
             }
           : {}),
       }
-      editMeta(id, (conversation) =>
-        applyConversationMetadataPatch(conversation, patch),
-      )
+      editMeta(id, (conversation) => {
+        const next = applyConversationMetadataPatch(conversation, patch)
+        // The profile's own model: neither the default nor its fallback.
+        return agentProfile?.model && next.draft
+          ? { ...next, seatedBy: undefined, outOfUsage: undefined }
+          : next
+      })
       if (agentProfile?.model) saveLastModel(agentProfile.model)
       if (adoptThinkingLevel && agentProfile) {
         saveLastThinkingLevel(
