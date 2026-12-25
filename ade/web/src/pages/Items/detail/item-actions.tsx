@@ -167,7 +167,9 @@ export function ItemActionsProvider({
         const { code, message } = problemOf(failure)
         failOpen(key, id, {
           failure: { code, message },
-          since: after?.read_at ?? before.read_at,
+          // Too early a reading leaves it open; a later one may be of the same
+          // second.
+          since: before.read_at,
           text: outcome.text,
         })
         return

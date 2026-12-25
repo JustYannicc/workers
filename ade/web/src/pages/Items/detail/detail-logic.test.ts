@@ -342,6 +342,9 @@ describe('what became of a write', () => {
       note: 'posted',
     })
     expect(became(closed, half, extra).became).toBe('unsure')
+    // It couldn't be read again, or only as it was before.
+    expect(became(null, half, extra).became).toBe('unsure')
+    expect(became(before, half, extra).became).toBe('unsure')
   })
 
   it('knows that a thread is open again, also when nothing is said of it', () => {
