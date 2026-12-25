@@ -185,6 +185,7 @@ impl Worker {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
             s.bg = saved.bg;
             s.claude_session_id = saved.claude_session_id;
+            s.way = saved.way;
             s.offset = saved.offset;
             s.started = saved.started;
             s.launch = saved.launch;
@@ -390,6 +391,7 @@ impl Worker {
                 cwd: s.cwd.clone(),
                 bg: s.bg.clone(),
                 claude_session_id: s.claude_session_id.clone(),
+                way: s.way,
                 // A line half read is read whole after a restart.
                 offset: s.offset.saturating_sub(s.partial.len() as u64),
                 started: s.started,
@@ -1298,6 +1300,7 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1479,6 +1482,7 @@ mod tests {
         let config = Config {
             stream: false,
             engine_url: Some("ws://127.0.0.1:2".into()),
+            connection: Default::default(),
             ..worker(dir.path()).config.clone()
         };
         let w = Worker::new(IIIClient::new("ws://127.0.0.1:9"), config);

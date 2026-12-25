@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cli::hooks::futures_lite::BoxFuture;
+use crate::cli::link::way::Way;
 use crate::cli::util::{BoundedMap, BoundedSet};
 
 /// Bumped when the way `claude` starts changes: a session started otherwise
@@ -373,6 +374,8 @@ pub struct Sess {
     pub bg: Option<String>,
     /// Claude Code's session UUID (its transcript's name).
     pub claude_session_id: Option<String>,
+    /// How its Claude Code ran last.
+    pub way: Way,
     pub offset: u64,
     pub started: bool,
     pub launch: Option<Launch>,
@@ -607,6 +610,7 @@ impl Sess {
             cwd: cwd.to_string(),
             bg: None,
             claude_session_id: None,
+            way: Way::default(),
             offset: 0,
             started: false,
             launch: None,
@@ -760,6 +764,9 @@ pub struct SavedSession {
     pub bg: Option<String>,
     #[serde(default)]
     pub claude_session_id: Option<String>,
+    /// [`Sess::way`]. One saved before it existed ran in the background.
+    #[serde(default, skip_serializing_if = "Way::is_background")]
+    pub way: Way,
     #[serde(default)]
     pub offset: u64,
     #[serde(default)]

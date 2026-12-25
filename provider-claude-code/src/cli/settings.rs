@@ -364,6 +364,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
         tests_support::record_calls(&w);
@@ -499,6 +500,7 @@ esac
 
         let config = Config {
             engine_url: Some("ws://127.0.0.1:2".into()),
+            connection: Default::default(),
             ..w.config.clone()
         };
         let again = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

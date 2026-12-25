@@ -660,6 +660,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let w = Worker::with_accounts(
