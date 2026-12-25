@@ -15,8 +15,10 @@ import {
   autoMergeWaits,
   chooseMethod,
   keepLastMethod,
+  type MergeStep,
   methodLabel,
   readLastMethod,
+  sureLabel,
 } from '@/lib/merge-button'
 import type { ItemAction } from '../types'
 import {
@@ -58,7 +60,7 @@ export function MainMergeButton({
   action,
   method,
 }: {
-  does: 'merge' | 'turn-on-auto-merge'
+  does: MergeStep
   action: ItemAction
   method: string
 }) {
@@ -101,7 +103,7 @@ export function MergeMenu({
   const twice = [
     // While it waits, or could: the way around that.
     ...(now && (primary?.kind === 'waits' || isMain('turn-on-auto-merge'))
-      ? [{ action: now, label: 'Merge now', sure: 'Confirm merge?' }]
+      ? [{ action: now, label: 'Merge now', does: 'merge' as const }]
       : []),
     // With nothing missing the service would merge at once: that is "Merge".
     ...(later && !isMain('turn-on-auto-merge') && item.merge?.state !== 'ready'
@@ -109,7 +111,7 @@ export function MergeMenu({
           {
             action: later,
             label: 'Turn on auto-merge',
-            sure: 'Confirm auto-merge?',
+            does: 'turn-on-auto-merge' as const,
           },
         ]
       : []),
@@ -119,7 +121,7 @@ export function MergeMenu({
   return (
     <>
       <DropdownMenuSeparator />
-      {twice.map(({ action, label, sure }) => {
+      {twice.map(({ action, label, does }) => {
         const isArmed = second.isArmed(action.action)
         const why = action.blocked?.why
         return (
@@ -132,7 +134,15 @@ export function MergeMenu({
           >
             <GitMerge aria-hidden />
             <span className="flex max-w-64 min-w-0 flex-col">
-              <span>{isArmed ? sure : label}</span>
+              <span>
+                {isArmed
+                  ? sureLabel(
+                      does,
+                      item.branch?.head_sha ?? '',
+                      item.branch?.base ?? '',
+                    )
+                  : label}
+              </span>
               {why || action === later ? (
                 <span className="text-xs text-ink-faint">
                   {why ?? autoMergeWaits(item.provider)}
