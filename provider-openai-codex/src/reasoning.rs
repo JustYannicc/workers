@@ -107,29 +107,40 @@ pub fn reasoning_effort_for(level: Option<ThinkingLevel>, model: &str) -> Option
     if level == Some(ThinkingLevel::Off) {
         return ladder.contains(&"none").then_some("none");
     }
-    let want = level_str(level?);
-    if ladder.contains(&want) {
-        return Some(want);
-    }
-    let want_idx = EFFORT_ORDER.iter().position(|e| *e == want)?;
-    if let Some(&c) = EFFORT_ORDER[..want_idx]
-        .iter()
-        .rev()
-        .find(|&&c| ladder.contains(&c))
-    {
-        return Some(c);
-    }
-    EFFORT_ORDER[want_idx + 1..]
-        .iter()
-        .find(|&&c| ladder.contains(&c))
-        .copied()
+    nearest(level_str(level?), |effort| ladder.contains(&effort))
+}
+
+/// Effort for the shared word `level`: the nearest one the model's row lists,
+/// and what is known of its name where it lists none. Never `none` for a level:
+/// nobody asked for no reasoning.
+pub fn shared_effort(level: ThinkingLevel, row: Option<&Model>, model: &str) -> Option<String> {
+    let listed = row.and_then(|row| row.reasoning_efforts.as_deref());
+    let has = |effort: &str| {
+        let mut own = listed.unwrap_or_default().iter();
+        effort != "none" && own.any(|own| own.effort == effort)
+    };
+    let near = match level {
+        ThinkingLevel::Off => None,
+        _ => nearest(level_str(level), has),
+    };
+    near.or_else(|| reasoning_effort_for(Some(level), model))
+        .map(str::to_string)
+}
+
+/// `want` where the model `has` it, else the nearest effort below, then above.
+fn nearest(want: &str, has: impl Fn(&'static str) -> bool) -> Option<&'static str> {
+    let at = EFFORT_ORDER.iter().position(|effort| *effort == want)?;
+    let (below, above) = EFFORT_ORDER.split_at(at + 1);
+    let mut near = below.iter().rev().chain(above).copied();
+    near.find(|effort| has(effort))
 }
 
 /// Read and validate an exact provider-native effort from this provider's
 /// `provider_options` slice. When catalog metadata is available it is the
 /// authority; an absent catalog keeps the option permissive for cold starts. One
 /// the model lacks is left to `level`, the shared word beside it, if there is
-/// one: that says how near to come.
+/// one ([`shared_effort`]). `none` is off, which a model that always reasons has
+/// no word for.
 pub fn native_reasoning_effort(
     level: Option<ThinkingLevel>,
     provider_options: Option<&Value>,
@@ -148,6 +159,10 @@ pub fn native_reasoning_effort(
     if let Some(supported) = model_meta.and_then(|model| model.reasoning_efforts.as_ref())
         && !supported.iter().any(|option| option.effort == effort)
     {
+        let has = |effort: &str| supported.iter().any(|own| own.effort == effort);
+        if ["none", "off"].contains(&effort) {
+            return Ok(has("none").then(|| "none".to_string()));
+        }
         if level.is_some() {
             return Ok(None);
         }
@@ -347,10 +362,39 @@ mod tests {
         );
         // Prevents: a client that sends the shared word both ways failing on a
         // model without it.
-        let level = Some(ThinkingLevel::Minimal);
-        assert_eq!(
-            native_reasoning_effort(level, Some(&minimal), Some(&model)),
-            Ok(None)
-        );
+        let of = |efforts: &[&str]| {
+            let efforts = efforts.iter().map(|effort| ReasoningEffort {
+                effort: effort.to_string(),
+                description: None,
+                default: false,
+            });
+            Model {
+                reasoning_efforts: Some(efforts.collect()),
+                ..model.clone()
+            }
+        };
+        let ask = |level, word: &str, model: &Model| {
+            let options = serde_json::json!({ "reasoning_effort": word });
+            native_reasoning_effort(level, Some(&options), Some(model)).unwrap()
+        };
+        let sol = of(&["none", "low", "medium", "high", "max"]);
+        assert_eq!(ask(Some(ThinkingLevel::Minimal), "minimal", &sol), None);
+        for (level, near) in [
+            (ThinkingLevel::Minimal, "low"),
+            (ThinkingLevel::Medium, "medium"),
+            (ThinkingLevel::Xhigh, "high"),
+            (ThinkingLevel::Off, "none"),
+        ] {
+            let sent = shared_effort(level, Some(&sol), "gpt-6-sol");
+            assert_eq!(sent.as_deref(), Some(near), "{level:?}");
+        }
+        // No row, or none of the known levels in it: the model's name decides.
+        for row in [None, Some(&model)] {
+            let sent = shared_effort(ThinkingLevel::High, row, "gpt-5.2");
+            assert_eq!(sent.as_deref(), Some("high"));
+        }
+        // Off is the row's own word for it, or the model's default.
+        assert_eq!(ask(None, "off", &sol).as_deref(), Some("none"));
+        assert_eq!(ask(None, "none", &of(&["low", "high"])), None);
     }
 }

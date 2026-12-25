@@ -2449,6 +2449,7 @@ fn build_options(
         budget_root_session_id: None,
         // Set by `budget::prepare_root`, after the caller check.
         budget_ledger: None,
+        asked_effort: None,
         thinking_level,
         provider_options,
         output: opts.output.unwrap_or_default(),
@@ -4503,6 +4504,7 @@ mod tests {
             max_cost_usd: None,
             budget_root_session_id: None,
             budget_ledger: None,
+            asked_effort: None,
             thinking_level: None,
             provider_options: None,
             output: OutputContract::Text,

@@ -138,8 +138,13 @@ async fn retain_callable(
     bearer: &str,
     models: Vec<Model>,
     timed: bool,
-) -> Vec<Model> {
-    let mut results = state::load_probe_results(iii, timed).await;
+) -> Result<Vec<Model>, Error> {
+    let mut results = match state::load_probe_results(iii).await {
+        // Without them every model would look new.
+        Err(error) if timed => return Err(error),
+        Ok(results) if timed || !results.expired() => results,
+        _ => state::ProbeResults::default(),
+    };
     if results.taken_at == 0 {
         results.taken_at = crate::now_ms() / 1000;
     }
@@ -165,7 +170,7 @@ async fn retain_callable(
     if !unknown.is_empty() {
         state::store_probe_results(iii, &results).await;
     }
-    models
+    let callable = models
         .into_iter()
         .filter(|m| {
             results
@@ -174,7 +179,8 @@ async fn retain_callable(
                 .copied()
                 .unwrap_or(true)
         })
-        .collect()
+        .collect();
+    Ok(callable)
 }
 
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
@@ -328,7 +334,7 @@ pub async fn refresh_models(
             let listed = models.len();
             // The listing advertises models this plan cannot call; verify
             // rather than guess, so the picker only ever offers what works.
-            let models = retain_callable(iii, http, &api_url, &bearer.token, models, timed).await;
+            let models = retain_callable(iii, http, &api_url, &bearer.token, models, timed).await?;
             let count = models.len();
             if count < listed {
                 println!(

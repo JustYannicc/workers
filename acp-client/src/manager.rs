@@ -627,6 +627,16 @@ impl Manager {
             {
                 cache.keep_model_lists(old);
             }
+            // So may its window, which is that of its current model.
+            if cache.context_size.is_none() {
+                let current = |cache: &AgentCache| cache.model().and_then(|model| model.current);
+                cache.context_size = inner
+                    .caches
+                    .get(key)
+                    .filter(|old| old.fingerprint == cache.fingerprint)
+                    .filter(|old| current(old) == current(&cache))
+                    .and_then(|old| old.context_size);
+            }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),

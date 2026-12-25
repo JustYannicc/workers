@@ -2183,7 +2183,7 @@ async fn what_a_provider_adds_shows_while_the_router_runs() {
     let answer = call(&vendor, "router::provider::register", declaration)
         .await
         .expect("provider registers");
-    *token.lock().unwrap() = answer["token"].clone();
+    *token.lock().unwrap() = answer["registration_token"].clone();
     llm_router::catalog::ask_again::spawn(host.clone(), &router);
 
     let levels = json!([{ "effort": "low" }, { "effort": "warp", "description": "Goes on by itself", "default": true }]);

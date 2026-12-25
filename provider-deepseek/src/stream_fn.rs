@@ -186,8 +186,13 @@ async fn run_stream_call(
             return;
         }
     };
-    // The model's own word beats what the shared one comes nearest to.
-    let thinking = thinking.or(exact.as_ref().map(|_| "enabled"));
+    // The model's own word beats what the shared one comes nearest to. Its word
+    // for off is the switch here, not an effort.
+    let thinking = match exact.as_deref() {
+        Some("none") => Some("disabled"),
+        Some(_) => thinking.or(Some("enabled")),
+        None => thinking,
+    };
     let row = model_meta.as_ref();
     let reasoning_effort = exact.or_else(|| {
         // The table's word where the row has it, else the row's nearest.
@@ -197,6 +202,7 @@ async fn run_stream_call(
             false => effort::nearest(input.thinking_level?, row),
         }
     });
+    let reasoning_effort = reasoning_effort.filter(|_| thinking != Some("disabled"));
 
     let body = build_body(&BodyArgs {
         model: cfg.model.clone(),
