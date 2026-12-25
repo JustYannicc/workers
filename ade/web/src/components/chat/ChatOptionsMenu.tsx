@@ -72,7 +72,8 @@ export function ChatOptionsMenu({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <Tooltip>
+      {/* Not over the open page, when the focus comes from the keyboard. */}
+      <Tooltip disabled={open}>
         <TooltipTrigger
           render={
             <PopoverTrigger

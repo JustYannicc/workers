@@ -194,6 +194,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     handledOpen.current = menu.openRequest
     openSettings('settings')
   }, [menu.openRequest, openSettings])
+  // Gone while it was open, the menu doesn't come back open.
+  useEffect(() => {
+    if (!phone && !menu.shown) setSettingsOpen(false)
+  }, [phone, menu.shown])
 
   const [agentName, setAgentName] = useState<string | null>(null)
   const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
@@ -276,6 +280,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     />
   )
 
+  // Where the row above or the Context pane has the folder, a desktop doesn't
+  // list it again.
+  const listsFolder = folder.shown && (phone || !(tray || folder.inPane))
   // Behind the phone's "+", or the desktop's "Chat options".
   const settings = (
     <ChatSettingsSheet
@@ -294,17 +301,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       catalogLoading={models.loading}
       permissionMode={permissions.mode}
       permissionModeLoading={permissions.loading}
-      showPermissionMode={permissions.shown}
-      permissionNote={permissions.note}
+      // A desktop has a button for these beside the menu, always.
+      showPermissionMode={phone && permissions.shown}
+      permissionNote={phone ? permissions.note : null}
       thinkingLevel={models.thinkingLevel}
       speed={models.speed}
       onSpeedChange={models.onSpeedChange}
       modelOptionChoices={models.modelOptions}
       onModelOptionsChange={models.onModelOptionsChange}
       modelOptionsError={models.optionsError}
-      // Where the row above or the Context pane has the folder, a desktop
-      // doesn't list it again.
-      showWorkingDir={folder.shown && (phone || !(tray || folder.inPane))}
+      showWorkingDir={listsFolder}
       workingDir={folder.value}
       showMemoryBank={memory.shown}
       memoryBank={memory.bank}
@@ -313,11 +319,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       workingDirNoProject={folder.noProject}
       disabled={locked}
       offReason={
-        send.streaming
-          ? "What's off can't be changed while the agent works."
-          : chat.blocked
-            ? "What's off can't be changed until the harness runs."
-            : undefined
+        // The agent alone is never off.
+        !(phone || memory.shown || listsFolder)
+          ? undefined
+          : send.streaming
+            ? "What's off can't be changed while the agent works."
+            : chat.blocked
+              ? "What's off can't be changed until the harness runs."
+              : undefined
       }
       showModel={phone}
       modelDisabled={
@@ -339,7 +348,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           : undefined
       }
       projectControls={workers.projectControls}
-      agentOptions={options.agent}
+      agentOptions={phone ? options.agent : null}
       running={send.streaming}
       agentOptionsDisabled={chat.blocked}
       onAttachFiles={

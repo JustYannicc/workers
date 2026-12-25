@@ -2,7 +2,6 @@ import {
   Bot,
   Brain,
   Paperclip,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
@@ -15,6 +14,7 @@ import {
   useState,
 } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
+import { PERMISSION_MODE_ICONS } from '@/components/permissions/PermissionButton'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import {
   openPermissionNote,
@@ -332,6 +332,7 @@ export function ChatSettingsSheet({
     else handleOpenChange(false)
   }
   const menu = presentation === 'menu'
+  const ModeIcon = PERMISSION_MODE_ICONS[permissionMode]
   const backLabel = menu ? 'Back to chat options' : 'Back to chat settings'
 
   const list = (
@@ -416,7 +417,7 @@ export function ChatSettingsSheet({
             <SheetMenuRow
               label="Permissions"
               value={<span className="capitalize">{permissionMode}</span>}
-              icon={<ShieldCheck className="size-4.5" aria-hidden />}
+              icon={<ModeIcon className="size-4.5" aria-hidden />}
               disabled={disabled || permissionModeLoading}
               onClick={() => navigation.push('permissions')}
             />

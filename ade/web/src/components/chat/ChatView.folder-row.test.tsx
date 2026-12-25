@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import {
   resetFoldedGroups,
@@ -11,6 +12,11 @@ import {
   toggleGroup,
 } from '@/lib/context-groups'
 import { saveKeepFolderRow } from '@/lib/folder-row'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
 import type { WorkingDirActivation } from '@/lib/working-dir'
 import type { Conversation, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
@@ -500,4 +506,52 @@ it('the palette opens the chat options, where the composer has them', async () =
   if (!command) return
   await run('options')
   expect(popup()?.textContent).toContain('Agent')
+})
+
+describe('a chat on a harness without agent profiles', () => {
+  beforeEach(() => {
+    setChatCapabilitiesForTests({ harnesses: true })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        {
+          ...BUILT_IN_HARNESS,
+          id: 'claude-code',
+          name: 'Claude Code',
+          capabilities: { ...ALL_HARNESS_CAPABILITIES, profiles: false },
+        },
+      ],
+    })
+  })
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    setHarnessCatalogForTests(null)
+  })
+  const chat: Conversation = { ...oldChat, harness: 'claude-code' }
+  const command = () => commands.find((c) => c.id === 'options')
+
+  it('has no chat options when there is nothing to list', async () => {
+    await open(chat)
+    expect(optionsButton()).toBeNull()
+    expect(command()).toBeUndefined()
+  })
+
+  it('has them for the memory, or for the folder without a pane', async () => {
+    const shown = () => {
+      expect(optionsButton() !== null).toBe(command() !== undefined)
+      return optionsButton() !== null
+    }
+    await open(oldChat)
+    // The classic composer never has them.
+    if (!shown()) return
+    if (mocks.ctx) mocks.ctx.memoryAvailable = true
+    await act(async () => patch(() => chat))
+    expect(shown()).toBe(true)
+    if (mocks.ctx) mocks.ctx.memoryAvailable = false
+    await act(async () => patch(() => ({ ...chat })))
+    expect(shown()).toBe(false)
+    await act(async () => setSectionHidden('project', true))
+    expect(shown()).toBe(true)
+  })
 })

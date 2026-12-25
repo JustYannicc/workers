@@ -4615,8 +4615,6 @@ export function ChatView({
   const projectControls = composerControls?.project.length
     ? composerControls.project
     : undefined
-  // The new composer alone has them.
-  const offersOptions = composerChoice === 'rich' && !side
   // The palette's "Change folder" and "Change branch".
   const offersFolder = workingDirEnabled && !side
   const offersBranch =
@@ -4644,6 +4642,21 @@ export function ChatView({
   const folderInPane =
     (asideEnabled || (asideAvailable && sending)) &&
     !hiddenSections.has('project')
+  // Profiles and kits hold only on iii (D2): a harness without them has no
+  // profile picker.
+  const offersAgent =
+    conversationsCtx !== null && !side && harnessControls.profiles
+  const offersMemory =
+    !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
+  // The new composer alone has "Chat options". On a desktop they list what has
+  // no button of its own there; a phone's sheet always has something.
+  const offersOptions =
+    composerChoice === 'rich' &&
+    !side &&
+    (phoneViewport ||
+      offersAgent ||
+      offersMemory ||
+      (offersFolder && !folderRow && !folderInPane))
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
@@ -5179,34 +5192,31 @@ export function ChatView({
       onConfirm={startHandoff}
     />
   )
-  // Profiles and kits hold only on iii (D2): a harness without them has no
-  // profile picker.
-  const agentPicker: ComposerHost['options']['agentPicker'] =
-    conversationsCtx && !side && harnessControls.profiles
-      ? (inMenu) => (
-          <>
-            <AgentProfilePicker
-              key={conversation.id}
-              systemPrompt={effectiveSystemPrompt}
-              onSystemPromptChange={(next) =>
-                conversationsCtx.setSystemPrompt(conversation.id, next)
-              }
-              agentProfile={conversation.agentProfile}
-              onAgentProfileChange={(next, options) =>
-                conversationsCtx.setAgentProfile(conversation.id, next, options)
-              }
-              preselectDefaultAgent={
-                conversation.draft === true && !harnessBlocked
-              }
-              selectionLocked={selectionLocked}
-              onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
-              inMenu={inMenu}
-            />
-            {handoffDialog}
-            {composerControls?.agent}
-          </>
-        )
-      : undefined
+  const agentPicker: ComposerHost['options']['agentPicker'] = offersAgent
+    ? (inMenu) => (
+        <>
+          <AgentProfilePicker
+            key={conversation.id}
+            systemPrompt={effectiveSystemPrompt}
+            onSystemPromptChange={(next) =>
+              conversationsCtx.setSystemPrompt(conversation.id, next)
+            }
+            agentProfile={conversation.agentProfile}
+            onAgentProfileChange={(next, options) =>
+              conversationsCtx.setAgentProfile(conversation.id, next, options)
+            }
+            preselectDefaultAgent={
+              conversation.draft === true && !harnessBlocked
+            }
+            selectionLocked={selectionLocked}
+            onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+            inMenu={inMenu}
+          />
+          {handoffDialog}
+          {composerControls?.agent}
+        </>
+      )
+    : undefined
 
   const suggestion = useNextPrompt(
     conversation,
@@ -5347,7 +5357,7 @@ export function ChatView({
     onBrowseQueued: setBrowsedQueuedId,
     editQueuedRequest,
     options: {
-      menu: { shown: !side, openRequest: chatOptionsRequest },
+      menu: { shown: offersOptions, openRequest: chatOptionsRequest },
       permissions: {
         shown: approvalEnabled,
         mode: approvalSettings.settings.mode,
@@ -5356,10 +5366,7 @@ export function ChatView({
         onChange: (next) => void approvalSettings.setMode(next),
       },
       memory: {
-        shown:
-          !side &&
-          backend.id === 'real' &&
-          (conversationsCtx?.memoryAvailable ?? false),
+        shown: offersMemory,
         bank: conversation.memoryBank ?? null,
         onChange: (next) =>
           conversationsCtx?.setMemoryBank(conversation.id, next),

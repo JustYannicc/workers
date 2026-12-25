@@ -248,7 +248,10 @@ export interface ComposerQueueHost {
 export interface ComposerOptionsHost {
   /** "Chat options", where a composer has them. */
   menu: {
-    /** False: a side chat has its model and its permissions, no more. */
+    /**
+     * False: a desktop has a button for every choice of this chat (a side chat
+     * has its model and its permissions, no more).
+     */
     shown: boolean
     /** Increment to open them from elsewhere. */
     openRequest?: number

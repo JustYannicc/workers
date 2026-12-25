@@ -128,6 +128,30 @@ const withAgents = (
   },
 })
 
+const planning: Props['agentOptions'] = {
+  view: {
+    rev: 1,
+    options: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        description: null,
+        type: 'select',
+        permission: true,
+        value: 'plan',
+        values: [{ value: 'plan', name: 'Plan', description: null }],
+      },
+    ],
+    chosen: true,
+    asks: true,
+    autoAllow: true,
+  },
+  error: null,
+  refresh: vi.fn(),
+  pick: vi.fn(),
+  reset: vi.fn(),
+}
+
 const toolbar = () =>
   document.querySelector<HTMLElement>('.composer-desktop-toolbar')
 const labels = () =>
@@ -259,7 +283,6 @@ describe('each entry leads to its choice and back', () => {
   }
 
   it.each([
-    ['Permissions', 'input[value="auto"]'],
     ['Agent', '[aria-label="Use Reviewer agent profile"]'],
     ['Memory', 'input[value="blog"]'],
     ['Working directory', 'button[title="/work/other"]'],
@@ -277,9 +300,7 @@ describe('each entry leads to its choice and back', () => {
   it('by keyboard: the arrows walk, Enter takes', async () => {
     await render(everything)
     await openMenu()
-    await act(async () => row('Permissions')?.focus())
-    await key('ArrowDown')
-    expect(document.activeElement).toBe(row('Agent'))
+    await act(async () => row('Agent')?.focus())
     await key('ArrowDown')
     expect(document.activeElement).toBe(row('Memory'))
     await click(document.activeElement)
@@ -305,24 +326,33 @@ describe('each entry leads to its choice and back', () => {
     expect(row('Memory')).toBeDefined()
   })
 
-  it('a phone lists the same choices, in the same order', async () => {
+  it('a phone lists them too, with what has a button on a desktop', async () => {
     const names = () => rows().map((entry) => entry.textContent)
-    await render(everything)
+    const chat = { ...everything, agentOptions: planning }
+    await render(chat)
+    expect(labels()).toContain('approval mode')
+    expect(labels()).toContain('Agent mode: Plan')
     await openMenu()
-    const menu = names()
-    expect(menu).toHaveLength(4)
+    expect(names()).toEqual([
+      'AgentDefault',
+      'MemoryAuto',
+      'Working directoryrepo',
+    ])
     await act(async () => root.unmount())
     document.body.innerHTML = ''
     root = createRoot(document.body.appendChild(document.createElement('div')))
     phone = true
-    await render(everything)
+    await render(chat)
     expect(button('Chat options')).toBeNull()
     await click(button('attach files, model and settings'))
-    // The two that have a button beside the menu on a desktop come first.
     expect(names()).toEqual([
       'Attach files',
       expect.stringMatching(/^Model/),
-      ...menu,
+      'Permissionsmanual',
+      'AgentDefault',
+      'MemoryAuto',
+      'ModePlan',
+      'Working directoryrepo',
     ])
   })
 })
@@ -351,18 +381,36 @@ it('what the agent works with is off, and says why', async () => {
 })
 
 it('a choice that goes away leaves the list, not an empty page', async () => {
-  await render()
+  const agents = withAgents([DEFAULT], { started: true })
+  await render(agents)
   await openMenu()
   await click(row('Memory'))
-  await render({ showMemoryBank: false })
-  expect(row('Permissions')).toBeDefined()
+  await render({ ...agents, showMemoryBank: false })
+  expect(row('Agent')).toBeDefined()
   expect(row('Memory')).toBeUndefined()
 })
 
-it('opens when the palette asks, and a side chat has none', async () => {
+it('opens when the palette asks, and goes with its last entry', async () => {
   await render()
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
   expect(row('Memory')).toBeDefined()
   await render({ options: { menu: { shown: false, openRequest: 1 } } })
   expect(button('Chat options')).toBeNull()
+  // Back later, it isn't open by itself.
+  await render({ options: { menu: { shown: true, openRequest: 1 } } })
+  expect(button('Chat options')).not.toBeNull()
+  expect(popup()).toBeNull()
+})
+
+it("the phone's row for the permissions has the mode's own icon", async () => {
+  phone = true
+  const icon = () =>
+    row('Permissions')?.querySelector('svg')?.getAttribute('data-iii-icon')
+  await render()
+  await click(button('attach files, model and settings'))
+  expect(icon()).toBe('lock')
+  await render({ permissionMode: 'auto' })
+  expect(icon()).toBe('shield-check')
+  await render({ permissionMode: 'full' })
+  expect(icon()).toBe('shield-off')
 })
