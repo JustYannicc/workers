@@ -21,10 +21,13 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  composer: 'settings-general-composer',
+  skillPhrases: 'settings-general-skill-phrases',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
+  nextPrompt: 'settings-general-next-prompt',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -154,6 +157,22 @@ const BASE_FIELDS: SettingsSearchField[] = [
     ],
     anchor: A.sendKey,
   },
+  {
+    key: 'composer',
+    label: 'Rich text composer',
+    trail: ['Chat'],
+    description: 'Shows bold, headings, lists and code as you type.',
+    keywords: ['message box', 'editor', 'markdown', 'formatting'],
+    anchor: A.composer,
+  },
+  {
+    key: 'skillPhrases',
+    label: 'Skill phrases',
+    trail: ['Chat'],
+    description: 'Words in your message take a skill along.',
+    keywords: ['skills', 'triggers', 'babysit', 'highlight', 'composer'],
+    anchor: A.skillPhrases,
+  },
 ]
 
 /** Chat › Projects, on an engine with chat projects (chat-projects §1.3.7). */
@@ -228,6 +247,18 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
       'yolo',
     ],
     anchor: A.skipPermissions,
+  },
+]
+
+/** Chat › Suggest the next prompt, on a harness with `harness::next-prompt`. */
+const NEXT_PROMPT_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'next-prompt',
+    label: 'Suggest the next prompt',
+    trail: ['Chat'],
+    description: 'After a reply, show what you might write next.',
+    keywords: ['suggestion', 'prediction', 'tab', 'autocomplete', 'composer'],
+    anchor: A.nextPrompt,
   },
 ]
 
@@ -379,6 +410,7 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
+    nextPrompt?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -390,6 +422,7 @@ export function generalSearchFields(
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
+    ...(chat.nextPrompt ? NEXT_PROMPT_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,

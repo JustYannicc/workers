@@ -71,10 +71,25 @@ it('keeps the file when a page inserts text', async () => {
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it('puts a saved file back in its place, and says where it stands now', async () => {
+  await render({
+    initialText: 'read this first',
+    initialAttachments: [{ ...plan, offset: 5 }],
+  })
+  expect(editor()).toMatch(/read.*plan\.txt.*this first/)
+  // jsdom can't measure the text the editor scrolls to.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+  await insert('and that')
+  const [now, places] = onTextChange.mock.lastCall ?? []
+  expect(now).toContain('and that')
+  expect(now.slice(0, places.get('a1')).trim()).toBe('read')
+  expect(now.slice(places.get('a1')).trim()).toMatch(/^this first/)
+})
+
 it('knows of text inserted before anybody was in the editor', async () => {
   await render()
   await insert('look at this')
-  expect(onTextChange).toHaveBeenLastCalledWith('look at this')
+  expect(onTextChange).toHaveBeenLastCalledWith('look at this', undefined)
 })
 
 it('sends an answer once, on its own, and leaves the file in the draft', async () => {
@@ -127,4 +142,45 @@ it('a waiting answer goes out as it was given', async () => {
   await insert('* a\n1. b\n1. c', { submit: true })
   await render()
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
+})
+
+it('attaches a long pasted text, and keeps it with Shift', async () => {
+  // jsdom has no clipboard events.
+  vi.stubGlobal('ClipboardEvent', class extends Event {})
+  const long = 'word '.repeat(7_000)
+  const paste = () =>
+    act(async () => {
+      const field = document.querySelector('[contenteditable="true"]')
+      const event = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      const getData = (kind: string) => (kind === 'text/plain' ? long : '')
+      Object.assign(event, {
+        clipboardData: { files: [], items: [], types: ['text/plain'], getData },
+      })
+      field?.dispatchEvent(event)
+      await later()
+    })
+  await render()
+  await insert('look at')
+  await paste()
+  await paste()
+  expect(editor()).toContain('pasted-text.txt')
+  expect(editor()).not.toContain('word word')
+  expect(document.body.textContent).toContain('attached as a file')
+  expect(onAttachmentsChange.mock.lastCall?.[0]).toMatchObject([
+    { name: 'pasted-text.txt' },
+    { name: 'pasted-text-2.txt' },
+  ])
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'v',
+      code: 'KeyV',
+      ctrlKey: true,
+      shiftKey: true,
+    }),
+  )
+  await paste()
+  expect(editor()).toContain('word word')
 })

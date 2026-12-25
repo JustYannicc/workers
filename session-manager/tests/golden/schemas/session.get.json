@@ -108,6 +108,18 @@
               "null"
             ]
           },
+          "draft_attachment_offsets": {
+            "additionalProperties": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "description": "Where each parked attachment stands in `draft`: a UTF-16 index, by attachment id. Absent when no place is known.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "draft_attachments": {
             "description": "Attachments parked with the draft (`session::set-draft` `attachment_ids`), resolved to their stored metadata so a client can rebuild the composer's chips and fetch the bytes back. Absent when none are parked; never copied by `session::fork`.",
             "items": {

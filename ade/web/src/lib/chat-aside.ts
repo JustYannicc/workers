@@ -1,5 +1,6 @@
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
+import { isCiteAttachment } from '@/lib/cites/cite'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
@@ -1557,7 +1558,7 @@ export function collectChatFiles(
     const found =
       message.role === 'user'
         ? (message.attachments ?? [])
-            .filter((a) => !a.type.startsWith('image/'))
+            .filter((a) => !a.type.startsWith('image/') && !isCiteAttachment(a))
             .map((a) => ({
               path: a.name,
               name: a.name,

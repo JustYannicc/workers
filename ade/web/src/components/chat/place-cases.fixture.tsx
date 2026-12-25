@@ -1,0 +1,723 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { insertIntoComposer } from '@/lib/composer-insert'
+import {
+  type ComposerPlace,
+  connectStoredDrafts,
+  holdComposerPlace,
+} from '@/lib/composer-place'
+import type { Attachment } from '@/types/chat'
+import type { Composer as ComposerType } from './Composer'
+
+/** What a test does to the editor itself, which only its own library can. */
+export interface EditorDriver {
+  /** Counted in letters: a new line and a chip are one each. */
+  select(dom: HTMLElement, from: number, to?: number): void
+  selection(dom: HTMLElement): [number, number]
+  type(dom: HTMLElement, text: string): void
+  undo(dom: HTMLElement): void
+  selectAll(dom: HTMLElement): void
+}
+
+type Props = React.ComponentProps<typeof ComposerType>
+
+const plan: Attachment = {
+  id: 'a1',
+  name: 'plan.txt',
+  type: 'text/plain',
+  size: 1,
+}
+
+/** The cases of a place in the draft, for both editors: no language, no browser. */
+export function describePlaces(
+  Composer: typeof ComposerType,
+  driver: EditorDriver,
+): void {
+  let root: Root
+  const drafts = new Map<string, string>()
+  const chipPlaces = new Map<string, ReadonlyMap<string, number>>()
+  const onSubmit = vi.fn()
+  let off: () => void
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    onSubmit.mockReset()
+    drafts.clear()
+    chipPlaces.clear()
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    off = connectStoredDrafts({
+      text: (id) => drafts.get(id) ?? null,
+      places: (id) => chipPlaces.get(id),
+      write: (id, text, places) => {
+        drafts.set(id, text)
+        if (places) chipPlaces.set(id, places)
+      },
+    })
+  })
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    off()
+    document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+  })
+
+  const chat = (id: string, props: Partial<Props> = {}) => (
+    <div key={id} data-chat={id}>
+      <Composer
+        model="openai::gpt-6-astra"
+        modelOptions={[]}
+        permissionMode="manual"
+        thinkingLevel="default"
+        onModelChange={vi.fn()}
+        onThinkingLevelChange={vi.fn()}
+        onPermissionModeChange={vi.fn()}
+        onSubmit={onSubmit}
+        sessionId={id}
+        composerId={`box-${id}`}
+        initialText={drafts.get(id) || undefined}
+        onTextChange={(text, places) => {
+          drafts.set(id, text)
+          if (places) chipPlaces.set(id, places)
+        }}
+        {...props}
+      />
+    </div>
+  )
+  const show = (...chats: React.ReactNode[]) =>
+    act(async () => root.render(<>{chats}</>))
+  const open = async (text: string, props?: Partial<Props>) => {
+    drafts.set('one', text)
+    await show(chat('one', props))
+  }
+  const box = (id = 'one') =>
+    document.querySelector<HTMLElement>(
+      `[data-chat="${id}"] [contenteditable="true"]`,
+    ) as HTMLElement
+  const later = () => new Promise((resolve) => setTimeout(resolve, 20))
+  const run = (what: () => void) =>
+    act(async () => {
+      what()
+      await later()
+    })
+  const select = (from: number, to = from, id = 'one') =>
+    run(() => driver.select(box(id), from, to))
+  const type = (text: string, id = 'one') =>
+    run(() => driver.type(box(id), text))
+  const hold = async (near?: Element): Promise<ComposerPlace> => {
+    let place: ComposerPlace | null = null
+    await run(() => {
+      place = holdComposerPlace(near)
+    })
+    if (!place) throw new Error('no place')
+    return place
+  }
+  const put = async (place: ComposerPlace, text: string) => {
+    let done = false
+    await run(() => {
+      done = place.insert(text, { heard: text })
+    })
+    return done
+  }
+  const draft = (id = 'one') => drafts.get(id)
+  const lettersNow = async () => {
+    const place = await hold()
+    const { before, after } = place.around()
+    await run(() => place.release())
+    return before + after
+  }
+  /** The caret right before `word`: an editor may show Markdown as letters. */
+  const caretBefore = async (word: string) => {
+    // Twice: what is shown can depend on where the caret is.
+    for (let turn = 0; turn < 2; turn += 1) {
+      await select((await lettersNow()).indexOf(word))
+    }
+  }
+
+  describe('where it goes', () => {
+    it('DI1: into the sentence, with the caret behind it', async () => {
+      await open('Check now')
+      await select(6)
+      const place = await hold()
+      expect(place.around()).toEqual({
+        before: 'Check ',
+        after: 'now',
+        code: false,
+      })
+      expect(await put(place, 'the log ')).toBe(true)
+      expect(draft()).toBe('Check the log now')
+      expect(driver.selection(box())).toEqual([14, 14])
+    })
+
+    it('DI2: in place of what was selected', async () => {
+      await open('Check the disk now')
+      await select(6, 14)
+      expect(await put(await hold(), 'a log')).toBe(true)
+      expect(draft()).toBe('Check a log now')
+    })
+
+    it('DI3: behind a draft that is selected whole', async () => {
+      await open('Check the disk')
+      await select(0, 14)
+      const place = await hold()
+      expect(place.around().before).toBe('Check the disk')
+      await put(place, ' now')
+      expect(draft()).toBe('Check the disk now')
+    })
+
+    it('DI7, DI8: into its own line', async () => {
+      await open('one\n\nthree')
+      await select(4)
+      const place = await hold()
+      expect(place.around()).toMatchObject({
+        before: 'one\n',
+        after: '\nthree',
+      })
+      await put(place, 'two')
+      expect(draft()).toBe('one\ntwo\nthree')
+    })
+
+    it('DI9: several paragraphs stay paragraphs', async () => {
+      await open('AB')
+      await select(1)
+      await put(await hold(), 'one\ntwo')
+      expect(draft()).toBe('Aone\ntwoB')
+    })
+
+    it('DI4, DI6: at the end of a box nobody was in, and into an empty one', async () => {
+      await open('Check')
+      await put(await hold(), ' the log')
+      expect(draft()).toBe('Check the log')
+      await show(chat('two'))
+      await run(() => box('two').focus())
+      await put(await hold(), 'first')
+      await put(await hold(), ' second')
+      expect(draft('two')).toBe('first second')
+    })
+
+    it('DI12: leaves the caret to who moved it after a select-all', async () => {
+      await open('Check the disk')
+      await select(0, 14)
+      const place = await hold()
+      await select(5)
+      await put(place, ' now')
+      expect(draft()).toBe('Check the disk now')
+      expect(driver.selection(box())).toEqual([5, 5])
+    })
+
+    it('keeps typing in the line after a select-all of nothing', async () => {
+      await open('')
+      await run(() => driver.selectAll(box()))
+      await put(await hold(), 'words')
+      await type('!')
+      expect(draft()).toBe('words!')
+    })
+
+    it('DI23: into the box beside the button, not the one used last', async () => {
+      drafts.set('one', 'left ')
+      drafts.set('two', 'right ')
+      await show(chat('one'), chat('two'))
+      await run(() => box('two').focus())
+      const button = document.querySelector('[data-chat="one"] button')
+      await put(await hold(button as Element), 'here')
+      expect([draft('one'), draft('two')]).toEqual(['left here', 'right '])
+    })
+  })
+
+  // As the chat draws them: the side chat inside the main one's pane, and
+  // closed to what pages write.
+  describe('a side chat beside its chat', () => {
+    const both = async () => {
+      drafts.set('one', 'main ')
+      drafts.set('side', 'aside ')
+      await show(
+        <section key="pane">
+          {chat('one')}
+          <aside>{chat('side', { externalInput: false })}</aside>
+        </section>,
+      )
+      // The main one was used last.
+      await select(5)
+    }
+    const drawn = () => [draft('one'), draft('side')]
+
+    it('DI23: gets what is said into its own mic', async () => {
+      await both()
+      const mic = document.querySelector('aside button') as Element
+      await run(() => (document.activeElement as HTMLElement).blur())
+      await put(await hold(mic), 'here')
+      expect(drawn()).toEqual(['main ', 'aside here'])
+      expect(box('side').contains(document.activeElement)).toBe(true)
+    })
+
+    it('gets what is said while the caret is in it', async () => {
+      await both()
+      await select(6, 6, 'side')
+      await put(await hold(), 'here')
+      expect(drawn()).toEqual(['main ', 'aside here'])
+    })
+
+    it('gets what is said by key after it was used last', async () => {
+      await both()
+      await select(6, 6, 'side')
+      await run(() => (document.activeElement as HTMLElement).blur())
+      await put(await hold(), 'here')
+      expect(drawn()).toEqual(['main ', 'aside here'])
+    })
+
+    it('leaves the main one its own', async () => {
+      await both()
+      const mic = document.querySelector('[data-chat="one"] button') as Element
+      await put(await hold(mic), 'here')
+      expect(drawn()).toEqual(['main here', 'aside '])
+    })
+
+    it('gets nothing a page writes', async () => {
+      await both()
+      await run(() => box('side').focus())
+      await run(() => insertIntoComposer('From a page'))
+      expect(draft('side')).toBe('aside ')
+      expect(draft('one')).toContain('From a page')
+    })
+  })
+
+  describe('while the person goes on', () => {
+    it('DI10: moves along with what is typed before it', async () => {
+      await open('Check now')
+      await select(6)
+      const place = await hold()
+      await select(0)
+      await type('Please ')
+      await put(place, 'the log ')
+      expect(draft()).toBe('Please Check the log now')
+      // DI12, DI13: the caret stays with what they type.
+      expect(driver.selection(box())).toEqual([7, 7])
+    })
+
+    it('DI11: goes behind what is typed right there', async () => {
+      await open('Check now')
+      await select(6)
+      const place = await hold()
+      await type('here ')
+      await put(place, 'the log ')
+      expect(draft()).toBe('Check here the log now')
+    })
+
+    // The first letter typed is the one behind the place: letters alone don't
+    // tell which of the two is new.
+    it.each([
+      ['Check now', 5, ' it', 'Check itX now'],
+      ['Check now', 6, 'not ', 'Check not Xnow'],
+      ['aaa', 1, 'aa', 'aaaXaa'],
+    ])('DI11: %j at %i, typed %j', async (text, at, typed, after) => {
+      await open(text)
+      await select(at)
+      const place = await hold()
+      for (const letter of typed) await type(letter)
+      await put(place, 'X')
+      expect(draft()).toBe(after)
+    })
+
+    it('DI25: goes behind what a page put into an empty box', async () => {
+      await open('')
+      const place = await hold()
+      await run(() =>
+        insertIntoComposer('From a page', { composerId: 'box-one' }),
+      )
+      expect(place.around().before).toBe('From a page')
+      await put(place, ' and words')
+      expect(draft()).toBe('From a page and words')
+    })
+
+    it('DI14: replaces no selection that was changed', async () => {
+      await open('Check the disk now')
+      await select(6, 14)
+      const place = await hold()
+      await type('my files')
+      await put(place, ' today')
+      expect(draft()).toBe('Check my files today now')
+    })
+
+    it('DI15: stays where a deleted sentence was', async () => {
+      await open('One. Two. Three.')
+      await select(7)
+      const place = await hold()
+      await select(5, 10)
+      await type('X')
+      await put(place, ' new ')
+      expect(draft()).toBe('One. X new Three.')
+    })
+
+    it('DI16: becomes the next draft once the message is sent', async () => {
+      await open('Check now')
+      await select(6)
+      const place = await hold()
+      await run(() =>
+        document
+          .querySelector<HTMLElement>('[aria-label="send message"]')
+          ?.click(),
+      )
+      expect(onSubmit).toHaveBeenCalledOnce()
+      await put(place, 'the log')
+      expect(draft()).toBe('the log')
+    })
+
+    it('DI17: leaves the caret in another field', async () => {
+      await open('Check ')
+      const place = await hold()
+      const search = document.body.appendChild(document.createElement('input'))
+      search.focus()
+      await put(place, 'the log')
+      expect(draft()).toBe('Check the log')
+      expect(document.activeElement).toBe(search)
+    })
+
+    it('DI18: changes nothing when it is given up', async () => {
+      await open('Check the disk')
+      await select(6, 9)
+      const place = await hold()
+      await run(() => place.release())
+      expect(await put(place, 'x')).toBe(false)
+      expect(draft()).toBe('Check the disk')
+      expect(driver.selection(box())).toEqual([6, 9])
+    })
+
+    it('goes in once', async () => {
+      await open('')
+      const place = await hold()
+      expect(await put(place, 'one')).toBe(true)
+      expect(await put(place, 'one')).toBe(false)
+      expect(draft()).toBe('one')
+    })
+  })
+
+  describe('when its chat is not on screen', () => {
+    it('DI20: goes into the stored draft, at its place', async () => {
+      await open('- Check now\n- then `x`')
+      await select(6)
+      const place = await hold()
+      await show(chat('two'))
+      expect(place.around()).toMatchObject({ before: '- Check ', code: false })
+      expect(await put(place, 'the log ')).toBe(true)
+      expect(draft()).toBe('- Check the log now\n- then `x`')
+      expect(box('two').textContent).toBe('')
+    })
+
+    it('DI20: in place of what was selected', async () => {
+      await open('Check the disk now')
+      await select(6, 14)
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'a log')
+      expect(draft()).toBe('Check a log now')
+    })
+
+    it('moves the files behind it along', async () => {
+      drafts.set('one', 'Check now see ')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: 14 }] }))
+      chipPlaces.set('one', new Map([['a1', 14]]))
+      await select(6)
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'the log ')
+      expect(draft()).toBe('Check the log now see ')
+      expect(chipPlaces.get('one')?.get('a1')).toBe(22)
+    })
+
+    it('DI21: is taken over by the next editor of the chat', async () => {
+      await open('- Check now\n- then `x`')
+      await select(6)
+      const place = await hold()
+      await show(chat('two'))
+      await show(chat('one'))
+      await put(place, 'the log ')
+      expect(draft()).toBe('- Check the log now\n- then `x`')
+      expect(box().textContent).toContain('Check the log now')
+    })
+
+    describe('and its draft is another one by then', () => {
+      const back = async (
+        text: string,
+        from: number,
+        to: number,
+        now: string,
+      ) => {
+        await open(text)
+        await select(from, to)
+        const place = await hold()
+        await show(chat('two'))
+        drafts.set('one', now)
+        await show(chat('one'))
+        await put(place, 'X')
+        return draft()
+      }
+
+      it.each([
+        [6, 14, 'Check X now'],
+        [6, 6, 'Check Xthe disk now'],
+      ])(
+        'finds the place (%i to %i) behind text put in front',
+        async (from, to, after) => {
+          const lead = 'Restart the server first\n\n'
+          const now = `${lead}Check the disk now`
+          expect(await back('Check the disk now', from, to, now)).toBe(
+            lead + after,
+          )
+        },
+      )
+
+      it.each([
+        ['the log', 4, 7, 'Restart the logger first'],
+        ['Hi', 2, 2, 'Hidden files are shown'],
+        ['the log', 4, 7, 'I read the log today'],
+      ])(
+        'takes no part of another sentence for it (%j)',
+        async (text, from, to, now) => {
+          expect(await back(text, from, to, now)).toBe(`${now}X`)
+        },
+      )
+
+      it('replaces nothing in one it does not know', async () => {
+        const now = 'Please do not forget: Friday'
+        expect(await back('Check the disk now', 6, 14, now)).toBe(`${now}X`)
+      })
+
+      it('DI24: spares the other box of the same chat', async () => {
+        drafts.set('one', 'Check the disk now')
+        const [a, b] = ['a', 'b'].map((key) => (
+          <div key={key} data-chat={key}>
+            {chat('one', {
+              composerId: key,
+              initialText:
+                key === 'a' ? 'Check the disk now' : 'Please do not forget',
+            })}
+          </div>
+        ))
+        await show(a, b)
+        await select(6, 14, 'a')
+        const place = await hold(box('a'))
+        await show(b)
+        await put(place, 'X')
+        expect(box('b').textContent).toBe('Please do not forgetX')
+      })
+    })
+
+    it.each([
+      ['an empty code block', '```\n```', '', 'npm test', '```\nnpm test\n```'],
+      ['inline code', '`npm test`', 'est', 'QQ', '`npm tQQest`'],
+      ['a list', '- Check now', 'now', 'one\ntwo ', '- Check one\n- two now'],
+      [
+        'a numbered list',
+        '1. Check now',
+        'now',
+        'one\ntwo ',
+        '1. Check one\n2. two now',
+      ],
+    ])('writes into %s', async (_name, text, word, words, after) => {
+      await open(text)
+      await caretBefore(word)
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, words)
+      expect(draft()).toBe(after)
+    })
+
+    it('writes into a numbered list and counts on behind it', async () => {
+      await open('1. Check now\n2. b\n3. c')
+      await caretBefore('now')
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'one\ntwo\n\nthree ')
+      expect(draft()).toBe('1. Check one\n2. two\n3. three now\n4. b\n5. c')
+    })
+
+    it('stays in the item from its second line', async () => {
+      drafts.set('one', '- a\n  b')
+      await open('- a\n  b')
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, ' c\nd')
+      expect(draft()).toBe('- a\n  b c\n  d')
+    })
+
+    it('keeps what stands behind a letter that could be its own mark', async () => {
+      await open('Check now \uE001 and keep this')
+      await caretBefore('now')
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'the log ')
+      expect(draft()).toBe('Check the log now \uE001 and keep this')
+    })
+
+    it('keeps a file behind the place that is right behind it', async () => {
+      drafts.set('one', 'see now')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
+      chipPlaces.set('one', new Map([['a1', 4]]))
+      await select(4)
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'this ')
+      expect(draft()).toBe('see this now')
+      expect(chipPlaces.get('one')?.get('a1')).toBe(9)
+    })
+
+    it('DI22: says so when the chat is gone', async () => {
+      await open('Check ')
+      const place = await hold()
+      await show(chat('two'))
+      drafts.delete('one')
+      expect(await put(place, 'the log')).toBe(false)
+      expect(drafts.has('one')).toBe(false)
+    })
+  })
+
+  describe('chips, lists and code', () => {
+    it('DI50: beside a file', async () => {
+      drafts.set('one', 'see  now')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
+      await select(5)
+      const place = await hold()
+      expect(place.around()).toMatchObject({
+        before: 'see \uFFFC',
+        after: ' now',
+      })
+      await put(place, ' it')
+      expect(draft()).toBe('see  it now')
+    })
+
+    it('DI51: stays in its list item', async () => {
+      await open('- one\n- two')
+      await select(3)
+      await put(await hold(), ' more')
+      expect(draft()).toBe('- one more\n- two')
+    })
+
+    it('DI51: several lines stay in the list', async () => {
+      await open('- Check now\n- two')
+      await select(6)
+      await put(await hold(), 'one\ntwo ')
+      expect(draft()).toBe('- Check one\n- two now\n- two')
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('- Check now\n- two')
+    })
+
+    it('DI53: stays in its quote, and out of what is behind it', async () => {
+      await open('> Check\n\nafter it')
+      await caretBefore('after it')
+      await select((await lettersNow()).indexOf('Check') + 5)
+      await put(await hold(), ' the log.\nAnd the disk.')
+      expect(draft()?.replace(/\n>\n/, '\n')).toBe(
+        '> Check the log.\n> And the disk.\n\nafter it',
+      )
+    })
+
+    it('counts on in a numbered list', async () => {
+      await open('1. Check now\n2. b')
+      await caretBefore('now')
+      await put(await hold(), 'one\ntwo\nthree ')
+      expect(draft()).toBe('1. Check one\n2. two\n3. three now\n4. b')
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('1. Check now\n2. b')
+    })
+
+    it('stays in an inner list over an empty line', async () => {
+      await open('- a\n  - bb\n- d')
+      await select((await lettersNow()).indexOf('bb') + 2)
+      await put(await hold(), ' one\n\ntwo')
+      expect(draft()).toBe('- a\n  - bb one\n  - two\n- d')
+    })
+
+    it('stays in inline code', async () => {
+      await open('`npm test`')
+      await caretBefore('test')
+      await put(await hold(), 'run ')
+      expect(draft()).toBe('`npm run test`')
+    })
+
+    it('DI52: into code as it is', async () => {
+      await open('```\nab\n```')
+      await select(1)
+      const place = await hold()
+      expect(place.around().code).toBe(true)
+      await put(place, '# x')
+      expect(draft()).toBe('```\na# xb\n```')
+    })
+  })
+
+  describe('undo', () => {
+    it('DI60, DI61: takes the whole of it back, and nothing else', async () => {
+      await open('Check the disk now')
+      await select(18)
+      await type('!')
+      await select(6, 14)
+      const place = await hold()
+      await put(place, 'a log')
+      await type('s')
+      expect(draft()).toBe('Check a logs now!')
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('Check a log now!')
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('Check the disk now!')
+    })
+  })
+
+  describe('a queued message in the box', () => {
+    const queued = [{ id: 'q1', text: 'queued text', attachments: [] }]
+    const editing = {
+      queuedForEdit: queued,
+      onEditQueued: vi.fn(),
+      onReserveQueued: async () => true,
+      onReleaseQueued: vi.fn(),
+    }
+
+    it('DI26: waits for the draft and spares the message', async () => {
+      await open('', editing)
+      const place = await hold()
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      expect(box().textContent).toBe('queued text')
+      expect(place.around()).toEqual({ before: '', after: '', code: false })
+      expect(await put(place, 'the log')).toBe(true)
+      expect(box().textContent).toBe('queued text')
+      // It went to the agent: the box is the draft's again.
+      await show(chat('one', { ...editing, queuedForEdit: [] }))
+      await run(() => {})
+      expect(box().textContent).toBe('the log')
+      expect(draft()).toBe('the log')
+    })
+
+    it.each([false, true])(
+      'goes to the draft of a chat opened again meanwhile (begun in the message: %s)',
+      async (inMessage) => {
+        await open('', editing)
+        const early = inMessage ? null : await hold()
+        await show(
+          chat('one', {
+            ...editing,
+            editQueuedRequest: { id: 'q1', nonce: 1 },
+          }),
+        )
+        await run(() => {})
+        const place = early ?? (await hold())
+        await show(chat('two'))
+        await show(chat('one'))
+        expect(await put(place, 'the log')).toBe(true)
+        expect(draft()).toBe('the log')
+      },
+    )
+
+    it('goes into the message that was being edited', async () => {
+      await open('', editing)
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      await select(6)
+      await put(await hold(), ' good')
+      expect(box().textContent).toBe('queued good text')
+      expect(draft()).toBe('')
+    })
+  })
+}

@@ -64,6 +64,23 @@ describe('expandTextAttachments', () => {
     expect(result.read[0].label).toContain('+')
   })
 
+  it('says how to read the rest of a stored file, in whole characters', async () => {
+    const long = '🚀'.repeat(MAX_TEXT_CHARS)
+    const stored = { ...file('big.log', long), attachmentId: 'a_1' }
+    const { blocks } = await expandTextAttachments([stored])
+    expect(blocks[0]).toContain(
+      `Read the rest with session::read-attachment {"attachment_id":"a_1","offset":${MAX_TEXT_CHARS / 2}}.`,
+    )
+  })
+
+  it('never cuts a character in half', async () => {
+    const long = `${'x'.repeat(MAX_TEXT_CHARS - 1)}🚀🚀`
+    const stored = { ...file('big.log', long), attachmentId: 'a_1' }
+    const { blocks } = await expandTextAttachments([stored])
+    expect(() => encodeURIComponent(blocks[0])).not.toThrow()
+    expect(blocks[0]).toContain(`"offset":${MAX_TEXT_CHARS - 1}}`)
+  })
+
   it('refuses a file over the byte ceiling', async () => {
     const attachment = file('huge.log', 'x')
     const oversized: Attachment = { ...attachment, size: MAX_TEXT_BYTES + 1 }

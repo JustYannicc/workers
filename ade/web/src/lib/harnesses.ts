@@ -7,7 +7,8 @@
  * with iii as the only harness on a real engine.
  *
  * An engine without the catalogue (`harness::harnesses::list` absent) has iii
- * alone: no chip, no marks, no Settings section, and the composer keeps every
+ * alone: no choice in the model picker, no marks, no Settings section, and the
+ * composer keeps every
  * control (`useChatCapabilities().harnesses`).
  *
  * One store for the whole tab. The catalogue is read when the engine has it,
@@ -43,6 +44,10 @@ export interface HarnessCapabilities {
    * harness gets it as its turn's message, and its agent compacts (H21).
    */
   compact: boolean
+  /** `/clear`: a fresh session in the same chat. Absent from an older harness. */
+  clear?: boolean
+  /** `/goal`: turn after turn until a goal is met. Absent from an older harness. */
+  goal?: boolean
   /** Stopping a running turn. */
   stop: boolean
   /** A chat can leave this harness (`harness::switch`). */
@@ -144,6 +149,8 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     profiles: row.profiles === true,
     attachments: row.attachments === true,
     compact: row.compact === true,
+    ...(row.clear === true ? { clear: true } : {}),
+    ...(row.goal === true ? { goal: true } : {}),
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,

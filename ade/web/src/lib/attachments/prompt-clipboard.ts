@@ -28,6 +28,8 @@
  * pastes as it always did, every chip where the paste begins.
  */
 
+import { citeOf } from '@/lib/cites/cite'
+import { citeAsText } from '@/lib/cites/message'
 import { getAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
 import { attachmentsFromFiles } from './from-files'
@@ -54,6 +56,8 @@ export interface PromptClipboardPayload {
   v: 1
   /** Keys this tab's memory of the copy (see `rememberCopy`). */
   token: string
+  /** The words alone, when `text/plain` also spells out the quotes. */
+  text?: string
   attachments: PromptClipboardAttachment[]
 }
 
@@ -139,12 +143,21 @@ export function readPromptClipboard(
           !!a && typeof a.name === 'string' && typeof a.type === 'string',
       )
       .map(({ offset, ...a }) => (isOffset(offset) ? { ...a, offset } : a))
+    const text = typeof parsed.text === 'string' ? { text: parsed.text } : {}
     return attachments.length > 0
-      ? { v: 1, token: parsed.token, attachments }
+      ? { v: 1, token: parsed.token, ...text, attachments }
       : null
   } catch {
     return null
   }
+}
+
+/** The words a pasted prompt brings, without the quotes that come as chips. */
+export function promptWords(
+  data: DataTransfer | null | undefined,
+  payload: PromptClipboardPayload,
+): string {
+  return payload.text ?? data?.getData('text/plain') ?? ''
 }
 
 /**
@@ -161,12 +174,19 @@ export function copyPromptWithAttachments(
 ): boolean {
   if (typeof document === 'undefined') return false
   const payload = promptClipboardPayload(attachments, sessionId)
+  // Another app has no chips, so it gets the quotes in words.
+  const quotes = attachments.flatMap((file) => {
+    const cite = citeOf(file)
+    return cite ? [citeAsText(cite)] : []
+  })
+  const plain = [text.trimEnd(), ...quotes].filter(Boolean).join('\n\n')
+  if (payload && quotes.length > 0) payload.text = text
   let wrote = false
   const onCopy = (event: ClipboardEvent) => {
     if (!event.clipboardData) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    event.clipboardData.setData('text/plain', text)
+    event.clipboardData.setData('text/plain', quotes.length > 0 ? plain : text)
     if (payload) writePromptClipboard(event.clipboardData, payload)
     wrote = true
   }

@@ -803,6 +803,12 @@
   --color-syntax-attribute: #ffc799;
 }
 
+@property --cite-highlight-opacity {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -911,6 +917,23 @@
     width: 2px !important;
     margin-left: 3px;
     background-color: var(--color-ok);
+  }
+
+  /* A quote's source (components/chat/cites): while its comment is written,
+     and for a moment when somebody goes back to it. */
+  ::highlight(iii-cite-comment) {
+    background-color: color-mix(
+      in oklab,
+      var(--color-primary) 30%,
+      transparent
+    );
+  }
+  ::highlight(iii-cite) {
+    background-color: color-mix(
+      in oklab,
+      var(--color-primary) calc(var(--cite-highlight-opacity) * 45%),
+      transparent
+    );
   }
 
   /* A passage the side chat holds a quote of (lib/chat-aside.ts). */

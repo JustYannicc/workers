@@ -13,6 +13,18 @@
           "null"
         ]
       },
+      "attachment_offsets": {
+        "additionalProperties": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "description": "Where each parked attachment stands in `draft`: a UTF-16 index, by attachment id. Omitted with a changed text, the known places are forgotten; ids that are not parked are left out.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "draft": {
         "description": "The unsent input to park. Omit, or send empty/whitespace-only text, to clear the stored draft text.",
         "type": [

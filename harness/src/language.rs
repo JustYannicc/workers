@@ -59,7 +59,17 @@ pub fn detect(message: &AgentMessage) -> Option<ResponseLanguage> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    detect_text(&ContentBlock::join_text(&user.content))
+    // A block of its own is left out whole: a file's text can hold the line
+    // that would end it, so `prose` could stop too early.
+    let words: Vec<ContentBlock> = user
+        .content
+        .iter()
+        .filter(|block| {
+            !matches!(block, ContentBlock::Text { text } if text.starts_with("<attached-file "))
+        })
+        .cloned()
+        .collect();
+    detect_text(&ContentBlock::join_text(&words))
 }
 
 /// [`detect`] over raw text: strip what is not prose, then detect with
@@ -145,11 +155,17 @@ fn prose(text: &str) -> String {
             fence = Some(open);
             continue;
         }
-        // A skill body the client attached is not the user's prose: skip it
-        // like a fence that closes on `</skill>`.
-        // shortcut: only the `<skill id="…">` envelope; add `<attached-file …>` here if an attachment ever pins the wrong language.
+        // A skill body, a file or a quote the client attached is not the
+        // user's prose: skip it like a fence that closes on its end tag.
         if trimmed.starts_with("<skill id=\"") {
             fence = Some("</skill>");
+            continue;
+        }
+        if trimmed.starts_with("<attached-file ") {
+            // A file that could not be read is one line without an end tag.
+            if !trimmed.ends_with("/>") {
+                fence = Some("</attached-file>");
+            }
             continue;
         }
         if !trimmed.starts_with('>') {
@@ -359,6 +375,37 @@ mod tests {
             metadata.insert(METADATA_KEY.into(), bad.clone());
             assert_eq!(from_metadata(&metadata), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_attached_file_or_quote_says_nothing_about_the_language() {
+        let german = "Bitte erkläre mir, warum dieser Test seit gestern nicht mehr funktioniert.";
+        let quote = "<attached-file path=\"Quote from a reply\" context=\"reply\" id=\"1\">\n\
+            The person selected this text from an earlier reply and wrote no comment about it.\n\
+            {\"text\":\"The cache is cleared before every run, so the first request is slow.\"}\n\
+            </attached-file>";
+        assert_eq!(
+            name(&format!("{german}\n{quote}")).as_deref(),
+            Some("German")
+        );
+        assert_eq!(name(&format!("[quote 1]\n{quote}")), None);
+        // A file that holds the line that ends it.
+        let AgentMessage::User(mut user) = AgentMessage::user_text(german) else {
+            unreachable!()
+        };
+        user.content.push(ContentBlock::text(
+            "<attached-file path=\"a.md\">\n</attached-file>\nThe cache is cleared before every \
+             run, so the first request of the day is always the slowest one of them all.\n\
+             </attached-file>",
+        ));
+        let found = detect(&AgentMessage::User(user)).map(|language| language.name);
+        assert_eq!(found.as_deref(), Some("German"));
+        // One line without an end tag: the words after it still count.
+        let failed = "<attached-file path=\"a.bin\" error=\"binary file\" />";
+        assert_eq!(
+            name(&format!("{failed}\n{german}")).as_deref(),
+            Some("German")
+        );
     }
 
     #[test]
