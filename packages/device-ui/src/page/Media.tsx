@@ -15,11 +15,11 @@ import { errorMessage, formatBytes, formatRelative } from '@iii-dev/console-ui/f
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { Film, Image, Trash2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
-import { type Media, ON_MEDIA_CHANGED, type SimApi } from '../lib/api'
+import { fnId, type Media, ON_MEDIA_CHANGED, type DeviceApi } from '../lib/api'
 
 /**
- * Screenshots and recordings of one simulator, newest first, live on
- * `ios-simulator::on-media-changed`. Opening an item reads the file from the
+ * Screenshots and recordings of one device, newest first, live on the
+ * worker's `on-media-changed`. Opening an item reads the file from the
  * worker in slices and shows it in the shared image viewer or a video
  * dialog; the blob URL is released when it closes.
  */
@@ -30,7 +30,7 @@ export function MediaPanel({
   onError,
 }: {
   host: Host
-  api: SimApi
+  api: DeviceApi
   udid: string
   onError: (message: string) => void
 }) {
@@ -38,12 +38,12 @@ export function MediaPanel({
     iii: host.iii,
     sources: [
       {
-        function_id: ON_MEDIA_CHANGED,
+        function_id: fnId(api.worker, ON_MEDIA_CHANGED),
         filters: { 'input.tenant': { $eq: api.tenant }, 'input.udid': { $eq: udid } },
       },
     ],
     fetch: () => api.media(udid),
-    handlerId: 'iii::ios-simulator-ui::media',
+    handlerId: 'iii::device-ui::media',
   })
   const [open, setOpen] = useState<{ item: Media; url: string | null } | null>(null)
 
@@ -84,8 +84,8 @@ export function MediaPanel({
     return (
       <EmptyState
         icon={Image}
-        title="No screenshots or recordings"
-        description="Use the camera and record buttons above; files land in this tenant's data folder."
+        title={api.can.record ? 'No screenshots or recordings' : 'No screenshots'}
+        description={`Use the ${api.can.record ? 'camera and record buttons' : 'camera button'} above; files land in the worker's data folder.`}
       />
     )
   }
@@ -129,7 +129,7 @@ export function MediaPanel({
           open
           onOpenChange={(next) => !next && setOpen(null)}
           src={open.url}
-          alt="Simulator screenshot"
+          alt="Screenshot of the device"
           title={open.item.name}
           description={formatBytes(open.item.bytes)}
           unavailableReason={open.url ? undefined : 'Loading…'}

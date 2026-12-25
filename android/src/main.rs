@@ -12,7 +12,7 @@ use iii_sdk::{InitOptions, register_worker};
 use android::config::WorkerConfig;
 use android::emulators::Emulators;
 use android::events::Events;
-use android::{configuration, functions, manifest, sdk};
+use android::{configuration, functions, manifest, sdk, ui};
 
 const DESCRIPTION: &str = "Android emulators on the iii bus (android::*).";
 
@@ -109,7 +109,9 @@ async fn main() -> Result<()> {
     let events = Events::register(&iii);
     let emulators = Emulators::new(shared.clone(), sdk::avd_home(), events);
     functions::register_all(&iii, &emulators);
+    iii_console_ui::register_configuration_identity(&iii, "android", configuration::config_id());
     configuration::observe_config_changes(&iii, shared);
+    ui::register(&iii);
 
     let watcher = tokio::spawn({
         let emulators = emulators.clone();

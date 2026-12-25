@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { type Device, ON_ACTIVITY, type SimApi, type TouchPoint } from '../lib/api'
+import { type Device, fnId, ON_ACTIVITY, type DeviceApi, type TouchPoint } from '../lib/api'
 import type { InputQueue } from './live'
 
 /** The longest the worker lets control last without a word. */
@@ -12,16 +12,21 @@ const AT_WORK_MS = 10_000
 
 export type ControlState = 'free' | 'mine' | 'theirs'
 
-const THEIRS = 'Somebody else has control of this simulator'
+const THEIRS = 'Somebody else has control of this device'
 
 /**
- * Who has control of the simulator on screen, and this window's part in it.
+ * Who has control of the device on screen, and this window's part in it.
  * Pressing "Take control" keeps it for as long as the page shows the
- * simulator. Just touching takes it too, from nobody else, and only until a
+ * device. Just touching takes it too, from nobody else, and only until a
  * minute after the last touch: one tap must not lock an agent out for the
  * afternoon.
  */
-export function useControl(api: SimApi, device: Device, input: InputQueue | null, onError: (message: string) => void) {
+export function useControl(
+  api: DeviceApi,
+  device: Device,
+  input: InputQueue | null,
+  onError: (message: string) => void,
+) {
   const { udid } = device
   const state: ControlState = !device.control ? 'free' : device.control.yours ? 'mine' : 'theirs'
   const [kept, setKept] = useState(false)
@@ -61,7 +66,7 @@ export function useControl(api: SimApi, device: Device, input: InputQueue | null
     return () => window.clearInterval(timer)
   }, [kept, ask])
 
-  // Leaving the simulator gives it back at once.
+  // Leaving the device gives it back at once.
   const touched = useRef(false)
   useEffect(
     () => () => {
@@ -118,13 +123,13 @@ export function useControl(api: SimApi, device: Device, input: InputQueue | null
   return { state, kept, driven, take, giveBack }
 }
 
-/** Whether an agent drove this simulator in the last seconds. */
-export function useAgentAtWork(host: Host, tenant: string, udid: string) {
+/** Whether an agent drove this device in the last seconds. */
+export function useAgentAtWork(host: Host, { worker, tenant }: DeviceApi, udid: string) {
   const [atWork, setAtWork] = useState(false)
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   useEffect(() => {
     let timer = 0
-    const handler = `iii::ios-simulator-ui::at-work::${instance}`
+    const handler = `iii::device-ui::at-work::${instance}`
     const offs: Array<() => void> = []
     try {
       offs.push(
@@ -137,18 +142,21 @@ export function useAgentAtWork(host: Host, tenant: string, udid: string) {
       )
       offs.push(
         host.iii.observe(
-          { function_id: ON_ACTIVITY, filters: { 'input.tenant': { $eq: tenant }, 'input.udid': { $eq: udid } } },
+          {
+            function_id: fnId(worker, ON_ACTIVITY),
+            filters: { 'input.tenant': { $eq: tenant }, 'input.udid': { $eq: udid } },
+          },
           `${handler}::${host.iii.browserId}`,
         ),
       )
     } catch (err) {
-      console.warn('[ios-simulator-ui] activity observer failed', err)
+      console.warn('[device-ui] activity observer failed', err)
     }
     return () => {
       window.clearTimeout(timer)
       setAtWork(false)
       for (const off of offs) off()
     }
-  }, [host, tenant, udid, instance])
+  }, [host, worker, tenant, udid, instance])
   return atWork
 }

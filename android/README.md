@@ -67,6 +67,13 @@ iii call android::devices::shutdown udid=Pixel_7
 The live view takes whole pictures, a few a second, and sends one only when the
 screen changed.
 
+## In the console
+
+**Android emulators** lists the devices and shows one live: click to touch, drag
+to swipe, type while the screen is focused, and use Back, Home, Recent apps and
+Lock above it. While an `ios-simulator` runs whose page shows Android's devices
+too, this one adds none of its own.
+
 ## Who has control
 
 A person at a console can take control of a device (`android::control`). Until

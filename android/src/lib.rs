@@ -16,3 +16,4 @@ pub mod picture;
 pub mod process;
 pub mod sdk;
 pub mod shell;
+pub mod ui;

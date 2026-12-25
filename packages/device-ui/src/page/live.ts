@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
-import { frameEvent, ON_FRAME_EVENT, type SimApi, type TouchPoint } from '../lib/api'
+import { fnId, frameEvent, ON_FRAME_EVENT, type DeviceApi, type TouchPoint } from '../lib/api'
 
 export interface Screen {
   src: string
@@ -14,16 +14,16 @@ export interface Screen {
 const RENEW_MS = 5_000
 
 /**
- * The live screen of one booted simulator. `watch` starts (and every few
+ * The live screen of one running device. `watch` starts (and every few
  * seconds renews) the worker's capture; frames then arrive as calls of
- * `ios-simulator::on-frame-event`, observed with this tenant and udid as args
+ * the worker's `on-frame-event`, observed with this tenant and udid as args
  * — the worker sends them straight to this tab, no polling and no other
  * worker in between. The observer allows one frame in flight, so a slow tab
  * drops frames instead of queueing them. One `frame` read paints
  * immediately, since the observer only carries frames produced after it.
  * Stops by itself when the lease lapses.
  */
-export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enabled: boolean) {
+export function useLiveScreen(host: Host, api: DeviceApi, udid: string | null, enabled: boolean) {
   const [screen, setScreen] = useState<Screen | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [fps, setFps] = useState(0)
@@ -74,7 +74,7 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
       setFps(arrivals.current.filter((t) => now - t < 1000).length)
     }, 1000)
 
-    const handler = `iii::ios-simulator-ui::frames::${instance}`
+    const handler = `iii::device-ui::frames::${instance}`
     const offs: Array<() => void> = []
     try {
       offs.push(
@@ -85,7 +85,7 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
       )
       offs.push(
         host.iii.observe(
-          { function_id: ON_FRAME_EVENT, args: { tenant: api.tenant, udid } },
+          { function_id: fnId(api.worker, ON_FRAME_EVENT), args: { tenant: api.tenant, udid } },
           `${handler}::${host.iii.browserId}`,
           { max_in_flight: 1 },
         ),
@@ -108,12 +108,12 @@ export function useLiveScreen(host: Host, api: SimApi, udid: string | null, enab
 type Job = { kind: 'move'; point: TouchPoint } | { kind: 'call'; run: () => Promise<unknown> }
 
 /**
- * Every input to one simulator goes through one queue, one call in flight
+ * Every input to one device goes through one queue, one call in flight
  * at a time, so a touch-up can never overtake its last move and typing
  * stays in order. Pending moves coalesce (the newest wins); nothing else
  * is ever dropped.
  */
-export function createInputQueue(api: SimApi, udid: string, onError: (message: string) => void) {
+export function createInputQueue(api: DeviceApi, udid: string, onError: (message: string) => void) {
   const jobs: Job[] = []
   let busy = false
 

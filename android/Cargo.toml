@@ -17,6 +17,7 @@ path = "src/lib.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
+iii-console-ui = { path = "../crates/console-ui" }
 iii-device-control = { path = "../crates/device-control" }
 arc-swap = "1"
 anyhow = "1"

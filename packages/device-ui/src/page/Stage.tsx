@@ -26,13 +26,15 @@ import {
   Circle,
   CircleStop,
   Ellipsis,
+  Layers,
   House,
   Lock,
   Power,
   Smartphone,
+  Undo2,
 } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { type Device, isBooted, runtimeLabel, type SimApi } from '../lib/api'
+import { type Device, type DeviceApi, deviceKey, isBooted, runtimeLabel } from '../lib/api'
 import { claimOnPage } from '../overlay/store'
 import { useAgentAtWork, useControl } from './control'
 import { createInputQueue, useLiveScreen } from './live'
@@ -50,13 +52,15 @@ export function Stage({
   onDeleted,
 }: {
   host: Host
-  api: SimApi
+  api: DeviceApi
   device: Device
   commands?: PageRenderProps['commands']
   onBack?: () => void
   onDeleted: () => void
 }) {
   const booted = isBooted(device)
+  // An Android start can hang, and holds the only place: it can be ended.
+  const starting = device.state === 'Booting' && !api.can.manage
   const [tab, setTab] = useState('live')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -68,15 +72,15 @@ export function Stage({
   const { screen, error: screenError, fps } = useLiveScreen(host, api, device.udid, watching)
   // This window already shows the phone: the live preview leaves it alone.
   useEffect(
-    () => (watching ? claimOnPage(`${api.tenant}/${device.udid}`) : undefined),
-    [watching, api.tenant, device.udid],
+    () => (watching ? claimOnPage(deviceKey(api.worker, api.tenant, device.udid)) : undefined),
+    [watching, api, device.udid],
   )
   const input = useMemo(
     () => (booted ? createInputQueue(api, device.udid, setProblem) : null),
     [api, device.udid, booted],
   )
   const { state: control, kept, driven, take, giveBack } = useControl(api, device, input, setProblem)
-  const agentAtWork = useAgentAtWork(host, api.tenant, device.udid)
+  const agentAtWork = useAgentAtWork(host, api, device.udid)
   const seq = useRef(0)
   const announce = (text: string, urgency: Announcement['urgency'] = 'polite') =>
     setAnnouncement({ seq: ++seq.current, text, urgency })
@@ -92,12 +96,12 @@ export function Stage({
     return () => window.clearInterval(t)
   }, [recordingSince])
 
-  const act = async (label: string, run: () => Promise<unknown>, done?: string) => {
+  const act = async (label: string, run: () => Promise<unknown>, done?: string | (() => string)) => {
     setBusy(label)
     setProblem(null)
     try {
       await run()
-      if (done) announce(done)
+      if (done) announce(typeof done === 'string' ? done : done())
     } catch (err) {
       setProblem(errorMessage(err))
       announce(`${label} failed`, 'assertive')
@@ -106,6 +110,17 @@ export function Stage({
     }
   }
 
+  const start = async () => {
+    let state = ''
+    await act(
+      'Start',
+      async () => {
+        state = (await api.boot(device.udid)).device.state
+      },
+      // A slow start is told as such, and goes on.
+      () => (state === 'Booted' ? `${device.name} started` : `${device.name} is still starting`),
+    )
+  }
   const press = (button: string) => driven?.run(() => api.button(device.udid, button))
   const takeControl = async () => {
     if (control === 'theirs') {
@@ -121,7 +136,7 @@ export function Stage({
   const remove = async () => {
     const ok = await confirm({
       title: `Delete ${device.name}?`,
-      description: 'The simulator, its apps and data, and its screenshots and recordings are removed for good.',
+      description: 'The device, its apps and data, and its screenshots and recordings are removed for good.',
       tone: 'danger',
       confirmLabel: 'Delete',
     })
@@ -148,77 +163,95 @@ export function Stage({
         id: 'record',
         title: 'Start or stop recording',
         keywords: ['video', 'capture'],
-        enabled: ready,
+        enabled: () => api.can.record && ready(),
         run: () => live.current.toggleRecording(),
       },
       { id: 'home', title: 'Press Home', enabled: () => live.current.booted, run: () => live.current.press('home') },
     ])
-  }, [commands])
+  }, [commands, api])
 
   return (
     <div className="ios-ui-stage">
       <Toolbar
-        aria-label="Simulator controls"
+        aria-label="Device controls"
         className="ios-ui-toolbar"
         end={
           <>
             {booted ? (
               <>
+                {api.can.navigation ? (
+                  <IconButton label="Back" onClick={() => press('back')}>
+                    <Undo2 size={16} aria-hidden />
+                  </IconButton>
+                ) : null}
                 <IconButton label="Home" onClick={() => press('home')}>
                   <House size={16} aria-hidden />
                 </IconButton>
+                {api.can.navigation ? (
+                  <IconButton label="Recent apps" onClick={() => press('recents')}>
+                    <Layers size={16} aria-hidden />
+                  </IconButton>
+                ) : null}
                 <IconButton label="Lock" onClick={() => press('lock')}>
                   <Lock size={16} aria-hidden />
                 </IconButton>
                 <IconButton label="Screenshot" disabled={busy !== null} onClick={screenshot}>
                   <Camera size={16} aria-hidden />
                 </IconButton>
-                <IconButton
-                  label={recording ? 'Stop recording' : 'Record screen'}
-                  aria-pressed={recording}
-                  disabled={busy !== null}
-                  data-recording={recording ? 'true' : undefined}
-                  className="ios-ui-record"
-                  onClick={toggleRecording}
-                >
-                  {recording ? <CircleStop size={16} aria-hidden /> : <Circle size={16} aria-hidden />}
-                </IconButton>
+                {api.can.record ? (
+                  <IconButton
+                    label={recording ? 'Stop recording' : 'Record screen'}
+                    aria-pressed={recording}
+                    disabled={busy !== null}
+                    data-recording={recording ? 'true' : undefined}
+                    className="ios-ui-record"
+                    onClick={toggleRecording}
+                  >
+                    {recording ? <CircleStop size={16} aria-hidden /> : <Circle size={16} aria-hidden />}
+                  </IconButton>
+                ) : null}
               </>
             ) : null}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton label="More actions">
-                  <Ellipsis size={16} aria-hidden />
-                </IconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {booted && control === 'free' ? (
-                  <DropdownMenuItem onSelect={() => void takeControl()}>Take control</DropdownMenuItem>
-                ) : null}
-                {booted ? (
-                  <DropdownMenuItem
-                    onSelect={() => void act('Shut down', () => api.shutdown(device.udid), `${device.name} shut down`)}
-                  >
-                    Shut down
-                  </DropdownMenuItem>
-                ) : (
-                  <DropdownMenuItem
-                    onSelect={() => void act('Erase', () => api.erase(device.udid), `${device.name} erased`)}
-                  >
-                    Erase content and settings
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void remove()}>
-                  Delete simulator
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {booted || starting || api.can.manage ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton label="More actions">
+                    <Ellipsis size={16} aria-hidden />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {booted && control === 'free' ? (
+                    <DropdownMenuItem onSelect={() => void takeControl()}>Take control</DropdownMenuItem>
+                  ) : null}
+                  {booted || starting ? (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        void act('Shut down', () => api.shutdown(device.udid), `${device.name} shut down`)
+                      }
+                    >
+                      Shut down
+                    </DropdownMenuItem>
+                  ) : api.can.manage ? (
+                    <DropdownMenuItem
+                      onSelect={() => void act('Erase', () => api.erase(device.udid), `${device.name} erased`)}
+                    >
+                      Erase content and settings
+                    </DropdownMenuItem>
+                  ) : null}
+                  {api.can.manage ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => void remove()}>Delete {device.name}</DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
           </>
         }
       >
         {onBack ? (
-          <IconButton label="Back to simulators" onClick={onBack}>
+          <IconButton label="Back to the devices" onClick={onBack}>
             <ChevronLeft size={16} aria-hidden />
           </IconButton>
         ) : null}
@@ -286,7 +319,8 @@ export function Stage({
           {booted ? (
             <Phone
               screen={screen}
-              placeholder={screenError ? `Live view unavailable: ${screenError}` : 'Connecting…'}
+              placeholder={screenError ? `Live view unavailable: ${screenError}` : 'Connecting to the screen…'}
+              can={api.can}
               input={driven}
               onButton={(button, phase) => driven?.run(() => api.button(device.udid, button, phase))}
               onText={(text) => driven?.run(() => api.type(device.udid, text))}
@@ -295,13 +329,23 @@ export function Stage({
           ) : (
             <EmptyState
               icon={Power}
-              title={device.state === 'Shutdown' ? `${device.name} is shut down` : `${device.name} is ${device.state}`}
-              description="Boot it to watch and drive it here. It runs headless: no Simulator.app window."
+              title={
+                device.state === 'Shutdown'
+                  ? `${device.name} is shut down`
+                  : device.state === 'Booting'
+                    ? `Starting ${device.name}…`
+                    : `${device.name} is ${device.state}`
+              }
+              description={
+                device.state === 'Booting'
+                  ? 'This can take a few minutes the first time.'
+                  : 'Start it to watch and drive it here. It runs without a window of its own.'
+              }
               action={
                 device.state === 'Shutdown'
                   ? {
-                      label: busy === 'Boot' ? 'Booting…' : 'Boot',
-                      onClick: () => void act('Boot', () => api.boot(device.udid), `${device.name} booted`),
+                      label: busy === 'Start' ? 'Starting…' : 'Start',
+                      onClick: () => void start(),
                     }
                   : undefined
               }
@@ -316,7 +360,7 @@ export function Stage({
       <StatusBar
         as="footer"
         className="ios-ui-status"
-        end={booted ? <span>Option-drag pinches · Shift+Esc leaves the screen</span> : null}
+        end={booted ? <span>{api.can.pinch ? 'Option-drag pinches · ' : null}Shift+Esc leaves the screen</span> : null}
       >
         {screen ? (
           <span className="ios-ui-fact">

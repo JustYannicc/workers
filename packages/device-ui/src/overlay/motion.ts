@@ -101,10 +101,7 @@ export function overshoot(p: Point, b: Bounds): number {
 
 /** Release velocity from the tail of a gesture: the oldest sample still
  * inside the window against the newest. Zero without two samples. */
-export function velocityFromSamples(
-  samples: readonly Sample[],
-  now: number,
-): Point {
+export function velocityFromSamples(samples: readonly Sample[], now: number): Point {
   const recent = samples.filter((s) => now - s.t <= VELOCITY_WINDOW_MS)
   if (recent.length < 2) return { x: 0, y: 0 }
   const first = recent[0]

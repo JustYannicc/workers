@@ -123,17 +123,9 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
 
   return (
     <div className="ios-ui-config" ref={rootRef}>
-      <SettingsSection
-        title="Storage"
-        description="Where simulators and media live."
-      >
+      <SettingsSection title="Storage" description="Where simulators and media live.">
         <SettingsList>
-          {text(
-            'data_dir',
-            'Data folder',
-            'Relative to the project folder.',
-            DEFAULTS.data_dir,
-          )}
+          {text('data_dir', 'Data folder', 'Relative to the project folder.', DEFAULTS.data_dir)}
           {text(
             'developer_dir',
             'Xcode developer directory',
@@ -143,10 +135,7 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Tenancy"
-        description="Each tenant sees only its own simulators."
-      >
+      <SettingsSection title="Tenancy" description="Each tenant sees only its own simulators.">
         <SettingsList>
           {toggle(
             'share_system_devices',
@@ -166,34 +155,33 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
       <SettingsSection title="Capacity" description="Each booted simulator uses memory.">
         <SettingsList>
           {number('max_booted', 'Booted at once, whole Mac', 'Across every tenant.', [1, 64])}
-          {number('max_booted_per_tenant', 'Booted at once, per tenant', 'Keeps one tenant from taking every slot.', [
-            1, 64,
-          ])}
+          {number(
+            'max_booted_per_tenant',
+            'Booted at once, per tenant',
+            'Keeps one tenant from taking every slot.',
+            [1, 64],
+          )}
           {number('max_devices_per_tenant', 'Simulators per tenant', 'Created through this worker.', [1, 500])}
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Live view"
-        description="Applies the next time a live view starts."
-      >
+      <SettingsSection title="Live view" description="Applies the next time a live view starts.">
         <SettingsList>
           {number('stream_fps', 'Frame rate', 'Frames per second at most.', [1, 60])}
-          {number('stream_max_dimension', 'Frame size', 'Longest edge in pixels. Touch keeps full resolution.', [
-            240, 4096,
-          ])}
+          {number(
+            'stream_max_dimension',
+            'Frame size',
+            'Longest edge in pixels. Touch keeps full resolution.',
+            [240, 4096],
+          )}
           {number('stream_quality', 'JPEG quality', '1–100.', [1, 100])}
         </SettingsList>
       </SettingsSection>
 
       <SettingsSection title="Recording">
         <SettingsList>
-          {number(
-            'max_recording_seconds',
-            'Longest recording',
-            'Recordings stop by themselves after',
-            [5, 7200],
-            (s) => formatDuration(s * 1000),
+          {number('max_recording_seconds', 'Longest recording', 'Recordings stop by themselves after', [5, 7200], (s) =>
+            formatDuration(s * 1000),
           )}
         </SettingsList>
       </SettingsSection>

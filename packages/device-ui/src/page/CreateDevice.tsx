@@ -12,7 +12,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useMemo, useState } from 'react'
-import type { Runtime, SimApi } from '../lib/api'
+import type { Runtime, DeviceApi } from '../lib/api'
 
 /** Pick a runtime and a device type (iPhones first), name it, create. */
 export function CreateDeviceDialog({
@@ -21,7 +21,7 @@ export function CreateDeviceDialog({
   onOpenChange,
   onCreated,
 }: {
-  api: SimApi
+  api: DeviceApi
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: (udid: string) => void

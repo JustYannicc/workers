@@ -1,19 +1,20 @@
 import { useEffect, useRef } from 'react'
-import type { TouchPoint } from '../lib/api'
+import type { Abilities, TouchPoint } from '../lib/api'
 import type { InputQueue, Screen } from './live'
 
 /**
- * The simulator as an iPhone: a black bezel with the live framebuffer as its
+ * The device as a phone: a black bezel with the live framebuffer as its
  * screen and the side buttons on its edges. Pointer input maps from the
  * rendered image into device pixels, so it works at any pane size:
  *
  * - drag = one finger (tap, swipe, scroll, long-press);
  * - Option-drag = pinch (a second finger mirrored around the screen center,
  *   as in Simulator.app); Option-Shift-drag = two fingers moving together;
- * - two touch points on a touchscreen = two fingers;
+ * - two touch points on a touchscreen = two fingers (where the device takes
+ *   two; elsewhere the first finger alone counts);
  * - trackpad pinch (ctrl+wheel) = pinch at the cursor; wheel = a drag.
  *
- * While focused, typing reaches the simulator's hardware keyboard; a paste
+ * While focused, typing reaches the device's hardware keyboard; a paste
  * types the clipboard; Shift+Escape leaves.
  */
 
@@ -43,6 +44,7 @@ interface PhoneProps {
   /** Shown on the glass while there is no frame. */
   placeholder: string
   input: InputQueue | null
+  can: Abilities
   onButton: (button: string, phase: 'down' | 'up') => void
   onText: (text: string) => void
   onKeys: (keys: string[]) => void
@@ -50,7 +52,7 @@ interface PhoneProps {
 
 type Pt = { x: number; y: number }
 
-export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: PhoneProps) {
+export function Phone({ screen, placeholder, input, can, onButton, onText, onKeys }: PhoneProps) {
   const glassRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const screenRef = useRef(screen)
@@ -105,7 +107,7 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
     const g = gesture.current
-    if (g && e.pointerType === 'touch' && g.pointers.size === 1) {
+    if (g && can.pinch && e.pointerType === 'touch' && g.pointers.size === 1) {
       // A second finger lands: restart as a two-finger touch.
       const [first] = [...g.pointers.values()]
       g.pointers.set(e.pointerId, p)
@@ -116,7 +118,7 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
       return
     }
     if (g) return
-    const mode = e.altKey ? (e.shiftKey ? 'pan' : 'pinch') : 'one'
+    const mode = e.altKey && can.pinch ? (e.shiftKey ? 'pan' : 'pinch') : 'one'
     const offset = mode === 'pan' ? { x: mirror(p).x - p.x, y: 0 } : { x: 0, y: 0 }
     gesture.current = { mode, offset, pointers: new Map([[e.pointerId, p]]), last: [p] }
     const b = second(p)
@@ -148,6 +150,7 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
     gesture.current = null
   }
 
+  const canPinch = can.pinch
   // ── wheel: trackpad pinch (ctrl) and two-finger scroll as a drag ────────
   useEffect(() => {
     const glass = glassRef.current
@@ -171,6 +174,7 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
       if (!s || !rect || !at || !inputRef.current) return
       e.preventDefault()
       const pinch = e.ctrlKey
+      if (pinch && !canPinch) return
       if (active && active.pinch !== pinch) finish()
       const scale = s.deviceWidth / rect.width
       const lines = e.deltaMode === 1 ? 16 : 1
@@ -204,7 +208,7 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
       finish()
     }
     // biome-ignore lint/correctness/useExhaustiveDependencies: reads live values through refs
-  }, [])
+  }, [canPinch])
 
   // ── keyboard ────────────────────────────────────────────────────────────
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -259,8 +263,20 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
   return (
     <div className="ios-ui-fit">
       <div className="ios-ui-phone" style={{ '--ios-ui-ratio': ratio } as React.CSSProperties}>
-        <button type="button" className="ios-ui-side ios-ui-side--action" aria-label="Action button" {...hold('action')} />
-        <button type="button" className="ios-ui-side ios-ui-side--vol-up" aria-label="Volume up" {...hold('volume_up')} />
+        {can.navigation ? null : (
+          <button
+            type="button"
+            className="ios-ui-side ios-ui-side--action"
+            aria-label="Action button"
+            {...hold('action')}
+          />
+        )}
+        <button
+          type="button"
+          className="ios-ui-side ios-ui-side--vol-up"
+          aria-label="Volume up"
+          {...hold('volume_up')}
+        />
         <button
           type="button"
           className="ios-ui-side ios-ui-side--vol-down"
@@ -270,16 +286,16 @@ export function Phone({ screen, placeholder, input, onButton, onText, onKeys }: 
         <button
           type="button"
           className="ios-ui-side ios-ui-side--power"
-          aria-label="Side button (hold for Siri)"
+          aria-label={can.navigation ? 'Power button' : 'Side button (hold for Siri)'}
           {...hold('lock')}
         />
         <div className="ios-ui-bezel">
           <div
             ref={glassRef}
             role="application"
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: the live screen forwards raw touch and keyboard input; focus is how typing reaches the simulator
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the live screen forwards raw touch and keyboard input; focus is how typing reaches the device
             tabIndex={0}
-            aria-label="Simulator screen: drag to touch, Option-drag to pinch, type to use the keyboard, Shift+Escape to leave"
+            aria-label={`Device screen: drag to touch, ${can.pinch ? 'Option-drag to pinch, ' : ''}type to use the keyboard, Shift+Escape to leave`}
             className="ios-ui-glass"
             data-live={input ? 'true' : undefined}
             onPointerDown={onPointerDown}

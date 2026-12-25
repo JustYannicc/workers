@@ -7,10 +7,10 @@ import {
   MetaRow,
 } from '@iii-dev/console-ui'
 import { Smartphone } from '@iii-workers/icons'
-import { NS } from './lib/api'
+import { fnId, type WorkerId } from './lib/api'
 
 /**
- * Chat/trace rendering for `ios-simulator::screenshot`, shaped like the
+ * Chat/trace rendering for a device worker's `screenshot`, shaped like the
  * browser worker's screenshot card: "capturing…" while it runs, then the
  * preview the model saw. Every other call falls through to the console's
  * generic card.
@@ -62,7 +62,7 @@ function ScreenshotView({ message }: { message: FunctionCallMessage }) {
           <Badge variant="default">capturing…</Badge>
         </MetaRow>
         <Target udid={udid} />
-        <div className="ios-ui-shot-more">· waiting for the simulator…</div>
+        <div className="ios-ui-shot-more">· waiting for the device…</div>
       </div>
     )
   }
@@ -113,11 +113,11 @@ function ScreenshotPreview({ message }: { message: FunctionCallMessage }) {
 // (an error, a capped result) returns null and falls through.
 const render = (message: FunctionCallMessage) => (message.pendingApproval ? null : ScreenshotView({ message }))
 
-export const screenshotRenderer: FunctionCallRenderer = {
-  id: 'ios-simulator/page.js#screenshot',
-  isMatch: (functionId) => functionId === `${NS}screenshot`,
+export const screenshotRenderer = (worker: WorkerId): FunctionCallRenderer => ({
+  id: `${worker}/page.js#screenshot`,
+  isMatch: (functionId) => functionId === fnId(worker, 'screenshot'),
   tryRender: render,
   tryRenderRunning: render,
   tryRenderPreview: (message) => ScreenshotPreview({ message }),
   metadata: { display: true },
-}
+})

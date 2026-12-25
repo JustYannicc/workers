@@ -1,19 +1,20 @@
 /**
- * Which simulators the live preview shows, in stacking order (last = front),
- * shared between the overlay, the expand control and the Simulators page.
- * Keys are `<tenant>/<udid>`. A card never covers a simulator the page shows
+ * Which devices the live preview shows, in stacking order (last = front),
+ * shared between the overlay, the expand control and the page.
+ * Keys are `<worker>/<tenant>/<udid>` (`deviceKey`). A card never covers a simulator the page shows
  * live in this window, and a boot started from the page never gets one: its
- * `ios-simulator::on-device-changed` event carries `preview: false`.
+ * `on-device-changed` event carries `preview: false`.
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { parseDeviceKey } from '../lib/api'
 
 /** A hidden card stays hidden while activity keeps coming at least this often. */
 const DISMISS_IDLE_MS = 120_000
 
 let order: readonly string[] = []
 const listeners = new Set<() => void>()
-/** Keys the Simulators page shows live right now (one count per mount). */
+/** Keys the page shows live right now (one count per mount). */
 const onPage = new Map<string, number>()
 /** Keys the user hid, with the last activity seen since. */
 const dismissed = new Map<string, number>()
@@ -36,7 +37,7 @@ export function overlayCards(): readonly string[] {
 
 /**
  * Bring a simulator's card up. Plain agent activity respects a hide until it
- * pauses for DISMISS_IDLE_MS; `force` (a boot, `ios-simulator::open`) doesn't.
+ * pauses for DISMISS_IDLE_MS; `force` (a boot, `open`) doesn't.
  */
 export function showCard(key: string, force = false): void {
   if (onPage.has(key)) return
@@ -75,9 +76,8 @@ export function claimOnPage(key: string): () => void {
   }
 }
 
-/** Open the Simulators page on this simulator; its card goes away. */
-export function openSimulatorPane(host: Host, key: string): void {
+/** Open the page on this device; its card goes away. */
+export function openDevicePane(host: Host, pageId: string, key: string): void {
   hideCard(key)
-  const [tenant, udid] = key.split('/')
-  host.panels?.open({ pageId: 'ios-simulator', context: { tenant, udid } })
+  host.panels?.open({ pageId, context: { ...parseDeviceKey(key) } })
 }

@@ -12,7 +12,17 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { DEFAULT_TENANT, ON_ACTIVITY, ON_DEVICE_CHANGED, OPEN, SimApi } from '../lib/api'
+import {
+  DEFAULT_TENANT,
+  DeviceApi,
+  deviceKey,
+  fnId,
+  ON_ACTIVITY,
+  ON_DEVICE_CHANGED,
+  OPEN,
+  parseDeviceKey,
+  type WorkerId,
+} from '../lib/api'
 import { useLiveScreen } from '../page/live'
 import {
   type Bounds,
@@ -29,22 +39,22 @@ import {
   velocityFromSamples,
 } from './motion'
 import { type Limits, overlayLimits, pinchDistance, pinchWidth, settleWidth, toggledWidth } from './size'
-import { bringToFront, dismissCard, hideCard, openSimulatorPane, overlayCards, showCard, subscribeOverlay } from './store'
+import { bringToFront, dismissCard, hideCard, openDevicePane, overlayCards, showCard, subscribeOverlay } from './store'
 
 /**
  * The live preview, as the browser worker's: small picture-in-picture phones
- * of the simulators an agent (or Xcode, or a terminal) boots, fed by the same
- * live view the Simulators page uses. The group sits in a corner (top-right
+ * of the devices an agent (or Xcode, or a terminal) starts, fed by the same
+ * live view the page uses. The group sits in a corner (top-right
  * on touch layouts, bottom-right with a pointer) until dragged elsewhere —
  * one finger or the mouse moves it, a released swipe coasts and settles
  * inside the viewport, a pinch resizes it. Width and spot stick across
  * reloads.
  *
- * Several simulators stack like a deck: the newest in front, the others
+ * Several devices stack like a deck: the newest in front, the others
  * tilted behind it. Tapping the front fans the deck out sideways (and shows
- * its controls: open in the Simulators page, hide); tapping any card in the
+ * its controls: open the page, hide); tapping any card in the
  * fan brings it to the front and folds the deck again. A card goes away when
- * its simulator shuts down or is deleted.
+ * its device shuts down or is deleted.
  *
  * Only the `default` tenant previews here: that is where the console's
  * agents work, and on a Mac shared as an API other tenants' boots are not
@@ -106,17 +116,20 @@ interface DeviceEvent {
 }
 
 /**
- * Show a card when a simulator boots or a caller (an agent) drives it, drop
- * it when it stops. Only the `default` tenant: the console's own simulators.
+ * Show a card when a device starts or a caller (an agent) drives it, drop
+ * it when it stops. Only the `default` tenant: the console's own devices.
  */
-function useDeviceEvents(host: Host) {
+function useDeviceEvents(host: Host, shows: readonly WorkerId[]) {
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   useEffect(() => {
     const observe = (functionId: string, name: string, onEvent: (key: string, e: DeviceEvent) => void) => {
-      const handler = `iii::ios-simulator-ui::overlay-${name}::${instance}`
+      const handler = `iii::device-ui::overlay-${name}::${instance}`
       const off = host.iii.on(handler, (payload: unknown) => {
         const e = (payload ?? {}) as DeviceEvent
-        if (typeof e.tenant === 'string' && typeof e.udid === 'string') onEvent(`${e.tenant}/${e.udid}`, e)
+        const worker = shows.find((id) => name.endsWith(id))
+        if (worker && typeof e.tenant === 'string' && typeof e.udid === 'string') {
+          onEvent(deviceKey(worker, e.tenant, e.udid), e)
+        }
       })
       const dispose = host.iii.observe(
         { function_id: functionId, filters: { 'input.tenant': { $eq: DEFAULT_TENANT } } },
@@ -129,25 +142,29 @@ function useDeviceEvents(host: Host) {
     }
     const offs: Array<() => void> = []
     try {
-      offs.push(
-        observe(ON_DEVICE_CHANGED, 'device', (key, e) => {
-          if (e.state !== 'Booted') hideCard(key)
-          else if (e.previous_state !== 'Booted' && e.preview !== false) showCard(key, true)
-        }),
-      )
-      offs.push(observe(ON_ACTIVITY, 'activity', (key, e) => showCard(key, e.function === OPEN)))
+      for (const worker of shows) {
+        offs.push(
+          observe(fnId(worker, ON_DEVICE_CHANGED), `device-${worker}`, (key, e) => {
+            if (e.state !== 'Booted') hideCard(key)
+            else if (e.previous_state !== 'Booted' && e.preview !== false) showCard(key, true)
+          }),
+          observe(fnId(worker, ON_ACTIVITY), `activity-${worker}`, (key, e) =>
+            showCard(key, e.function === fnId(worker, OPEN)),
+          ),
+        )
+      }
     } catch (err) {
-      console.warn('[ios-simulator-ui] preview observers failed', err)
+      console.warn('[device-ui] preview observers failed', err)
     }
     return () => {
       for (const off of offs) off()
     }
-  }, [host, instance])
+  }, [host, shows, instance])
 }
 
-export function SimulatorOverlay({ host }: { host: Host }) {
+export function DeviceOverlay({ host, pageId, shows }: { host: Host; pageId: string; shows: readonly WorkerId[] }) {
   const cards = useSyncExternalStore(subscribeOverlay, overlayCards)
-  useDeviceEvents(host)
+  useDeviceEvents(host, shows)
 
   // The cards outlive an emptied deck by one exit transition.
   const [shown, setShown] = useState<readonly string[]>([])
@@ -183,9 +200,7 @@ export function SimulatorOverlay({ host }: { host: Host }) {
   const rootRef = useRef<HTMLElement>(null)
   const [storedWidth, setStoredWidth] = usePaneState<unknown>(WIDTH_KEY, null)
   const [width, setWidth] = useState(() =>
-    typeof storedWidth === 'number' && Number.isFinite(storedWidth) && storedWidth > 0
-      ? storedWidth
-      : defaultWidth(),
+    typeof storedWidth === 'number' && Number.isFinite(storedWidth) && storedWidth > 0 ? storedWidth : defaultWidth(),
   )
   const widthRef = useRef(width)
   widthRef.current = width
@@ -418,7 +433,7 @@ export function SimulatorOverlay({ host }: { host: Host }) {
       ref={rootRef}
       className={['ios-ui-pip', pinching && 'is-pinching', moving && 'is-moving'].filter(Boolean).join(' ')}
       data-expanded={expanded ? 'true' : 'false'}
-      aria-label="Live simulator preview"
+      aria-label="Live device preview"
       style={{
         width,
         transform: `translate(${position.x}px, ${position.y}px)`,
@@ -444,7 +459,7 @@ export function SimulatorOverlay({ host }: { host: Host }) {
               onClick={onCardClick}
               onExpand={() => {
                 setExpanded(false)
-                openSimulatorPane(host, key)
+                openDevicePane(host, pageId, key)
               }}
               onHide={() => {
                 setExpanded(false)
@@ -460,7 +475,7 @@ export function SimulatorOverlay({ host }: { host: Host }) {
 
 interface CardProps {
   host: Host
-  /** `<tenant>/<udid>`. */
+  /** A `deviceKey`. */
   cardKey: string
   /** 0 is the front card; higher sits further back in the deck. */
   depth: number
@@ -475,8 +490,8 @@ interface CardProps {
 }
 
 function PreviewCard({ host, cardKey, depth, live, expanded, width, onReady, onClick, onExpand, onHide }: CardProps) {
-  const [tenant, udid] = cardKey.split('/')
-  const api = useMemo(() => new SimApi(host.iii, tenant), [host, tenant])
+  const { worker, tenant, udid } = parseDeviceKey(cardKey)
+  const api = useMemo(() => new DeviceApi(host.iii, worker, tenant), [host, worker, tenant])
   const { screen } = useLiveScreen(host, api, udid, live)
   const hasFrame = screen !== null
   useEffect(() => {
@@ -501,7 +516,9 @@ function PreviewCard({ host, cardKey, depth, live, expanded, width, onReady, onC
       <button
         type="button"
         className="ios-ui-pip-surface"
-        aria-label={isFront ? (expanded ? 'Fold the preview' : 'Fan the preview out') : 'Bring this simulator to the front'}
+        aria-label={
+          isFront ? (expanded ? 'Fold the preview' : 'Fan the preview out') : 'Bring this device to the front'
+        }
         aria-expanded={isFront ? expanded : undefined}
         onClick={() => onClick(cardKey, isFront)}
       >
@@ -510,7 +527,7 @@ function PreviewCard({ host, cardKey, depth, live, expanded, width, onReady, onC
       {isFront ? (
         <div className="ios-ui-pip-controls" data-open={expanded ? 'true' : 'false'}>
           <IconButton
-            label="Open in Simulators"
+            label="Open the page"
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation()

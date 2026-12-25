@@ -56,6 +56,9 @@ carries a JPEG preview of at most 96 KB base64 (the harness caps a result at
 256 KB and counts the image twice) and says how to scale from it to touch
 coordinates.
 
+The console page also lists the devices of the [`android`](https://github.com/iii-hq/workers/tree/main/android)
+worker, where it runs.
+
 In the console page: drag to touch, **Option-drag** to pinch (a second finger
 mirrored around the center, like Simulator.app), **Option-Shift-drag** for two
 fingers together, trackpad pinch and scroll work as themselves, two fingers on
