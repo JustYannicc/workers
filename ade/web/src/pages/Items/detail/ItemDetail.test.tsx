@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act as settle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { SOONEST_MS } from '@/components/pull-request/use-second-click'
 import type { ItemAnswer } from '../types'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { ItemDetail } from './ItemDetail'
@@ -45,6 +46,11 @@ const press = async (name: string | RegExp) => {
   })
   await settle(async () => button(name).click())
   await wait()
+}
+/** Sooner a second click doesn't count. */
+const confirm = async (name: string) => {
+  await settle(() => new Promise((done) => setTimeout(done, SOONEST_MS)))
+  await press(name)
 }
 const readAgain = async () => {
   await settle(() => queries.invalidateQueries({ queryKey: ['items', 'item'] }))
@@ -199,12 +205,15 @@ const seenNow = { input: { head_sha: HEAD, base: 'main' } }
 it('merges the commit on the screen, with the second click', async () => {
   const merge = act('merge', { ...METHODS, ...seenNow, asks: true })
   await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
+  button('Squash and merge').focus()
   await press('Squash and merge')
   expect(calls.runAction).not.toHaveBeenCalled()
   answer = answerWith({}, { state: { category: 'merged' } })
-  await press('Merge aaaaaaa into main?')
+  await confirm('Merge aaaaaaa into main?')
   expect(calls.runAction.mock.calls).toEqual([[merge, { method: 'squash' }]])
   expect(text()).toContain('It is merged.')
+  // The button is gone, the focus isn't.
+  expect(document.activeElement).toBe(button('More'))
 })
 
 it('merges nothing that somebody pushed meanwhile', async () => {
@@ -223,7 +232,7 @@ it('merges nothing that somebody pushed meanwhile', async () => {
   await readAgain()
   calls.runAction.mockRejectedValue({ code: 'head_moved', message: 'Moved.' })
   await press('Squash and merge')
-  await press('Merge aaaaaaa into main?')
+  await confirm('Merge aaaaaaa into main?')
   // What goes along is what was on the screen, so the worker refuses it.
   expect(calls.runAction.mock.calls[0][0].input.head_sha).toBe(HEAD)
   expect(text()).toContain('New commits arrived, so nothing was done.')
@@ -239,7 +248,7 @@ it('turns auto-merge on while something is missing, and off again', async () => 
   await press(/^Auto-merge/)
   const off = act('stop_auto_merge')
   answer = answerWith({ can: [merge, off] }, { merge: { state: 'blocked' } })
-  await press('Auto-merge into main, later pushes too?')
+  await confirm('Auto-merge into main, later pushes too?')
   expect(calls.runAction.mock.calls).toEqual([[auto, { method: 'squash' }]])
   expect(text()).toContain('Auto-merge is on')
   await press('More')
@@ -270,7 +279,7 @@ it('sends a choice with its own fields, and says no to what nobody ticked', asyn
   const ready = { merge: { state: 'ready' as const } }
   await open(answerWith({ can: [merge] }, ready))
   await press('Squash and merge')
-  await press('Merge aaaaaaa into main?')
+  await confirm('Merge aaaaaaa into main?')
   const sent = () => calls.runAction.mock.lastCall?.[1]
   expect(sent()).toEqual({ squash: true, remove_source_branch: false })
   await press('More')
@@ -278,7 +287,7 @@ it('sends a choice with its own fields, and says no to what nobody ticked', asyn
     document.querySelector<HTMLElement>('[role=menuitemcheckbox]')?.click(),
   )
   await press('Squash and merge')
-  await press('Merge aaaaaaa into main?')
+  await confirm('Merge aaaaaaa into main?')
   expect(sent()).toEqual({ squash: true, remove_source_branch: true })
 })
 
@@ -299,7 +308,7 @@ it('says it above the tabs when merging deletes the branch', async () => {
   await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
   expect(text()).toContain('also does this: Delete the branch winter')
   await press('Merge')
-  await press('Merge aaaaaaa into main?')
+  await confirm('Merge aaaaaaa into main?')
   expect(calls.runAction.mock.lastCall?.[1]).toEqual({
     squash: false,
     remove_source_branch: true,
