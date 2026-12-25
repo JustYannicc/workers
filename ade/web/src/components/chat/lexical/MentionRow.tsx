@@ -106,7 +106,7 @@ export function SlashRow({
           data-skill-origin={origin.kind}
           className="ms-auto flex max-w-[30%] shrink-0 items-center gap-1 font-inter text-xs text-muted-foreground"
         >
-          <OriginIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <OriginIcon aria-hidden="true" className="size-4 shrink-0" />
           <span className="truncate">{origin.label}</span>
         </span>
       ) : null}
