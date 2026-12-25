@@ -39,6 +39,14 @@
 
 ### Fixed
 
+- **A held call keeps its one card when the harness restarts in its step.** When
+  one call of a step was held and the next was still being checked, the step ran
+  again after the restart: the model was asked again, and new cards came beside
+  the old one, so two yeses could run the same thing twice. The step now goes on
+  with the reply it has: the held call stays held, the others are checked. A yes
+  that comes before the step does leaves it its other calls. If the reply is gone
+  and the model has to be asked again, the old held calls are dropped first, and
+  their cards go (with an `approval-gate` that has `approval::on-call-ended`).
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

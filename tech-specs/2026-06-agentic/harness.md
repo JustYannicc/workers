@@ -219,6 +219,14 @@ step must tolerate it. The rules:
   instead of duplicating them: if the deterministic assistant entry already exists, the resumed
   generate step streams into it via `session::update-message` rather than appending a second
   message — a crash never yields two assistant messages.
+- **A step goes on with its reply.** Once a call of the reply has a checkpoint `triggered` or
+  `pending`, a redelivered step does not ask the model again, because new calls would have new ids
+  and come beside the old ones. It goes on with the stored reply: checkpointed calls as below, and
+  calls it had not come to are checked now. An `execute` or `deliver` that settles the last
+  `pending` call of a cut step, or whose call is held once more, leaves the turn at that step for
+  them. When the reply that asked for a held call is no longer the step's, that call leaves the
+  record before the model is asked again, and approval-gate is told (`approval::on-call-ended`).
+  So a late decision runs nothing, and a new call that repeats the id is checked and held anew.
 - **Per-call checkpoints.** The turn record carries
   `calls: Record<function_call_id, { state: "triggered" | "pending" | "done"; entry_id?: string;
   child_session_id?: string; child_turn_id?: string; held_by?: string }>`. The trigger loop
