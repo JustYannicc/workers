@@ -117,6 +117,7 @@ pub(super) async fn queue(
         note: Some(note.into()),
         unchanged: is_there && had_label,
         queued: true,
+        ..MergeResponse::default()
     })
 }
 

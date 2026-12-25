@@ -464,6 +464,16 @@ pub(crate) async fn bots_by_name(iii: &IIIClient, to: &repo::Repo) -> Option<Vec
     Some(bots.filter(is_there).collect())
 }
 
+/// What the configuration says that a merge deploys in a repository, by its name.
+/// None when it can't be read.
+pub(crate) async fn deploys(iii: &IIIClient, to: &repo::Repo) -> Option<Vec<String>> {
+    let rules = fetch_config(iii).await.ok()?.repository_rules;
+    let listed = rules.deploys.unwrap_or_default().into_iter();
+    let there = listed.filter(|one| one.repository.trim().eq_ignore_ascii_case(to.as_str()));
+    let what = there.map(|one| one.what.trim().to_string());
+    Some(what.filter(|what| !what.is_empty()).collect())
+}
+
 /// `asked`: a person was, since only `github::pr::create-any` gets here so.
 pub(crate) async fn create(
     iii: &IIIClient,
@@ -778,6 +788,7 @@ mod tests {
             ask: Some(vec!["b/b".into()]),
             refuse: Some(vec!["a/a".into()]),
             queue: Some(vec![bot("c/c"), bot("d/d")]),
+            deploys: None,
         };
         change(&mut data, &mut rules);
         stand(&data, "acme/shop", &rules, false)
@@ -875,6 +886,7 @@ mod tests {
             ask: Some(Vec::new()),
             refuse: Some(vec![entry.into()]),
             queue: None,
+            deploys: None,
         };
         let data =
             json!({ "r0": { "id": "R", "nameWithOwner": "acme/shop", "owner": { "id": "O" } } });

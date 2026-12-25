@@ -64,6 +64,18 @@ pub struct RepositoryRules {
     /// Where a bot lands what is merged: `github::pr::merge` puts it into the
     /// bot's queue there.
     pub queue: Option<Vec<Landing>>,
+    /// What a merge deploys there that GitHub does not show. It is said before a
+    /// merge and with its answer, and decides nothing.
+    pub deploys: Option<Vec<Deploy>>,
+}
+
+/// What a merge into a repository sets off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Deploy {
+    /// `owner/name`, as GitHub has it now.
+    pub repository: String,
+    /// In a few words, as in `the shop on example.com`.
+    pub what: String,
 }
 
 /// How a landing bot is told.

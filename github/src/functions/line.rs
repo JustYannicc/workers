@@ -82,8 +82,57 @@ pub(crate) struct Heard {
     pub elsewhere: Option<bool>,
     /// The labels that are on the pull request: none are on an issue here.
     pub labels: Option<Vec<String>>,
+    /// What a merge deploys: none while nobody looked.
+    pub deploys: Option<Deploys>,
     /// Whether a bot lands there and would take this for its sign.
     pub bot: Option<bool>,
+}
+
+/// What a merge deploys, each by its name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Deploys {
+    /// The merge itself sets them off.
+    pub sure: Vec<String>,
+    /// They follow when something else went well.
+    pub maybe: Vec<String>,
+    /// There may be more: something could not be read.
+    pub is_unknown: bool,
+}
+
+impl Deploys {
+    /// What the shortest of its words take: it is always said.
+    pub(crate) const LEAST: usize = ", may deploy".len();
+
+    /// In at most so many letters, as many names as fit in and how many more there
+    /// are. Nothing when it is known that there is nothing.
+    pub(crate) fn words(&self, most: usize) -> String {
+        let names = self.sure.len() + self.maybe.len();
+        let mut all = (1..=names).rev().map(|shown| self.with(shown));
+        let fits = all.find(|words| words.chars().count() <= most);
+        fits.unwrap_or_else(|| match (self.sure.is_empty(), names, self.is_unknown) {
+            (_, 0, false) => String::new(),
+            (false, _, _) => ", deploys".into(),
+            _ => ", may deploy".into(),
+        })
+    }
+
+    fn with(&self, shown: usize) -> String {
+        let list = |what: &str, names: &[String]| match names {
+            [] => String::new(),
+            names => {
+                let names: Vec<String> = names.iter().map(|name| quoted(name, 40)).collect();
+                format!(", {what} {}", names.join(", "))
+            }
+        };
+        let sure = &self.sure[..shown.min(self.sure.len())];
+        let maybe = &self.maybe[..shown - sure.len()];
+        let rest = match self.sure.len() + self.maybe.len() - shown {
+            0 if self.is_unknown => ", maybe more".into(),
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        list("deploys", sure) + &list("may deploy", maybe) + &rest
+    }
 }
 
 impl Said {
@@ -471,6 +520,42 @@ mod tests {
         Heard {
             title: Some(title.into()),
             ..Heard::default()
+        }
+    }
+
+    #[test]
+    fn what_is_deployed_is_said_by_name_as_far_as_it_fits() {
+        let all = |sure: &[&str], maybe: &[&str], is_unknown: bool| Deploys {
+            sure: sure.iter().map(|name| name.to_string()).collect(),
+            maybe: maybe.iter().map(|name| name.to_string()).collect(),
+            is_unknown,
+        };
+        for (deploys, wants) in [
+            (all(&[], &[], false), ""),
+            (all(&[], &[], true), ", may deploy"),
+            (all(&["Shop"], &[], false), ", deploys \"Shop\""),
+            (all(&[], &["Release"], false), ", may deploy \"Release\""),
+            (
+                all(&["Shop", "Docs"], &["Release"], true),
+                ", deploys \"Shop\", \"Docs\", may deploy \"Release\", maybe more",
+            ),
+            (all(&["a\"b\n"], &[], false), r#", deploys "a\"b\n""#),
+        ] {
+            assert_eq!(deploys.words(200), wants);
+        }
+        let many = all(&["Shop", "Docs"], &["Release"], false);
+        assert_eq!(many.words(40), ", deploys \"Shop\", \"Docs\" and 1 more");
+        assert_eq!(many.words(30), ", deploys \"Shop\" and 2 more");
+        for (deploys, short) in [
+            (many, ", deploys"),
+            (all(&[], &["Release"], true), ", may deploy"),
+            (all(&[], &[], true), ", may deploy"),
+        ] {
+            for most in Deploys::LEAST..100 {
+                let words = deploys.words(most);
+                assert!(words.chars().count() <= most, "{words}");
+                assert!(words.starts_with(short), "{words}");
+            }
         }
     }
 

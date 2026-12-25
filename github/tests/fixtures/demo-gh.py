@@ -681,7 +681,9 @@ class Graph:
             # The same for the same files: `actions_at` has other ones of a commit.
             files = self.s.get('workflows_at', {}).get(commit, self.s.get('workflows'))
             return tree and {'__typename': 'TreeEntry', 'oid': json.dumps([files, self.s.get('actions_at', {}).get(commit)]), 'object': tree}
-        return {'__call__': True, 'message': self.s.get('messages', {}).get(commit, 'Work'), 'tree': lambda: self.tree('', commit), 'file': file}
+        # With each of the last commits of the branch, the environments that were deployed.
+        past = [{'deployments': [{'environment': e} for e in each]} for each in self.s.get('deployed', [])]
+        return {'__call__': True, 'history': past, 'message': self.s.get('messages', {}).get(commit, 'Work'), 'tree': lambda: self.tree('', commit), 'file': file}
 
     def tree(self, path, commit):
         """The folders that hold the workflows; `workflows` has their texts by name, and
@@ -1136,6 +1138,13 @@ def rest(state, graph, now, args, stdin):
             print(found[side][field])
         else:
             print(json.dumps(found))
+        return
+    m = re.fullmatch(r'repos/acme/[\w-]+/actions/workflows/([\w.-]+)/runs', path, re.I)
+    if m:
+        ran = state.get('ran', {}).get(m[1], [])
+        if ran == 'hidden':
+            refuse(403, 'Resource not accessible by personal access token')
+        print(json.dumps({'total_count': len(ran), 'workflow_runs': [{'event': e, 'conclusion': c} for e, c in ran]}))
         return
     if re.fullmatch(r'repos/acme/[\w-]+/actions/workflows', path, re.I):
         names, off = list(state.get('workflows') or {}), state.get('switched_off', [])

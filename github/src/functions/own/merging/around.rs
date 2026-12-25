@@ -9,6 +9,7 @@ use serde_yaml_ng::Value as Yaml;
 
 use super::super::branches::{takes, touches};
 use super::super::workflows::{self, OF_COMMIT, on};
+use super::deploys::OF_PAST;
 use super::look::Ends;
 use crate::config::Config;
 use crate::reads::gh::{graphql, rest};
@@ -29,7 +30,7 @@ fn question() -> String {
       headRefOid headRefName
       files(first: 100) {OF_FILES}
       commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }}
-      baseRef {{ name target {OF_COMMIT} }}
+      baseRef {{ name target {OF_COMMIT} past: target {OF_PAST} }}
     }}
   }}
 }}"
@@ -59,6 +60,8 @@ pub(super) struct Around {
     /// The paths it changes, and whether these are all.
     pub files: Vec<String>,
     pub are_all: bool,
+    /// There are more of them than were told, whatever their names were.
+    pub is_cut: bool,
     /// By the name of its file, whether a workflow is switched on: none when GitHub
     /// does not say.
     pub on: Option<BTreeMap<String, bool>>,
@@ -114,7 +117,8 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
             break;
         }
     }
-    around.are_all = has_all_names && around.files.len() as u64 == total;
+    around.is_cut = around.files.len() as u64 != total;
+    around.are_all = has_all_names && !around.is_cut;
     around.data = data;
     Ok(around)
 }
@@ -133,12 +137,21 @@ impl Around {
     fn item(&self) -> &Value {
         &self.data["r0"]["item"]
     }
-    fn newest(&self) -> &Value {
+    pub(super) fn newest(&self) -> &Value {
         &self.item()["commits"]["nodes"][0]["commit"]
     }
     /// The newest commit of the branch it goes into.
     pub(super) fn into(&self) -> &Value {
         &self.item()["baseRef"]["target"]
+    }
+
+    /// The name of that branch.
+    pub(super) fn base(&self) -> Option<&str> {
+        self.item()["baseRef"]["name"].as_str()
+    }
+    /// The last commits of that branch.
+    pub(super) fn past(&self) -> Option<&Value> {
+        self.item()["baseRef"]["past"].get("history")
     }
 
     /// Whether it is about these two commits: something may have moved since.
@@ -157,7 +170,7 @@ impl Around {
     /// Whether a workflow starts by itself with what is pushed to the pull request,
     /// so that a check of it has to be there. None when nobody can tell.
     pub(super) fn is_checked(&self) -> Option<bool> {
-        let base = self.item()["baseRef"]["name"].as_str()?;
+        let base = self.base()?;
         let head = self.item()["headRefName"].as_str()?;
         let mut is_sure = true;
         // Where GitHub reads the workflows for each event: from the merge of the
@@ -250,11 +263,12 @@ pub(super) mod tests {
                 "item": {
                     "headRefOid": HEAD, "headRefName": "backoff",
                     "commits": { "nodes": [{ "commit": commit(HEAD, newest) }] },
-                    "baseRef": { "name": "main", "target": commit("b", into) }
+                    "baseRef": { "name": "main", "target": commit("b", into), "past": { "history": { "nodes": [] } } }
                 }
             } }),
             files: files.iter().map(|file| file.to_string()).collect(),
             are_all: true,
+            is_cut: false,
             on: Some(BTreeMap::new()),
         }
     }

@@ -362,6 +362,9 @@ repository_rules:
     - repository: acme/shop
       label: land
       comment: "Queued to land at {head}."
+  deploys:
+    - repository: acme/docs
+      what: "docs.example.com"
 ```
 
 **A repository is the account's alone** when it belongs to the signed-in user, and
@@ -426,6 +429,25 @@ is looked at and merged, `github::pr::edit`, `github::issue::edit` and the `-any
 of both wait, which can send it into another branch or change what it closes, and
 a merge waits for them. Who waits longer than
 `default_timeout_ms` is refused with `busy`, and nothing was written.
+
+**What a merge deploys is said, and never decides anything.** Both functions answer
+with `sets_off`, in words such as `deploys "Shop", may deploy "Release"`, with the
+names alone in `deploys`, and with `deploys_unknown: true` when there may be more.
+The names come from here:
+
+- `deploys` in `repository_rules`, for what GitHub doesn't show, such as a server
+  that fetches the branch by itself: `[{ repository: acme/shop, what: "the shop" }]`.
+- Workflows that start with the push of the merge, by its branch and the files it
+  changes, and that have an environment, or `deploy`, `release` or `publish` in the
+  name or the file's name. "May deploy" is one that follows such a workflow
+  (`workflow_run`), or of which GitHub did not say enough. One that is switched off
+  is left out, and one whose last five runs by itself on that branch were skipped.
+- Environments that were deployed with the last ten commits of the branch, as
+  Vercel does it. One that a workflow names is up to that workflow, and one with
+  `preview` in its name is none.
+
+That takes a few seconds at most. What did not come by then is said as "may
+deploy".
 
 **`queue`** is for a repository where a bot lands. There `github::pr::merge`
 writes `comment`, with the whole id of the commit for `{head}`, puts `label` on,

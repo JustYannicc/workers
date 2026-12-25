@@ -74,6 +74,17 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "description": "What came of a merge.",
     "properties": {
+      "deploys": {
+        "description": "What it deploys, or may once something else went well: workflows and environments by their names, and what the configuration says of it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "deploys_unknown": {
+        "description": "True when there may be more: GitHub did not say all of it, or not in time.",
+        "type": "boolean"
+      },
       "note": {
         "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
         "type": [
@@ -89,12 +100,21 @@
         "description": "True: it is not merged yet. The bot that lands what is merged there was told, and does it or says why not.",
         "type": "boolean"
       },
+      "sets_off": {
+        "description": "What the merge sets off, in words, e.g. `deploys \"Shop\", may deploy \"Release\"`. Only with `--repository-rules`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "unchanged": {
         "description": "True when this call changed nothing, since it was so already.",
         "type": "boolean"
       }
     },
     "required": [
+      "deploys",
+      "deploys_unknown",
       "output",
       "queued",
       "unchanged"

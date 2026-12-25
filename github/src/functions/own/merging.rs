@@ -13,6 +13,7 @@ mod around;
 mod checks;
 pub(super) mod closing;
 mod decision;
+mod deploys;
 mod github;
 mod landing;
 mod look;
@@ -32,7 +33,7 @@ use self::decision::{cannot, judge};
 pub(super) use self::look::documents;
 use self::look::{AGAIN_AFTER, About, Seen, is_working, look};
 use self::said::{TOO_LONG, line};
-use super::super::line::{Heard, Held, whole};
+use super::super::line::{Deploys, Heard, Held, whole};
 use super::super::pr::{MERGE_DESC, MERGE_ID, MergeRequest, merge_args};
 use super::super::rules::{self, Standing};
 use super::super::strict::Strict;
@@ -56,7 +57,7 @@ const NOTHING: &str = "Nothing was merged.";
 const AROUND: Duration = Duration::from_secs(5);
 
 /// What came of a merge.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct MergeResponse {
     /// gh's stdout, trimmed: mostly nothing. With `queued` the address of the
     /// comment that the bot goes by.
@@ -72,6 +73,17 @@ pub struct MergeResponse {
     /// told, and does it or says why not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub queued: bool,
+    /// What the merge sets off, in words, e.g. `deploys "Shop", may deploy
+    /// "Release"`. Only with `--repository-rules`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sets_off: Option<String>,
+    /// What it deploys, or may once something else went well: workflows and
+    /// environments by their names, and what the configuration says of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deploys: Vec<String>,
+    /// True when there may be more: GitHub did not say all of it, or not in time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deploys_unknown: bool,
 }
 
 // ---- the call ----
@@ -127,8 +139,19 @@ async fn carry_out(
         output: done.output,
         note: done.note,
         unchanged: done.unchanged,
-        queued: false,
+        ..MergeResponse::default()
     })
+}
+
+/// What it sets off, as whoever called it hears it.
+fn told(done: MergeResponse, deploys: &Deploys) -> MergeResponse {
+    let words = deploys.words(usize::MAX);
+    MergeResponse {
+        sets_off: words.strip_prefix(", ").map(str::to_string),
+        deploys: deploys.sure.iter().chain(&deploys.maybe).cloned().collect(),
+        deploys_unknown: deploys.is_unknown,
+        ..done
+    }
 }
 
 /// `asked`: a person was, since only `github::pr::merge-any` gets here so.
@@ -205,14 +228,17 @@ async fn merge(
         return Err(failure(code, format!("{NOTHING} {why}")));
     }
     // It decides something only where no check ran, and holds nothing up for long.
-    let around = match about {
-        About::Merge => {
+    let (around, deploys) = match about {
+        About::Queue => (None, Deploys::default()),
+        _ => {
             let to = now.as_ref().unwrap_or(&written);
             let looks = around::look(cfg, to, call.number);
             let looked = tokio::time::timeout(AROUND, looks).await;
-            looked.ok().and_then(Result::ok)
+            let around = looked.ok().and_then(Result::ok);
+            let listed = rules::deploys(iii, to).await;
+            let deploys = deploys::look(cfg, to, around.as_ref(), listed).await;
+            (around, deploys)
         }
-        _ => None,
     };
     if !asked && let Err(stop) = judge(&call, &seen, &standing, about, around.as_ref()) {
         let why = stop.why();
@@ -230,6 +256,7 @@ async fn merge(
                 elsewhere: closing::elsewhere(&seen).ok(),
                 title: item["title"].as_str().map(str::to_string),
                 why: Some(why.to_string()),
+                deploys: Some(deploys),
                 ..Heard::default()
             };
             memory::remember(key, heard, began);
@@ -248,7 +275,9 @@ async fn merge(
     }
     match bot {
         Some(bot) => landing::queue(cfg, &call, bot, &seen).await,
-        None => carry_out(id, cfg, &call).await,
+        None => carry_out(id, cfg, &call)
+            .await
+            .map(|done| told(done, &deploys)),
     }
 }
 

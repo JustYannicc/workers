@@ -386,6 +386,80 @@ async fn a_check_on_a_later_page_counts() {
     assert!(said.contains("more checks than"), "{said}");
 }
 
+/// Whoever merged it hears what that set off, and it decides nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_tells_what_it_deploys() {
+    let mut rules = listed();
+    rules["deploys"] = json!([
+        { "repository": "Acme/Shop", "what": "the shop window" },
+        { "repository": "acme/billing", "what": "the bills" }
+    ]);
+    let flows = json!({
+        "ci.yml": "name: CI\non: [push, pull_request]",
+        "live.yml": "name: Live\non: { push: { branches: [main] } }\njobs: { a: { environment: live } }",
+        "docs.yml": "name: Deploy the docs\non: { push: { paths: ['docs/**'] } }",
+        "copy.yml": "name: Deploy the original\non: push",
+        "release.yml": "name: Release\non: { workflow_run: { workflows: [CI] } }",
+        "hand.yml": "name: By hand\non: workflow_dispatch\njobs: { a: { environment: staging } }"
+    });
+    let with = |s: &mut Value| {
+        s["workflows"] = flows.clone();
+        s["deployed"] = json!([["Production", "staging"], ["Production"], ["Preview"]]);
+        s["ran"] = json!({ "live.yml": [["push", "success"]], "copy.yml": [["push", "skipped"]] });
+    };
+    let answers = async |rules: &Value, id: &str, change: &dyn Fn(&mut Value)| {
+        let (day, start) = a_day(rules.clone()).await;
+        day.change(|s| {
+            *s = start.clone();
+            change(s);
+        });
+        let said = day.call(id, read_as(json!({}))).await;
+        let state = the(&mut read(&day.state()), 482)["state"].clone();
+        assert_eq!(state, "MERGED", "{said}");
+        said
+    };
+    for id in [OPEN, ANY] {
+        let said = answers(&rules, id, &with).await;
+        assert_eq!(
+            said["deploys"],
+            json!(["the shop window", "Live", "Production", "Release"]),
+            "{said}"
+        );
+        let words = "deploys \"the shop window\", \"Live\", \"Production\", may deploy \"Release\"";
+        assert_eq!(said["sets_off"], words);
+        assert_eq!(said["deploys_unknown"], Value::Null);
+        // Nothing found, and everything read.
+        let said = answers(&listed(), id, &|_| {}).await;
+        for field in ["sets_off", "deploys", "deploys_unknown"] {
+            assert!(said.get(field).is_none(), "{field}: {said}");
+        }
+        // What can't be read is never passed over in silence, and holds nothing up.
+        let hidden = |s: &mut Value| {
+            with(s);
+            s["ran"] = json!({ "live.yml": "hidden", "copy.yml": [["push", "skipped"]] });
+        };
+        let said = answers(&listed(), id, &hidden).await;
+        assert_eq!(
+            said["sets_off"],
+            "deploys \"Production\", may deploy \"Live\", \"Release\""
+        );
+        let dark = |s: &mut Value| s["withheld_parts"] = json!(["r0.item.baseRef.past"]);
+        let said = answers(&listed(), id, &dark).await;
+        assert_eq!(
+            (&said["sets_off"], &said["deploys_unknown"]),
+            (&json!("may deploy"), &json!(true))
+        );
+    }
+    // Switched off it starts nothing.
+    let off = |s: &mut Value| {
+        s["workflows"] =
+            json!({ "live.yml": "name: Live\non: push\njobs: { a: { environment: live } }" });
+        s["switched_off"] = json!(["live.yml"]);
+    };
+    let said = answers(&listed(), ANY, &off).await;
+    assert!(said.get("deploys").is_none(), "{said}");
+}
+
 /// GitHub waits for what a branch requires. Else gh merges at once, while the
 /// checks still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

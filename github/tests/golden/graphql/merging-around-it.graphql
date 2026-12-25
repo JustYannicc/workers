@@ -23,7 +23,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       workflows: file(path: ".github/workflows") {
         object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
       }
-    } } }
+    } } past: target { ... on Commit { history(first: 10) { nodes { deployments(first: 10) { nodes { environment } } } } } } }
     }
   }
 }
