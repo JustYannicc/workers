@@ -390,9 +390,12 @@ It has no title and does not say who did it: read that with `github::item`.
 - **Where it starts.** The first look raises nothing: observe first, then read
   `github::pending` once. How far the worker read is kept in a file beside
   `webhooks.storage_path`, one for each configuration
-  (`on-notification-github.json`), so a restart repeats nothing. One that
-  cannot be read is kept beside it, the worker goes on from now, and
-  `notifications.problem` in `github::info` says so until that file is deleted.
+  (`on-notification-github.json`), so a restart repeats nothing. When
+  what is in it is damaged, the file is put aside under another name and the
+  worker goes on from its next look that GitHub answers.
+  `notifications.problem` in `github::info` names the file until it is deleted,
+  and says how to put a mended one back. A file that cannot be opened stays where
+  it is: the worker says why, tells nothing, and tries again.
   Each account has its own place in it: a new one starts from its present, and
   one that is signed in again goes on where it was.
 - **One worker for each file.** When a second one is observed too, it hears

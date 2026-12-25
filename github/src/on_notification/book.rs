@@ -3,6 +3,7 @@
 //! watches, which stays closed.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -44,21 +45,9 @@ pub(super) struct Book {
     pub last_look: Option<Look>,
     /// When GitHub last answered.
     pub answered_at: Option<DateTime<Utc>>,
-    /// Where the file before this one is, which could not be read.
-    pub put_aside: Option<PathBuf>,
 }
 
 impl Book {
-    /// What went with a file that could not be read, for as long as somebody
-    /// leaves that file there.
-    pub fn loss(&self) -> Option<String> {
-        let aside = self.put_aside.as_ref().filter(|at| at.exists())?;
-        Some(format!(
-            "The file that says how far the worker read the notifications could not be read. It is kept as {}. What nobody had heard by then is not told any more, so look at your notifications on GitHub once; the worker goes on from the moment it found the file. Delete that file to end this message.",
-            aside.display()
-        ))
-    }
-
     /// Another token is looked with at once. A time further away than any wait
     /// is from a clock that was wrong.
     pub fn due(&self, key: Option<&str>, now: DateTime<Utc>) -> bool {
@@ -115,6 +104,9 @@ impl Book {
     }
 }
 
+/// What the name of a file that was put aside goes on with.
+const UNREADABLE: &str = "unreadable-";
+
 /// Where the book is kept.
 pub(super) struct Store(PathBuf);
 
@@ -144,11 +136,50 @@ impl Store {
         &self.0
     }
 
+    fn folder(&self) -> &Path {
+        let folder = self.0.parent();
+        let folder = folder.filter(|at| !at.as_os_str().is_empty());
+        folder.unwrap_or(Path::new("."))
+    }
+
+    /// What went with a file that could not be read, for as long as somebody
+    /// leaves it in the folder. The folder says so itself: a note of the
+    /// worker's own could be lost before it is written down.
+    pub fn loss(&self) -> Option<String> {
+        let kept = self.kept();
+        if kept.is_empty() {
+            return None;
+        }
+        let kept: Vec<String> = kept.iter().map(|at| at.display().to_string()).collect();
+        Some(format!(
+            "The file that says how far the worker read the notifications could not be read. It is kept as {}. What nobody had heard by then is not told any more, so look at your notifications on GitHub once; the worker goes on from its next look that GitHub answers. To use a mended file, stop the worker, put the file back as {} and start the worker. To end this message, delete what is kept.",
+            kept.join(", "),
+            self.0.display()
+        ))
+    }
+
+    /// The files that were put aside, the oldest first.
+    fn kept(&self) -> Vec<PathBuf> {
+        let Some(name) = self.0.file_stem().and_then(OsStr::to_str) else {
+            return Vec::new();
+        };
+        let start = format!("{name}.{UNREADABLE}");
+        let Ok(files) = fs::read_dir(self.folder()) else {
+            return Vec::new();
+        };
+        let mut kept: Vec<PathBuf> = files
+            .flatten()
+            .map(|file| file.file_name())
+            .filter(|file| file.to_str().is_some_and(|file| file.starts_with(&start)))
+            .map(|file| self.0.with_file_name(file))
+            .collect();
+        kept.sort();
+        kept
+    }
+
     /// `None` while another worker has it.
     pub fn open(&self) -> io::Result<Option<Opened>> {
-        if let Some(folder) = self.0.parent().filter(|at| !at.as_os_str().is_empty()) {
-            make_folder(folder)?;
-        }
+        make_folder(self.folder())?;
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         let lock = open_private(&mut options, &self.0.with_extension("lock"))?;
@@ -177,13 +208,20 @@ impl Opened {
     /// may still mend it. Without a place for it the worker does not go on.
     fn begin_again(&self, e: &serde_json::Error) -> io::Result<Book> {
         let now = Utc::now().format("%Y%m%dT%H%M%SZ");
-        let aside = self.path.with_extension(format!("unreadable-{now}.json"));
-        fs::rename(&self.path, &aside)?;
-        tracing::warn!(error = %e, file = %self.path.display(), kept = %aside.display(), "the place of the GitHub notifications is unreadable; starting from now");
-        Ok(Book {
-            put_aside: Some(aside),
-            ..Book::default()
-        })
+        let mut aside = self.path.with_extension(format!("{UNREADABLE}{now}.json"));
+        let mut more = 1;
+        while aside.exists() {
+            more += 1;
+            aside = self
+                .path
+                .with_extension(format!("{UNREADABLE}{now}-{more}.json"));
+        }
+        tracing::warn!(error = %e, file = %self.path.display(), kept = %aside.display(), "the place of the GitHub notifications is unreadable; putting it aside and starting from now");
+        fs::rename(&self.path, &aside).map_err(|e| {
+            let why = format!("what is in it cannot be read, and it cannot be put aside: {e}");
+            io::Error::new(e.kind(), why)
+        })?;
+        Ok(Book::default())
     }
 
     /// Whole or not at all, whenever the worker stops.

@@ -117,8 +117,8 @@ impl Default for Pace {
     }
 }
 
-/// Register the event and start what raises it. Nothing is asked, read or
-/// written before something observes it.
+/// Register the event and start what raises it. Before something observes it
+/// GitHub is not asked and nothing is written.
 pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     register_at(iii, cell, Pace::default()).await;
 }
@@ -215,10 +215,11 @@ impl Listener {
                 self.round(&mut session).await
             } else {
                 session = None;
+                let loss = self.store.loss();
                 report(|h| {
                     if h.status != NotificationsStatus::Refused {
                         h.status = NotificationsStatus::Unobserved;
-                        h.problem = None;
+                        h.problem = loss;
                     }
                 });
                 // An observer that was there before a lost connection comes
@@ -255,7 +256,7 @@ impl Listener {
         let cfg = self.cell.read().await.clone();
         self.attend(session, &cfg);
         if health().status == NotificationsStatus::Unobserved {
-            say(&session.book, None);
+            self.say(&session.book, None);
         }
         let login = self.look_if_due(&cfg, &mut session.book).await;
         let look = session.book.last_look.as_ref();
@@ -265,14 +266,14 @@ impl Listener {
         if let Err(e) = session.opened.save(&session.book) {
             return self.unwritable(&e);
         }
-        say(&session.book, login.as_deref());
+        self.say(&session.book, login.as_deref());
         let again = match &login {
             Some(login) => self.tell(session, login, next).await,
             None => Ok(false),
         };
         match again {
             Ok(again) => {
-                say(&session.book, login.as_deref());
+                self.say(&session.book, login.as_deref());
                 let next = (next - Utc::now()).to_std().unwrap_or_default();
                 let soon = if again { self.pace.retry } else { next };
                 next.min(soon).min(self.pace.least)
@@ -386,26 +387,30 @@ impl Listener {
         let wait = pause.max(failure.wait.unwrap_or_default());
         (wait.min(LONGEST_WAIT), trouble)
     }
-}
 
-/// How the last look went, for `github::info`.
-fn say(book: &Book, login: Option<&str>) {
-    let look = book.last_look.as_ref();
-    let trouble = look.and_then(|look| look.trouble.as_ref());
-    let place = login.and_then(|login| book.places.get(login));
-    report(|h| {
-        h.status = match trouble {
-            None => NotificationsStatus::Listening,
-            Some(trouble) if trouble.refused => NotificationsStatus::Refused,
-            Some(_) => NotificationsStatus::Retrying,
-        };
-        let trouble = trouble.map(|trouble| trouble.problem.clone());
-        h.problem = trouble.or_else(|| book.loss());
-        h.last_look_at = book.answered_at;
-        if let Some(place) = place {
-            h.held = place.held.values().filter(|held| held.unheard()).count();
-        }
-    });
+    /// How the last look went, for `github::info`, and what went with a file
+    /// that could not be read.
+    fn say(&self, book: &Book, login: Option<&str>) {
+        let look = book.last_look.as_ref();
+        let trouble = look.and_then(|look| look.trouble.as_ref());
+        let place = login.and_then(|login| book.places.get(login));
+        let loss = self.store.loss();
+        report(|h| {
+            h.status = match trouble {
+                None => NotificationsStatus::Listening,
+                Some(trouble) if trouble.refused => NotificationsStatus::Refused,
+                Some(_) => NotificationsStatus::Retrying,
+            };
+            h.problem = match (trouble.map(|trouble| trouble.problem.clone()), loss) {
+                (Some(trouble), Some(loss)) => Some(format!("{trouble} {loss}")),
+                (trouble, loss) => trouble.or(loss),
+            };
+            h.last_look_at = book.answered_at;
+            if let Some(place) = place {
+                h.held = place.held.values().filter(|held| held.unheard()).count();
+            }
+        });
+    }
 }
 
 /// Asks GitHub what came since the last look and takes it in. How long GitHub

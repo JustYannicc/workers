@@ -285,17 +285,32 @@ fn a_book_that_cannot_be_read_is_kept_and_said() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::beside(dir.path().join("store").to_str().unwrap(), "github");
     let opened = open(&store);
+    assert_eq!(store.loss(), None);
     std::fs::write(store.path(), "half a fi").unwrap();
-    let book = opened.load().unwrap();
-    let aside = book.put_aside.clone().unwrap();
-    assert_eq!(std::fs::read_to_string(&aside).unwrap(), "half a fi");
-    assert!(book.places.is_empty() && !store.path().exists());
-    // It is still said after a restart, until somebody deletes that file.
-    opened.save(&book).unwrap();
-    let book = opened.load().unwrap();
-    assert!(book.loss().unwrap().contains(aside.to_str().unwrap()));
-    std::fs::remove_file(aside).unwrap();
-    assert_eq!(book.loss(), None);
+    assert_eq!(opened.load().unwrap(), Book::default());
+    assert!(!store.path().exists());
+    // Nothing was saved yet, and a restart says it all the same. A second one,
+    // even in the same second, does not take the place of the first.
+    std::fs::write(store.path(), "another ha").unwrap();
+    assert_eq!(opened.load().unwrap(), Book::default());
+    let files = std::fs::read_dir(dir.path()).unwrap();
+    let files = files.map(|file| file.unwrap().path());
+    let kept: Vec<_> = files
+        .filter(|file| file.to_str().unwrap().contains(".unreadable-"))
+        .collect();
+    let mut texts: Vec<_> = kept
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["another ha", "half a fi"]);
+    // It is said until somebody deletes them.
+    opened.save(&Book::default()).unwrap();
+    for file in kept {
+        assert!(store.loss().unwrap().contains(file.to_str().unwrap()));
+        std::fs::remove_file(file).unwrap();
+    }
+    assert_eq!(store.loss(), None);
 }
 
 #[test]

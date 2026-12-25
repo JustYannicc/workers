@@ -421,6 +421,33 @@ async fn a_second_worker_on_the_same_file_says_so_and_takes_over() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_file_is_said_until_it_is_deleted() {
+    let _alone = ALONE.lock().await;
+    let (world, _) = World::start(Target::Takes).await;
+    let folder = world.dir.path().join("data");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("on-notification-github.json"), "half a fi").unwrap();
+    world.observe(json!({})).await;
+    let said = || health().problem.unwrap_or_default();
+    wait(|| health().status == NotificationsStatus::Listening && said().contains("kept as")).await;
+    let files = std::fs::read_dir(&folder).unwrap();
+    let mut files = files.map(|file| file.unwrap().path());
+    let kept = files
+        .find(|file| file.to_str().unwrap().contains(".unreadable-"))
+        .unwrap();
+    assert!(said().contains(kept.to_str().unwrap()), "{}", said());
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "half a fi");
+
+    // Between an agent's turns nothing observes, and it is said all the same.
+    world.dispose().await;
+    wait(|| health().status == NotificationsStatus::Unobserved).await;
+    assert!(said().contains(kept.to_str().unwrap()), "{}", said());
+    std::fs::remove_file(kept).unwrap();
+    wait(|| health().problem.is_none()).await;
+    world.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_target_does_not_hold_up_the_next_look() {
     let _alone = ALONE.lock().await;
     let (world, _) = World::start(Target::TakesLong).await;
