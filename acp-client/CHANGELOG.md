@@ -7,6 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Models an agent gets later show without a chat.** Who reads the models of a
+  ready agent whose lists are older than ten minutes gets the known ones at
+  once, and the agent is asked again behind it. Only an agent that can delete
+  the session such a look opens; the others tell theirs with the next chat.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
