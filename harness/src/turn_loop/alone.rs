@@ -83,15 +83,16 @@ async fn over(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) -> Result<(
     crate::state::put_turn(&deps.iii, record, timeout_ms).await
 }
 
-/// The queue of an idle session goes on with a message that stands alone. The caller
-/// holds the session lock. Nothing happens when another one is next or a turn runs.
-pub(crate) async fn start_idle(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+/// The queue of an idle session goes on, with whatever is next. The caller holds the
+/// session lock. Nothing happens when a turn runs or nothing is due.
+pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
         return Ok(());
     };
     let over = last.status.is_terminal() && !last.continues;
-    if !over || !crate::stands_alone::is_next(deps, session_id).await? {
+    let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+    if !over || crate::stands_alone::due(rows).is_empty() {
         return Ok(());
     }
     last.continues = true;

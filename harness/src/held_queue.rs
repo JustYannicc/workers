@@ -106,6 +106,13 @@ pub(crate) async fn hold_alone(
     let Some(first) = rows.iter().find(alone) else {
         return Ok(());
     };
+    // The person wrote since: that goes on, and the rest along with it, in its order.
+    let since = |row: &QueuedMessage| {
+        !row.held && row.written_at.is_some() && !came_before(deps, row, asked_at)
+    };
+    if rows.iter().any(since) {
+        return Ok(());
+    }
     hold_those(deps, session_id, |row| {
         is_from(row, first) && came_before(deps, row, asked_at)
     })
@@ -414,12 +421,13 @@ async fn write(
 
 /// The person wrote into a session another harness runs, which takes one
 /// message per turn: the held ones follow the turn the new one started. When
-/// a turn was running and the new one waits too, they keep their place before
+/// a turn was running and the new one waits too (`waits`), they keep their place before
 /// it. They stay held when it could not start.
 pub(crate) fn follow<'a>(
     deps: &'a Deps,
     session_id: &'a str,
     text: &'a str,
+    waits: bool,
     at: i64,
 ) -> BoxFuture<'a, Result<(), HarnessError>> {
     Box::pin(async move {
@@ -432,7 +440,7 @@ pub(crate) fn follow<'a>(
             return Ok(());
         }
         match ext_turn::get_record(deps, session_id).await? {
-            Some(record) if record.status != TurnStatus::Failed => {
+            Some(record) if waits || record.status != TurnStatus::Failed => {
                 resume_foreign(deps, record, at).await.map(|_| ())
             }
             _ => Ok(()),
@@ -560,14 +568,17 @@ async fn answer(
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, at).await?);
-    if held_by_a_stop(deps, session_id, asked_at, released).await?
-        || released.is_empty()
-        || goes_on(&last)
-    {
+    if held_by_a_stop(deps, session_id, asked_at, released).await? || goes_on(&last) {
         return Ok(released.len());
     }
+    if released.is_empty() {
+        // What was held had been carried out when the last run died. Something that came
+        // since can still wait behind it.
+        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        return Ok(0);
+    }
     if crate::stands_alone::is_next(deps, session_id).await? {
-        crate::turn_loop::alone::start_idle(deps, session_id).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
         return Ok(released.len());
     }
     // One turn reads up to what stands alone; its end goes on with the rest.

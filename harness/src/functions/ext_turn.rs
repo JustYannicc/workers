@@ -638,8 +638,9 @@ pub async fn send(
         Some(record) => goes_behind_held(deps, record, &message).await,
         None => false,
     };
+    let behind_alone = !own_worker && is_behind_alone(deps, last.as_ref()).await?;
     let behind = match &last {
-        Some(record) if arrives_held || behind_held => Some(record.turn_id.clone()),
+        Some(record) if arrives_held || behind_held || behind_alone => Some(record.turn_id.clone()),
         _ => wait_behind(deps, &target, &session_id, &mut last).await?,
     };
     let steered = match last
@@ -690,6 +691,9 @@ pub async fn send(
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
+            if behind_alone {
+                crate::stands_alone::go_on_later(deps, &session_id, true);
+            }
             let mut response = accepted(session_id.clone(), live_turn_id);
             response.queued = Some(true);
             (response, row.entry_id)
@@ -725,6 +729,16 @@ pub async fn send(
     Ok(response)
 }
 
+/// Whether a message that stands alone is about to go on in the idle session of `last`:
+/// what comes now waits behind it.
+async fn is_behind_alone(deps: &Deps, last: Option<&ExtTurnRecord>) -> Result<bool, HarnessError> {
+    let idle = last.filter(|r| r.status != TurnStatus::Running && !holds_queue(r));
+    match idle {
+        Some(record) => crate::stands_alone::waits(deps, &record.session_id).await,
+        None => Ok(false),
+    }
+}
+
 /// Whether the person's `message` in the idle session of `last` belongs behind what is
 /// held there: so when one of that stands alone, as in iii's own loop.
 /// [`crate::held_queue::follow`] then starts the queue.
@@ -732,7 +746,8 @@ async fn goes_behind_held(deps: &Deps, last: &ExtTurnRecord, message: &AgentMess
     let AgentMessage::User(user) = message else {
         return false;
     };
-    if matches!(last.status, TurnStatus::Running | TurnStatus::Failed) {
+    // A failed one that keeps its message goes first ([`wait_behind`]).
+    if last.status == TurnStatus::Running || holds_queue(last) {
         return false;
     }
     let text = crate::types::content::ContentBlock::join_text(&user.content);
@@ -803,6 +818,12 @@ pub(crate) async fn inject(
         crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
     }
     let mut previous = previous;
+    if is_behind_alone(deps, previous.as_ref()).await? {
+        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        crate::stands_alone::go_on_later(deps, session_id, true);
+        let last = previous.map(|record| record.turn_id).unwrap_or_default();
+        return Ok(outcome(last, true, false));
+    }
     if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
         queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live_turn_id, true, false));
@@ -1014,7 +1035,8 @@ pub(super) fn accepted(session_id: String, turn_id: String) -> SendResponse {
 
 /// Offer a send to the running turn `record` (chat-harnesses H24): when its
 /// harness declared `steer`, the turn is not being stopped, no message waits
-/// in the queue before this one (held ones aside), and the send is not the
+/// in the queue before this one (held ones aside, unless one starts a fresh
+/// session), and the send is not the
 /// harness's own worker's (work its agent already runs, see [`from_own_worker`]), the
 /// worker's `<namespace>::harness::steer` gets the message and the entry id
 /// it will have, as a turn gets them. `true` only when the worker took it:
@@ -1034,7 +1056,7 @@ async fn steer_locked(
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let waiting = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
-    if waiting.iter().any(|row| !row.held) {
+    if waiting.iter().any(|row| !row.held || row.alone.is_some()) {
         return Ok(false);
     }
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);

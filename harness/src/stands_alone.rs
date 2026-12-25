@@ -10,13 +10,14 @@
 //! queue waits for the person as a whole. When a fresh session is refused (a card is
 //! open, say), it is held with all that stands behind it, and the chat says why.
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
-use crate::state::{QueuedMessage, list_queued, swap_queued};
+use crate::state::{QueuedMessage, claim_queued, delete_queued, enqueue_message, list_queued};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Alone {
@@ -68,6 +69,36 @@ pub(crate) async fn is_next(deps: &Deps, session_id: &str) -> Result<bool, Harne
     Ok(rows.first().is_some_and(|row| row.alone.is_some()))
 }
 
+/// Whether a message that stands alone waits to go on by itself: what comes now waits
+/// behind it, also when no person sent it.
+pub(crate) fn waits<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+) -> BoxFuture<'a, Result<bool, HarnessError>> {
+    Box::pin(async move {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let rows = due(list_queued(&deps.iii, session_id, timeout).await?);
+        Ok(rows.iter().any(|row| row.alone.is_some()))
+    })
+}
+
+/// Looks at the queue again once the step that runs is over: a turn that is just ending
+/// can have looked at it before the message was there. `foreign`: another harness runs
+/// the chat.
+pub(crate) fn go_on_later(deps: &Deps, session_id: &str, foreign: bool) {
+    let (deps, session_id) = (deps.clone(), session_id.to_string());
+    tokio::spawn(async move {
+        let _guard = deps.locks.guard(&session_id).await;
+        let gone_on = match foreign {
+            true => crate::functions::ext_turn::start_idle(&deps, &session_id).await,
+            false => crate::turn_loop::alone::start_waiting(&deps, &session_id).await,
+        };
+        if let Err(error) = gone_on {
+            tracing::warn!(%session_id, %error, "could not go on with a queue that has a fresh session in it");
+        }
+    });
+}
+
 /// Holds the message that stands alone and is next, with all behind it: a Stop took back
 /// the turn it was to follow.
 pub(crate) async fn hold_next(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
@@ -91,21 +122,31 @@ pub(crate) async fn begin(
     let session_id = row.session_id.as_str();
     let timeout = deps.cfg().await.session_timeout_ms;
     let alone = row.alone.unwrap_or_default();
+    // Until it is done: an edit or a removal meanwhile would be told that it worked.
+    let Some(claimed) = claim_queued(&deps.iii, row, timeout).await? else {
+        // Taken back, edited or moved: the caller reads the queue again.
+        return Ok(true);
+    };
     if alone.fresh_session
         && let Err(error) = begin_fresh(deps, target, row, alone.command).await
     {
+        drop(claimed);
         crate::held_queue::hold_from(deps, row).await?;
         // A release stamps the person's message anew, so each try has its own number.
         let attempt = row.written_at.unwrap_or(row.queued_at);
         crate::fresh::say_refused(deps, session_id, &row.entry_id, attempt, &error).await?;
         return Ok(false);
     }
-    let left = (!alone.command).then(|| QueuedMessage {
-        alone: None,
-        ..row.clone()
-    });
-    // Taken back, edited or moved meanwhile: the caller reads the queue again.
-    swap_queued(&deps.iii, row, left.as_ref(), timeout).await?;
+    if alone.command {
+        delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+    } else {
+        let left = QueuedMessage {
+            alone: None,
+            ..row.clone()
+        };
+        enqueue_message(&deps.iii, &left, timeout).await?;
+    }
+    drop(claimed);
     crate::held_queue::announce(deps, std::slice::from_ref(row)).await;
     Ok(true)
 }

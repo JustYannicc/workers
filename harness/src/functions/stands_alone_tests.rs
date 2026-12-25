@@ -197,3 +197,136 @@ async fn an_edit_makes_a_command_of_a_message_and_back() {
     assert_eq!(edit("not that").await, None);
     assert_eq!(queue(&stack).await, ["a", "b"]);
 }
+
+/// Waits until a turn has taken what was next: the queue goes on in the background.
+async fn went_on(stack: &Stack) {
+    let running = async {
+        while turn(stack).await.status != TurnStatus::Running {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let running = tokio::time::timeout(std::time::Duration::from_secs(20), running);
+    running.await.expect("the queue goes on");
+}
+
+/// The turn is over, and nobody has looked at the queue since.
+async fn ended_unseen(stack: &Stack) {
+    let mut ended = turn(stack).await;
+    ended.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+}
+
+// Prevents: a message written for the new session read in the old one, because the turn
+// waits for a function and takes messages in at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_comes_behind_it_waits_while_a_function_runs_too() {
+    let stack = waiting(&[]).await;
+    after_a_stop::waits_for_a_function(&stack).await;
+
+    assert_eq!(write(&stack, "/clear", "clear").await.queued, Some(true));
+    assert_eq!(write(&stack, "New topic", "b").await.queued, Some(true));
+
+    assert_eq!(transcript(&stack), ["old"]);
+    assert_eq!(queue(&stack).await, ["clear", "b"]);
+}
+
+// Prevents: a `/clear` that nobody carries out, because the turn had looked at the queue
+// for the last time when it came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_comes_as_the_turn_ends_is_carried_out() {
+    let stack = waiting(&[]).await;
+    let ending = stack.deps.locks.guard("s").await;
+    write(&stack, "/clear", "clear").await;
+    write(&stack, "New topic", "b").await;
+    ended_unseen(&stack).await;
+    drop(ending);
+
+    went_on(&stack).await;
+
+    assert_eq!(transcript(&stack), ["old", "clear", "b"]);
+}
+
+// Prevents: a chat in which nothing starts any more, because an ordinary message stands
+// before the `/clear` that everything waits behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_message_before_it_goes_on_too() {
+    let stack = waiting(&[("before", "a")]).await;
+    let ending = stack.deps.locks.guard("s").await;
+    write(&stack, "/clear", "clear").await;
+    ended_unseen(&stack).await;
+    drop(ending);
+
+    went_on(&stack).await;
+
+    assert_eq!(transcript(&stack), ["old", "a"]);
+    assert_eq!(queue(&stack).await, ["clear"]);
+}
+
+// Prevents: a message with no turn, behind a `/clear` that was carried out just before the
+// harness died and is still in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_behind_one_that_ran_before_a_crash_gets_its_turn() {
+    let stack = waiting(&[]).await;
+    let ending = stack.deps.locks.guard("s").await;
+    write(&stack, "/clear", "clear").await;
+    let line = json!({ "entry_id": "e_idem_clear",
+        "custom": { "custom_type": "compaction", "data": crate::fresh::line(1) } });
+    let chat = |data: &mut Data| data.messages.get_mut("s").unwrap().push(line);
+    chat(&mut stack.data.lock().unwrap());
+    ended_unseen(&stack).await;
+    let held = crate::held_queue::hold_at_boot(&stack.deps).await;
+    assert_eq!(held.unwrap().len(), 1);
+    drop(ending);
+
+    write(&stack, "New topic", "b").await;
+
+    assert_eq!(transcript(&stack), ["old", "clear", "b"]);
+    assert!(queue(&stack).await.is_empty());
+    assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+}
+
+// Prevents: the message written right after a Stop read in the old session, ahead of the
+// `/clear` that waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_right_after_a_stop_goes_behind_it() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    assert!(after_a_stop::stop(&stack).await);
+    write(&stack, "New topic", "b").await;
+
+    step(&stack, after_a_stop::FIRST).await;
+    went_on(&stack).await;
+
+    let said = transcript(&stack);
+    assert_eq!(said[said.len() - 2..], ["clear", "b"], "{said:?}");
+}
+
+// Prevents: an edit that is told it worked while the chat is cleared all the same, and
+// whose text nobody ever reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_that_came_first_wins() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    let row = rows(&stack).await.remove(0);
+    let claimed = crate::state::claim_queued(&stack.deps.iii, &row, 1000);
+    let claimed = claimed.await.unwrap().unwrap();
+
+    let edit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(transcript(&stack), ["old"]);
+        let edited = QueuedMessage {
+            message: AgentMessage::user_text("Do this instead"),
+            alone: None,
+            ..row.clone()
+        };
+        crate::state::enqueue_message(&stack.deps.iii, &edited, 1000)
+            .await
+            .unwrap();
+        drop(claimed);
+    };
+    tokio::join!(end_turn(&stack.deps, "s"), edit);
+
+    let data = stack.data.lock().unwrap();
+    let last = data.messages["s"].last().unwrap();
+    assert_eq!(last["message"]["content"][0]["text"], "Do this instead");
+}

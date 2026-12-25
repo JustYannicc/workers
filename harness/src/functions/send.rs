@@ -621,7 +621,9 @@ async fn handle_with_delivery_lock(
             && response.deduplicated.is_none()
         {
             let session_id = &response.session_id;
-            if let Err(error) = crate::held_queue::follow(deps, session_id, &text, at).await {
+            let waits = response.queued == Some(true);
+            let followed = crate::held_queue::follow(deps, session_id, &text, waits, at);
+            if let Err(error) = followed.await {
                 tracing::warn!(session_id, %error, "could not release the held messages");
             }
         }
@@ -910,20 +912,23 @@ async fn queue_clear(
     deps.events
         .emit_queued(session_id, line_id, row.queued_at)
         .await;
-    if !arrives_held && expected_held() {
+    let runs = || async {
+        let turn = last_turn(deps, session_id, target).await;
+        matches!(turn, Ok(Some((_, true))))
+    };
+    if arrives_held {
+        // It waits for the person, with the rest.
+    } else if expected_held() {
         // The Stop came while the row was written.
         crate::held_queue::hold_again(deps, vec![row]).await;
-    } else if !arrives_held
-        && !matches!(
-            last_turn(deps, session_id, target).await,
-            Ok(Some((_, true)))
-        )
-    {
+    } else if runs().await {
+        crate::stands_alone::go_on_later(deps, session_id, target.is_some());
+    } else {
         // The turn ended meanwhile, and may have read the queue before.
         let _guard = delivery_guard(&deps.locks, session_id, caller_holds_session_lock).await;
         match target {
             Some(_) => super::ext_turn::start_idle(deps, session_id).await?,
-            None => crate::turn_loop::alone::start_idle(deps, session_id).await?,
+            None => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
         }
     }
     Ok(Some(SendResponse {
@@ -2077,7 +2082,8 @@ pub async fn move_queued(
 /// The queue path: while a turn step is `Running` a stream may be in flight,
 /// so the message parks as a durable `harness_queue` row the loop drains after
 /// the stream ends (harness.md § Concurrency & steering). Returns `None` when
-/// no step is running — the caller appends to the transcript as before.
+/// no step is running and nothing that stands alone waits
+/// ([`crate::stands_alone::waits`]) — the caller appends to the transcript as before.
 ///
 /// After the (lock-free, blind-key) enqueue the turn record is re-read: a
 /// still-live turn drains the row at its next step. A turn that went terminal
@@ -2118,6 +2124,7 @@ async fn try_enqueue(
         && !existing.queue_next
         && !arrives_held
         && !crate::side_chat::voice::parks(d.voice, existing.status)
+        && !crate::stands_alone::waits(deps, session_id).await?
     {
         return Ok(None);
     }
@@ -2229,7 +2236,16 @@ async fn try_enqueue(
         deduplicated: false,
         reasoning: None,
     };
+    // Behind one that stands alone: no turn may read it before that. The message is in the
+    // queue by now, so an unreadable one is looked at again later instead of failing the send.
+    let waits = crate::stands_alone::waits(deps, session_id)
+        .await
+        .unwrap_or(true);
+    if waits {
+        crate::stands_alone::go_on_later(deps, session_id, false);
+    }
     let outcome = match recheck {
+        Some(r) if waits && r.status.is_terminal() => merged(r.turn_id),
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
             merged(r.turn_id)
         }

@@ -432,3 +432,44 @@ async fn a_message_goes_behind_a_held_clear() {
     assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
 }
+
+// Prevents: a message handed to the running turn of the old session, ahead of a held
+// `/clear`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_is_not_steered_past_a_held_clear() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let described = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake",
+        "state": "ready", "capabilities": { "clear": true, "steer": true } });
+    let describe = |data: &mut Data| data.describe.insert("acp-fake".into(), described);
+    describe(&mut stack.data.lock().unwrap());
+    write(&stack, "running", "k0").await;
+    assert!(stack.record("s1").await.steer);
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+
+    write(&stack, "New topic", "k1").await;
+    assert!(stack.calls("acp-fake::harness::steer").is_empty());
+    end(&stack).await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: the next message given to the old session, ahead of a held `/clear`, because
+// the turn before it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_behind_a_held_clear_after_a_failed_turn_too() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    let turn_id = stack.record("s1").await.turn_id;
+    let failed = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+        "status": "failed", "reason": "no agent" });
+    assert!(report(&stack.deps, report_req(failed)).await.unwrap().ok);
+
+    write(&stack, "New topic", "k1").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
