@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatBackend } from '@/lib/backend'
 import type { HarnessSwitchResult } from '@/lib/backend/types'
 import { parseHarnessCatalog } from '@/lib/harnesses'
@@ -46,7 +46,7 @@ const claude = catalog.harnesses[1]
 const CONFIRM_TEXT =
   'It gets the earlier messages as text. The current agent’s process ends and its memory does not carry over. A command it left running in the background may keep running; this chat stops following it.'
 
-function setup(result?: HarnessSwitchResult) {
+function setup(result?: HarnessSwitchResult, harness = 'codex') {
   const switchHarness = vi.fn().mockResolvedValue(result)
   const backend = { id: 'real', switchHarness } as unknown as ChatBackend
   const onSwitched = vi.fn()
@@ -59,6 +59,7 @@ function setup(result?: HarnessSwitchResult) {
     latest = useHarnessSwitch({
       backend,
       sessionId: 's-1',
+      harness,
       catalog,
       onSwitched,
       onNotice,
@@ -210,4 +211,94 @@ it('pending is true only while the switch call runs', async () => {
   })
   expect(api().pending).toBe(false)
   expect(onNotice).toHaveBeenCalledWith(sentence)
+})
+
+describe('when the old agent’s worker is gone', () => {
+  const sentence =
+    'Codex can’t let go of this chat: its worker is not running. What Codex remembers of it is then lost.'
+  const gone: HarnessSwitchResult = {
+    status: 'refused',
+    code: 'switch_refused',
+    message: sentence,
+    workerGone: true,
+  }
+  async function refused(result: HarnessSwitchResult) {
+    const setupResult = setup(result)
+    let done!: Promise<void>
+    await act(async () => {
+      done = setupResult.api().request(claude)
+    })
+    await act(async () => {
+      button('Continue').click()
+    })
+    return { ...setupResult, done }
+  }
+
+  it('hands the chat over anyway only after a second yes', async () => {
+    const { switchHarness, onSwitched, onNotice, done } = await refused(gone)
+    expect(document.body.textContent).toContain(sentence)
+    expect(switchHarness).toHaveBeenCalledTimes(1)
+    switchHarness.mockResolvedValue({
+      status: 'switched',
+      from: 'codex',
+      to: 'claude-code',
+    })
+    await act(async () => {
+      button('Hand over anyway').click()
+      await done
+    })
+    expect(switchHarness).toHaveBeenLastCalledWith('s-1', 'claude-code', {
+      anyway: true,
+    })
+    expect(onSwitched).toHaveBeenCalledWith('claude-code')
+    expect(onNotice).not.toHaveBeenCalled()
+  })
+
+  it('leaves the chat where it is on a no', async () => {
+    const { api, switchHarness, onSwitched, done } = await refused(gone)
+    await act(async () => {
+      button('Cancel').click()
+      await done
+    })
+    expect(switchHarness).toHaveBeenCalledTimes(1)
+    expect(onSwitched).not.toHaveBeenCalled()
+    expect(api().pending).toBe(false)
+  })
+
+  it('offers nothing when the worker is there and did not let go', async () => {
+    const { onNotice, done } = await refused({ ...gone, workerGone: undefined })
+    await act(async () => done)
+    expect(document.body.textContent).not.toContain('Hand over anyway')
+    expect(onNotice).toHaveBeenCalledWith(sentence)
+  })
+})
+
+it('says what stays with iii when the chat is iii’s own', async () => {
+  const { api } = setup(undefined, 'iii')
+  await act(async () => {
+    void api().request(claude)
+  })
+  expect(document.body.textContent).toContain(
+    'A profile, instructions, skills or hooks chosen for this chat stay with iii',
+  )
+  expect(document.body.textContent).not.toContain(CONFIRM_TEXT)
+})
+
+it('reads who has the chat after a failure that is no refusal', async () => {
+  vi.mocked(getSession).mockResolvedValue({ harness: 'claude-code' } as never)
+  const { api, onSwitched, onNotice } = setup({
+    status: 'refused',
+    code: 'harness/state',
+    message: 'The state could not be saved.',
+  })
+  let done!: Promise<void>
+  await act(async () => {
+    done = api().request(claude)
+  })
+  await act(async () => {
+    button('Continue').click()
+    await done
+  })
+  expect(onNotice).toHaveBeenCalledWith('The state could not be saved.')
+  expect(onSwitched).toHaveBeenCalledWith('claude-code')
 })

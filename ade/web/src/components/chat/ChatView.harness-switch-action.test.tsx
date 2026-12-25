@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     onSubmit: (p: ComposerSubmitPayload) => Promise<void>
   },
   switchOptions: null as null | {
+    harness: string
     onSwitched: (harness: string) => void
     onNotice: (text: string) => void
   },
@@ -196,6 +197,65 @@ it('gives a started chat the switch rule instead of the lock', async () => {
   expect(picker().switchBlock?.(BUILT_IN_HARNESS)).toBe(
     'iii can’t take over a chat yet',
   )
+})
+
+it('offers the move for a chat of iii’s own once iii’s row allows it', async () => {
+  await open({ ...started, harness: 'iii' })
+  expect(picker().switchBlock?.(claude)).toBe('This chat can’t switch yet')
+  await act(async () =>
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        {
+          ...BUILT_IN_HARNESS,
+          capabilities: { ...ALL_HARNESS_CAPABILITIES, switch_from: true },
+        },
+        claude,
+      ],
+    }),
+  )
+  expect(picker().switchBlock?.(claude)).toBeNull()
+  expect(mocks.switchOptions?.harness).toBe('iii')
+})
+
+it('leaves iii’s profile behind with iii', async () => {
+  const agentProfile = { id: 'reviewer', name: 'Reviewer' }
+  await open({ ...started, harness: 'iii', agentProfile })
+  expect(host.textContent).toContain('Reviewer')
+  await open({ ...started, agentProfile })
+  expect(host.textContent).not.toContain('Reviewer')
+})
+
+it('sends iii’s profile and prompt to iii alone, also before any turn', async () => {
+  mocks.ctx = null // the send path needs no conversations context
+  const sent = async (harness: string) => {
+    const stream = vi.fn(async function* (
+      _text: string,
+      _model: string,
+      _options: Record<string, unknown>,
+    ) {
+      yield { kind: 'assistant-end' }
+    })
+    await open(
+      {
+        ...started,
+        id: `s-${harness}`,
+        harness,
+        messages: [],
+        agentProfile: { id: 'reviewer', name: 'Reviewer' },
+      },
+      { id: 'mock', stream } as unknown as ChatBackend,
+    )
+    await act(async () =>
+      mocks.composer?.onSubmit({ text: 'hi', attachments: [] }),
+    )
+    return stream.mock.calls[0][2]
+  }
+  expect(await sent('iii')).toMatchObject({ agent: 'reviewer' })
+  const options = await sent('codex')
+  expect(options.agent).toBeUndefined()
+  expect(options.systemPrompt).toBeNull()
+  expect(options.skills).toBeUndefined()
 })
 
 it('keeps the rows waiting while a turn runs', async () => {

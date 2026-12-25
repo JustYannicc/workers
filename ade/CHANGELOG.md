@@ -26,6 +26,11 @@
   several. It opens to how many messages and calls the new agent got, what was left out for size,
   what stayed behind, and the text itself on demand. A handover from before, and an unfinished one
   in a copied chat, reads "Switched from … to …" as until now. The line is T3 Code's.
+- **A chat of iii's own agent can go on in another one.** The harness pick offers the move wherever the
+  harness worker allows it, and says before it what stays with iii. The new agent doesn't get iii's
+  model or profile. When the old agent's worker isn't running, the console says what would be lost
+  and offers "Hand over anyway". It needs a `harness` worker that hands iii's chats over; with an
+  older one the pick is as before.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

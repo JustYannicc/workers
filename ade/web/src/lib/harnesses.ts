@@ -233,6 +233,18 @@ export function harnessEntry(
   }
 }
 
+/**
+ * The profile a chat works under now. Profiles hold only on iii (D2): a chat
+ * that left iii keeps its profile on record, and the agent that has it now
+ * takes neither the profile nor its model.
+ */
+export function profileInUse<Profile>(
+  harness: string | undefined,
+  profile: Profile | undefined,
+): Profile | undefined {
+  return !harness || harness === DEFAULT_HARNESS_ID ? profile : undefined
+}
+
 /** Whether the selector lets a person start a conversation on it. */
 export function harnessPickable(entry: HarnessEntry): boolean {
   return entry.state === 'ready'
@@ -267,15 +279,17 @@ export function harnessSwitchBlock(
   },
   target: HarnessEntry,
 ): string | null {
+  const source = catalog.harnesses.find((h) => h.id === chat.harness)
   if (
     !chat.harness ||
-    chat.harness === DEFAULT_HARNESS_ID ||
+    // A harness worker from before iii's own chats could be handed over.
+    (chat.harness === DEFAULT_HARNESS_ID &&
+      !source?.capabilities.switch_from) ||
     chat.legacyHarness ||
     chat.parentId
   )
     return 'This chat can’t switch yet'
   // Not listed means a disabled or removed agent, which may leave.
-  const source = catalog.harnesses.find((h) => h.id === chat.harness)
   if (source && !source.capabilities.switch_from)
     return `${source.name} can’t hand this chat over`
   if (!chat.idle) return 'Wait for the current turn to finish'

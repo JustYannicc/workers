@@ -58,7 +58,7 @@ import {
   listWaitingSessions,
   type SessionObserverInfo,
 } from './observers'
-import { parseProjectError } from './projects'
+import { errorBody, parseProjectError } from './projects'
 import {
   isTerminalSource,
   type TurnSourceEvent,
@@ -1177,12 +1177,13 @@ async function realCompactSession(
 async function realSwitchHarness(
   sessionId: string,
   harness: string,
+  { anyway = false }: { anyway?: boolean } = {},
 ): Promise<HarnessSwitchResult> {
   try {
     const client = await getIiiClient()
     const outcome = await client.call<{ from?: string; to?: string } | null>(
       'harness::switch',
-      { session_id: sessionId, harness },
+      { session_id: sessionId, harness, ...(anyway ? { anyway } : {}) },
       // The switch waits for the session lock and gives release 15 s, past
       // the SDK's default 30 s invocation timeout.
       { timeoutMs: 60_000 },
@@ -1198,6 +1199,7 @@ async function realSwitchHarness(
       status: 'refused',
       code: parsed?.code ?? null,
       message: parsed?.message ?? errText(err),
+      ...(errorBody(err)?.worker_gone === true ? { workerGone: true } : {}),
     }
   }
 }

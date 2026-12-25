@@ -153,6 +153,7 @@ import {
   DEFAULT_HARNESS_ID,
   harnessEntry,
   harnessSwitchBlock,
+  profileInUse,
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
@@ -546,13 +547,6 @@ export function ChatView({
   asideSide = 'right',
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
-  // Beside the title in the header: read-only, or a non-default agent.
-  const headerAside = readOnly
-    ? 'Read-only'
-    : conversation.agentProfile &&
-        conversation.agentProfile.id !== DEFAULT_AGENT_ID
-      ? conversation.agentProfile.name
-      : null
   const imported =
     typeof conversation.sessionMetadata?.external_source === 'string'
   const [importedTurnEstablished, setImportedTurnEstablished] = useState<
@@ -599,10 +593,6 @@ export function ChatView({
     if (onboardingWizardAvailable()) requestOnboardingWizard('models')
     else handleOpenModelPicker()
   }, [handleOpenModelPicker])
-  /* An agent profile that pins the model locks the model-and-reasoning panel
-     (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
- effort control, not only to the model list). */
-  const modelLocked = Boolean(conversation.agentProfile?.model)
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
@@ -650,6 +640,22 @@ export function ChatView({
       (conversation.draft ? harnessCatalog.default : DEFAULT_HARNESS_ID))
     : DEFAULT_HARNESS_ID
   const harness = harnessEntry(harnessCatalog, harnessId)
+  // A chat handed on from iii: its next turns don't run under the profile.
+  // The replies above still do, so the message list keeps the chat's own.
+  const agentProfile = profileInUse(
+    harnessUi ? harnessId : conversation.harness,
+    conversation.agentProfile,
+  )
+  /* An agent profile that pins the model locks the model-and-reasoning panel
+     (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
+ effort control, not only to the model list). */
+  const modelLocked = Boolean(agentProfile?.model)
+  // Beside the title in the header: read-only, or a non-default agent.
+  const headerAside = readOnly
+    ? 'Read-only'
+    : agentProfile && agentProfile.id !== DEFAULT_AGENT_ID
+      ? agentProfile.name
+      : null
   const harnessControls = harnessUi
     ? harness.capabilities
     : ALL_HARNESS_CAPABILITIES
@@ -1928,6 +1934,7 @@ export function ChatView({
   const harnessSwitch = useHarnessSwitch({
     backend,
     sessionId: conversation.id,
+    harness: harnessId,
     catalog: harnessCatalog,
     onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
     onNotice: (text) => {
@@ -2149,7 +2156,7 @@ export function ChatView({
         setMetadata,
         workingDir: conversationWorkingDir,
         locked: streamingIndicator || harnessBlocked,
-        agentProfile: conversation.agentProfile,
+        agentProfile,
       },
       hasAgentPicker,
     )
@@ -2159,7 +2166,7 @@ export function ChatView({
     backend.id,
     conversation.id,
     conversation.sessionMetadata,
-    conversation.agentProfile,
+    agentProfile,
     conversationWorkingDir,
     streamingIndicator,
     harnessBlocked,
@@ -2904,23 +2911,30 @@ export function ChatView({
       // prompt + skills itself; suppressing the client-side selection also
       // covers pre-upgrade drafts whose persisted namedBody would otherwise
       // collide with the agent field.
-      const agentId = conversation.agentProfile
-        ? turnEstablished || willQueue
-          ? undefined
-          : conversation.agentProfile.id
-        : agentIdForSend(effectiveSystemPrompt, {
-            turnEstablished,
-            willQueue,
-          })
-      const systemPrompt = agentId
-        ? null
-        : selectionForSend(effectiveSystemPrompt, turnEstablished)
-      const skills = agentId
+      // All three are iii's own: another agent gets none of them, also from
+      // a chat that was handed on before its first turn.
+      const onIii = harnessId === DEFAULT_HARNESS_ID
+      const agentId = !onIii
         ? undefined
-        : skillSelectionForSend(conversation.skills, {
-            turnEstablished,
-            willQueue,
-          })
+        : agentProfile
+          ? turnEstablished || willQueue
+            ? undefined
+            : agentProfile.id
+          : agentIdForSend(effectiveSystemPrompt, {
+              turnEstablished,
+              willQueue,
+            })
+      const systemPrompt =
+        agentId || !onIii
+          ? null
+          : selectionForSend(effectiveSystemPrompt, turnEstablished)
+      const skills =
+        agentId || !onIii
+          ? undefined
+          : skillSelectionForSend(conversation.skills, {
+              turnEstablished,
+              willQueue,
+            })
 
       if (!willQueue) {
         bindComposerHandoff(userMsg.id)
@@ -3640,7 +3654,8 @@ export function ChatView({
       conversationsCtx,
       restoreDraft,
       conversation.id,
-      conversation.agentProfile,
+      agentProfile,
+      harnessId,
       conversation.model,
       conversation.skills,
       conversation.workingDir,
@@ -5446,7 +5461,7 @@ export function ChatView({
                 idlePlaceholder={
                   side?.placeholder ??
                   idleComposerPlaceholder(
-                    conversation.agentProfile,
+                    agentProfile,
                     conversation.messages.length > 0,
                   )
                 }

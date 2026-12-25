@@ -132,6 +132,40 @@ describe('harness::switch', () => {
     })
   })
 
+  it('says when the old agent’s worker is gone, and moves the chat anyway when told to', async () => {
+    const refusal = {
+      code: 'switch_refused',
+      message: 'Codex can’t let go of this chat: its worker is not running.',
+      reason: 'release_failed',
+      session_id: 's-1',
+      from: 'codex',
+      to: 'claude-code',
+    }
+    const reject = (body: Record<string, unknown>) =>
+      call.mockRejectedValueOnce({
+        code: 'invocation_failed',
+        message: `handler error: ${JSON.stringify(body)}`,
+      })
+    reject({ ...refusal, worker_gone: true })
+    expect(await realBackend.switchHarness?.('s-1', 'claude-code')).toEqual({
+      status: 'refused',
+      code: 'switch_refused',
+      message: refusal.message,
+      workerGone: true,
+    })
+    reject(refusal)
+    expect(
+      await realBackend.switchHarness?.('s-1', 'claude-code'),
+    ).not.toHaveProperty('workerGone')
+    call.mockResolvedValueOnce({ from: 'codex', to: 'claude-code' })
+    await realBackend.switchHarness?.('s-1', 'claude-code', { anyway: true })
+    expect(call).toHaveBeenLastCalledWith(
+      'harness::switch',
+      { session_id: 's-1', harness: 'claude-code', anyway: true },
+      { timeoutMs: 60_000 },
+    )
+  })
+
   it('reports a transport failure as a refusal with no code', async () => {
     call.mockRejectedValue(new Error('TIMEOUT: invocation timed out'))
     expect(await realBackend.switchHarness?.('s-1', 'claude-code')).toEqual({

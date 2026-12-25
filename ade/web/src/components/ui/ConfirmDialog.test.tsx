@@ -61,6 +61,40 @@ describe('useConfirm', () => {
     expect(dialog()).toBeNull()
   })
 
+  it('asks a second question in a dialog of its own', async () => {
+    const { confirm } = mount()
+    const first = confirm({ title: 'Move it?', confirmLabel: 'Move' })
+    const pressed = button('Move')
+    act(() => pressed?.focus())
+    const second = confirm({ title: 'Anyway?', confirmLabel: 'Anyway' })
+    await expect(first).resolves.toBe(false)
+    // The control that had the focus is gone, not renamed.
+    expect(button('Anyway')).toBeDefined()
+    expect(button('Anyway')).not.toBe(pressed)
+    expect(document.activeElement).not.toBe(button('Anyway'))
+    act(() => button('Cancel')?.click())
+    await expect(second).resolves.toBe(false)
+  })
+
+  it('takes no half of a double click for a dangerous yes', async () => {
+    const { confirm } = mount()
+    let settled = false
+    const answer = confirm({ title: 'Delete?', tone: 'danger' })
+    void answer.then(() => {
+      settled = true
+    })
+    const click = (detail: number) =>
+      act(async () => {
+        button('Continue')?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail }),
+        )
+      })
+    await click(2)
+    expect(settled).toBe(false)
+    await click(1)
+    await expect(answer).resolves.toBe(true)
+  })
+
   it('resolves false on cancel', async () => {
     const { confirm } = mount()
     const answer = confirm({ title: 'Discard?', cancelLabel: 'Keep' })

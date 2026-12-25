@@ -11,6 +11,7 @@ import {
   harnessStateLabel,
   harnessSwitchBlock,
   parseHarnessCatalog,
+  profileInUse,
   refreshHarnessCatalog,
   sessionHarnessId,
   setHarnessCatalogForTests,
@@ -340,6 +341,45 @@ describe('switching a started chat', () => {
         'This chat can’t switch yet',
       )
     }
+  })
+  it('lets a chat leave iii once the harness worker hands iii’s chats over', () => {
+    const newer = parseHarnessCatalog({
+      harnesses: [
+        {
+          id: 'iii',
+          name: 'iii',
+          state: 'ready',
+          capabilities: { switch_from: true, switch_to: false },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          state: 'ready',
+          capabilities: { switch_from: true, switch_to: true },
+        },
+      ],
+    })
+    const [own, codex] = newer.harnesses
+    const chat = { ...idle, harness: 'iii' }
+    expect(harnessSwitchBlock(newer, chat, codex)).toBeNull()
+    expect(harnessSwitchBlock(newer, { ...chat, idle: false }, codex)).toBe(
+      'Wait for the current turn to finish',
+    )
+    // The other way round is the target's to say.
+    expect(harnessSwitchBlock(newer, { ...idle, harness: 'codex' }, own)).toBe(
+      'iii can’t take over a chat yet',
+    )
+    // A chat that doesn't say what runs it, and a sub-agent's, stay.
+    for (const stays of [{ ...idle }, { ...chat, parentId: 'parent' }])
+      expect(harnessSwitchBlock(newer, stays, codex)).toBe(
+        'This chat can’t switch yet',
+      )
+  })
+  it('uses a profile only while iii has the chat', () => {
+    const profile = { id: 'reviewer' }
+    expect(profileInUse(undefined, profile)).toBe(profile)
+    expect(profileInUse('iii', profile)).toBe(profile)
+    expect(profileInUse('codex', profile)).toBeUndefined()
   })
   it('lets a chat leave an agent the catalogue no longer lists', () => {
     expect(

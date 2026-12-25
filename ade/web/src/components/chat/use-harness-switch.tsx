@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useRef, useState } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { ChatBackend } from '@/lib/backend'
 import {
+  DEFAULT_HARNESS_ID,
   type HarnessCatalog,
   type HarnessEntry,
   harnessEntry,
@@ -11,9 +12,15 @@ import { getSession } from '@/lib/sessions/api'
 const CONFIRM_TEXT =
   'It gets the earlier messages as text. The current agent’s process ends and its memory does not carry over. A command it left running in the background may keep running; this chat stops following it.'
 
+/** For a chat of iii's own agent, which has no process or memory to lose. */
+const CONFIRM_TEXT_FROM_III =
+  'It gets the earlier messages as text. A profile, instructions, skills or hooks chosen for this chat stay with iii, and what you always allowed in this chat ends.'
+
 interface Options {
   backend: ChatBackend
   sessionId: string
+  /** The harness that has the chat. */
+  harness: string
   catalog: HarnessCatalog
   /** harness::switch succeeded, here or in another client: ChatView calls setHarness(conversation.id, harness). */
   onSwitched: (harness: string) => void
@@ -36,20 +43,45 @@ export function useHarnessSwitch(options: Options): {
   const active = useRef(false)
 
   const request = async (target: HarnessEntry): Promise<void> => {
-    const { backend, sessionId, onSwitched, onNotice } = current.current
+    const { backend, sessionId, harness, onSwitched, onNotice } =
+      current.current
     if (active.current || !backend.switchHarness) return
     active.current = true
     try {
       const accepted = await confirm({
         title: `Continue in ${target.name}?`,
-        description: CONFIRM_TEXT,
+        description:
+          harness === DEFAULT_HARNESS_ID ? CONFIRM_TEXT_FROM_III : CONFIRM_TEXT,
       })
       if (!accepted) return
       // No idle re-check: the server refuses a running turn with its own sentence.
       setPending(true)
-      const result = await backend.switchHarness(sessionId, target.id)
-      if (result.status === 'switched') onSwitched(result.to)
-      else onNotice(result.message)
+      let result = await backend.switchHarness(sessionId, target.id)
+      if (result.status === 'refused' && result.workerGone) {
+        setPending(false)
+        // The harness's sentence says what is lost.
+        const anyway = await confirm({
+          title: `Hand over to ${target.name} anyway?`,
+          description: result.message,
+          confirmLabel: 'Hand over anyway',
+          tone: 'danger',
+        })
+        if (!anyway) return
+        setPending(true)
+        result = await backend.switchHarness(sessionId, target.id, {
+          anyway: true,
+        })
+      }
+      if (result.status === 'switched') {
+        onSwitched(result.to)
+        return
+      }
+      onNotice(result.message)
+      // No refusal but a failure on the way: the chat may have moved.
+      if (!result.code || !/^(switch|target)_/.test(result.code)) {
+        const meta = await getSession(sessionId).catch(() => null)
+        if (meta?.harness) onSwitched(meta.harness)
+      }
     } finally {
       active.current = false
       setPending(false)

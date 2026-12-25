@@ -79,6 +79,7 @@ import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  profileInUse,
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
@@ -1284,6 +1285,7 @@ function conversationFromMeta(
   const md = meta.metadata ?? {}
   const { systemPrompt, agentProfile, skills, legacySkillMigration } =
     decodeSessionSelections(md, started && !migrationPending)
+  const profile = profileInUse(sessionHarnessId(meta), agentProfile)
   return {
     id: meta.session_id,
     title: meta.title || meta.session_id,
@@ -1293,11 +1295,11 @@ function conversationFromMeta(
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? null),
+        : (profile?.model ?? null),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
-        : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+        : (profile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
     workingDir:
       typeof md.fs_scope === 'object' &&
@@ -1394,6 +1396,8 @@ export function applyConversationMetadataEvent(
       md,
       conversation.started === true && !conversation.legacySkillMigration,
     )
+  const harness = moved ? event.harness : conversation.harness
+  const profile = profileInUse(harness, agentProfile)
   const movedTo = movedWorkingDir(conversation.workingDir, md)
   const next: Conversation = {
     ...conversation,
@@ -1401,15 +1405,15 @@ export function applyConversationMetadataEvent(
     title: event.title || conversation.title,
     titleManual: md.title_manual === true || conversation.titleManual,
     ...conversationProjectFields(event.description, md),
-    harness: moved ? event.harness : conversation.harness,
+    harness,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? (moved ? null : conversation.model)),
+        : (profile?.model ?? (moved ? null : conversation.model)),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
-        : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+        : (profile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
     memoryBank:
       typeof md.memory_bank === 'string' && md.memory_bank.length > 0
