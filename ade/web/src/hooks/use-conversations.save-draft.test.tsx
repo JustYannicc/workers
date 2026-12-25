@@ -9,6 +9,7 @@ import {
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
+import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 /** A Stop saves the draft before it takes a message out of the queue. */
@@ -85,6 +86,7 @@ it('saves what the draft is about to become at once', async () => {
     's-1',
     'And the plums',
     [],
+    {},
   )
   // The composer shows it only when the message is out of the queue.
   expect(api.getDraftText('s-1')).toBe('And the pears')
@@ -99,8 +101,8 @@ it('says whether it is saved, and saves again when it was not', async () => {
     expect(await api.saveDraftNow('s-1')).toBe(true)
   })
   expect(vi.mocked(setSessionDraft).mock.calls).toEqual([
-    ['s-1', 'And the pears', []],
-    ['s-1', 'And the pears', []],
+    ['s-1', 'And the pears', [], {}],
+    ['s-1', 'And the pears', [], {}],
   ])
 })
 
@@ -120,7 +122,12 @@ it('a save that is still out does not make the next one needless', async () => {
     answer()
     expect(await saved).toBe(true)
   })
-  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
+  expect(setSessionDraft).toHaveBeenLastCalledWith(
+    's-1',
+    'And the pears',
+    [],
+    {},
+  )
 })
 
 it('a save whose answer was lost counts as not known', async () => {
@@ -132,7 +139,12 @@ it('a save whose answer was lost counts as not known', async () => {
     await api.saveDraftNow('s-1', { text: 'And the plums', attachments: [] })
     await api.saveDraftNow('s-1')
   })
-  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
+  expect(setSessionDraft).toHaveBeenLastCalledWith(
+    's-1',
+    'And the pears',
+    [],
+    {},
+  )
 })
 
 it('what the draft is about to become does not come back as the draft', async () => {
@@ -150,4 +162,30 @@ it('what the draft is about to become does not come back as the draft', async ()
   const row = api.conversations.find((c) => c.id === 's-1')
   expect(row?.draftText).toBe('And the plums')
   expect(api.getDraftText('s-1')).toBeUndefined()
+})
+
+it('saves where the files stand, and knows that it did', async () => {
+  const at = (offset: number): Attachment[] => [
+    {
+      id: 'a',
+      name: 'a.png',
+      type: 'image/png',
+      size: 1,
+      attachmentId: 'a_1',
+      offset,
+    },
+  ]
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    api.setDraftAttachments('s-1', at(13))
+    // Moved by the message that comes back in front of it.
+    const attachments = at(28)
+    const text = 'And the plums\n\nAnd the pears'
+    expect(await api.saveDraftNow('s-1', { text, attachments })).toBe(true)
+    expect(await api.saveDraftNow('s-1')).toBe(true)
+  })
+  expect(vi.mocked(setSessionDraft).mock.calls.map((call) => call[3])).toEqual([
+    { a_1: 28 },
+    { a_1: 13 },
+  ])
 })

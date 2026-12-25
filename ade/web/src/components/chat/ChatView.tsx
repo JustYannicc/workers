@@ -4381,6 +4381,7 @@ export function ChatView({
             attachments: filesWithPulledBack(
               getDraftAttachments(conversationId),
               taking,
+              getDraftText(conversationId),
             ),
           }),
           new Promise((resolve) => setTimeout(resolve, STOP_SAVES_DRAFT_MS)),
