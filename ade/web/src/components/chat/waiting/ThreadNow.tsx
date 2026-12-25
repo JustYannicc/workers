@@ -32,6 +32,8 @@ export interface ThreadNowItem {
   readonly icon: ReactNode
   readonly title: ReactNode
   readonly description?: ReactNode
+  /** A running clock, before the actions. It goes before the words are cut. */
+  readonly clock?: ReactNode
   readonly actions?: ReactNode
   readonly details?: ReactNode
   /** The title is read in full: it wraps, and the actions go under it where
@@ -136,6 +138,14 @@ function ThreadNowLine({
                 </>
               ) : null}
             </span>
+            {/* It gives way first: with too little room the clock wraps to a
+                second line, which is cut off. */}
+            {item.clock ? (
+              <span className="flex h-[1lh] min-w-0 shrink-[9999] flex-wrap overflow-hidden">
+                <span aria-hidden>{'\u200b'}</span>
+                <span className="shrink-0">{item.clock}</span>
+              </span>
+            ) : null}
             {item.actions ? (
               <span className="flex shrink-0 items-baseline gap-2.5">
                 {item.actions}

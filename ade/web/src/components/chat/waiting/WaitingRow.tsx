@@ -331,11 +331,12 @@ export function WaitingRow({
               </Fragment>
             ))
           : undefined,
+      clock:
+        line.sinceMs !== undefined ? (
+          <Elapsed since={line.sinceMs} skewMs={skewMs} />
+        ) : undefined,
       actions: (
         <>
-          {line.sinceMs !== undefined ? (
-            <Elapsed since={line.sinceMs} skewMs={skewMs} />
-          ) : null}
           <DetailsTrigger hidden={repeats(work)} />
           {readOnly || stoppable.length === 0 ? null : (
             <InlineButton
