@@ -11,14 +11,13 @@ import {
 import { IconButton } from '@/components/ui/IconButton'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
-import { citeAttachment } from '@/lib/cites/cite'
-import { requestComposerFocus } from '@/lib/composer-insert'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 import { linkErrorText, linkedItems, linkItem } from '@/lib/linked-items'
 import { useItemActions } from '../item-actions'
 import { webUrl } from '../ServiceLink'
 import { materialOf, watchText } from './material'
+import { useOpenChat } from './use-open-chat'
 
 const LIVE = new Set(['open', 'draft'])
 
@@ -50,6 +49,7 @@ function Row({ title, more }: { title: string; more: string }) {
 export function ChatActions() {
   const { worker, answer } = useItemActions()
   const chats = useConversationsCtxOptional()
+  const open = useOpenChat()
   const { links } = useChatCapabilities()
   const canWatch = useCanWatch(worker)
   const [said, setSaid] = useState<string | null>(null)
@@ -65,17 +65,6 @@ export function ChatActions() {
       ? active
       : null
 
-  /** A new chat with the settings every new chat has, and its box filled. */
-  const open = (text: string, withMaterial: boolean) => {
-    const id = chats.createNew({ text, title: `${item.label} ${item.title}` })
-    if (withMaterial)
-      chats.setDraftAttachments(
-        id,
-        materialOf(answer).map((cite) => citeAttachment(cite)),
-      )
-    requestChatShown(id)
-    requestAnimationFrame(() => requestComposerFocus())
-  }
   const link = async (sessionId: string) => {
     setSaid(null)
     try {
@@ -100,7 +89,7 @@ export function ChatActions() {
           }
         />
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={() => open('', true)}>
+          <DropdownMenuItem onClick={() => open?.('', materialOf(answer))}>
             <MessageSquareText aria-hidden />
             <Row
               title="Start a chat"
@@ -108,7 +97,7 @@ export function ChatActions() {
             />
           </DropdownMenuItem>
           {canWatch && url && LIVE.has(item.state.category) ? (
-            <DropdownMenuItem onClick={() => open(watchText(answer), false)}>
+            <DropdownMenuItem onClick={() => open?.(watchText(answer), [])}>
               <Eye aria-hidden />
               <Row
                 title="Watch this for me"

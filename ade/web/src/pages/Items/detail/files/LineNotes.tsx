@@ -1,8 +1,11 @@
 // From T3 Code (MIT), see ade/NOTICE.
+
 import { MessageSquare, Trash2, TriangleAlert } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { linesOf, materialOf } from '../chat/material'
+import { useOpenChat } from '../chat/use-open-chat'
 import { CommentForm } from './CommentForm'
 import { type CodeItem, useCode } from './code-context'
 import { lineWords } from './lines'
@@ -113,13 +116,31 @@ export function DraftCard({
 
 /** The comment being written, on its line or, without one, in the review. */
 export function Writing() {
-  const { drafts, read } = useCode()
+  const { answer, drafts, read } = useCode()
   const { writing } = useDrafts(drafts)
+  const open = useOpenChat()
   if (!writing) return null
   const place = `${writing.on.path}, ${lineWords(writing.on)}`
+  const { lines } = writing
   return (
     <div className={CARD}>
-      <p className="mb-1.5 truncate text-xs text-ink-faint">{place}</p>
+      <div className="mb-1.5 flex items-center gap-2 text-xs text-ink-faint">
+        <span className="min-w-0 flex-1 truncate">{place}</span>
+        {open && lines?.trim() ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            onClick={() =>
+              open('', [
+                materialOf(answer)[0],
+                linesOf(writing.on, lines, writing.body),
+              ])
+            }
+          >
+            Ask in a chat
+          </Button>
+        ) : null}
+      </div>
       <CommentForm
         label={`Comment on ${place}`}
         submit="Add to review"

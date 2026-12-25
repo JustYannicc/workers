@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { MAX_QUOTE_CHARS, parseCite } from '@/lib/cites/cite'
 import { citeBlock } from '@/lib/cites/message'
 import { answerWith, said } from '../detail.fixtures'
-import { materialOf, watchText } from './material'
+import { linesOf, materialOf, watchText } from './material'
 
 const text = (value: string) => ({ markup: 'markdown', value })
 
@@ -58,4 +58,21 @@ it('says how a watch ends', () => {
   )
   const issue = answerWith({}, { kind: 'issue' })
   expect(watchText(issue)).toMatch(/until it is closed\.$/)
+})
+
+it('takes chosen lines along with what the person wrote about them', () => {
+  const on = { path: 'a.ts', new_line: 3, old_line: 3, head_sha: 'abc' }
+  const cite = linesOf({ ...on, start_new_line: 2 }, 'two\nthree\n', ' Why? ')
+  expect(parseCite(cite)).toEqual(cite)
+  expect(cite).toMatchObject({
+    text: 'two\nthree\n',
+    comment: 'Why?',
+    source: { from: { line: 2, side: 'after' }, to: { line: 3 } },
+  })
+  // From a removed line to an added one.
+  const across = linesOf({ ...on, start_old_line: 7 }, 'x', '')
+  expect(across).toMatchObject({
+    source: { from: { line: 7, side: 'before' }, to: { side: 'after' } },
+  })
+  expect(across.comment).toBeUndefined()
 })

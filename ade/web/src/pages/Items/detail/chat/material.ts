@@ -1,6 +1,6 @@
-import type { Cite } from '@/lib/cites/cite'
+import type { Cite, DiffLine } from '@/lib/cites/cite'
 import { MAX_QUOTE_CHARS } from '@/lib/cites/cite'
-import type { ItemAnswer, Talk, TalkReply } from '../../types'
+import type { ItemAnswer, OnLines, Talk, TalkReply } from '../../types'
 import { webUrl } from '../ServiceLink'
 import { placeOf } from '../talk-order'
 
@@ -72,6 +72,37 @@ export function materialOf(answer: ItemAnswer): Cite[] {
     quote(described(answer), 'description'),
     ...(said ? [quote(said, 'conversation')] : []),
   ]
+}
+
+/** Lines of the code, with what the person wrote about them so far. */
+export function linesOf(
+  { path, ...on }: OnLines,
+  lines: string,
+  comment: string,
+): Cite {
+  const at = (
+    added?: number | null,
+    removed?: number | null,
+  ): DiffLine | null =>
+    added != null
+      ? { line: added, side: 'after' }
+      : removed != null
+        ? { line: removed, side: 'before' }
+        : null
+  const to = at(on.new_line, on.old_line) ?? { line: 0, side: 'after' }
+  return {
+    version: 1,
+    text: cut(lines),
+    ...(comment.trim() ? { comment: comment.trim() } : {}),
+    source: {
+      kind: 'diff',
+      path,
+      from: at(on.start_new_line, on.start_old_line) ?? to,
+      to,
+      diff: '',
+      compared_with: on.head_sha,
+    },
+  }
 }
 
 /** One line that can't end or change the sentence it stands in. */
