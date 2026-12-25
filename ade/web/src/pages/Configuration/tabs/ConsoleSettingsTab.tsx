@@ -52,6 +52,7 @@ import {
 } from '@/lib/completion-bell'
 import { saveComposerChoice, useComposerChoice } from '@/lib/composer-choice'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { saveKeepFolderRow, useKeepFolderRow } from '@/lib/folder-row'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   type NewChatMode,
@@ -177,6 +178,7 @@ export function ConsoleSettingsTab({
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
   const composer = useComposerChoice()
+  const keepFolderRow = useKeepFolderRow()
   const skillPhrasesOn = useSkillPhrasesOn()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
@@ -574,6 +576,18 @@ export function ConsoleSettingsTab({
                 onCheckedChange={(on) =>
                   saveComposerChoice(on ? 'rich' : 'classic')
                 }
+              />
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.folderRow}
+            label="Keep folder and branch above the composer"
+            description="They stay there after a chat has started."
+            control={
+              <Switch
+                aria-label="Keep folder and branch above the composer"
+                checked={keepFolderRow}
+                onCheckedChange={saveKeepFolderRow}
               />
             }
           />

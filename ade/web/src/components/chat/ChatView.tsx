@@ -37,6 +37,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useClaudePermissionMode } from '@/hooks/use-claude-permission-mode'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -132,9 +133,15 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  claudeCodePermissions,
+  NO_APPROVAL_WORKER,
+  settingSkips,
+} from '@/lib/chat-permissions'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { useHiddenSections } from '@/lib/context-groups'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -151,6 +158,11 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
+import {
+  folderLockReason,
+  shouldShowFolderRow,
+  useKeepFolderRow,
+} from '@/lib/folder-row'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   armFreshSession,
@@ -198,6 +210,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { CLAUDE_CODE_HARNESS_ID } from '@/lib/skip-permissions'
 import {
   COMPACT_COMMAND,
   expandSlashInvocations,
@@ -308,6 +321,8 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
+import type { ChatFolderChoice } from './ChatContextPanel'
+import type { FolderRequest } from './ComposerFolderButton'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -322,6 +337,7 @@ import { ChatComposer } from './composer/ChatComposer'
 import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
+import { basename } from './FolderBrowser'
 import { FreshSessionBanner } from './FreshSession'
 import { GoalLine } from './GoalLine'
 import { HarnessMark } from './HarnessMark'
@@ -662,6 +678,7 @@ export function ChatView({
     () => askForModel(''),
     [askForModel],
   )
+  const [chatOptionsRequest, setChatOptionsRequest] = useState<number>()
   /* With no model yet, setup does the whole job — find a signed-in CLI or a
  key on this machine, add the worker, store the key — where the picker
  can only list providers. The picker stays the fallback. */
@@ -1124,6 +1141,18 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
+  // What is wrong with the chat's folder, for as long as it is `dir`.
+  // `moved`: the old one is gone and iii put the chat here; the next
+  // message, or a pick, settles that.
+  const [folderProblem, setFolderProblem] = useState<{
+    dir: string | null
+    message: string
+    moved?: boolean
+  } | null>(null)
+  const folderError =
+    folderProblem && folderProblem.dir === conversationWorkingDir
+      ? folderProblem.message
+      : null
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2490,6 +2519,49 @@ export function ChatView({
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
 
+  // What this chat really runs on; `harnessId` is iii's in a side chat, which
+  // runs on its parent's harness.
+  const runsOn = harnessUi
+    ? harnessId
+    : (conversation.harness ?? DEFAULT_HARNESS_ID)
+  const onClaudeCode = realBackend && runsOn === CLAUDE_CODE_HARNESS_ID
+  const claudeMode = useClaudePermissionMode(
+    onClaudeCode && conversation.draft !== true ? conversation.id : null,
+    streamingIndicator,
+  )
+  const permissionNote = useMemo(() => {
+    if (onClaudeCode) {
+      const inProject =
+        conversation.projectId && conversation.projectId !== NO_PROJECT
+      // A sub-agent never skips by a setting; its worker's word counts alone.
+      const skips = conversation.parentId
+        ? null
+        : settingSkips(
+            inProject && !chatProject && !chatProjects.loaded
+              ? undefined
+              : chatProject,
+            chatSettings.claudeCode?.skipPermissions ?? null,
+          )
+      return claudeCodePermissions(claudeMode, skips)
+    }
+    return realBackend &&
+      runsOn === DEFAULT_HARNESS_ID &&
+      conversationsCtx?.approvalGateMissing === true
+      ? NO_APPROVAL_WORKER
+      : null
+  }, [
+    onClaudeCode,
+    claudeMode,
+    chatProject,
+    chatProjects.loaded,
+    chatSettings.claudeCode,
+    conversation.projectId,
+    conversation.parentId,
+    realBackend,
+    runsOn,
+    conversationsCtx?.approvalGateMissing,
+  ])
+
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
       if (event.kind === 'fcall-start') {
@@ -2673,11 +2745,34 @@ export function ChatView({
             (result.status === 'recovered' ||
               (result.status === 'unavailable' && result.missing))
           ) {
+            setFolderProblem({
+              dir,
+              message: 'This folder is gone. Choose another one.',
+            })
             return undefined
           }
           const next = result.path
-          if (result.status === 'unavailable') return next
-          if (result.status === 'recovered') setDefaultWorkingDir(next)
+          if (result.status === 'unavailable') {
+            setFolderProblem({
+              dir,
+              message: result.missing
+                ? 'This folder is gone. Choose another one.'
+                : "This folder can't be reached.",
+            })
+            return next
+          }
+          if (result.status === 'recovered') {
+            setDefaultWorkingDir(next)
+            setFolderProblem({
+              dir: next,
+              message:
+                next === null
+                  ? `${basename(dir)} is gone. Choose a folder.`
+                  : `${basename(dir)} is gone. The chat works here now.`,
+              moved: true,
+            })
+          } else
+            setFolderProblem((current) => (current?.moved ? current : null))
           if (next !== null) void syncEditorWorkspace(next)
           if (result.status === 'recovered' || next !== dir) {
             workingDirRef.current = next
@@ -3187,6 +3282,7 @@ export function ChatView({
           return
         }
         workingDirForSend = reconciled
+        setFolderProblem((current) => (current?.moved ? null : current))
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -4127,8 +4223,19 @@ export function ChatView({
     },
     [submit, sideQuote, onQuoteSent],
   )
+  // A send is under way. Between the session's creation and the message in
+  // the transcript the chat still looks new.
+  const [sending, setSending] = useState(false)
   const handleSubmit = useMemo(
-    () => withScreenWakeLock(submitWithQuote),
+    () =>
+      withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
+        setSending(true)
+        try {
+          await submitWithQuote(payload)
+        } finally {
+          setSending(false)
+        }
+      }),
     [submitWithQuote],
   )
 
@@ -4688,6 +4795,7 @@ export function ChatView({
       const prev = conversation.workingDir ?? null
       // A folder picked for a new chat is the default for the next one.
       if (conversation.draft) saveNewChatNoProject(false)
+      setFolderProblem(null)
       workingDirRef.current = next
       onUpdateWorkingDir(id, next)
       // The editor follows the chat: picking a folder here repoints the
@@ -4736,6 +4844,72 @@ export function ChatView({
       readOnly,
       chooseNoProject,
     ],
+  )
+
+  const folderLock = folderLockReason({
+    working: streamingIndicator,
+    blocked: harnessBlocked,
+  })
+  const projectControls = composerControls?.project.length
+    ? composerControls.project
+    : undefined
+  // The palette's "Change folder" and "Change branch".
+  const offersFolder = workingDirEnabled && !side
+  const offersBranch =
+    offersFolder && conversationWorkingDir !== null && !!projectControls
+  const transcriptLoadFailed = Boolean(
+    conversationsCtx?.conversationLoadErrors?.[conversation.id],
+  )
+  // Above the composer while the chat is new, afterwards in the Context
+  // pane; behind a button here where that has no Project section.
+  const keepFolderRow = useKeepFolderRow()
+  const folderRow = shouldShowFolderRow({
+    chat: conversation,
+    awaitingSetup: importedAwaitingSetup,
+    undecided:
+      sending ||
+      streamingIndicator ||
+      sessionHydrating ||
+      checkingImportedTurn ||
+      transcriptLoadFailed,
+    folderProblem: folderError !== null,
+    keep: keepFolderRow,
+  })
+  const hiddenSections = useHiddenSections()
+  // The pane comes with the first message: no button for that moment.
+  const folderInPane =
+    (asideEnabled || (asideAvailable && sending)) &&
+    !hiddenSections.has('project')
+  // Profiles and kits hold only on iii (D2): a harness without them has no
+  // profile picker.
+  const offersAgent =
+    conversationsCtx !== null && !side && harnessControls.profiles
+  const offersMemory =
+    !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
+  // The new composer alone has "Chat options". On a desktop they list what has
+  // no button of its own there; a phone's sheet always has something.
+  const offersOptions =
+    composerChoice === 'rich' &&
+    !side &&
+    (phoneViewport ||
+      offersAgent ||
+      offersMemory ||
+      (offersFolder && !folderRow && !folderInPane))
+  const [folderRequest, setFolderRequest] = useState<FolderRequest>()
+  const askFolder = useCallback(
+    (part: FolderRequest['part']) => {
+      if (folderRow || !folderInPane) {
+        setFolderRequest((current) => ({ seq: (current?.seq ?? 0) + 1, part }))
+        return
+      }
+      setAsideRequest((current) => ({
+        seq: (current?.seq ?? 0) + 1,
+        tab: 'context',
+        section: 'project',
+        folder: part,
+      }))
+    },
+    [folderRow, folderInPane],
   )
 
   useEffect(
@@ -4950,6 +5124,42 @@ export function ChatView({
         keywords: ['provider', 'picker', 'llm', 'switch'],
         run: handleOpenModelPicker,
       },
+      ...(offersOptions
+        ? [
+            {
+              id: 'options',
+              title: 'Chat options',
+              enabled: () => !readOnly,
+              detail: "This chat's agent, memory and other choices",
+              keywords: ['settings', 'agent', 'memory', 'permissions', 'menu'],
+              run: () => setChatOptionsRequest((n = 0) => n + 1),
+            },
+          ]
+        : []),
+      ...(offersFolder
+        ? [
+            {
+              id: 'folder',
+              title: 'Change folder',
+              enabled: () => folderLock === null,
+              detail: 'Pick the folder this chat works in',
+              keywords: ['directory', 'project', 'worktree', 'switch', 'cwd'],
+              run: () => askFolder('folder'),
+            },
+          ]
+        : []),
+      ...(offersBranch
+        ? [
+            {
+              id: 'branch',
+              title: 'Change branch',
+              enabled: () => folderLock === null,
+              detail: "Pick the branch of this chat's folder",
+              keywords: ['git', 'worktree', 'checkout', 'switch'],
+              run: () => askFolder('branch'),
+            },
+          ]
+        : []),
       {
         id: 'stop',
         title: 'Stop generating',
@@ -5011,6 +5221,11 @@ export function ChatView({
     commands,
     composerId,
     handleOpenModelPicker,
+    offersOptions,
+    offersFolder,
+    offersBranch,
+    folderLock,
+    askFolder,
     handleStop,
     working,
     streamingIndicator,
@@ -5023,6 +5238,24 @@ export function ChatView({
     conversation.agentProfile?.name,
   ])
 
+  const worktreePicker = worktreeEnabled
+    ? { enabled: true, onPick: handlePickWorktree }
+    : undefined
+  const folderChoice: ChatFolderChoice | undefined = workingDirEnabled
+    ? {
+        picker: {
+          value: conversationWorkingDir,
+          onChange: handleWorkingDirChange,
+          externalError: folderError,
+          defaultDir: defaultWorkingDir,
+          worktrees: worktreePicker,
+          noProject: workingDirNoProject,
+        },
+        lockReason: folderLock,
+        controls: projectControls,
+      }
+    : undefined
+
   const conversationBodyRef = useRef<HTMLDivElement>(null)
   // The welcome is for a chat that has nothing in it yet: a draft, or a
   // session the person opened that never started. A sub-agent's session
@@ -5030,9 +5263,6 @@ export function ChatView({
   // (a read that times out leaves it "hydrated" and empty): both would
   // otherwise read as a blank new chat, inviting a message into a session
   // that is someone else's work.
-  const transcriptLoadFailed = Boolean(
-    conversationsCtx?.conversationLoadErrors?.[conversation.id],
-  )
   const freshChat =
     conversation.draft === true ||
     (conversation.started !== true &&
@@ -5200,29 +5430,31 @@ export function ChatView({
       onConfirm={startHandoff}
     />
   )
-  // Profiles and kits hold only on iii (D2): a harness without them has no
-  // profile picker.
-  const agentPicker =
-    conversationsCtx && !side && harnessControls.profiles ? (
-      <>
-        <AgentProfilePicker
-          key={conversation.id}
-          systemPrompt={effectiveSystemPrompt}
-          onSystemPromptChange={(next) =>
-            conversationsCtx.setSystemPrompt(conversation.id, next)
-          }
-          agentProfile={conversation.agentProfile}
-          onAgentProfileChange={(next, options) =>
-            conversationsCtx.setAgentProfile(conversation.id, next, options)
-          }
-          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-          selectionLocked={selectionLocked}
-          onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
-        />
-        {handoffDialog}
-        {composerControls?.agent}
-      </>
-    ) : undefined
+  const agentPicker: ComposerHost['options']['agentPicker'] = offersAgent
+    ? (inMenu) => (
+        <>
+          <AgentProfilePicker
+            key={conversation.id}
+            systemPrompt={effectiveSystemPrompt}
+            onSystemPromptChange={(next) =>
+              conversationsCtx.setSystemPrompt(conversation.id, next)
+            }
+            agentProfile={conversation.agentProfile}
+            onAgentProfileChange={(next, options) =>
+              conversationsCtx.setAgentProfile(conversation.id, next, options)
+            }
+            preselectDefaultAgent={
+              conversation.draft === true && !harnessBlocked
+            }
+            selectionLocked={selectionLocked}
+            onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+            inMenu={inMenu}
+          />
+          {handoffDialog}
+          {composerControls?.agent}
+        </>
+      )
+    : undefined
 
   const suggestion = useNextPrompt(
     conversation,
@@ -5341,9 +5573,11 @@ export function ChatView({
         fallback: defaultWorkingDir,
         color: composerProjectColor,
         noProject: workingDirNoProject,
-        worktrees: worktreeEnabled
-          ? { enabled: true, onPick: handlePickWorktree }
-          : undefined,
+        worktrees: worktreePicker,
+        error: folderError,
+        row: folderRow,
+        inPane: folderInPane,
+        request: folderRequest,
         onChange: handleWorkingDirChange,
       },
     },
@@ -5376,17 +5610,16 @@ export function ChatView({
     onBrowseQueued: setBrowsedQueuedId,
     editQueuedRequest,
     options: {
+      menu: { shown: offersOptions, openRequest: chatOptionsRequest },
       permissions: {
         shown: approvalEnabled,
         mode: approvalSettings.settings.mode,
         loading: !approvalSettings.loaded,
+        note: permissionNote,
         onChange: (next) => void approvalSettings.setMode(next),
       },
       memory: {
-        shown:
-          !side &&
-          backend.id === 'real' &&
-          (conversationsCtx?.memoryAvailable ?? false),
+        shown: offersMemory,
         bank: conversation.memoryBank ?? null,
         onChange: (next) =>
           conversationsCtx?.setMemoryBank(conversation.id, next),
@@ -5402,7 +5635,7 @@ export function ChatView({
     workers: {
       actions: composerActions,
       controls: composerControls?.footer,
-      projectControls: composerControls?.project,
+      projectControls,
     },
   }
 
@@ -5765,11 +5998,7 @@ export function ChatView({
                               : undefined
                           }
                           defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
+                          worktreePicker={worktreePicker}
                           observersById={observersById}
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}
@@ -6066,6 +6295,7 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
+              folder={folderChoice}
             />
           </>
         ) : null}

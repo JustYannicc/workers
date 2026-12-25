@@ -872,14 +872,37 @@
   container-type: inline-size;
 }
 
+/* What a fold holds may draw nothing (the default agent, a worker's control
+   with nothing to say): no gap for it either. */
+.composer-shell[data-composer="rich"]
+.composer-fold:not(:has(> :not([data-iii-ui]:empty))) {
+  display: none;
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent. */
-@container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
+   choice stays in each trigger's accessible name. The widths are the row's
+   own, 20px less than the composer's 760 at most, for a row with every
+   control in it. Order: the judge and memory (from the start: unfolded beside
+   the agent's name they leave the model's nothing at 760), the permissions
+   and the ACP agent's mode, the agent, then what the model's button says
+   beside the name. The judge worker's own rule folds its picker at 36rem, too
+   late for a full row. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="controls"]
+    :is(
+      .composer-fold-label,
+      .judge-ui-session-trigger-label,
+      .judge-ui-session-trigger > svg:last-child
+    ),
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 44rem) {
+  .composer-fold[data-fold="permissions"]
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
     display: none;
   }
@@ -890,29 +913,7 @@
   }
 }
 
-@container (max-width: 36rem) {
-  .composer-desktop-toolbar [data-composer-secondary-trait] {
-    display: none;
-  }
-
-  .composer-fold[data-fold="controls"] .composer-fold-label {
-    display: none;
-  }
-}
-
-@container (max-width: 30rem) {
-  /* The effort gives way before the model's name: a squeezed row read
-     "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
-    display: none;
-  }
-
-  /* Then the harness's logo, which the chat's header has too: the name is what
-     the button is for. */
-  .composer-desktop-toolbar [data-model-picker-trigger-icon] {
-    display: none;
-  }
-
+@container (max-width: 40rem) {
   .composer-fold[data-fold="agent"]
     :is(
       .composer-agent-label,
@@ -924,6 +925,34 @@
   .composer-fold[data-fold="agent"] .composer-agent-trigger {
     justify-content: center;
     min-width: 32px;
+  }
+}
+
+@container (max-width: 36rem) {
+  .composer-desktop-toolbar [data-composer-secondary-trait] {
+    display: none;
+  }
+}
+
+/* Two chats side by side: only icons are left, so they close up. (The rich
+   composer has its icons in the row itself, which can only ask how wide the
+   pane is.) */
+@container (max-width: 30rem) {
+  .composer-shell .composer-desktop-toolbar > *,
+  .composer-shell[data-composer="rich"] .composer-desktop-toolbar {
+    gap: 0;
+  }
+
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
+  /* Then the harness's logo, which the chat's header has too: the name is what
+     the button is for. */
+  .composer-desktop-toolbar [data-model-picker-trigger-icon] {
+    display: none;
   }
 }
 
@@ -995,6 +1024,14 @@
    dictate; the toolbar is its containing block, inset by its padding. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
+}
+
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
+@container (max-width: 30rem) {
+  .composer-fold[data-fold="permission-note"] .composer-fold-label {
+    display: none;
+  }
 }
 
 .composer-shell

@@ -27,7 +27,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
@@ -56,6 +58,7 @@ import {
 } from '@/lib/attachments/prompt-clipboard'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -64,6 +67,7 @@ import {
 } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
+import { folderLockReason } from '@/lib/folder-row'
 import type { FunctionEntry } from '@/lib/functions'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -89,6 +93,11 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import {
+  ComposerFolderButton,
+  type FolderRequest,
+  focusProjectControl,
+} from './ComposerFolderButton'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload } from './composer/host'
 import {
@@ -110,7 +119,11 @@ import {
 } from '@/components/shadcn/tooltip'
 import { composerCardClass } from './composer-chrome'
 import { stageComposerHandoff } from './composer-handoff'
-import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
+import {
+  DirectoryPicker,
+  type FolderPickerProps,
+  type WorktreePickerOptions,
+} from './DirectoryPicker'
 import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
@@ -252,6 +265,11 @@ interface ComposerProps {
    * to `true` so existing callers / Storybook keep the picker.
    */
   showPermissionMode?: boolean
+  /**
+   * What holds in a chat the mode above does not decide, shown in its place:
+   * Claude Code's own mode, or that nothing asks.
+   */
+  permissionNote?: PermissionNote | null
   thinkingLevel: ThinkingLevel
   /** This chat's inference speed; shown for models that advertise a tier. */
   speed?: SpeedLevel
@@ -283,7 +301,7 @@ interface ComposerProps {
    * picker (e.g. an embedded/read-only surface).
    */
   workingDirLocked?: boolean
-  /** Stale-dir validation failure; auto-opens the picker with the message. */
+  /** What is wrong with the folder (gone, can't be reached): the row says it. */
   workingDirError?: string | null
   /** Stack default folder — pinned "default" row in the picker. */
   defaultWorkingDir?: string | null
@@ -444,12 +462,21 @@ interface ComposerProps {
   composerControls?: ReactNode
   /**
    * The same slot's `placement: 'project'` controls, rendered in the
-   * working-directory strip right after the folder (so only while that
-   * strip shows).
+   * working-directory strip right after the folder, or with the folder
+   * behind its button and in the phone's sheet once that strip is gone.
    */
   projectControls?: ReactNode
   /** The chat's project colour: the folder chip's folder wears it. */
   projectColor?: ProjectColor
+  /**
+   * Off once the chat has started (`shouldShowFolderRow`): the folder and
+   * its controls are in the Context pane then, or behind one button here.
+   */
+  folderRow?: boolean
+  /** The chat's Context pane has the folder: no button for it here. */
+  folderInPane?: boolean
+  /** An ask from the palette to change the folder or the branch here. */
+  folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
   /**
    * File search under `workingDir` for the `@` / `#` menus. Absent (mock
@@ -556,6 +583,7 @@ export function Composer({
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
+  permissionNote,
   thinkingLevel,
   speed,
   onSpeedChange,
@@ -618,6 +646,9 @@ export function Composer({
   composerControls,
   projectControls,
   projectColor,
+  folderRow = true,
+  folderInPane = false,
+  folderRequest,
   functionEntries,
   searchFiles,
   mentionContext,
@@ -643,6 +674,13 @@ export function Composer({
   }, [])
   const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
+    'settings',
+  )
+  const openMobileSettings = (page: 'settings' | 'permissions') => {
+    setSettingsPage(page)
+    setMobileSettingsOpen(true)
+  }
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(
@@ -1494,12 +1532,47 @@ export function Composer({
     </ComposerAttachmentsContext.Provider>
   )
   const compactRow = compact && mobileLayout
+  // In both phone layouts: a message can be sent from either.
+  const permissionButton =
+    permissionNote || showPermissionMode ? (
+      <PermissionButton
+        note={permissionNote}
+        mode={permissionModeLoading ? null : permissionMode}
+        // A note is explained in the sheet; a mode is picked on its page.
+        onOpen={() =>
+          openMobileSettings(permissionNote ? 'settings' : 'permissions')
+        }
+      />
+    ) : null
   const attachInputRef = useRef<HTMLInputElement>(null)
 
   /* The tray above the card, at every width: the folder, the branch and,
      at its right end, the harness. A phone gets the same layout as the
      desktop, so its toolbar row keeps room for the agent and the model. */
-  const showTray = workingDirShown
+  const showTray = workingDirShown && folderRow
+  const folderPicker: FolderPickerProps = {
+    value: workingDir ?? null,
+    onChange: (dir) => onWorkingDirChange?.(dir),
+    externalError: workingDirError,
+    defaultDir: defaultWorkingDir,
+    worktrees: worktreePicker,
+    noProject: workingDirNoProject,
+  }
+  const trayRef = useRef<HTMLDivElement>(null)
+  const handledFolderRequest = useRef(folderRequest)
+  // The row's picker and the button take the request themselves.
+  useEffect(() => {
+    if (!folderRequest || handledFolderRequest.current === folderRequest) return
+    handledFolderRequest.current = folderRequest
+    if (!showTray) {
+      if (!mobileLayout) return
+      setSettingsPage('settings')
+      setMobileSettingsOpen(true)
+    } else if (folderRequest.part === 'branch') {
+      // After the palette has given the focus back.
+      requestAnimationFrame(() => focusProjectControl(trayRef.current))
+    }
+  }, [folderRequest, showTray, mobileLayout])
 
   return (
     <div
@@ -1516,25 +1589,39 @@ export function Composer({
       {/* The tray above the card: where the message runs — the folder and
  a worker's project controls (the branch). */}
       {showTray ? (
-        <div className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint">
+        <div
+          ref={trayRef}
+          className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint"
+        >
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
             {
               <>
                 <DirectoryPicker
-                  value={workingDir ?? null}
+                  {...folderPicker}
                   color={projectColor}
-                  onChange={(dir) => onWorkingDirChange?.(dir)}
                   locked={workingDirLocked}
                   disabled={optionsDisabled || workingDirPending}
-                  externalError={workingDirError}
-                  defaultDir={defaultWorkingDir}
-                  worktrees={worktreePicker}
-                  noProject={workingDirNoProject}
+                  openRequest={
+                    folderRequest?.part === 'folder'
+                      ? folderRequest.seq
+                      : undefined
+                  }
                   triggerAppearance="chip"
                   popoverAlign="start"
                   className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
                 />
-                {projectControls}
+                <div data-project-controls="" className="contents">
+                  {projectControls}
+                </div>
+                {workingDirError ? (
+                  <span
+                    role="status"
+                    title={workingDirError}
+                    className="min-w-0 truncate text-warn"
+                  >
+                    {workingDirError}
+                  </span>
+                ) : null}
               </>
             }
           </div>
@@ -1589,12 +1676,13 @@ export function Composer({
                 variant="quiet"
                 size="icon-touch"
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => setMobileSettingsOpen(true)}
+                onClick={() => openMobileSettings('settings')}
                 aria-label="attach files, model and settings"
                 className="relative"
               >
                 <Plus className="size-5 shrink-0" aria-hidden />
               </Button>
+              {permissionButton}
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
@@ -1633,12 +1721,13 @@ export function Composer({
                 <Button
                   variant="secondary"
                   size="icon"
-                  onClick={() => setMobileSettingsOpen(true)}
+                  onClick={() => openMobileSettings('settings')}
                   aria-label="attach files, model and settings"
                   className="relative"
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
+                {permissionButton}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
@@ -1687,6 +1776,21 @@ export function Composer({
                   disabled={inputDisabled}
                 />
               ) : null}
+              {workingDirShown &&
+              !showTray &&
+              !folderInPane &&
+              !mobileLayout ? (
+                <ComposerFolderButton
+                  picker={folderPicker}
+                  color={projectColor}
+                  controls={projectControls}
+                  lockReason={folderLockReason({
+                    working: !!isStreaming,
+                    blocked: !!blocked || workingDirPending,
+                  })}
+                  request={folderRequest}
+                />
+              ) : null}
               {composerControls ? (
                 <span
                   className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
@@ -1731,7 +1835,14 @@ export function Composer({
                   />
                 </span>
               ) : null}
-              {showPermissionMode ? (
+              {permissionNote ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="permission-note"
+                >
+                  <PermissionNotePill note={permissionNote} />
+                </span>
+              ) : showPermissionMode ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="permissions"
@@ -1770,6 +1881,7 @@ export function Composer({
 
       <ChatSettingsSheet
         open={mobileSettingsOpen}
+        openAt={settingsPage}
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
@@ -1783,6 +1895,7 @@ export function Composer({
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
+        permissionNote={permissionNote}
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
@@ -1810,6 +1923,7 @@ export function Composer({
         onPermissionModeChange={onPermissionModeChange}
         attachDisabled={inputDisabled}
         controls={composerControls}
+        projectControls={projectControls}
         agentOptions={agentOptions}
         running={!!isStreaming}
         agentOptionsDisabled={blocked}

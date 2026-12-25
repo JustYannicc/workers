@@ -37,6 +37,7 @@ import type { NextPrompt } from '@/hooks/use-next-prompt'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -51,7 +52,9 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import type { AgentInMenu } from '../AgentProfilePicker'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
+import type { FolderRequest } from '../ComposerFolderButton'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
@@ -179,6 +182,17 @@ export interface ComposerFilesHost {
     color?: ProjectColor
     noProject?: { selected: boolean; onSelect: () => void }
     worktrees?: WorktreePickerOptions
+    /** What is wrong with it (gone, can't be reached): the row says it. */
+    error?: string | null
+    /**
+     * Off once the chat has started (`shouldShowFolderRow`): the folder and
+     * its workers' controls are in the Context pane then.
+     */
+    row: boolean
+    /** The Context pane has them. False without a row: the composer offers both. */
+    inPane: boolean
+    /** An ask from the palette to change the folder or the branch here. */
+    request?: FolderRequest
     onChange: (next: string) => void
   }
 }
@@ -238,11 +252,26 @@ export interface ComposerQueueHost {
 
 /** The per-chat choices beside the model. */
 export interface ComposerOptionsHost {
+  /** "Chat options", where a composer has them. */
+  menu: {
+    /**
+     * False: a desktop has a button for every choice of this chat (a side chat
+     * has its model and its permissions, no more).
+     */
+    shown: boolean
+    /** Increment to open them from elsewhere. */
+    openRequest?: number
+  }
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
     mode: PermissionMode
     loading: boolean
+    /**
+     * What holds in a chat the mode does not decide, shown in its place:
+     * Claude Code's own mode, or that nothing asks.
+     */
+    note?: PermissionNote | null
     onChange: (next: PermissionMode) => void
   }
   memory: {
@@ -255,9 +284,11 @@ export interface ComposerOptionsHost {
   agent?: AgentOptionsHandle | null
   /**
    * The agent picker and the workers' `agent` controls. It also applies the
-   * chat's default agent, so mount it once and keep it mounted.
+   * chat's default agent, so mount it once and keep it mounted. With
+   * `inMenu` the chat's options list the agent too, and the picker's own
+   * button goes while there is nothing to choose.
    */
-  agentPicker?: ReactNode
+  agentPicker?: (inMenu?: AgentInMenu) => ReactNode
 }
 
 /** What workers add (`host.chat.registerComposerAction` / `…Control`). */
