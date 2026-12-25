@@ -1730,8 +1730,7 @@ impl Worker {
         }
         let typed = match (self.links.get(id), self.pane(id)) {
             (Some(open), _) => open
-                .say(Some(&turn_id), &prompt)
-                .map(|()| true)
+                .say(Some(&turn_id), &prompt, || self.turn_runs(id, &turn_id))
                 .map_err(|_| "it just ended".to_string()),
             (None, Some(pane)) => pane
                 .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
@@ -3073,8 +3072,14 @@ impl Worker {
             if self.with(&id, |s| s.launching.try_lock().is_err()) == Some(true) {
                 continue;
             }
-            // It says itself when its turn ends, or it does.
-            if self.links.get(&id).is_some() {
+            // Over the stream it says itself when its turn ends. A turn it does
+            // nothing for (its last words were read after that end) ends here.
+            if let Some(open) = self.links.get(&id) {
+                let since = last_activity.max(turn.started_at);
+                let quiet = now_ms().saturating_sub(since) >= IDLE_END_MS;
+                if quiet && !asking && !turn.untyped && !open.at_work() {
+                    self.on_idle(&id).await;
+                }
                 continue;
             }
             let pane = match self.pane(&id) {

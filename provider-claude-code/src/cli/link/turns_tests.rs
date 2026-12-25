@@ -270,6 +270,21 @@ fn stop_says_who_and_gives_back_the_rest() {
         told.all,
         ["m1 says", "m2 unread", "m1 stopped by the person"]
     );
+    // One sent while it stops is none of the stopped turn's.
+    let mut late = Told::running();
+    late.turns.stop();
+    late.steer("b").hear(aborted());
+    late.life("b", "started").done(json!(["b"]));
+    assert_eq!(
+        late.all,
+        [
+            "m1 says",
+            "m1 stopped by the person",
+            "m2 begins",
+            "m2 says",
+            "m2 done"
+        ]
+    );
     // The next one is not stopped by an old press.
     told.all.clear();
     told.send("c").life("c", "started").done(json!(["c"]));

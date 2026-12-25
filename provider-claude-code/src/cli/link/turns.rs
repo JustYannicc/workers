@@ -90,10 +90,11 @@ impl Turns {
     }
 
     /// A message was sent into the running turn, or the one about to begin.
-    /// With none, it gets its own.
+    /// With none, or one that is being stopped, it gets its own.
     pub fn steered(&mut self, uuid: &str) {
         match &mut self.open {
-            Some(open) => open.unread.push(uuid.into()),
+            Some(open) if !self.stopping => open.unread.push(uuid.into()),
+            Some(_) => self.sent(uuid),
             None if self.waiting.is_empty() => self.sent(uuid),
             None => self.early.push(uuid.into()),
         }

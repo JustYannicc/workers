@@ -237,6 +237,18 @@ impl Worker {
         let Some(Some(bg)) = look else {
             return;
         };
+        // Over the stream no screen is in the way.
+        if self.links.get(id).is_some() {
+            let next = self.with(id, |s| match &s.turn {
+                None => Some(Next::Wake),
+                Some(_) if s.steers.is_empty() => take(s),
+                Some(_) => None,
+            });
+            if let Some(next) = next.flatten() {
+                self.go_on(id, next).await;
+            }
+            return;
+        }
         let Some(pane) = self.pane(id).filter(|p| p.alive()) else {
             let next = self.with(id, |s| match (s.behind_starts, &s.turn) {
                 (false, _) => None,

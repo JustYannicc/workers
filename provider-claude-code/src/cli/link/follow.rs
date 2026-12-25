@@ -15,7 +15,12 @@ use crate::cli::accounts;
 use crate::cli::worker::Worker;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
+
+/// How often the transcript is tried before a turn ends without its last words.
+const READS: usize = 200;
+const BETWEEN_READS: Duration = Duration::from_millis(50);
 
 impl Worker {
     /// Follows `open` until Claude Code is gone.
@@ -46,20 +51,19 @@ impl Worker {
                 }
                 Event::Ended => break,
             };
-            self.on_news(&id, news).await;
+            self.on_news(&id, &open, news).await;
         }
         waiting.withdraw_all();
         // First: a turn that starts now starts another.
         self.links.drop_ended(&id, &open);
-        self.on_news(&id, open.gone()).await;
+        self.on_news(&id, &open, open.gone()).await;
         open.end().await;
         tracing::info!(session = %id, "Claude Code ended");
     }
 
-    async fn on_news(self: &Arc<Self>, id: &str, news: Vec<News>) {
+    async fn on_news(self: &Arc<Self>, id: &str, open: &Open, news: Vec<News>) {
         for news in news {
-            // What it said before its end stands in the transcript by now.
-            self.catch_up(id).await;
+            self.read_all(id).await;
             match news {
                 News::Ended(Some(turn), end) if self.turn_is(id, &turn) => {
                     self.on_answered(id, &turn, end).await;
@@ -68,12 +72,17 @@ impl Worker {
                 // Chat, whose answer opened another. The regular look ends the
                 // Chat's turn when Claude Code is gone.
                 News::Ended(_, end) => {
+                    // The Chat's turn is about a message still to be answered:
+                    // this end is not its own.
+                    let current = self.with(id, |s| s.turn_id()).flatten();
+                    if current.as_deref().is_some_and(|turn| open.waits(turn)) {
+                        continue;
+                    }
                     if let End::Failed(failure) = &end {
                         if failure.kind == Kind::Gone {
                             continue;
                         }
-                        let turn = self.with(id, |s| s.turn_id()).flatten();
-                        self.keep_words(id, turn.as_deref(), failure);
+                        self.keep_words(id, current.as_deref(), failure);
                     }
                     self.on_idle(id).await;
                 }
@@ -94,6 +103,19 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Reads what Claude Code said before the end it reports, which stands in
+    /// the transcript by now: read after the turn's end it would open another.
+    /// Another reader may be at it, and slow.
+    async fn read_all(self: &Arc<Self>, id: &str) {
+        for _ in 0..READS {
+            if self.poll_session(id).await {
+                return;
+            }
+            tokio::time::sleep(BETWEEN_READS).await;
+        }
+        tracing::warn!(session = %id, "the transcript could not be read up to the turn's end");
     }
 
     /// Ends the Chat's turn `turn`.

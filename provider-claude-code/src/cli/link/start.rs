@@ -172,7 +172,7 @@ impl Worker {
         let skips = skip::in_flags(&flags);
         let moving = old_folder != start.folder;
         let open = self.links.get(id);
-        if let Some(open) = &open {
+        if let Some(open) = open.as_ref().filter(|open| !open.ending()) {
             let fits = !moving
                 && start.restart.is_none()
                 && launch

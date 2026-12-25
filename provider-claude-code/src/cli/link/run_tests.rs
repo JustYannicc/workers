@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Answers every message with "ok", and one that says `wait` only once it is
-/// stopped. Knows the background session until it is told to stop it.
+/// Answers every message with "ok", one that says `wait` only once it is
+/// stopped, and one that says `busy` after the end of a turn of its own. Knows the background session until it is told to stop it.
 const CLAUDE: &str = r##"#!/bin/bash
 root=ROOT
 echo "$*" >> "$root/calls"
@@ -34,6 +34,11 @@ stop) touch "$root/stopped" ;;
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
     *'"type":"user"'*)
       uuid=$(field uuid)
+      case "$line" in *busy*)
+        printf '{"type":"command_lifecycle","state":"queued","command_uuid":"%s"}\n' "$uuid"
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"The build is done.","num_turns":1,"origin":{"kind":"task-notification"}}'
+        sleep 0.5 ;;
+      esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
       printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
       case "$line" in *wait*) continue ;; esac
@@ -164,5 +169,26 @@ async fn a_claude_that_dies_fails_the_turn_and_the_next_message_starts_another()
     send(&w, "t2", "bake").await;
     assert_eq!(end_of(&w, "t2").await["status"], "completed");
     assert_eq!(starts(&root).len(), 2);
+    w.stop();
+}
+
+// Prevents: a message sent while Claude Code was at something of its own told
+// as answered when that ended.
+#[tokio::test]
+async fn an_end_of_claude_codes_own_turn_is_none_of_a_waiting_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "busy").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    let calls = calls(&w);
+    let at = |found: fn(&(String, Value)) -> bool| calls.iter().position(found);
+    let answered = at(|(function, payload)| {
+        function == "session::append" && payload["message"]["role"] == "assistant"
+    });
+    let ended = at(|(function, payload)| {
+        function == "harness::turn::report" && payload["kind"] == "completed"
+    });
+    assert!(answered.is_some() && answered < ended, "{calls:?}");
     w.stop();
 }

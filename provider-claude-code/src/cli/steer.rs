@@ -177,8 +177,7 @@ impl Worker {
         };
         let typed = match (self.links.get(id), self.pane(id).filter(|p| p.alive())) {
             (Some(open), _) => open
-                .say(None, &text)
-                .map(|()| true)
+                .say(None, &text, || true)
                 .map_err(|_| "Claude Code just ended".to_string()),
             (None, Some(p)) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             (None, Some(p)) => p

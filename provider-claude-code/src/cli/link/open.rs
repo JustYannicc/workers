@@ -8,6 +8,7 @@ use super::process::Running;
 use super::turns::{End, Id, Step, Turns};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -150,6 +151,7 @@ pub struct Open {
     pub link: Link,
     course: Mutex<Course>,
     running: tokio::sync::Mutex<Option<Running>>,
+    ending: AtomicBool,
 }
 
 impl Open {
@@ -158,6 +160,7 @@ impl Open {
             link: running.link.clone(),
             course: Mutex::default(),
             running: tokio::sync::Mutex::new(Some(running)),
+            ending: AtomicBool::new(false),
         }
     }
 
@@ -166,17 +169,36 @@ impl Open {
     }
 
     /// Sends the message of the Chat's turn `turn`, or, with none, one into the
-    /// running turn. Under the lock, so messages arrive in the order Claude
-    /// Code's news of them is read in.
-    pub fn say(&self, turn: Option<&str>, text: &str) -> Result<(), Failed> {
+    /// running turn. False when it is no longer `wanted`: asked under the lock,
+    /// which [`Open::stop`] takes too, so a Stop finds the message or keeps it
+    /// back.
+    pub fn say(
+        &self,
+        turn: Option<&str>,
+        text: &str,
+        wanted: impl FnOnce() -> bool,
+    ) -> Result<bool, Failed> {
         let mut course = self.course();
+        if !wanted() {
+            return Ok(false);
+        }
+        if self.ending() {
+            return Err(Failed::Gone);
+        }
         let line = course.send(Sent {
             turn: turn.map(str::to_string),
             text: text.into(),
             again: false,
             stopped: false,
         });
-        self.link.write(line)
+        self.link.write(line).map(|()| true)
+    }
+
+    /// Whether the message of the Chat's turn `turn` still waits for its answer.
+    pub fn waits(&self, turn: &str) -> bool {
+        let course = self.course();
+        let mut sent = course.sent.values();
+        sent.any(|sent| sent.turn.as_deref() == Some(turn))
     }
 
     /// Stops what runs, for the person. A message sent into it that Claude did
@@ -220,12 +242,19 @@ impl Open {
         course.follow(steps).0
     }
 
-    /// Ends Claude Code and waits until it is gone.
+    /// Ends Claude Code and waits until it is gone, also when somebody else
+    /// began that.
     pub async fn end(&self) {
-        let running = self.running.lock().await.take();
-        if let Some(running) = running {
+        self.ending.store(true, Ordering::SeqCst);
+        let mut running = self.running.lock().await;
+        if let Some(running) = running.take() {
             running.end(PATIENCE).await;
         }
+    }
+
+    /// Whether [`Open::end`] was called: nothing new goes to this one.
+    pub fn ending(&self) -> bool {
+        self.ending.load(Ordering::SeqCst)
     }
 }
 
@@ -254,6 +283,7 @@ mod tests {
                 link,
                 course: Mutex::default(),
                 running: tokio::sync::Mutex::new(None),
+                ending: AtomicBool::new(false),
             };
             Self {
                 open,
@@ -293,8 +323,8 @@ mod tests {
     async fn an_end_names_the_turn_its_message_was_sent_for() {
         let mut claude = Claude::new();
         assert!(!claude.open.at_work());
-        claude.open.say(Some("t1"), "bake").unwrap();
-        assert!(claude.open.at_work());
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
+        assert!(claude.open.at_work() && claude.open.waits("t1"));
         let (uuid, text, priority) = claude.heard().await;
         assert_eq!((text.as_str(), priority), ("bake", None));
         assert!(claude.state(&uuid, "started").is_empty());
@@ -304,6 +334,11 @@ mod tests {
         );
         assert!(!claude.open.at_work());
         assert!(claude.open.course().sent.is_empty());
+        // Kept back: its turn was stopped, or Claude Code is ending.
+        assert_eq!(claude.open.say(Some("t2"), "bake", || false), Ok(false));
+        assert!(!claude.open.at_work());
+        claude.open.end().await;
+        assert!(claude.open.say(Some("t2"), "bake", || true).is_err());
     }
 
     // Prevents: a message sent while Claude worked getting lost, or going out
@@ -311,10 +346,10 @@ mod tests {
     #[tokio::test]
     async fn a_message_dropped_unread_goes_out_once_more_under_a_new_id() {
         let mut claude = Claude::new();
-        claude.open.say(Some("t1"), "bake").unwrap();
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
         let (first, ..) = claude.heard().await;
         claude.state(&first, "started");
-        claude.open.say(None, "with rye").unwrap();
+        claude.open.say(None, "with rye", || true).unwrap();
         let (steered, _, priority) = claude.heard().await;
         assert_eq!(priority.as_deref(), Some("next"));
 
@@ -329,9 +364,9 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_message_ends_its_turn_and_one_sent_into_it_goes_on() {
         let mut claude = Claude::new();
-        claude.open.say(Some("t1"), "bake").unwrap();
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
         let (first, ..) = claude.heard().await;
-        claude.open.say(None, "with rye").unwrap();
+        claude.open.say(None, "with rye", || true).unwrap();
         let (steered, ..) = claude.heard().await;
         // Its answer never comes here: what is written before it counts.
         let stop = tokio::time::timeout(Duration::from_millis(50), claude.open.stop());
@@ -357,11 +392,11 @@ mod tests {
     #[tokio::test]
     async fn an_end_of_claude_code_ends_its_turn_and_sends_nothing() {
         let mut claude = Claude::new();
-        claude.open.say(Some("t1"), "bake").unwrap();
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
         let (uuid, ..) = claude.heard().await;
         // Never begun: the turn's message was not read.
         assert_eq!(claude.open.gone(), [News::Lost(Some("t1".into()))]);
-        claude.open.say(Some("t2"), "bake").unwrap();
+        claude.open.say(Some("t2"), "bake", || true).unwrap();
         let (second, ..) = claude.heard().await;
         assert_ne!(uuid, second);
         claude.state(&second, "started");
