@@ -287,21 +287,21 @@ describe('shouldRingCompletionBell', () => {
 describe('ringForCompletionEvent cross-tab claims', () => {
   it('holds the Web Lock through playback and claims only after success', async () => {
     const storage = memoryStorage()
-    let lockHeld = false
+    const held = new Set<string>()
     const audio = fakeAudioContext(['failure', 'success'], () => {
-      expect(lockHeld).toBe(true)
+      expect(held.size).toBe(1)
     })
     vi.stubGlobal('window', { AudioContext: audio.constructor })
     vi.stubGlobal('localStorage', storage)
     vi.stubGlobal('navigator', {
       locks: {
-        request: async (_name: string, callback: () => Promise<boolean>) => {
-          expect(lockHeld).toBe(false)
-          lockHeld = true
+        request: async (name: string, callback: () => Promise<boolean>) => {
+          expect(held.has(name)).toBe(false)
+          held.add(name)
           try {
             return await callback()
           } finally {
-            lockHeld = false
+            held.delete(name)
           }
         },
       },

@@ -8,6 +8,8 @@
 const CLAIMS_KEY = 'iii-completion-bell-claims'
 const CLAIM_MAX_AGE_MS = 10 * 60 * 1_000
 const LOCK_NAME = 'iii-console-completion-bell'
+/** The remembered claims are one list: one window at a time writes it. */
+const CLAIMS_LOCK_NAME = 'iii-console-completion-bell-claims'
 const CLAIM_DATABASE_NAME = 'iii-completion-bell'
 const CLAIM_STORE_NAME = 'claims'
 const CLAIM_DATABASE_VERSION = 1
@@ -277,10 +279,15 @@ export async function oncePerBrowser(
   if (!locks) return withIndexedDbClaim(eventKey, act)
 
   try {
-    return await locks.request(LOCK_NAME, async () => {
+    // Its own lock: one that waits for a click holds nothing else up.
+    return await locks.request(`${LOCK_NAME}:${eventKey}`, async () => {
       if (hasActiveLocalClaim(eventKey)) return false
       const done = await act()
-      if (done) saveLocalClaim(eventKey)
+      if (done)
+        await locks
+          .request(CLAIMS_LOCK_NAME, () => saveLocalClaim(eventKey))
+          // It is done: failing here must not do it again.
+          .catch(() => saveLocalClaim(eventKey))
       return done
     })
   } catch {
