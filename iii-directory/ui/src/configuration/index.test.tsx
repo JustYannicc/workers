@@ -302,16 +302,35 @@ describe('DirectoryConfigForm numeric editing', () => {
     expect(container.textContent).toContain('Keep this host error')
   })
 
-  it.each([
-    'function_search_judge_timeout_ms',
-    'function_search_judge_min_relevance',
-  ])('clears %s on blur to restore its worker default', async (field) => {
-    const form = await mountConfiguration({ [field]: 1, registry_search: false })
-    const input = form.input(field)
+  it.each(['function_search_judge_timeout_ms', 'function_search_judge_min_relevance'])(
+    'clears %s on blur to restore its worker default',
+    async (field) => {
+      const form = await mountConfiguration({ [field]: 1, registry_search: false })
+      const input = form.input(field)
+      await act(async () => input.focus())
+      await type(input, '')
+      await act(async () => input.blur())
+      expect(form.saved).toHaveBeenCalledExactlyOnceWith({ registry_search: false })
+    },
+  )
+
+  it('saves the phrases of a skill when the field is left, and none when it is emptied', async () => {
+    const form = await mountConfiguration({ registry_search: false, skill_phrases: { mine: ['watch'], other: [] } })
+    const input = form.input('dir-cfg-skill-phrases-mine')
+    expect(input.value).toBe('watch')
+    await act(async () => input.focus())
+    await type(input, 'watch, keep an eye on, ')
+    expect(form.saved).not.toHaveBeenCalled()
+    await act(async () => input.blur())
+    expect(form.saved).toHaveBeenLastCalledWith({
+      registry_search: false,
+      skill_phrases: { mine: ['watch', 'keep an eye on'], other: [] },
+    })
     await act(async () => input.focus())
     await type(input, '')
     await act(async () => input.blur())
-    expect(form.saved).toHaveBeenCalledExactlyOnceWith({ registry_search: false })
+    expect(form.saved).toHaveBeenLastCalledWith({ registry_search: false, skill_phrases: { other: [] } })
+    expect(form.input('dir-cfg-skill-phrases-other').disabled).toBe(true)
   })
 
   it('discards pending input when the host replaces the configured value', async () => {

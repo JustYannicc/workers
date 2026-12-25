@@ -1932,6 +1932,12 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+[data-iii-ui="iii-directory"] .dir-ui-config-phrases {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 360px);
+}
 [data-iii-ui="iii-directory"] .dir-ui-config-number {
   max-width: 180px;
 }
