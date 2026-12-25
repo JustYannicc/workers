@@ -1,7 +1,7 @@
 //! Whether the person trusts a folder, as Claude Code itself keeps it: in
 //! `.claude.json`, under the folder, its Git project, or the project a
-//! worktree belongs to (seen on 2.1.357; a plain folder above does not count).
-//! Anything that cannot be read is a no.
+//! worktree belongs to, and for a folder in no Git project under any folder
+//! above it (seen on 2.1.357). Anything that cannot be read is a no.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -20,9 +20,11 @@ pub fn trusted(state: &Path, folder: &Path) -> bool {
     };
     let project = folder.ancestors().find(|dir| dir.join(".git").exists());
     let main = project.and_then(main_project);
+    let above = folder.ancestors().skip(1).filter(|_| project.is_none());
     [Some(folder.as_path()), project, main.as_deref()]
         .into_iter()
         .flatten()
+        .chain(above)
         .filter_map(Path::to_str)
         .any(|dir| projects[dir]["hasTrustDialogAccepted"] == true)
 }
@@ -67,7 +69,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_counts_by_itself_or_by_its_git_project() {
+    fn a_folder_counts_by_itself_by_its_git_project_or_else_by_one_above() {
         let (_dir, root, state) = home(&["plain", "repo"]);
         fs::create_dir_all(root.join("repo/.git")).unwrap();
         for sub in ["plain/below", "repo/a/b", "other"] {
@@ -75,12 +77,14 @@ mod tests {
         }
         assert!(trusted(&state, &root.join("plain")));
         assert!(trusted(&state, &root.join("repo/a/b")));
-        // As Claude Code: a plain folder says nothing of those below it.
-        assert!(!trusted(&state, &root.join("plain/below")));
+        // As Claude Code, which asks nothing in a plain folder below one.
+        assert!(trusted(&state, &root.join("plain/below")));
         assert!(!trusted(&state, &root.join("other")));
         // Nor does a project of its own inside a trusted one.
-        fs::create_dir_all(root.join("repo/a/.git")).unwrap();
-        assert!(!trusted(&state, &root.join("repo/a/b")));
+        for (project, folder) in [("repo/a", "repo/a/b"), ("plain/below", "plain/below")] {
+            fs::create_dir_all(root.join(project).join(".git")).unwrap();
+            assert!(!trusted(&state, &root.join(folder)), "{folder}");
+        }
     }
 
     // Prevents: a start in a folder the person does not trust.

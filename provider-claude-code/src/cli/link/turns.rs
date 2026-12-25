@@ -246,6 +246,8 @@ impl Turns {
     fn dropped(&mut self, uuid: &str, steps: &mut Vec<Step>) {
         if take(&mut self.waiting, uuid) || take(&mut self.early, uuid) {
             steps.push(Step::Unread(uuid.into()));
+            // Stopped before it began: the next one is not.
+            self.stopping &= self.running();
             return;
         }
         let Some(open) = &mut self.open else {

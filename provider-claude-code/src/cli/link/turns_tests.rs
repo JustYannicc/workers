@@ -285,6 +285,13 @@ fn stop_says_who_and_gives_back_the_rest() {
     told.done(json!(["a"]));
     assert_eq!(told.all, ["m1 says", "m1 stopped by the person"]);
 
+    // Pressed before Claude began it.
+    let mut told = Told::default();
+    told.send("a").turns.stop();
+    told.life("a", "cancelled").send("b");
+    told.life("b", "started").done(json!(["b"]));
+    assert_eq!(told.all, ["m1 unread", "m2 begins", "m2 says", "m2 done"]);
+
     let mut told = Told::default();
     told.turns.stop();
     told.send("a").life("a", "started").done(json!(["a"]));
