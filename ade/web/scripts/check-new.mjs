@@ -10,9 +10,9 @@
  * `--warn` prints the same but never fails.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const root = join(import.meta.dirname, '..')
@@ -51,6 +51,25 @@ export const linters = {
         rule: category,
         message,
       })),
+  /* Our own rules. A disable comment for a rule of the design config is an
+     unknown rule to this one, which ESLint reports under that rule's name. */
+  rules: (cwd) =>
+    report(cwd, 'eslint', [
+      'src',
+      `--config=${join(root, 'eslint.rules.config.mjs')}`,
+      '--format=json',
+    ]).flatMap(({ filePath, messages }) =>
+      messages
+        .filter(
+          ({ ruleId }) => ruleId === null || ruleId.startsWith('console/'),
+        )
+        .map(({ ruleId, line, message }) => ({
+          file: relative(cwd, filePath),
+          line: line ?? 1,
+          rule: ruleId ?? 'parse',
+          message,
+        })),
+    ),
 }
 
 const key = ({ file, rule }) => `${file}\0${rule}`
@@ -96,7 +115,7 @@ function main(args) {
     .toString()
     .trim()
   const warns = args.includes('--warn')
-  const dir = mkdtempSync(join(tmpdir(), 'ade-web-base-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ade-web-base-')))
   let clean = true
   try {
     execFileSync('tar', ['-x', '-C', dir], {
