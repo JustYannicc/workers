@@ -92,6 +92,7 @@ export function ChoicePicker({
       variant="quiet"
       aria-label={label}
       aria-disabled={blocked ? true : undefined}
+      aria-description={blocked?.why}
       disabled={!!busy}
     >
       {icon}

@@ -83,7 +83,14 @@ export function SavedViewsMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="secondary" aria-label="Saved views">
+          <Button
+            variant="secondary"
+            aria-label={
+              picked
+                ? `Saved views: ${picked.name}${changed ? ', changed' : ''}`
+                : 'Saved views'
+            }
+          >
             <Bookmark aria-hidden />
             <span dir="auto" className="max-w-32 truncate">
               {picked?.name ?? 'Views'}

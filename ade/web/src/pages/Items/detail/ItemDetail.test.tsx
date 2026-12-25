@@ -106,6 +106,12 @@ it('names what it is about before it does it, and does it once', async () => {
   ])
     expect(dialog).toContain(fact)
 
+  expect(
+    document
+      .querySelector('[data-agent-confirm]')
+      ?.getAttribute('data-agent-confirm'),
+  ).toBe('Approve #12 in harbor/ferry')
+
   const [confirm] = [
     ...document.querySelectorAll<HTMLElement>('[role=dialog] button'),
   ].filter((node) => node.textContent === 'Approve')

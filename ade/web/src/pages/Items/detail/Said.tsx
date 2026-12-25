@@ -1,8 +1,9 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { FileCode, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
-import { IconButton } from '@/components/ui/IconButton'
+import { Button } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
+import { Hint } from '../list/hint'
 import { MetaLine, PersonLabel } from '../list/presentation'
 import type { OnLines, Talk, TalkReply } from '../types'
 import { Ago } from './Ago'
@@ -100,14 +101,23 @@ export function SaidBody({
       />
       {remove ? (
         <span className="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none">
-          <IconButton
-            label={remove.blocked?.why ?? 'Delete the comment'}
-            size="xs"
-            disabled={!!busy || !!remove.blocked}
-            onClick={() => ask({ action: remove, filled: {}, about: entry.id })}
-          >
-            <Trash2 />
-          </IconButton>
+          <Hint label={remove.blocked?.why ?? 'Delete the comment'}>
+            <Button
+              size="icon-xs"
+              variant="quiet"
+              aria-label="Delete the comment"
+              aria-disabled={remove.blocked ? true : undefined}
+              aria-description={remove.blocked?.why}
+              disabled={!!busy}
+              onClick={
+                remove.blocked
+                  ? undefined
+                  : () => ask({ action: remove, filled: {}, about: entry.id })
+              }
+            >
+              <Trash2 />
+            </Button>
+          </Hint>
         </span>
       ) : null}
     </div>

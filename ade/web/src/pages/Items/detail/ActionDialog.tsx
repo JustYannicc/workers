@@ -46,6 +46,17 @@ export function ActionDialog({
   const { label, danger } = wordsOf(action)
   const [values, setValues] = useState<Extra>(filled)
   const form = useId()
+  // For an agent that works the page: what this button does in the person's
+  // name, as `ConfirmDialog` says it.
+  const what = about
+    ? `a comment on ${item.label}`
+    : action.action === 'delete_branch'
+      ? `the branch ${item.branch?.head} of ${item.label}`
+      : item.label
+  const confirms =
+    danger || action.action === 'approve'
+      ? `${label.split(' ')[0]} ${what} in ${item.scope}`
+      : undefined
 
   const choices = action.choices ?? []
   // The first field that takes the choices has their names.
@@ -158,6 +169,7 @@ export function ActionDialog({
             type="submit"
             form={form}
             variant={danger ? 'destructive' : 'default'}
+            data-agent-confirm={confirms}
             disabled={!ready || !!busy || over}
           >
             {busy
