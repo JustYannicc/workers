@@ -235,19 +235,20 @@ export async function deliverTranscript(
   target?: HTMLElement | null,
   /** Told where the text stands now, for what may still be done with it there. */
   onTyped?: (where: 'field' | 'composer', field: HTMLElement | null, around?: Around) => void,
-  draft?: { place: DraftPlace; heard: string } | null,
+  draft?: { place: DraftPlace; heard: string; lost?(): void } | null,
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
   if (draft) {
     const around = draft.place.around()
-    if (draft.place.insert(fit(text, around), { heard: draft.heard })) {
+    const { heard, lost } = draft
+    if (draft.place.insert(fit(text, around), { heard, ...(lost ? { lost } : {}) })) {
       onTyped?.('composer', null, around)
       if (touch) releaseComposerFocus()
       return 'composer'
     }
-    // Its chat is gone: no other one gets the words.
+    // Its chat is gone or did not take them: no other one gets the words.
     return (await copyText(text)) ? 'clipboard' : 'failed'
   }
   const field = target?.isConnected ? target : editableTarget(deepActiveElement())

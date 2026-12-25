@@ -120,14 +120,17 @@ export function describePlaces(
     return done
   }
   const draft = (id = 'one') => drafts.get(id)
+  const lettersNow = async () => {
+    const place = await hold()
+    const { before, after } = place.around()
+    await run(() => place.release())
+    return before + after
+  }
   /** The caret right before `word`: an editor may show Markdown as letters. */
   const caretBefore = async (word: string) => {
     // Twice: what is shown can depend on where the caret is.
     for (let turn = 0; turn < 2; turn += 1) {
-      const place = await hold()
-      const { before, after } = place.around()
-      await run(() => place.release())
-      await select((before + after).indexOf(word))
+      await select((await lettersNow()).indexOf(word))
     }
   }
 
@@ -250,6 +253,14 @@ export function describePlaces(
     it('gets what is said while the caret is in it', async () => {
       await both()
       await select(6, 6, 'side')
+      await put(await hold(), 'here')
+      expect(drawn()).toEqual(['main ', 'aside here'])
+    })
+
+    it('gets what is said by key after it was used last', async () => {
+      await both()
+      await select(6, 6, 'side')
+      await run(() => (document.activeElement as HTMLElement).blur())
       await put(await hold(), 'here')
       expect(drawn()).toEqual(['main ', 'aside here'])
     })
@@ -455,6 +466,17 @@ export function describePlaces(
         },
       )
 
+      it.each([
+        ['the log', 4, 7, 'Restart the logger first'],
+        ['Hi', 2, 2, 'Hidden files are shown'],
+        ['the log', 4, 7, 'I read the log today'],
+      ])(
+        'takes no part of another sentence for it (%j)',
+        async (text, from, to, now) => {
+          expect(await back(text, from, to, now)).toBe(`${now}X`)
+        },
+      )
+
       it('replaces nothing in one it does not know', async () => {
         const now = 'Please do not forget: Friday'
         expect(await back('Check the disk now', 6, 14, now)).toBe(`${now}X`)
@@ -498,6 +520,33 @@ export function describePlaces(
       await show(chat('two'))
       await put(place, words)
       expect(draft()).toBe(after)
+    })
+
+    it('writes into a numbered list and counts on behind it', async () => {
+      await open('1. Check now\n2. b\n3. c')
+      await caretBefore('now')
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'one\ntwo\n\nthree ')
+      expect(draft()).toBe('1. Check one\n2. two\n3. three now\n4. b\n5. c')
+    })
+
+    it('stays in the item from its second line', async () => {
+      drafts.set('one', '- a\n  b')
+      await open('- a\n  b')
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, ' c\nd')
+      expect(draft()).toBe('- a\n  b c\n  d')
+    })
+
+    it('keeps what stands behind a letter that could be its own mark', async () => {
+      await open('Check now \uE001 and keep this')
+      await caretBefore('now')
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'the log ')
+      expect(draft()).toBe('Check the log now \uE001 and keep this')
     })
 
     it('keeps a file behind the place that is right behind it', async () => {
@@ -552,11 +601,30 @@ export function describePlaces(
       expect(draft()).toBe('- Check now\n- two')
     })
 
-    it('DI53: stays in its quote', async () => {
-      await open('> Check now')
-      await select((box().textContent ?? '').length - 3)
-      await put(await hold(), 'the log ')
-      expect(draft()).toBe('> Check the log now')
+    it('DI53: stays in its quote, and out of what is behind it', async () => {
+      await open('> Check\n\nafter it')
+      await caretBefore('after it')
+      await select((await lettersNow()).indexOf('Check') + 5)
+      await put(await hold(), ' the log.\nAnd the disk.')
+      expect(draft()?.replace(/\n>\n/, '\n')).toBe(
+        '> Check the log.\n> And the disk.\n\nafter it',
+      )
+    })
+
+    it('counts on in a numbered list', async () => {
+      await open('1. Check now\n2. b')
+      await caretBefore('now')
+      await put(await hold(), 'one\ntwo\nthree ')
+      expect(draft()).toBe('1. Check one\n2. two\n3. three now\n4. b')
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('1. Check now\n2. b')
+    })
+
+    it('stays in an inner list over an empty line', async () => {
+      await open('- a\n  - bb\n- d')
+      await select((await lettersNow()).indexOf('bb') + 2)
+      await put(await hold(), ' one\n\ntwo')
+      expect(draft()).toBe('- a\n  - bb one\n  - two\n- d')
     })
 
     it('stays in inline code', async () => {

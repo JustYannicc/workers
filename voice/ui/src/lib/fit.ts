@@ -21,17 +21,19 @@ const OPENS = /(?:[\s([{<@#/\\_-]|(?:^|\s)[$£])$/u
 const CLOSES = /^(?:[\s,;:!?…)\]}>%]|\.(?![\p{L}\p{N}_]))/u
 /** Opening quotes with what closes each, in English, German, French and Swiss text. */
 const QUOTES: [string, string][] = [['„', '“”'], ['“', '”'], ['‚', '‘’'], ['‘', '’'], ['«', '»'], ['»', '«'], ['‹', '›'], ['›', '‹']]
-/** The same on either side: the second one closes. */
+/** The same on either side, one or several: the second one closes. */
 const PAIRED = ['"', '`', '*', '~']
 /** French: `l'avion`, `qu'il`. */
 const ELISION = /(?:^|[^\p{L}])(?:[cdjlmnst]|(?:jus|lors|puis|quoi)?qu)['’]$/iu
 /** A line that so far is only the mark of a list, a task, a heading or a quote. */
 const MARKER = /(?:^|\n)[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+|>[ \t]*)$/u
 const SENTENCE_END = /[.!?…。！？]["'’”»)\]]*$/u
-/** A dot after these ends no sentence. */
-const SHORT = /(?:^|[\s(])(?:etc|e\.g|i\.e|vs|approx|mr|mrs|ms|dr|prof|st|usw|bzw|ca|evtl|ggf|inkl|nr|z\.\s?B|d\.\s?h|u\.\s?a)\.$/iu
-/** After `J.` and `no.` it may. */
+/** With these the dot belongs to the word: `etc.`, `p.m.`, `U.S.`, `z. B.`. */
+const SHORT = /(?:^|[\s(])(?:etc|vs|approx|mr|mrs|ms|dr|prof|st|inc|ltd|corp|usw|bzw|ca|evtl|ggf|inkl|nr|vgl|sog|bzgl|\p{L}\.(?:\s?\p{L}\.)*\s?\p{L})\.$/iu
+/** After any of them a sentence may end, also after `J.` and `no.`. */
 const MAYBE_SHORT = /(?:^|[\s(])(?:(?!I\.)\p{L}|[Nn]o)\.$/u
+/** Nothing of this says whether a sentence ended before it. */
+const SMILEYS = /(?:[\s\uFE0F\u200D]|\p{Extended_Pictographic}|\p{Emoji_Modifier})+$/u
 /** A path, an address or a file: written as it is. */
 const LITERAL = /[/\\@_]|:\S|\.[\p{L}\p{N}]/u
 const TITLE = /^(?:Mr|Mrs|Ms|Dr|Prof|St)\.?$/
@@ -43,47 +45,77 @@ const ENGLISH = new Set(
   'the and is are were to of it that this with for you i not have has would can could should do does did what when where which who how then there they we he she be been but if on at from by or as please let'.split(' '),
 )
 const GERMAN = new Set(
-  'der die das den dem des und ist sind war nicht ein eine einen einem einer zu mit auf für von ich du er sie es wir ihr auch noch aber oder wenn dann dass wie wer wo schon mal bitte habe hat haben wird werden kann soll muss im zum zur bei nach über mir mich dir dich'.split(' '),
+  'der die das den dem des beim und ist sind war nicht ein eine einen einem einer zu mit auf für von ich du er sie es wir ihr auch noch aber oder wenn dann dass wie wer wo schon mal bitte habe hat haben wird werden kann soll muss im zum zur bei nach über mir mich dir dich'.split(' '),
 )
 
-/**
- * English, as far as its small words tell; those both have (was, will, an, am)
- * tell nothing. German's nouns have capitals, so there a capital stays.
- */
-function isEnglish(text: string): boolean {
-  let english = 0
-  let german = /[äöüß]/i.test(text) ? 1 : 0
+/** Above zero for English, below for German, as far as small words tell. */
+function leaning(text: string): number {
+  let english = /[äöüß]/i.test(text) ? -1 : 0
   for (const word of text.toLowerCase().match(/\p{L}+/gu) ?? []) {
     if (ENGLISH.has(word)) english += 1
-    if (GERMAN.has(word)) german += 1
+    if (GERMAN.has(word)) english -= 1
   }
-  return english > german
+  return english
 }
 
+/**
+ * What was said counts first, then what stands before it. Words both have
+ * (was, will, an, am) tell nothing. German's nouns have capitals, so there,
+ * and where nothing tells, a capital stays.
+ */
+const isEnglish = (heard: string, before: string): boolean => (leaning(heard) || leaning(before)) > 0
+
 const lineOf = (before: string): string => before.slice(before.lastIndexOf('\n') + 1)
+
+/** What would close each quote that is open at the end of `line`, the inner one last. */
+function openQuotes(line: string): string[] {
+  const open: string[] = []
+  for (const [part] of line.matchAll(/([`*~"])\1*|[^`*~"]/gu)) {
+    const inner = open.at(-1)
+    // In code nothing else counts.
+    if (inner?.startsWith('`') && part !== inner) continue
+    if (inner?.includes(part)) open.pop()
+    else if (PAIRED.includes(part[0])) open.push(part)
+    else {
+      const closing = QUOTES.find(([opening]) => opening === part)?.[1]
+      if (closing) open.push(closing)
+    }
+  }
+  return open
+}
+
+/** Straight single quotes are apostrophes too: one opens at a word's start only. */
+const singleOpen = (line: string): boolean =>
+  (line.match(/(?:^|[\s([{])'(?=\S|$)/gu)?.length ?? 0) > (line.match(/\S'(?=[\s.,;:!?)\]}]|$)/gu)?.length ?? 0)
+
+/** The mark at the edge of what stands before, whole: `**` is one. */
+const markBefore = (before: string): string => /([`*~"])\1*$/u.exec(before)?.[0] ?? before.at(-1) ?? ''
+const markAfter = (after: string): string => /^([`*~"])\1*/u.exec(after)?.[0] ?? after[0] ?? ''
 
 /** Whether `mark`, standing right behind `before`, closes what was opened there. */
 function closesQuote(mark: string, before: string): boolean {
   const line = lineOf(before)
-  if (PAIRED.includes(mark)) return (line.match(new RegExp(`\\${mark}+`, 'g'))?.length ?? 0) % 2 === 1
-  const isOpen = ([opening, closing]: [string, string]) => {
-    const at = line.lastIndexOf(opening)
-    return closing.includes(mark) && at >= 0 && ![...closing].some((each) => line.indexOf(each, at + 1) >= 0)
-  }
+  if (mark === "'") return singleOpen(line) || /\S$/u.test(line)
+  if (openQuotes(line).at(-1)?.includes(mark)) return true
   // An apostrophe closes nothing and opens nothing: it belongs to its word.
-  return QUOTES.some(isOpen) || !QUOTES.some(([opening]) => opening === mark)
+  return !PAIRED.includes(mark[0]) && !QUOTES.some(([opening]) => opening === mark)
 }
 
 const isQuote = (mark: string): boolean =>
-  PAIRED.includes(mark) || QUOTES.some(([opening, closing]) => opening === mark || closing.includes(mark))
+  mark === "'" || PAIRED.includes(mark[0]) || QUOTES.some(([opening, closing]) => opening === mark || closing.includes(mark))
 
 function begins(before: string): 'a sentence' | 'in one' | 'perhaps' {
   // A file or a mention leads the line; the sentence begins behind it.
   const line = lineOf(before).replace(/\uFFFC/gu, '')
   if (/^\s*$/u.test(line) || MARKER.test(line)) return 'a sentence'
-  const said = line.trimEnd()
-  if (!SENTENCE_END.test(said) || SHORT.test(said)) return 'in one'
-  return MAYBE_SHORT.test(said) ? 'perhaps' : 'a sentence'
+  const mark = markBefore(line)
+  // Behind an opening quote either is right: what was quoted decides.
+  if (isQuote(mark) && !closesQuote(mark, line.slice(0, -mark.length))) return 'perhaps'
+  const said = line.replace(SMILEYS, '')
+  if (/[([{]$/u.test(said)) return begins(said.slice(0, -1)) === 'in one' ? 'in one' : 'perhaps'
+  if (said === '') return 'a sentence'
+  if (!SENTENCE_END.test(said)) return 'in one'
+  return SHORT.test(said) || MAYBE_SHORT.test(said) ? 'perhaps' : 'a sentence'
 }
 
 /** It stands with a capital in the middle of a sentence: a name. */
@@ -109,14 +141,16 @@ function withCase(text: string, { before, after }: Around): string {
   const bare = word.replace(/\.$/, '')
   const keeps =
     /^I(?:['’]\p{L}+)?$/u.test(bare) || TITLE.test(word) || ALWAYS_CAPITAL.test(bare) || isName(bare, [before, after, text])
-  if (keeps || !isEnglish(`${before.slice(-300)} ${text}`)) return text
+  if (keeps || !isEnglish(text, before.slice(-300))) return text
   return first.toLowerCase() + rest
 }
 
-function withoutStop(text: string, after: string): string {
+function withoutStop(text: string, { before, after }: Around): string {
   const next = /^[ \t]*(.)/u.exec(after)?.[1] ?? ''
   if (/[.!?]/.test(next)) return text.replace(/(?<![.!?…])[.!?]$/u, '')
   if (!/[\p{Ll},;:)]/u.test(next) || SHORT.test(text)) return text
+  // A sentence of its own in brackets keeps its stop.
+  if (next === ')' && begins(before) !== 'in one') return text
   return text.replace(/(?<![.!?…])\.$/u, '')
 }
 
@@ -130,24 +164,28 @@ export function fit(heard: string, around: Around): string {
   // Inside a word it is a part of it.
   if (WORD.test(left) && WORD.test(right) && !SPACELESS.test(left)) return text
 
-  text = withoutStop(withCase(text, around), after)
+  text = withoutStop(withCase(text, around), around)
 
+  const [marked, marks] = [markBefore(before), markAfter(after)]
   // Between two of the same, `**|**`, it is what they are there for.
-  const wrapped = left === right && PAIRED.includes(left)
+  const wrapped = marked === marks && (PAIRED.includes(left) || left === "'")
+  // In a path, `src/|/index.ts`, nothing is parted.
+  const glued = left !== '' && !/\s/u.test(left) && /^(?:[/\\]|\.[\p{L}\p{N}_])/u.test(after)
   const runsOn =
     !left ||
     wrapped ||
     OPENS.test(before) ||
-    (isQuote(left) && !closesQuote(left, before.slice(0, -1))) ||
+    (isQuote(marked) && !closesQuote(marked, before.slice(0, -marked.length))) ||
     ELISION.test(before) ||
-    /^[,.;:!?…)\]}]/u.test(text) ||
+    /^(?:[,;:!?…)\]}]|\.(?![\p{L}\p{N}_]))/u.test(text) ||
     SPACELESS.test(left) ||
     SPACELESS.test(text[0])
   const closes =
     !right ||
     wrapped ||
+    glued ||
     CLOSES.test(after) ||
-    (isQuote(right) && closesQuote(right, before)) ||
+    (isQuote(marks) && closesQuote(marks, before)) ||
     SPACELESS.test(right) ||
     SPACELESS.test(text.at(-1) ?? '')
   return `${runsOn ? '' : ' '}${text}${closes ? '' : ' '}`

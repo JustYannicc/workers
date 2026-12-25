@@ -14,6 +14,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { copyText } from '@iii-dev/console-ui/format'
 import { useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
@@ -78,6 +79,12 @@ export function installDictationKeys(host: Host, controller: DictationController
     target = null
     const said = controller.lastSaid()
     const place = held.take()
+    const tell = (copied: boolean) =>
+      controller.tell(
+        copied
+          ? 'The text did not reach the chat you dictated in. It is in your clipboard.'
+          : `The text did not reach the chat you dictated in. You said: ${text}`,
+      )
     void deliverTranscript(
       host,
       text,
@@ -89,14 +96,9 @@ export function installDictationKeys(host: Host, controller: DictationController
         // The clean-up may have changed only what the sentence around it does.
         if (tidied !== raw) asSaid.begin({ text: tidied, raw }, where, typedInto, around.before)
       },
-      place && { place, heard: said?.raw ?? text },
+      place && { place, heard: said?.raw ?? text, lost: () => void copyText(text).then(tell) },
     ).then((delivered) => {
-      if (!place || delivered === 'composer') return
-      controller.tell(
-        delivered === 'clipboard'
-          ? 'The chat you dictated in is gone. The text is in your clipboard.'
-          : `The chat you dictated in is gone. You said: ${text}`,
-      )
+      if (place && delivered !== 'composer') tell(delivered === 'clipboard')
     })
   }
   const keyToggle = () => {

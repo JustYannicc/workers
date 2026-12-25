@@ -47,6 +47,16 @@ describe('spaces', () => {
     ['run `npm test`|', 'again', 'run `npm test` again'],
     ['so **|**', 'bold', 'so **bold**'],
     ['it costs $|', '50', 'it costs $50'],
+    ['This is **important**|', 'and urgent.', 'This is **important** and urgent.'],
+    ['an ~~old~~|', 'one', 'an ~~old~~ one'],
+    ['run ``a`b``|', 'again', 'run ``a`b`` again'],
+    ['Sie sagte »Ja« und »|«', 'nein', 'Sie sagte »Ja« und »nein«'],
+    ["He said '|' and left", 'yes', "He said 'yes' and left"],
+    ["He said 'yes'|", 'and left', "He said 'yes' and left"],
+    ["It's|", 'fine', "It's fine"],
+    ['src/|/index.ts', 'components', 'src/components/index.ts'],
+    ['src/|.ts', 'main', 'src/main.ts'],
+    ['open the|', '.env file', 'open the .env file'],
   ])('%j and %j read %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)
   })
@@ -87,6 +97,14 @@ describe('capitals', () => {
     ['He said no. |', 'The log is fine.', 'He said no. The log is fine.'],
     ['So do I. |', 'The log is fine.', 'So do I. The log is fine.'],
     ['Ask J. |', 'Smith about the log.', 'Ask J. Smith about the log.'],
+    ['Ask Dr. |', 'Miller about the log.', 'Ask Dr. Miller about the log.'],
+    ['“|”', 'The server is down.', '“The server is down.”'],
+    ['Done. "|"', 'The server is down.', 'Done. "The server is down."'],
+    ['(|)', 'The server is down.', '(The server is down.)'],
+    ['The log (|)', 'The new one', 'The log (the new one)'],
+    ['Done! 🎉 |', 'The server is down.', 'Done! 🎉 The server is down.'],
+    ['Nice 🎉 |', 'And thanks.', 'Nice 🎉 and thanks.'],
+    ['It took 200 ms. |', 'The log is fine.', 'It took 200 ms. The log is fine.'],
     ['|', 'src/main.ts is broken', 'src/main.ts is broken'],
     ['Done. |', 'https://example.com is up', 'Done. https://example.com is up'],
   ])('%j and %j read %j', (draft, heard, text) => {
@@ -97,6 +115,7 @@ describe('capitals', () => {
     ['Bitte schau dir |', 'Das Protokoll an.', 'Bitte schau dir Das Protokoll an.'],
     ['Ich habe den |', 'Hund gesehen.', 'Ich habe den Hund gesehen.'],
     ['Thomas will an |', 'Ostern kommen.', 'Thomas will an Ostern kommen.'],
+    ['Login with Google |', 'Fehler beim Start.', 'Login with Google Fehler beim Start.'],
   ])('leaves German as it was written: %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)
   })
@@ -114,6 +133,8 @@ describe('the full stop', () => {
     ['Check the log|', 'and go home.', 'Check the log and go home.'],
     ['Check | and go', 'the log...', 'Check the log... and go'],
     ['Take | and go', 'bread, milk, etc.', 'Take bread, milk, etc. and go'],
+    ['Meet me at | and then go', '5 p.m.', 'Meet me at 5 p.m. and then go'],
+    ['He works at | and likes it', 'the Acme Inc.', 'He works at the Acme Inc. and likes it'],
     ['I said | and left', 'is it done?', 'I said is it done? and left'],
     ['Ich nehme | und gehe', 'Das Brot.', 'Ich nehme Das Brot und gehe'],
     ['One. | Three.', 'Two.', 'One. Two. Three.'],

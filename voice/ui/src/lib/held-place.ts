@@ -12,7 +12,7 @@ import { deepActiveElement, editableTarget, isChatComposer } from './focus-targe
 export interface DraftPlace {
   around(): Around
   /** False when the chat is gone: nothing was written. */
-  insert(text: string, dictation?: { heard: string }): boolean
+  insert(text: string, dictation?: { heard: string; lost?(): void }): boolean
   release(): void
 }
 

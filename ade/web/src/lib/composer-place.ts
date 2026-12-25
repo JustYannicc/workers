@@ -9,8 +9,11 @@
  * text comes.
  */
 
-import { copyTextToClipboard } from '@/lib/clipboard'
-import { composerTarget } from './composer-insert'
+import {
+  composerTarget,
+  composerUsedLast,
+  forgetComposer,
+} from './composer-insert'
 
 export interface PlaceAround {
   before: string
@@ -22,6 +25,21 @@ export interface PlaceAround {
 /** The text was spoken; `heard` is what the recogniser wrote. */
 export interface Dictation {
   heard: string
+  /**
+   * The text was taken and still has nowhere to go: it waited for a queued
+   * message to leave the box, and the chat was deleted.
+   */
+  lost?(): void
+}
+
+/**
+ * A letter to stand at a place while a draft is written out or read. A private
+ * one, and none that `text` has: pasted text can hold any.
+ */
+export function markFor(text: string): string {
+  let code = 0xe001
+  while (text.includes(String.fromCharCode(code))) code += 1
+  return String.fromCharCode(code)
 }
 
 /** What `host.chat.holdPlace` answers. */
@@ -109,13 +127,14 @@ export function connectStoredDrafts(next: StoredDrafts): () => void {
 }
 
 /**
- * The same place in what the draft is now. Text may have come before or behind
- * the one it was in; in any other the place is not known, and guessing would
- * put words into somebody's sentence, or in place of it.
+ * The same place in what the draft is now, where that still holds the whole
+ * draft it was in, on lines of its own: text was put before or behind it. In
+ * any other the place is not known, and guessing would write into somebody's
+ * sentence.
  */
 function placeIn(text: string, saved: SavedPlace | null): SavedPlace | null {
   if (!saved || saved.text === text) return saved
-  const at = saved.text === '' ? -1 : text.indexOf(saved.text)
+  const at = saved.text === '' ? -1 : `\n${text}\n`.indexOf(`\n${saved.text}\n`)
   if (at < 0 || text.indexOf(saved.text, at + 1) >= 0) return null
   const lead = text.slice(0, at)
   const tail = text.slice(at + saved.text.length)
@@ -151,7 +170,10 @@ export function registerPlaceKeeper(
     if (!place.here && keeper.chatId !== undefined) takeOver(place, keeper)
   }
   return () => {
-    if (keepers.get(composerId) === keeper) keepers.delete(composerId)
+    if (keepers.get(composerId) === keeper) {
+      keepers.delete(composerId)
+      forgetComposer(composerId)
+    }
     for (const place of [...held]) {
       if (place.keeper !== keeper) continue
       // A queued message in the editor is not the draft: that one is stored.
@@ -163,9 +185,8 @@ export function registerPlaceKeeper(
       place.keeper = null
       if (place.waiting) {
         held.delete(place)
-        // Its chat was deleted: whoever spoke was told it had arrived.
         if (!writeStored(place, place.waiting.text)) {
-          void copyTextToClipboard(place.waiting.text)
+          place.waiting.dictation?.lost?.()
         }
       }
     }
@@ -180,8 +201,23 @@ export function flushPlaces(composerId: string): void {
     if (place.keeper !== keeper || !place.waiting) continue
     const { text, dictation } = place.waiting
     held.delete(place)
-    place.here?.insert(text, dictation)
+    if (!putInEditor(place, text, dictation)) dictation?.lost?.()
     place.here?.release()
+  }
+}
+
+/** Put it into the editor. One that refuses must not take the words with it. */
+function putInEditor(
+  place: Held,
+  text: string,
+  dictation?: Dictation,
+): boolean {
+  try {
+    place.here?.insert(text, dictation)
+    return place.here !== null
+  } catch (error) {
+    console.error('the text did not go into the draft', error)
+    return false
   }
 }
 
@@ -198,17 +234,53 @@ function storedPlace(
     : { text, before: text, after: '', found: false }
 }
 
-/** What a new line starts with to stay in the list or quote `line` is in. */
-function continued(line: string): string {
-  const [, quote, indent, number, dot, space, task] =
-    line.match(
-      /^((?:[ \t]*>[ \t]?)*)([ \t]*)(?:[-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?/,
-    ) ?? []
-  if (space === undefined) return line.match(/^(?:[ \t]*>[ \t]?)*/)?.[0] ?? ''
+const ITEM =
+  /^((?:[ \t]*>[ \t]?)*)([ \t]*)(?:[-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?/
+
+/** What the `count`th line below `line` starts with to stay in its list or quote. */
+export function continued(line: string, count = 1): string {
+  const [, quote, indent, number, dot, space, task] = line.match(ITEM) ?? []
+  // Not the item's first line: the same indentation keeps it in there.
+  if (space === undefined) {
+    return line.match(/^(?:[ \t]*>[ \t]?)*[ \t]*/)?.[0] ?? ''
+  }
   const marker = number
-    ? `${Number(number) + 1}${dot}`
+    ? `${Number(number) + count}${dot}`
     : line.slice((quote + indent).length)[0]
   return `${quote}${indent}${marker}${space}${task ? '[ ] ' : ''}`
+}
+
+/** Spoken lines behind `before`, and what is `after` them with its numbers right. */
+function inLines(
+  before: string,
+  words: string,
+  after: string,
+): { lines: string; after: string } {
+  const line = before.slice(before.lastIndexOf('\n') + 1)
+  if (isInCode(before) || continued(line) === '') return { lines: words, after }
+  // An empty item or quoted line would end the list.
+  const [first, ...rest] = words.split(/\n+/)
+  const lines = [first, ...rest.map((each, i) => continued(line, i + 1) + each)]
+  const [, quote = '', indent = '', number] = line.match(ITEM) ?? []
+  if (number === undefined || rest.length === 0) {
+    return { lines: lines.join('\n'), after }
+  }
+  let next = Number(number) + rest.length
+  let listed = true
+  const [own, ...below] = after.split('\n')
+  const numbered = below.map((each) => {
+    const item = each.match(ITEM)
+    const same = item?.[1] === quote && item[2] === indent && item[3]
+    if (listed && same) {
+      next += 1
+      const at = (quote + indent).length
+      return each.slice(0, at) + next + each.slice(at + String(item[3]).length)
+    }
+    // Deeper lines belong to an item; anything else ends the list.
+    listed &&= /^[ \t]/.test(each.slice(quote.length + indent.length))
+    return each
+  })
+  return { lines: lines.join('\n'), after: [own, ...numbered].join('\n') }
 }
 
 const isInCode = (before: string) =>
@@ -217,11 +289,8 @@ const isInCode = (before: string) =>
 function writeStored(place: Held, words: string): boolean {
   const at = storedPlace(place)
   if (!at || place.chatId === undefined || !drafts) return false
-  const { text, before, after, found } = at
-  const line = before.slice(before.lastIndexOf('\n') + 1)
-  const lines = isInCode(before)
-    ? words
-    : words.replaceAll('\n', `\n${continued(line)}`)
+  const { text, before, found } = at
+  const { lines, after } = inLines(before, words, at.after)
   const next = before + lines + after
   const moved = [...(drafts.places(place.chatId) ?? [])].map(
     ([id, offset]): [string, number] => [
@@ -281,7 +350,10 @@ export function typesOutside(box: Element | null): boolean {
  */
 export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
   const id =
-    (near ? keeperBeside(near) : null) ?? keeperInFocus() ?? composerTarget()
+    (near ? keeperBeside(near) : null) ??
+    keeperInFocus() ??
+    composerUsedLast(keepers.keys()) ??
+    composerTarget()
   const keeper = id === null ? undefined : keepers.get(id)
   const here = keeper?.hold()
   if (!id || !keeper || !here) return null
@@ -341,12 +413,12 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
           place.waiting = { text, ...(dictation ? { dictation } : {}) }
           return true
         }
-        place.here?.insert(text, dictation)
+        const done = putInEditor(place, text, dictation)
         // Who writes in another field by now goes on writing there.
         const { keeper: box } = place
-        if (box && !typesOutside(box.element())) box.focus()
+        if (done && box && !typesOutside(box.element())) box.focus()
         release()
-        return true
+        return done
       }
       const written = there === 'no' && writeStored(place, text)
       release()
