@@ -11,6 +11,7 @@ import {
 } from '@/components/shadcn/tooltip'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { sendBinding, useSendKey } from '@/lib/send-key'
+import { ResumeGlyph } from '../../ChatGlyphs'
 import { SendLockLatch, SendLockStrike } from '../send-lock/SendLockLatch'
 import type { SendLock } from '../send-lock/use-send-lock'
 
@@ -22,6 +23,8 @@ interface SendButtonProps {
   queues: boolean
   disabled: boolean
   lock?: SendLock
+  resume?: () => void
+  resuming?: boolean
   onSend: () => void
   onStop: () => void
 }
@@ -34,6 +37,8 @@ export function SendButton({
   queues,
   disabled,
   lock,
+  resume,
+  resuming,
   onSend,
   onStop,
 }: SendButtonProps) {
@@ -53,6 +58,26 @@ export function SendButton({
           <Square aria-hidden className="fill-current" />
         )}
       </Action>
+    )
+  }
+  if (resume && !hasContent && !streaming) {
+    // It sends nothing that is written here, so the lock doesn't hold it.
+    return (
+      <SendLockLatch lock={lock}>
+        <Action
+          label="resume"
+          tooltip="Resume"
+          variant="default"
+          disabled={disabled || resuming === true}
+          onClick={resume}
+        >
+          {resuming ? (
+            <Loader2 aria-hidden className="animate-spin" />
+          ) : (
+            <ResumeGlyph />
+          )}
+        </Action>
+      </SendLockLatch>
     )
   }
   const platform = shortcutPlatform()

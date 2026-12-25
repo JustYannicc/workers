@@ -4,6 +4,31 @@
 
 ### Added
 
+- **Nothing queued starts by itself after a worker's restart.** When the worker
+  of another harness restarts or stays away in the middle of a turn, what the
+  person queued is held, as when the harness itself starts again, and goes out
+  with Resume or their next message. Before, the next message started at once,
+  or was written into the chat as failed while the worker was away.
+- **A stopped or failed chat can go on, in every harness.** `harness::resume
+  { session_id, turn_id? }`, internal, starts a turn that goes on where the last
+  one stopped, after a Stop, any error or the step limit, and then releases the
+  held messages. The person's last message is handed over again only when the
+  agent never got it. `harness::resume::get` says beforehand whether it can and
+  how. `harness::retry` stays, for a failed turn only.
+- **What a person queued no longer sends itself after a restart.** A message
+  sent with `options.hold_on_restart` that still waits in the queue when the
+  harness starts again is held (`harness::status` → `queued[].held`): no turn
+  reads it until `harness::resume_queued { session_id }`, new and internal, or
+  the person's next message (one that only answers an open card does not).
+  Without the option nothing changes.
+- **A Stop can leave the queue where it is.** `harness::stop_and_hold
+  {session_id, on_their_way?}`, internal, holds those messages the same way and
+  then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
+  those messages too, instead of writing them into the chat unanswered. In a chat
+  another harness runs, every stop holds all that waits: its end used to start the
+  next message. An agent that is stopped in its own terminal counts, unless its
+  worker says with `stopped_by` that it only moves to another account (`switch`), or
+  that the agent ended its turn by itself (`agent`).
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

@@ -69,6 +69,8 @@ export function RichComposerFromProps(props: Props) {
       stop: props.onStop ?? nothing,
       streaming: props.isStreaming ?? false,
       stopping: props.stopping ?? false,
+      resume: props.onResume,
+      resuming: props.resuming,
       queueWhileStreaming: props.queueWhileStreaming ?? false,
       submitBlocked: props.submitBlocked ?? false,
       holdSubmit: props.holdSubmit ?? false,

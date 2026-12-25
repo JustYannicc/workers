@@ -169,6 +169,11 @@ export interface ComposerSendHost {
    */
   submit: (payload: ComposerSubmitPayload) => void
   stop: () => void
+  /** The chat stopped before it was done and can go on: with nothing
+      written, the send button does that. Enter never does. */
+  resume?: () => void
+  /** Resume was pressed and is not answered yet. */
+  resuming?: boolean
   /** A turn is running. */
   streaming: boolean
   /** A stop was asked for and has not landed yet. */

@@ -298,6 +298,35 @@ describe.each([
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 
+  it('an empty box resumes by its button, locked or not, never by Enter', async () => {
+    const onResume = vi.fn()
+    const resume = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="resume"]')
+    for (const locked of [false, true]) {
+      if (locked) await act(async () => toggleSendLock('chat'))
+      await render({ initialText: '', onResume })
+      expect(latch()).toBe(locked ? 'closed' : 'open')
+      expect(resume()?.disabled).toBe(false)
+      // Nothing to strike through: it is no send button now.
+      expect(resume()?.querySelectorAll('svg')).toHaveLength(1)
+      await key('Enter')
+      expect(onResume).not.toHaveBeenCalled()
+      await act(async () => resume()?.click())
+      expect(onResume).toHaveBeenCalledOnce()
+      onResume.mockClear()
+    }
+    expect(onSubmit).not.toHaveBeenCalled()
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await render({ onResume })
+    expect(resume()).toBeNull()
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="sending is locked"]',
+      )?.disabled,
+    ).toBe(true)
+  })
+
   it('leaves Stop alone', async () => {
     toggleSendLock('chat')
     const onStop = vi.fn()

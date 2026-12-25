@@ -310,6 +310,13 @@ export interface QueuedMessagePreview {
   channel?: QueuedMessageChannel
   /** The row's origin as queued; `{notification: true}` marks a notification. */
   origin?: unknown
+  /** Held since the harness started again or a Stop: sent on `resumeQueued`, or with
+   *  the person's next message, never by itself. */
+  held?: boolean
+  /** Its client shows held messages, so a Stop can hold it (`stopAndHold`). */
+  canHold?: boolean
+  /** `text` is all there is to the message, so a new text can replace it. */
+  plain?: boolean
 }
 
 export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'
@@ -330,6 +337,24 @@ export interface ContextUsageReport {
    * them. Absent from an older harness.
    */
   autocompact?: SnapshotAutocompact | null
+}
+
+/** What `harness::resume::get` says of a chat. */
+export interface ResumeState {
+  /** Set when it can: the agent goes on, gets the message it never had, or
+   *  only held messages are sent. */
+  how: 'continue' | 'resend' | 'release' | null
+  /** The turn this is about, for {@link ChatBackend.resumeTurn}. */
+  turnId: string | null
+  /** A usage limit stands in the way until then (epoch ms). */
+  untilMs: number | null
+}
+
+export interface ResumeOptions {
+  turnId: string | null
+  /** What the composer shows now; absent leaves the last turn's. */
+  model?: ModelId
+  thinkingLevel?: ChatStreamOptions['thinkingLevel']
 }
 
 export interface ChatBackend {
@@ -383,9 +408,22 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle; rejects when it could not be read.
+   * tab's sends. With no turn running, those left are `held` or about to
+   * be read; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /**
+   * Send what the harness holds (`harness::resume_queued`);
+   * resolves to how many messages that were.
+   */
+  resumeQueued?(sessionId: string): Promise<number>
+  /** Whether a chat that stopped can go on, and how (`harness::resume::get`). */
+  resumeState?(sessionId: string): Promise<ResumeState>
+  /**
+   * The person's Resume (`harness::resume`): the chat goes on where it
+   * stopped, then what the harness holds is sent.
+   */
+  resumeTurn?(sessionId: string, options: ResumeOptions): Promise<void>
   /** Resolves once the engine can be reached: at once while it is. */
   connected?(): Promise<void>
   /**
@@ -413,7 +451,8 @@ export interface ChatBackend {
    * (`harness::unqueue`). Lets the composer pull a queued message back for
    * editing without the old version also draining into the transcript. A row
    * that already drained is a harmless no-op, and resolves `false` (the
-   * message went to the agent).
+   * message went to the agent). Rejects when it cannot be told where the
+   * message is: it may have been taken out.
    */
   removeQueued?(sessionId: string, entryId: string): Promise<boolean>
   /**
@@ -441,7 +480,7 @@ export interface ChatBackend {
       attachedImages?: HarnessImageBlock[]
       attachedFiles?: PlacedFileBlock[]
     },
-  ): Promise<void>
+  ): Promise<boolean>
   /**
    * Observe `harness::on-message-queued` for a session: called when any
    * client's message parks in the server-side queue mid-stream — the signal
@@ -533,6 +572,13 @@ export interface ChatBackend {
    * harness keeps running the turn to completion.
    */
   abortRun?(sessionId: string): Promise<void>
+  /**
+   * Stop that leaves the queue where it is, `held` (`harness::stop_and_hold`).
+   * `onTheirWay`: entry ids of messages whose send has not answered yet; they
+   * are held when they arrive. Only with `stopAndHold` (`useChatCapabilities`).
+   * Resolves to false when the turn is stopped but the queue is not held.
+   */
+  stopAndHold?(sessionId: string, onTheirWay: string[]): Promise<boolean>
   /** Read-only, server-budgeted preview; never calls a summarizer or writes history. */
   previewModelSwitch?(
     sessionId: string,
