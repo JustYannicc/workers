@@ -3849,6 +3849,10 @@ async fn settle_unreseeded(
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    // Its finalizer left that to the turn that never came.
+    if failed {
+        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     let error = record.result_error.as_deref().filter(|_| failed);
     deps.events
@@ -4176,6 +4180,8 @@ async fn finalize_completed(
         }
     }
     let drained_message = drained_message || late;
+    // An answer got through: the chat stands at no usage limit any more.
+    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     // A side chat's summary turn (chat-projects §2.2): its reply joins
     // `side_chat_summaries` before clients hear the turn completed.
     crate::side_chat::record_summary_reply(session, record).await;
@@ -4531,6 +4537,11 @@ async fn finalize_failed(
         }
     }
     let drained_message = drained_message || late;
+    // Before the parent and the event hear of the failure. The turn a drained
+    // message gets decides at its own end.
+    if !drained_message {
+        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     deps.cancels.clear(&record.turn_id);
     let mut entry = json!({
@@ -4981,6 +4992,8 @@ pub(crate) async fn finalize_cancelled(
             tracing::warn!(session_id = %record.session_id, %error, "could not mark the stopped turn as continuing");
         }
     }
+    // Whoever stops a chat does not want it to start by itself.
+    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
     deps.events

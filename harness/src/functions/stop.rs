@@ -72,6 +72,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     for node in &tree.sessions {
         let mut asked_at = asked_at;
         deps.cancels.note_stop(&node.session_id, asked_at);
+        // One that waits for its usage limit has no turn to stop. After the
+        // note: a turn that is just ending into such a wait reads it.
+        Box::pin(crate::limit_wait::stopped(deps, &node.session_id, None)).await;
         let read =
             crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
                 .await;
