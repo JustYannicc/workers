@@ -111,6 +111,9 @@ pub struct Entry {
     /// harness::waiting::stop, which then gets `asked`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_first: bool,
+    /// Why the last stop of it failed, where its worker says so afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_error: Option<String>,
     #[serde(skip)]
     #[schemars(skip)]
     end: Option<End>,
@@ -145,6 +148,7 @@ impl Entry {
             server_id: None,
             can_stop: end.is_some(),
             ask_first: false,
+            stop_error: None,
             end,
         }
     }
@@ -167,6 +171,9 @@ pub struct ListResponse {
     pub waiting: bool,
     /// The harness's clock, for how long something has lasted.
     pub now_ms: i64,
+    /// When the turn that runs now began. What came after it is the turn's own work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_started_ms: Option<i64>,
     /// What needs a person first, then the oldest first.
     pub items: Vec<Entry>,
     /// What could not be read. An empty list with something here is not "nothing".
@@ -196,7 +203,8 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
         Vec::new()
     });
     let mut items = subagents(session_id, &bindings, &children);
-    let started = join_all(items.iter().map(|item| started_at(deps, item))).await;
+    let started = join_all(items.iter().map(|item| started_at(deps, item)));
+    let (started, turn_started_ms) = tokio::join!(started, running_since(deps, session_id));
     for (item, started) in items.iter_mut().zip(started) {
         item.since_ms = started.or(item.since_ms);
     }
@@ -223,6 +231,7 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     Ok(ListResponse {
         waiting: items.iter().any(|item| item.state == State::Waiting),
         now_ms: now,
+        turn_started_ms,
         items,
         unknown,
     })
@@ -289,6 +298,18 @@ async fn started_at(deps: &Deps, item: &Entry) -> Option<i64> {
     }
     let foreign = super::ext_turn::get_record(deps, session_id).await;
     foreign.ok().flatten().map(|turn| turn.started_at)
+}
+
+/// When the turn that runs in the session began; `None` while none does.
+pub(super) async fn running_since(deps: &Deps, session_id: &str) -> Option<i64> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    if let Ok(Some(turn)) = turn {
+        return (!turn.status.is_terminal()).then_some(turn.created_at);
+    }
+    let foreign = super::ext_turn::get_record(deps, session_id).await;
+    let running = foreign.ok().flatten().filter(|t| !t.status.is_terminal());
+    running.map(|turn| turn.started_at)
 }
 
 /// Whether `b` still has to tell the agent something. A child's report is not among
@@ -420,7 +441,7 @@ pub async fn stop(
                 observer_id,
                 session_id: Some(session_id.clone()),
             };
-            observers_list::dispose(deps, req).await?.removed
+            observers_list::dispose_quietly(deps, req).await?.removed
         }
         End::Job { namespace, job_id } => {
             let payload = json!({ "job_id": job_id });

@@ -2985,10 +2985,10 @@ observer" mark); new transcript records use the
 custom type `observer_fired`.
 
 `harness::waiting::list { session_id }` (internal) is what a chat waits for, in one
-list for every client: `{ waiting, now_ms, items, unknown? }`. An item is a sub-agent,
+list for every client: `{ waiting, now_ms, turn_started_ms?, items, unknown? }`. An item is a sub-agent,
 a command, an observer, a timer or a card that needs a person, a sub-agent's card also
 in the conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?,
-session_id?, server_id?, can_stop, ask_first? }`. `state` is `waiting` (the agent goes on by itself
+session_id?, server_id?, can_stop, ask_first?, stop_error? }`. `state` is `waiting` (the agent goes on by itself
 after it; `waiting` at the top says whether there is one), `running` (nobody waits for
 it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
 there). `unknown` names what could not be read, so that a client never takes a failed
@@ -3006,7 +3006,10 @@ line, which can hold a password. No event says that a command or a
 harness's own sub-agent has ended: read the list every few seconds while it has one. `harness::waiting::stop { session_id, id }`
 (internal) ends one item that says `can_stop`, and answers `{ stopped }`. One with
 `ask_first` ends something iii did not start as well: the person is asked, and the
-call says `asked: true`, else it is refused (`ask_first`).
+call says `asked: true`, else it is refused (`ask_first`). An observer or timer stopped this way does not tell
+the agent, which would start it: with nothing left to wait for, the chat ends as
+stopped. A turn that runs is told. `turn_started_ms` is when the running turn began;
+what is younger is that turn's own work.
 
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under
