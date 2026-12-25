@@ -13,6 +13,7 @@ import {
   $setSelection,
   createEditor,
   type ElementNode,
+  HISTORIC_TAG,
   HISTORY_PUSH_TAG,
   type LexicalEditor,
   type LexicalNode,
@@ -435,10 +436,21 @@ function putWords(
   const shown = () => whole.slice(at.from, at.to)
   const wordings = new Map([[shown(), text]])
   const now = () => (at.to > at.from ? (wordings.get(shown()) ?? null) : null)
+  // Undo and redo go back to exactly these drafts. Their letters alone would
+  // not tell an "uh" that comes back from one the person typed.
+  const states = [{ whole, at }]
   const listen = () =>
-    editor.registerUpdateListener(({ editorState, prevEditorState }) => {
+    editor.registerUpdateListener(({ editorState, prevEditorState, tags }) => {
       const next = editorState.read(() => $flat().text)
       if (next === whole) return
+      const known = tags.has(HISTORIC_TAG)
+        ? lastOf(states, (state) => state.whole === next)
+        : undefined
+      if (known) {
+        at = known.at
+        whole = next
+        return
+      }
       const change = changeOf(
         whole,
         next,
@@ -454,11 +466,13 @@ function putWords(
     replace(next) {
       if (now() === null) return
       stop()
+      states.push({ whole, at })
       const { from, to } = at
       const end = write(next, at, (first, last) => first >= from && last <= to)
       at = { from, to: end }
       whole = read()
       wordings.set(shown(), next)
+      states.push({ whole, at })
       stop = listen()
     },
     release: () => stop(),
