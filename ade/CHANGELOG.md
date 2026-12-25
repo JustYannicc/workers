@@ -122,6 +122,8 @@
 - **Your editor opens files on another machine over SSH.** Set the SSH host under "Editor
   settings…" in the same menu. When the engine's address is another machine, the first open asks
   for it. VS Code and Cursor need their Remote SSH extension.
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
