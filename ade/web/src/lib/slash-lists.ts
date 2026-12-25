@@ -149,15 +149,18 @@ function readCommands(agent: string | null): Promise<unknown> {
 /**
  * The worker command `text` leads with in a chat of `harness`. Reads the lists
  * when they don't have it: no menu may have opened yet (a draft from before a
- * reload, a paste), or its worker started since.
+ * reload, a paste), or its worker started since. `unread`: they could not be
+ * read, so nobody knows whether it is one.
  */
 export async function findListedWorkerCommand(
   text: string,
   harness: string | undefined,
   page: readonly SlashCommand[],
-): Promise<FoundWorkerCommand | null> {
+): Promise<FoundWorkerCommand | 'unread' | null> {
   const word = leadingCommand(text)?.word
   if (!word || word.startsWith(SKILL_PREFIX)) return null
+  // Nobody has to be asked whose these are.
+  if (takenNames(page, [])?.has(word)) return null
   const agent = agentOf(harness)
   const taken = () =>
     takenNames(page, agent ? listOf(`harness:${agent}`).entries : [])
@@ -175,7 +178,17 @@ export async function findListedWorkerCommand(
   })
   await Promise.race([readCommands(agent), tooLong])
   clearTimeout(timer)
-  return find()
+  const found = find()
+  if (found || taken()?.has(word)) return found
+  // One that is only slow to come again still has what it had.
+  const unread = ({ entries, failed, loading }: SlashList<unknown>) =>
+    failed || (loading && !entries)
+  if (unread(listOf(WORKERS))) return 'unread'
+  // The agent's names are missing, and a worker has this one.
+  const shared = listOf<WorkerCommand>(WORKERS).entries?.some(
+    ({ name }) => `/${name}` === word,
+  )
+  return agent && shared && unread(listOf(`harness:${agent}`)) ? 'unread' : null
 }
 
 export interface SlashEntries {
