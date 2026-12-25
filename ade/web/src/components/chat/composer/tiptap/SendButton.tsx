@@ -11,6 +11,8 @@ import {
 } from '@/components/shadcn/tooltip'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { sendBinding, useSendKey } from '@/lib/send-key'
+import { ResumeGlyph } from '../../ChatGlyphs'
+import { useStopLanded } from '../../use-stop-landed'
 import { SendLockLatch, SendLockStrike } from '../send-lock/SendLockLatch'
 import type { SendLock } from '../send-lock/use-send-lock'
 
@@ -22,6 +24,8 @@ interface SendButtonProps {
   queues: boolean
   disabled: boolean
   lock?: SendLock
+  resume?: () => void
+  resuming?: boolean
   onSend: () => void
   onStop: () => void
 }
@@ -34,10 +38,17 @@ export function SendButton({
   queues,
   disabled,
   lock,
+  resume,
+  resuming,
   onSend,
   onStop,
 }: SendButtonProps) {
   const sendKey = useSendKey()
+  const { stopClicked, isForStop } = useStopLanded({
+    running: streaming,
+    resumable: !!resume && !streaming,
+    hasText: hasContent,
+  })
   if (streaming && !(queues && hasContent)) {
     return (
       <SendLockLatch lock={lock} sends={false}>
@@ -46,12 +57,37 @@ export function SendButton({
           tooltip={stopping ? 'Stopping' : 'Stop generating'}
           variant="destructive"
           disabled={stopping}
-          onClick={onStop}
+          onClick={() => {
+            stopClicked()
+            onStop()
+          }}
         >
           {stopping ? (
             <Loader2 aria-hidden className="animate-spin" />
           ) : (
             <Square aria-hidden className="fill-current" />
+          )}
+        </Action>
+      </SendLockLatch>
+    )
+  }
+  if (resume && !hasContent && !streaming) {
+    // It sends nothing that is written here, so the lock doesn't hold it.
+    return (
+      <SendLockLatch lock={lock} sends={false}>
+        <Action
+          label="resume"
+          tooltip="Resume"
+          variant="default"
+          disabled={disabled || resuming === true}
+          onClick={() => {
+            if (!isForStop(true)) resume()
+          }}
+        >
+          {resuming ? (
+            <Loader2 aria-hidden className="animate-spin" />
+          ) : (
+            <ResumeGlyph />
           )}
         </Action>
       </SendLockLatch>
@@ -74,7 +110,9 @@ export function SendButton({
         tooltip={`${streaming ? 'Queue message' : 'Send message'} · ${keys}`}
         variant={hasContent ? 'default' : 'secondary'}
         disabled={disabled || lock?.on === true}
-        onClick={onSend}
+        onClick={() => {
+          if (!isForStop(false)) onSend()
+        }}
       >
         {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}
         <SendLockStrike />

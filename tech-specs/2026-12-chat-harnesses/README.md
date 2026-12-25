@@ -490,6 +490,9 @@ describe function:
 { session_id, turn_id,
   kind: "progress" | "completed",
   status?: "completed" | "cancelled" | "failed",   // kind completed; absent means completed
+  stopped_by?: "person" | "switch" | "agent",      // status cancelled without harness::stop: after "switch" (the
+                                                   // worker moves the chat to another account) and "agent" (it ended
+                                                   // its turn by itself) the queue goes on, else what waits is held
   reason?, result_error?,
   error_kind?: "auth_required" | "agent_exited" | "agent_stalled" | "worker_restarted",
   context?: { used: number, size: number },        // tokens in the window, the window
@@ -578,7 +581,9 @@ stopped reads `running`), `open_asks`, `result_error`, `stop_reason`,
 `account {id, source}` and a context snapshot with `total = used`,
 `usable = size`, `free = size - used`. `harness::stop` reads the record first,
 sets `stopping`, calls `<ns>::harness::cancel` without waiting, and arms the
-Stop deadline. Queued messages run after a stop, as in iii.
+Stop deadline. What waits in the queue then is held, whoever stopped the turn:
+no message from before a stop runs by itself. The person's next message takes
+the held ones along, and so does `harness::resume_queued`.
 
 The timers:
 

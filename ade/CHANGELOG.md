@@ -30,6 +30,13 @@
 
 ### Added
 
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. It stays away while a question
+  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.

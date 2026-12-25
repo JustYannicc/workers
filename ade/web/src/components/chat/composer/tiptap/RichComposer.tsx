@@ -183,6 +183,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       queues={send.queueWhileStreaming}
       disabled={!state.canSend}
       lock={lock}
+      resume={send.resume}
+      resuming={send.resuming}
       onSend={submit}
       onStop={send.stop}
     />

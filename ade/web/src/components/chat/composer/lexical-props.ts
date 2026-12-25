@@ -81,6 +81,8 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
 
     onSubmit: send.submit,
     onStop: send.stop,
+    onResume: send.resume,
+    resuming: send.resuming,
     isStreaming: send.streaming,
     stopping: send.stopping,
     queueWhileStreaming: send.queueWhileStreaming,

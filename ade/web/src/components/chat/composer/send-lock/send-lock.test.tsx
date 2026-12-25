@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { saveSendKey } from '@/lib/send-key'
 import { Composer } from '../../Composer'
+import { stopPutsTextBack } from '../../use-stop-landed'
 import { RichComposerFromProps } from '../tiptap/like-classic/props.fixture'
 import { LONG_PRESS_MS, SHIFT_PREVIEW_DELAY_MS } from './SendLockLatch'
 import {
@@ -358,6 +359,88 @@ describe.each([
     await render()
     await key('l', { altKey: true, code: 'KeyL', isComposing: true })
     expect(isSendLocked('chat')).toBe(false)
+  })
+
+  it('an empty box resumes by its button, locked or not, never by Enter', async () => {
+    let now = 100_000
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const onResume = vi.fn()
+    const resume = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="resume"]')
+    for (const locked of [false, true]) {
+      if (locked) await act(async () => toggleSendLock('chat'))
+      await render({ initialText: '', onResume })
+      expect(latch()).toBe(locked ? 'closed' : 'open')
+      expect(resume()?.disabled).toBe(false)
+      // Nothing to strike through: it is no send button now.
+      expect(resume()?.querySelectorAll('svg')).toHaveLength(1)
+      await key('Enter')
+      expect(onResume).not.toHaveBeenCalled()
+      now += 500
+      await act(async () => resume()?.click())
+      expect(onResume).toHaveBeenCalledOnce()
+      onResume.mockClear()
+    }
+    // A long press there is no lock.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => {
+      const event = new MouseEvent('pointerdown', { bubbles: true })
+      Object.assign(event, { pointerType: 'touch' })
+      resume()?.dispatchEvent(event)
+      vi.advanceTimersByTime(LONG_PRESS_MS)
+    })
+    expect(latch()).toBe('closed')
+    vi.useRealTimers()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await render({ onResume })
+    expect(resume()).toBeNull()
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="sending is locked"]',
+      )?.disabled,
+    ).toBe(true)
+    clock.mockRestore()
+  })
+
+  it('a second click on Stop neither resumes nor sends', async () => {
+    let now = 200_000
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const onResume = vi.fn()
+    const click = (label: string) =>
+      act(async () =>
+        document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click(),
+      )
+    const props = { initialText: '', onStop: vi.fn() }
+    await render({ ...props, isStreaming: true })
+    await click('stop generating')
+    await render(props)
+    // The server offers it once the turn has ended.
+    now += 2_000
+    await render({ ...props, onResume })
+    now += 400
+    await click('resume')
+    expect(onResume).not.toHaveBeenCalled()
+    now += 200
+    await click('resume')
+    expect(onResume).toHaveBeenCalledOnce()
+
+    // The text a Stop takes out of the queue comes with a new composer.
+    await render({ ...props, isStreaming: true })
+    await click('stop generating')
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    now += 2_000
+    stopPutsTextBack()
+    await render({ ...props, initialText: 'Queued' })
+    now += 400
+    await click('send message')
+    expect(onSubmit).not.toHaveBeenCalled()
+    now += 200
+    await click('send message')
+    expect(onSubmit).toHaveBeenCalledOnce()
+    clock.mockRestore()
   })
 
   it.each([false, true])(
