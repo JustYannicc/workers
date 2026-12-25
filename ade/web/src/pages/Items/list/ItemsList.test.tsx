@@ -315,7 +315,7 @@ it('opens the row a pasted address means, and searches nothing', async () => {
     },
   })
   await act(async () => host.querySelector('input')?.dispatchEvent(paste))
-  expect(onSelect.mock.calls[0][0].key).toBe('48')
+  expect(onSelect.mock.calls[0][0].row.key).toBe('48')
   expect(paste.defaultPrevented).toBe(true)
 })
 

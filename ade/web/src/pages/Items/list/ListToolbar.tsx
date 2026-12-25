@@ -45,7 +45,7 @@ export function ListToolbar({
   /** The sources the list asks now. */
   asked: readonly WorkerSource[]
   onChange: (view: View) => void
-  /** Opens the row an address or a number means; false when none is loaded. */
+  /** Opens what an address, or the number of a loaded row, means. */
   onOpen: (text: string) => boolean
 }) {
   const sort =

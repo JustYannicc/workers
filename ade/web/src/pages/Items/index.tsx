@@ -15,8 +15,9 @@ import { cn } from '@/lib/utils'
 import { lookAgain } from './api/fresh'
 import { useItemSources, useItemsChange, useItemWorkers } from './api/queries'
 import { ItemDetail } from './detail/ItemDetail'
+import type { OpenItem } from './list/address'
 import { ItemsList } from './list/ItemsList'
-import type { ItemKind, ItemRow } from './types'
+import type { ItemKind } from './types'
 
 /** Below this width an open item takes the list's place. */
 const NARROW = 860
@@ -49,7 +50,7 @@ export default function ItemsPage({
   const { sources, failed } = useItemSources(kind, workers, visible)
   useItemsChange(kind, workers, visible)
   const reading = useIsFetching({ queryKey: ['items'] }) > 0
-  const [open, setOpen] = usePaneState<ItemRow | null>(
+  const [open, setOpen] = usePaneState<OpenItem | null>(
     `items:${kind}:${paneId}`,
     null,
   )
@@ -136,13 +137,15 @@ export default function ItemsPage({
               <PageMain
                 data-item-pane=""
                 tabIndex={-1}
-                aria-label={`${open.label} ${open.title}`}
+                aria-label={
+                  open.row ? `${open.row.label} ${open.row.title}` : 'Item'
+                }
               >
                 <ItemDetail
                   key={open.id}
                   worker={open.worker}
                   id={open.id}
-                  row={open}
+                  row={open.row}
                   visible={visible}
                   onClose={() => setOpen(null)}
                 />

@@ -1,11 +1,12 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import type { WorkerSource } from '../api/queries'
 import { useItemList } from '../api/use-item-list'
 import type { ItemKind, ItemRow, Problem } from '../types'
+import { itemAt, type OpenItem } from './address'
 import { EmptyList, ListGhost } from './EmptyList'
 import { placeNames } from './FiltersMenu'
 import { ItemGroups } from './ItemGroups'
@@ -34,6 +35,12 @@ import {
   unsupportedLines,
 } from './words'
 
+const openRow = (row: ItemRow): OpenItem => ({
+  worker: row.worker,
+  id: row.id,
+  row,
+})
+
 export function ItemsList({
   kind,
   workers,
@@ -50,7 +57,7 @@ export function ItemsList({
   sourceProblems: readonly (Problem & { worker: string })[]
   visible: boolean
   selectedId: string | null
-  onSelect: (row: ItemRow) => void
+  onSelect: (item: OpenItem) => void
 }) {
   const [view, setView] = useKeptView(kind)
   const typed = parseQuery(view.query)
@@ -131,6 +138,10 @@ export function ItemsList({
     return its ? sourceName(its, sources) : row.host
   }
 
+  const openThis = useCallback(
+    (row: ItemRow) => onSelect(openRow(row)),
+    [onSelect],
+  )
   const clear = () => setView(cleared(kind, view))
 
   return (
@@ -147,8 +158,9 @@ export function ItemsList({
           onChange={setView}
           onOpen={(text) => {
             const row = findRow(list.rows, text)
-            if (row) onSelect(row)
-            return row !== null
+            const found = row ? openRow(row) : itemAt(text, sources)
+            if (found) onSelect(found)
+            return found !== null
           }}
         />
         <ProblemStrip lines={lines} />
@@ -173,7 +185,7 @@ export function ItemsList({
               text={typed.text}
               selectedId={selectedId}
               serviceOf={serviceOf}
-              onSelect={onSelect}
+              onSelect={openThis}
             />
             {hasMore ? (
               <div className="flex flex-col items-center gap-1.5 px-3 pt-4 text-xs text-ink-faint">
