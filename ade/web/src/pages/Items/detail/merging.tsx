@@ -178,6 +178,7 @@ export function MergeMenu({
             closeOnClick={isArmed}
             disabled={!!busy || !!why}
             data-agent-confirm={`${label} ${item.label} in ${item.scope}`}
+            aria-description={`${methodLabel(method)}: ${item.label} in ${item.scope}, commit ${item.branch?.head_sha.slice(0, 7)} into ${item.branch?.base}.`}
             {...second.props(
               action.action,
               () => void run(action, mergeInput(action, method, on)),
