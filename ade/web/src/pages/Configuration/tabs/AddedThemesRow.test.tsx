@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { readAppearance, writeAppearance } from '@/lib/appearance-prefs'
 import { addedThemes, deleteHere, saveHere } from '@/lib/theme/library'
 import { AddedThemesRow } from './AddedThemesRow'
 ;(
@@ -139,4 +140,25 @@ it('replaces what has the name when the person answers', async () => {
   await press('Replace Nord')
   expect(addedThemes().map(({ name }) => name)).toEqual(['North', 'Nord'])
   expect(addedThemes()[0].dark).toEqual(first.dark)
+})
+
+it("deletes a theme, with an agent's look of it, and sends the focus on", async () => {
+  await choose({ 'nord.json': nord('#2e3440') })
+  const [theme] = addedThemes()
+  act(() => void writeAppearance({ agentLook: { id: theme.id, theme } }))
+  await press('Delete Nord')
+  const sure = await vi.waitFor(() => {
+    const button = [...document.querySelectorAll('button')].find(
+      (one) => one.textContent === 'Delete',
+    )
+    if (!button) throw new Error('no question yet')
+    return button
+  })
+  await act(async () => sure.click())
+  await vi.waitFor(() => {
+    expect(addedThemes()).toEqual([])
+    expect(readAppearance().agentLook).toBeNull()
+    expect(document.activeElement?.textContent).toBe('Make a theme')
+  })
+  expect(said()).toContain('“Nord” is deleted.')
 })

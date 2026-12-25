@@ -10,7 +10,7 @@
 //! an offered theme and no other.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -224,6 +224,18 @@ fn unreadable(path: &Path, error: &dyn std::fmt::Display) -> Refused {
     Refused::Unavailable("the themes file can't be read; the ADE worker's log says why".into())
 }
 
+async fn read_themes(dir: &Path) -> Result<Vec<Theme>, Refused> {
+    let path = dir.join(THEMES_FILE);
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(&path, &error)),
+    };
+    serde_json::from_slice::<Document>(&bytes)
+        .map(|document| document.themes)
+        .map_err(|error| unreadable(&path, &error))
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Document {
     themes: Vec<Theme>,
@@ -257,28 +269,17 @@ impl ThemeStore {
         self.changed.send_replace(());
     }
 
-    pub async fn path(&self) -> PathBuf {
-        self.place.dir().await.join(THEMES_FILE)
-    }
-
     /// The stored themes. A file that can't be read is an error and is left as
     /// it is: unlike the layout beside it, it is somebody's work.
     pub async fn load(&self) -> Result<Vec<Theme>, Refused> {
-        let path = self.path().await;
-        let bytes = match tokio::fs::read(&path).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(unreadable(&path, &error)),
-        };
-        serde_json::from_slice::<Document>(&bytes)
-            .map(|document| document.themes)
-            .map_err(|error| unreadable(&path, &error))
+        read_themes(&self.place.dir().await).await
     }
 
-    async fn store(&self, themes: Vec<Theme>) -> Result<(), Refused> {
+    /// `dir` is the one the themes were read from: it can move in between.
+    async fn store(&self, dir: &Path, themes: Vec<Theme>) -> Result<(), Refused> {
         let body = serde_json::to_vec_pretty(&Document { themes })
             .map_err(|error| Refused::Unavailable(error.to_string()))?;
-        replace_file(&self.place.dir().await, THEMES_FILE, &body)
+        replace_file(dir, THEMES_FILE, &body)
             .await
             .map_err(|error| {
                 tracing::warn!(%error, "themes not saved");
@@ -306,7 +307,8 @@ impl ThemeStore {
         }
         theme.offered = false;
         let _guard = self.write_lock.lock().await;
-        let mut themes = self.load().await?;
+        let dir = self.place.dir().await;
+        let mut themes = read_themes(&dir).await?;
         let kept = themes
             .iter()
             .filter(|one| !one.offered && one.id != theme.id)
@@ -320,18 +322,19 @@ impl ThemeStore {
             Some(there) => *there = theme,
             None => themes.push(theme),
         }
-        self.store(themes).await
+        self.store(&dir, themes).await
     }
 
     pub async fn delete(&self, id: &str) -> Result<bool, Refused> {
         let _guard = self.write_lock.lock().await;
-        let mut themes = self.load().await?;
+        let dir = self.place.dir().await;
+        let mut themes = read_themes(&dir).await?;
         let before = themes.len();
         themes.retain(|one| one.id != id);
         if themes.len() == before {
             return Ok(false);
         }
-        self.store(themes).await?;
+        self.store(&dir, themes).await?;
         Ok(true)
     }
 
@@ -339,7 +342,8 @@ impl ThemeStore {
     /// offered. Never a person's, never iii's.
     pub async fn offer(&self, offer: Offer) -> Result<Theme, Refused> {
         let _guard = self.write_lock.lock().await;
-        let mut themes = self.load().await?;
+        let dir = self.place.dir().await;
+        let mut themes = read_themes(&dir).await?;
         let theme = match offer.id {
             Some(id) => {
                 let theme = themes
@@ -391,7 +395,7 @@ impl ThemeStore {
                 theme
             }
         };
-        self.store(themes).await?;
+        self.store(&dir, themes).await?;
         Ok(theme)
     }
 }
@@ -620,7 +624,7 @@ mod tests {
         // Offers take nothing from a person's number.
         let mut themes = store.load().await.unwrap();
         themes.extend((1..MOST_THEMES).map(|number| theme(&format!("t{number}"))));
-        store.store(themes).await.unwrap();
+        store.store(dir.path(), themes).await.unwrap();
         store.save(theme("t0")).await.unwrap();
         assert!(matches!(
             store.save(theme("more")).await,
@@ -639,6 +643,20 @@ mod tests {
         assert!(store.save(theme("a")).await.is_err());
         assert!(store.offer(offer("Forest")).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+    }
+
+    #[tokio::test]
+    async fn another_folder_has_other_themes() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let place = Arc::new(WorkspaceStore::new(first.path().into()));
+        let store = ThemeStore::new(place.clone());
+        store.save(theme("a")).await.unwrap();
+        place.set_dir(second.path().into()).await;
+        assert_eq!(store.load().await.unwrap(), vec![]);
+        store.save(theme("b")).await.unwrap();
+        assert_eq!(ids(&store).await, ["b"]);
+        place.set_dir(first.path().into()).await;
+        assert_eq!(ids(&store).await, ["a"]);
     }
 
     #[tokio::test]

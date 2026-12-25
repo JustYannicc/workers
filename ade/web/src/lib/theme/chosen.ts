@@ -52,9 +52,9 @@ export function choose(ids: Ids, newer: AgentLook | null = null): void {
 }
 
 /**
- * Choose `ids` once `theme` is the person's: one an agent offers is saved as
- * theirs first, so that no agent changes it any more. It still says who made
- * it. Says why where that failed, and has chosen nothing then.
+ * Choose `ids` once `theme` is the person's: one an agent offers, or one that
+ * was deleted meanwhile, is saved as theirs first, so that no agent changes it
+ * any more. It still says who made it. Says why where that failed, and has chosen nothing then.
  *
  * What the person did since counts more, in this tab or in another. `kept` says
  * that it is the look on the screen: ended meanwhile, it isn't chosen.
@@ -93,9 +93,9 @@ export const undoAgentLook = (): void => {
   writeAppearance({ agentLook: null })
 }
 
-/** An offered theme can only be kept where it is: on its own engine. */
+/** An added theme can only be kept where it is: on its own engine. */
 export const canKeep = (look: AgentLook): boolean =>
-  !look.theme?.offered || look.engine === bootEngineId()
+  !look.theme || look.engine === bootEngineId()
 
 /** Choose what an agent shows. Says why where that failed. */
 export async function keepAgentLook(): Promise<NotKept | null> {
@@ -107,7 +107,7 @@ export async function keepAgentLook(): Promise<NotKept | null> {
     ...(has('light') && { light: look.id }),
     ...(has('dark') && { dark: look.id }),
   }
-  if (look.theme?.offered) return chooseOffered(look.theme, ids, true)
+  if (look.theme) return chooseOffered(look.theme, ids, true)
   choose(ids)
   return null
 }

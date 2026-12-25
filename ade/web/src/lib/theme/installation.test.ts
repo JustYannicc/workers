@@ -395,6 +395,35 @@ describe("an agent's look", () => {
     expect(readAppearance().agentLook?.id).toBe('agent-1')
   })
 
+  it("brings back a person's theme that was deleted meanwhile", async () => {
+    const ade = worker(theme('nord', 0.2))
+    await sets(ade, theme('nord', 0.2))
+    ade.stored = []
+    ade.change = undefined
+    await readInstallation(ade)
+    expect(painted()).toMatchObject({ id: 'nord', byAgent: true })
+    expect(await keepAgentLook()).toBeNull()
+    expect(ade.stored).toEqual([theme('nord', 0.2)])
+    expect(painted().theme?.dark?.colors.background).toBe('oklch(0.2 0 0)')
+    expect(readAppearance()).toMatchObject({
+      darkTheme: 'nord',
+      agentLook: null,
+    })
+  })
+
+  it("can not be kept on another engine, a person's theme neither", async () => {
+    const ade = worker(theme('nord'))
+    await sets(ade, theme('nord'))
+    const look = readAppearance().agentLook
+    expect(look && canKeep(look)).toBe(true)
+    writeAppearance({ agentLook: look && { ...look, engine: 'another' } })
+    await keepAgentLook()
+    expect(readAppearance()).toMatchObject({
+      darkTheme: 'iii',
+      agentLook: { id: 'nord' },
+    })
+  })
+
   it("can be iii's own look, for both modes", async () => {
     choose({ light: 'grove', dark: 'ocean' })
     const ade = worker()
