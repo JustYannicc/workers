@@ -10,6 +10,7 @@ import {
   parseContextItems,
 } from '@/lib/backend/context-items'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
+import { NO_ANSWER } from '@/lib/chat-aside'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { sureLabel } from '@/lib/merge-button'
 import { registerExtContextSection } from '@/lib/ui-slots'
@@ -810,6 +811,10 @@ describe('ChatContextPanel', () => {
       refuses?: string
       /** How its one check ended. */
       checks?: string
+      /** `gh` is cut off whenever it changes something. */
+      cutOff?: boolean
+      /** What differs for #14. */
+      fourth?: object
       /** Why nothing can be read. */
       down?: string
     }
@@ -825,6 +830,8 @@ describe('ChatContextPanel', () => {
         } = hub
         const verb = fn === 'github::exec' ? payload.args?.[1] : ''
         if (verb && down) return ghSays('', down)
+        if (hub.cutOff && ['merge', 'ready'].includes(verb))
+          return { value: { exit_code: null, stdout: '', timed_out: true } }
         if (verb === 'merge') return ghSays('', refuses)
         if (verb === 'checks')
           return ghSays(JSON.stringify([{ bucket: checks }]))
@@ -846,6 +853,7 @@ describe('ChatContextPanel', () => {
               mergeStateStatus: 'BLOCKED',
               ...listed,
               ...now,
+              ...(payload.args[2] === '14' ? hub.fourth : {}),
             }),
           )
         return respond(fn, payload)
@@ -1114,6 +1122,11 @@ describe('ChatContextPanel', () => {
       expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
       await clickMerge()
       expect(merges()).toEqual([])
+      // Nor does the rest of a double click, a slow one too, or a quick press.
+      await press('Enter')
+      readIt()
+      await clickMerge(2)
+      expect(merges()).toEqual([])
       // That was the yes. The next click is meant for what it says now.
       await clickMerge()
       expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
@@ -1177,6 +1190,49 @@ describe('ChatContextPanel', () => {
         expect(row?.textContent).toContain('merge when ready')
       })
 
+      it('is over once the engine says so, whatever was read before', async () => {
+        github({ now: { autoMergeRequest: { enabledAt: 'x' } } })
+        const { view, toggle } = await openFourth()
+        await toggle()
+        await settle()
+        const row = () =>
+          view
+            .querySelector('button[aria-label="Actions for o/r#14"]')
+            ?.closest('.iii-ui-tree-item')?.textContent
+        expect(row()).toContain('merge when ready')
+        await render(chat('main', { workingDir: '/work/repo' }), {
+          items: parseContextItems({
+            pull_requests: named.map((pr) =>
+              pr.number === 14 ? { ...pr, state: 'merged' } : pr,
+            ),
+          }),
+          rerender: true,
+        })
+        expect(row()).toContain('merged')
+        expect(row()).not.toMatch(/open|merge when ready/)
+      })
+
+      it('lets the one built on it go in once it is merged', async () => {
+        github({
+          listed: { baseRefName: 'step-1', mergeStateStatus: 'CLEAN' },
+          fourth: { baseRefName: 'main', headRefName: 'step-1' },
+          checks: 'pass',
+        })
+        const { view, toggle } = await openFourth()
+        await toggle()
+        await settle()
+        expect(view.textContent).toContain('It builds on #14')
+        await render(chat('main', { workingDir: '/work/repo' }), {
+          items: parseContextItems({
+            pull_requests: named.map((pr) =>
+              pr.number === 14 ? { ...pr, state: 'merged' } : pr,
+            ),
+          }),
+          rerender: true,
+        })
+        expect(view.textContent).not.toContain('It builds on #14')
+      })
+
       it('says that it is being read, and why it could not be', async () => {
         const hub = github({})
         const { toggle } = await openFourth()
@@ -1205,6 +1261,23 @@ describe('ChatContextPanel', () => {
         expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
       })
     })
+
+    it.each(['Merge when ready', 'Convert to draft'])(
+      'says that nobody knows when "%s" is cut off, and looks',
+      async (name) => {
+        github({ cutOff: true })
+        const view = await open()
+        if (name === 'Merge when ready') {
+          await clickMerge()
+          await clickMerge()
+        } else await act(async () => item(name)?.click())
+        await settle()
+        expect(view.textContent).toContain('No answer from GitHub')
+        expect(view.textContent).toContain(`#9: ${NO_ANSWER}`)
+        expect(view.textContent).not.toMatch(/not changed|refused/)
+        expect(lists()).toHaveLength(2)
+      },
+    )
 
     it("shows GitHub's refusal, and reads the list again", async () => {
       github({ refuses: 'Auto merge is not allowed for this repository' })

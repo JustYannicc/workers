@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { type GhRunner, NO_ANSWER } from './chat-aside'
 import { autoMergeLabel, autoMergeWaits, sureLabel } from './merge-button'
 import {
   mergeNow,
@@ -186,6 +187,11 @@ describe('mergeWhenReady', () => {
       await mergeWhenReady(github(open, 'gh failed.'), pr, asked),
     ).toContain('Check that this repository allows auto-merge')
     expect(await mergeWhenReady(github(open), pr, asked)).toBeNull()
+    const cutOff: GhRunner = async (args) =>
+      args[1] === 'merge'
+        ? { exitCode: null, stdout: '', stderr: '' }
+        : github(open)(args)
+    expect(await mergeWhenReady(cutOff, pr, asked)).toBe(NO_ANSWER)
   })
 
   it.each([

@@ -5,7 +5,7 @@
  */
 import { type ReactNode, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import type { GhRunner, PullRequestRef } from '@/lib/chat-aside'
+import { type GhRunner, NO_ANSWER, type PullRequestRef } from '@/lib/chat-aside'
 import { errText } from '@/lib/errors'
 import {
   type MergeMethod,
@@ -17,9 +17,9 @@ import {
 } from '@/lib/merge-when-ready'
 
 export function useMergeQuestion(
-  /** Reads it again: after a merge, and after a refusal, which is about how
-   * it stands by now. */
-  reread: (pr: PullRequestRef) => void,
+  /** After a yes, however it ended: how it stands is read again. `problem`:
+   * nobody knows how it ended, and the question is closed. */
+  answered: (pr: PullRequestRef, problem?: string) => void,
   /** Why it is no longer right, as the panel sees it since. */
   whyNot: (pr: PullRequestRef, subject: MergeSubject) => string | null,
 ): {
@@ -83,7 +83,9 @@ export function useMergeQuestion(
         if (!asked) return
         const { gh, pr, subject, method } = asked
         const error = await mergeNow(gh, pr, subject, method)
-        reread(pr)
+        // It may be merged: no "Retry" over a question that is out of date.
+        if (error === NO_ANSWER) return answered(pr, error)
+        answered(pr)
         if (error) throw new Error(error)
       }}
     />

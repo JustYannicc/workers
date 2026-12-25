@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { NO_ANSWER } from '@/lib/chat-aside'
 import {
   type ChatCapabilities,
   setChatCapabilitiesForTests,
@@ -25,6 +26,8 @@ const github = vi.hoisted(() => ({
   item: null as unknown,
   steps: [] as unknown[],
   refuse: null as string | null,
+  /** `gh` is cut off when it changes something. */
+  cutOff: false,
   /** The number this chat's watch is on; null when it can't be read. */
   watched: null as number | null,
   unwatch: null as string | null,
@@ -82,7 +85,7 @@ vi.mock('@/lib/iii-client', () => ({
       }
       return {
         value: {
-          exit_code: github.refuse ? 1 : 0,
+          exit_code: github.cutOff ? null : github.refuse ? 1 : 0,
           stdout: '',
           stderr: github.refuse ?? '',
         },
@@ -246,6 +249,7 @@ beforeEach(() => {
     item: null,
     steps: [],
     refuse: null,
+    cutOff: false,
     watched: null,
     unwatch: null,
     calls: [],
@@ -573,6 +577,25 @@ describe('"Merge when ready" beside the button', () => {
     await settle()
     expect(lists()).toHaveLength(2)
     expect(question()?.textContent).toContain('Base branch was modified')
+  })
+
+  it('does not offer the merge again when nobody knows how it ended', async () => {
+    github.cutOff = true
+    await render()
+    await press('Merge #9')
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(wrote()).toHaveLength(1)
+    expect(question()).toBeNull()
+    expect(section()?.textContent).toContain('No answer from GitHub')
+    expect(section()?.textContent).toContain(`#9: ${NO_ANSWER}`)
+    expect(lists()).toHaveLength(2)
+    // Asked again, it looks first.
+    Object.assign(github.pr, { state: 'MERGED' })
+    await press('Merge #9')
+    expect(question()).toBeNull()
+    expect(section()?.textContent).toContain('It is merged already.')
+    expect(wrote()).toHaveLength(1)
   })
 
   it('speaks of the merge queue once the panel knows of it', async () => {
