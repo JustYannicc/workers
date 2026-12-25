@@ -61,9 +61,9 @@ export function News({
   if (outcomes.length === 0 && !moved) return null
   return (
     <div className="space-y-1.5 px-4 pb-2">
-      {outcomes.map(({ became, text, dismiss }) => (
+      {outcomes.map(({ id, became, text, dismiss }) => (
         <Strip
-          key={text}
+          key={id}
           tone={OUTCOMES[became]}
           role={became === 'done' ? 'status' : 'alert'}
           action={

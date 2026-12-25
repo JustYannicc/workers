@@ -55,7 +55,7 @@ pub fn register_all(
     crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
-        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::saved-views::{{list,save,delete}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::saved-views::{{list,save,change,delete}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
     );
 }
 

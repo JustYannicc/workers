@@ -6,13 +6,22 @@ import {
   useRef,
   useState,
 } from 'react'
-import { runAction } from '../api/calls'
+import { problemOf, runAction } from '../api/calls'
 import type { ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
 import { opensDialog } from './allowed-actions'
+import { dropSent } from './drafts'
 import { draftsKey } from './files/review-drafts'
-import { isThere, type Outcome, outcomeOf } from './outcome'
-import { alone, dropOpen, keepOpen, setLast, useWrites } from './writes'
+import {
+  addOpen,
+  dropOpen,
+  failOpen,
+  findLeft,
+  type OpenWrite,
+  useOpen,
+} from './open-writes'
+import { beforeOf, isThere, type Outcome, outcomeOf } from './outcome'
+import { alone, setLast, useWrites } from './writes'
 
 export type Extra = Record<string, unknown>
 
@@ -27,6 +36,8 @@ export interface Question {
   still?: () => Extra | null
   about?: string
   onDone?: () => void
+  /** An earlier one that nobody knew about has turned out to be done. */
+  settled?: Outcome
 }
 
 export interface ItemActions {
@@ -42,7 +53,7 @@ export interface ItemActions {
   /** One write at a time. */
   busy: ItemAction | null
   /** What became of the last write, and of those nobody knows about yet. */
-  outcomes: (Outcome & { dismiss: () => void })[]
+  outcomes: (Outcome & { id: string; dismiss: () => void })[]
   /** `about`: the entry of the conversation. */
   run: (
     action: ItemAction,
@@ -86,7 +97,8 @@ export function ItemActionsProvider({
   children: ReactNode
 }) {
   const key = draftsKey(worker, answer.item.id)
-  const { busy, last, open } = useWrites(key)
+  const { busy, last } = useWrites(key)
+  const open = useOpen(key)
   // The newest reading, also between the steps of one review.
   const newest = useRef(latest)
   useEffect(() => {
@@ -95,15 +107,6 @@ export function ItemActionsProvider({
   const [question, setQuestion] = useState<Question | null>(null)
 
   const run: ItemActions['run'] = async (action, what = {}, about, onDone) => {
-    const before = newest.current
-    const nothing = {
-      action,
-      extra: {},
-      about,
-      before,
-      failure: null,
-      said: null,
-    }
     let outcome: Outcome = {
       became: 'refused',
       text: 'Something else is still on its way, here or in another window. Nothing was sent.',
@@ -115,10 +118,15 @@ export function ItemActionsProvider({
         outcome = {
           became: 'done',
           text: 'It was sent or changed in another window. Nothing was sent from here.',
+          note: 'missing',
         }
-        setLast(key, { ...nothing, outcome })
+        setLast(key, outcome)
         return
       }
+      const id = crypto.randomUUID()
+      const before = beforeOf(newest.current)
+      const facts = { action, extra, about, before }
+      addOpen(key, { id, at: Date.now(), ...facts })
       let failure: unknown = null
       let said: unknown = null
       try {
@@ -128,30 +136,49 @@ export function ItemActionsProvider({
       }
       const after = await readAgain()
       if (after) newest.current = after
-      const facts = { action, extra, about, before, failure, said }
-      outcome = outcomeOf({ ...facts, after, me })
-      const written = { ...facts, outcome, onDone }
-      if (outcome.became === 'unsure') keepOpen(key, written)
-      else setLast(key, written)
+      outcome = outcomeOf({ ...facts, failure, said, after, me })
+      if (outcome.became === 'unsure') {
+        const { code, message } = problemOf(failure)
+        failOpen(key, [id], { code, message })
+        return
+      }
+      setLast(key, outcome)
       if (isThere(outcome)) onDone?.()
+      dropOpen(key, id)
     })
     // Said like everything else: who pressed it has to know.
-    if (!begun) setLast(key, { ...nothing, outcome })
+    if (!begun) setLast(key, outcome)
     return outcome
   }
 
+  // One without an answer that this window doesn't wait for: another window
+  // does, or nobody any more.
+  const isElsewhere = !busy && open.some(({ failure }) => !failure)
+  useEffect(() => {
+    if (!isElsewhere) return
+    void findLeft(key)
+    const timer = setInterval(() => void findLeft(key), 5_000)
+    return () => clearInterval(timer)
+  }, [isElsewhere, key])
+
+  const unknown = open.filter(({ failure }) => failure)
+  const becameOf = (one: OpenWrite) =>
+    outcomeOf({ ...one, failure: one.failure, after: latest, me })
   // A later reading can still show what no answer came for.
   useEffect(() => {
     for (const one of open) {
-      if (one.before === latest) continue
-      const outcome = outcomeOf({ ...one, after: latest, me })
+      if (!one.failure) continue
+      const { failure } = one
+      const outcome = outcomeOf({ ...one, failure, after: latest, me })
       if (outcome.became === 'unsure') continue
-      dropOpen(key, one)
-      setLast(key, { ...one, outcome })
-      if (isThere(outcome)) one.onDone?.()
-      // Asked once more meanwhile: what became of it stands above.
+      if (isThere(outcome)) dropSent(key, one)
+      dropOpen(key, one.id)
+      setLast(key, outcome)
+      // Asked once more meanwhile: it has to know what became of it.
       setQuestion((now) =>
-        now?.action.action === one.action.action ? null : now,
+        now?.action.action === one.action.action && now.about === one.about
+          ? { ...now, settled: outcome }
+          : now,
       )
     }
   }, [open, key, latest, me])
@@ -168,10 +195,11 @@ export function ItemActionsProvider({
     moved,
     busy,
     outcomes: [
-      ...(last ? [{ ...last.outcome, dismiss: () => setLast(key, null) }] : []),
-      ...open.map((one) => ({
-        ...one.outcome,
-        dismiss: () => dropOpen(key, one),
+      ...(last ? [{ ...last, dismiss: () => setLast(key, null) }] : []),
+      ...unknown.map((one) => ({
+        ...becameOf(one),
+        id: one.id,
+        dismiss: () => dropOpen(key, one.id),
       })),
     ],
     run,

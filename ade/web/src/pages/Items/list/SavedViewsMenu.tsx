@@ -45,7 +45,7 @@ export function SavedViewsMenu({
   view: View
   onApply: (view: View) => void
 }) {
-  const { views, ready, busy, unread, undone, refresh, save, remove } =
+  const { views, ready, busy, unread, undone, refresh, save, change, remove } =
     useSavedViews(kind)
   const [open, setOpen] = useState(false)
   const [pickedId, setPickedId] = useState<string | null>(null)
@@ -65,9 +65,11 @@ export function SavedViewsMenu({
   const saveName = async () => {
     if (!editor || error || busy) return
     const id = editor.id ?? crypto.randomUUID()
-    const before = views.find((saved) => saved.id === id)
     const name = editor.name.trim()
-    if (!(await save({ id, name, view: before?.view ?? view }))) return
+    const isDone = await (editor.id
+      ? change(id, { name })
+      : save({ id, name, view }))
+    if (!isDone) return
     setPickedId(id)
     setEditor(null)
   }
@@ -133,7 +135,7 @@ export function SavedViewsMenu({
             <>
               {changed ? (
                 <DropdownMenuItem
-                  onClick={() => void inMenu(save({ ...picked, view }))}
+                  onClick={() => void inMenu(change(picked.id, { view }))}
                 >
                   Update “{picked.name}”
                 </DropdownMenuItem>

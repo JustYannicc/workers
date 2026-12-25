@@ -4,7 +4,7 @@ import { menuGroups, primaryOf } from './allowed-actions'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { joinTalk, putBefore } from './earlier-talk'
 import { missingWords, noticesOf } from './notice-words'
-import { outcomeOf } from './outcome'
+import { beforeOf, outcomeOf } from './outcome'
 import { adfText, readableMarkdown } from './readable-markdown'
 import { reviewSteps, verdictsOf } from './review-steps'
 import { keepSeen, movedTo } from './seen-commit'
@@ -109,7 +109,15 @@ describe('what became of a write', () => {
     after: typeof before | null,
     failure: unknown,
     extra: Record<string, unknown> = {},
-  ) => outcomeOf({ action: close, extra, before, after, failure, me: 'mira' })
+  ) =>
+    outcomeOf({
+      action: close,
+      extra,
+      before: beforeOf(before),
+      after,
+      failure,
+      me: 'mira',
+    })
 
   it('looks after a timeout, and says when it is not known', () => {
     expect(became(closed, lost).became).toBe('done')
@@ -133,7 +141,7 @@ describe('what became of a write', () => {
       outcomeOf({
         action: review,
         extra: { body: 'Good' },
-        before,
+        before: beforeOf(before),
         after,
         failure: null,
         said,
@@ -169,7 +177,7 @@ describe('what became of a write', () => {
       outcomeOf({
         action: review,
         extra: extra as Record<string, unknown>,
-        before,
+        before: beforeOf(before),
         after: then,
         failure,
         me,

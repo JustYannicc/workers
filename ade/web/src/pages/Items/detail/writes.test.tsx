@@ -10,7 +10,8 @@ import { COMMENT, useDraft } from './drafts'
 import { useEarlierTalk } from './earlier-talk'
 import { draftsKey, readDrafts, setAnswer } from './files/review-drafts'
 import { ItemActionsProvider, useItemActions } from './item-actions'
-import { NOTE } from './outcome'
+import { addOpen } from './open-writes'
+import { beforeOf, NOTE } from './outcome'
 import { alone } from './writes'
 
 const calls = vi.hoisted(() => ({ runAction: vi.fn(), callWorker: vi.fn() }))
@@ -186,12 +187,78 @@ it('keeps or drops a comment by what a late reading shows of it', async () => {
     await show(later)
     return readDrafts(KEY).answers[COMMENT]
   }
-  // Closed, but nobody sees the comment: it isn't thrown away.
+  // Closed, but nobody sees the comment yet: it isn't thrown away.
   expect(await comes(answerWith({}, closed))).toBe('Not needed')
-  expect(shown()).toContain("the comment isn't there")
+  expect(shown()).toContain("comment doesn't show here yet")
+  await show(answerWith({ talk: [mine()] }, closed))
+  expect(readDrafts(KEY).answers[COMMENT]).toBeUndefined()
+  expect(shown()).not.toContain('yet')
   // The comment is there, though it isn't closed: it isn't offered again.
   expect(await comes(answerWith({ talk: [mine()] }))).toBeUndefined()
   expect(shown()).toContain('The comment is posted')
+})
+
+it('knows after a reload that a comment may have gone out', async () => {
+  // What a window leaves behind that is closed in the middle of it.
+  await show(answerWith())
+  await settle(async () => {
+    setAnswer(KEY, COMMENT, 'Not needed')
+    addOpen(KEY, {
+      id: 'left',
+      at: Date.now(),
+      action: comment,
+      extra: { body: 'Not needed' },
+      before: beforeOf(answerWith()),
+    })
+  })
+  expect(shown()).toContain('may have been done')
+  await show(answerWith({ talk: [mine()] }))
+  expect(shown()).toContain('The comment is posted.')
+  expect(readDrafts(KEY).answers[COMMENT]).toBeUndefined()
+})
+
+const words = () => document.querySelector<HTMLTextAreaElement>('form textarea')
+async function type(text: string) {
+  const box = words()
+  if (!box) throw new Error('no box')
+  const { set } =
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value') ??
+    {}
+  await settle(async () => {
+    set?.call(box, text)
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('puts what was written in a dialog into its box when it is not there', async () => {
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Not needed'))
+  await press('close with it')
+  await type('Out of date')
+  // Somebody else has closed it.
+  calls.runAction.mockResolvedValueOnce({ unchanged: true })
+  await submit()
+  expect(document.querySelector('[role=dialog]')).toBeNull()
+  expect(shown()).toContain('What you wrote was not sent')
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Out of date')
+})
+
+it('tells an open question that it is done already, and loses no word', async () => {
+  calls.runAction.mockRejectedValueOnce(LOST)
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Not needed'))
+  await press('close with it')
+  await submit()
+  await press('close with it')
+  await type('Once more')
+  await show(answerWith({ talk: [mine()] }, closed))
+  const dialog = document.querySelector('[role=dialog]')
+  expect(dialog?.textContent).toContain('It is closed.')
+  await submit()
+  expect(calls.runAction).toHaveBeenCalledTimes(1)
+  await press('Close')
+  expect(document.querySelector('[role=dialog]')).toBeNull()
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Once more')
 })
 
 it('closes all the same after its comment went out alone', async () => {

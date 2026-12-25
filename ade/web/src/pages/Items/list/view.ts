@@ -42,6 +42,35 @@ export const defaultView = (kind: ItemKind): View => ({
   sort: kind === 'pull_request' ? 'ready' : 'updated',
 })
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * A view as it was kept, perhaps by another version of the console: what is
+ * missing or has another form is as usual.
+ */
+export function viewFrom(kind: ItemKind, kept: unknown): View {
+  const usual = defaultView(kind)
+  if (!isObject(kept)) return usual
+  const { mine, state, source, places, filters, query, sort } = kept
+  return {
+    mine: typeof mine === 'string' ? (mine as View['mine']) : usual.mine,
+    state: typeof state === 'string' ? (state as View['state']) : usual.state,
+    source:
+      isObject(source) &&
+      typeof source.worker === 'string' &&
+      typeof source.id === 'string'
+        ? { worker: source.worker, id: source.id }
+        : null,
+    places: Array.isArray(places)
+      ? places.filter((one) => typeof one === 'string')
+      : [],
+    filters: isObject(filters) ? (filters as ItemFilters) : {},
+    query: typeof query === 'string' ? query : '',
+    sort: typeof sort === 'string' ? (sort as ListSort) : usual.sort,
+  }
+}
+
 const NOTHING_TYPED: ParsedQuery = { text: '', filters: {}, dropped: [] }
 
 const ASKED_AS: Record<ListSort, Sort> = {

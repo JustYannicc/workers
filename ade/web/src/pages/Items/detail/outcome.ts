@@ -23,6 +23,14 @@ export interface Outcome {
 /** The field for a comment that goes along with another action. */
 export const NOTE = 'comment'
 
+/** What has to be known of an item from before a write to it. */
+export interface Before {
+  /** The entries that were there. */
+  said: string[]
+  head?: string
+  approved: boolean
+}
+
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 
 const said = (talk: readonly Talk[]) =>
@@ -33,12 +41,18 @@ const isLines = (value: unknown): value is LineComment[] =>
 
 const isTalk = (one: Talk | TalkReply): one is Talk => 'kind' in one
 
+export const beforeOf = ({ talk, item, can }: ItemAnswer): Before => ({
+  said: said(talk).map(({ id }) => id),
+  head: item.branch?.head_sha,
+  approved: can.some(({ action }) => action === 'unapprove'),
+})
+
 /** Everything a write says to others: its own words, and those on lines. */
-function saidWith(
+export function saidWith(
   action: ItemAction,
   extra: Record<string, unknown>,
 ): { body: string; on?: OnLines }[] {
-  const isWords = action.action === 'comment' || action.action === 'review'
+  const isWords = ['comment', 'review', 'approve'].includes(action.action)
   const own = text(extra[isWords ? textField(action) : NOTE])
   const on = Object.values(extra).find(
     (value): value is OnLines =>
@@ -69,11 +83,11 @@ const isWhole = ({ late, unread }: ItemAnswer) =>
  */
 function areNew(
   words: readonly { body: string; on?: OnLines }[],
-  before: ItemAnswer,
+  before: Before,
   after: ItemAnswer,
   me: string | null | undefined,
 ): boolean | null {
-  const known = new Set(said(before.talk).map(({ id }) => id))
+  const known = new Set(before.said)
   const isMine = ({ who }: Talk | TalkReply) =>
     !me || !who || who.id.toLowerCase() === me.toLowerCase()
   const fresh = said(after.talk).filter(
@@ -102,7 +116,7 @@ function areNew(
 export function showsIt(
   whole: ItemAction,
   extra: Record<string, unknown>,
-  before: ItemAnswer,
+  before: Before,
   after: ItemAnswer,
   /** The entry of the conversation it was about. */
   about?: string,
@@ -126,16 +140,14 @@ export function showsIt(
     case 'unapprove':
       return !after.can.some((one) => one.action === action)
     case 'update_branch':
-      return after.item.branch?.head_sha !== before.item.branch?.head_sha
+      return after.item.branch?.head_sha !== before.head
     case 'comment':
     case 'review': {
       const words = saidWith(whole, extra)
       return words.length > 0 ? areNew(words, before, after, me) : null
     }
     case 'approve': {
-      const has = ({ can }: ItemAnswer) =>
-        can.some((one) => one.action === 'unapprove')
-      return has(after) && !has(before) ? true : null
+      return beforeOf(after).approved && !before.approved ? true : null
     }
     case 'edit': {
       if (about) return entry?.body?.value.trim() === text(extra.body)
@@ -184,7 +196,7 @@ export function outcomeOf({
 }: {
   action: ItemAction
   extra: Record<string, unknown>
-  before: ItemAnswer
+  before: Before
   /** `null` when it couldn't be read again. */
   after: ItemAnswer | null
   failure: unknown
@@ -220,8 +232,17 @@ export function outcomeOf({
     after && (isLost || !isWords)
       ? showsIt(action, extra, before, after, about, me)
       : null
-  if (after && shows !== null && text(extra[NOTE])) {
-    const posted = areNew(saidWith(action, extra), before, after, me)
+  const words = isWords ? [] : saidWith(action, extra)
+  if (after && shows !== null && words.length > 0) {
+    const posted = areNew(words, before, after, me)
+    // A service does the one before the other: the words may only be late.
+    if (shows && !posted && isLost)
+      return {
+        became: 'unsure',
+        text: `${done} Your comment doesn't show here yet. Look again before you send it once more.`,
+        problem,
+        note: 'unknown',
+      }
     if (shows && !posted)
       return {
         became: 'done',

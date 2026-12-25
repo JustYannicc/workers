@@ -5,12 +5,14 @@ import { act as settle, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, answerWith, HEAD, NEWER } from './detail.fixtures'
+import { REVIEW } from './drafts'
 import {
   changeDrafts,
   type DraftComment,
   draftsKey,
   dropComments,
   readDrafts,
+  setAnswer,
 } from './files/review-drafts'
 import { ItemActionsProvider } from './item-actions'
 import { ReviewForm } from './ReviewForm'
@@ -122,6 +124,14 @@ it('doesn’t send again what another window has just sent', async () => {
   otherWindowSends(['one'])
   await send()
   expect(bodies()).toEqual([['two']])
+})
+
+it('doesn’t approve without the comments another window has sent', async () => {
+  await settle(async () => setAnswer(KEY, REVIEW, 'Good'))
+  otherWindowSends(['one', 'two'])
+  await send()
+  expect(calls.runAction).not.toHaveBeenCalled()
+  expect(readDrafts(KEY).answers[REVIEW]).toBe('Good')
 })
 
 it('sends nothing when nothing is left', async () => {
