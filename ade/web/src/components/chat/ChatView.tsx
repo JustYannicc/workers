@@ -59,6 +59,7 @@ import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useUsageLimits } from '@/hooks/use-usage-limits'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
+import { chatAccountOf } from '@/lib/account-limits'
 import { expandAttachments } from '@/lib/attachments'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import {
@@ -2909,6 +2910,7 @@ export function ChatView({
           null,
     openModelPicker: askForModel,
     openUsageLimits: usageLimits.open,
+    usageLimitsPending: usageLimits.pending,
     clearFixed:
       cannotClear ??
       (conversation.parentId && !side
@@ -5809,8 +5811,21 @@ export function ChatView({
               {usageLimits.shown ? (
                 <UsageLimitsPanel
                   limits={usageLimits.shown}
-                  current={accountResolution?.account ?? null}
-                  onClose={usageLimits.close}
+                  current={
+                    accountResolution
+                      ? accountResolution.account
+                      : chatAccountOf(
+                          usageLimits.shown.family,
+                          conversation.sessionMetadata,
+                          chatProjects.projects.find(
+                            ({ id }) => id === conversation.projectId,
+                          ),
+                        )
+                  }
+                  onClose={() => {
+                    usageLimits.close()
+                    requestComposerFocus(composerId)
+                  }}
                 />
               ) : null}
               {limitCard ? (

@@ -4,7 +4,9 @@
  * The pace rules are T3 Code's (`packages/shared/src/usageLimits.ts`).
  */
 import type { UsageLimit } from '@/lib/backend/claude-accounts'
+import { type ChatProject, parseProjectAccount } from '@/lib/backend/projects'
 import {
+  claudePlan,
   FIVE_HOURS,
   percent,
   RESET_SINCE_READ,
@@ -16,6 +18,10 @@ import type { IiiClient } from '@/lib/iii-client'
 
 export const ACCOUNTS_LIST_FUNCTION_ID = 'harness::accounts::list'
 export const ACCOUNTS_USAGE_FUNCTION_ID = 'harness::accounts::usage::read'
+
+const CLAUDE_CODE = 'claude-code'
+/** A little longer than the harness gives an account's owner (25 s). */
+const READ_TIMEOUT_MS = 30_000
 
 const HOUR = 3_600_000
 const LENGTH_MS = { five_hour: 5 * HOUR, week: 7 * 24 * HOUR } as const
@@ -30,6 +36,7 @@ export interface AccountLimits {
   id: string
   name: string
   plan: string | null
+  signedOut: boolean
   /** Null: nobody has read its figures yet, or there are none to tell. */
   usage: {
     asOfMs: number
@@ -47,6 +54,8 @@ export interface AccountFamily {
   runs: string[]
   defaultAccount: string | null
   accounts: AccountLimits[]
+  /** Its owner didn't answer: that it has no accounts then says nothing. */
+  failed: boolean
 }
 
 type Raw = Record<string, unknown>
@@ -87,6 +96,12 @@ function parseUsage(raw: unknown): AccountLimits['usage'] {
   }
 }
 
+function planOf(family: string, account: Raw): string | null {
+  const plan = word(account.plan) ?? word(record(account.usage).plan)
+  if (family === CLAUDE_CODE) return claudePlan(plan, word(account.tier))
+  return plan && plan.charAt(0).toUpperCase() + plan.slice(1)
+}
+
 export function parseFamilies(answer: unknown): AccountFamily[] {
   return rows(record(answer).harnesses).flatMap((family) => {
     const id = word(family.id)
@@ -98,6 +113,7 @@ export function parseFamilies(answer: unknown): AccountFamily[] {
         name: word(family.name) ?? id,
         runs: runs.filter((run) => typeof run === 'string'),
         defaultAccount: word(family.default),
+        failed: word(record(family.error).code) !== null,
         accounts: rows(family.accounts).flatMap((account) => {
           const accountId = word(account.id)
           if (!accountId) return []
@@ -105,7 +121,8 @@ export function parseFamilies(answer: unknown): AccountFamily[] {
             {
               id: accountId,
               name: word(account.name) ?? accountId,
-              plan: word(account.plan) ?? word(record(account.usage).plan),
+              plan: planOf(id, account),
+              signedOut: account.state === 'signed_out',
               usage: parseUsage(account.usage),
             },
           ]
@@ -131,7 +148,7 @@ export async function readUsageNow(
   const answer = await client.call(
     ACCOUNTS_USAGE_FUNCTION_ID,
     { harness: family.id, refresh: true },
-    { timeoutMs: 20_000 },
+    { timeoutMs: READ_TIMEOUT_MS },
   )
   const read = rows(record(answer).harnesses).find((h) => h.id === family.id)
   const usage = new Map(rows(read?.accounts).map((a) => [a.id, a.usage]))
@@ -145,6 +162,51 @@ export async function readUsageNow(
   }
 }
 
+/** `next` with what `known` has and it can't: figures read later, and the accounts
+ *  of an owner that didn't answer just now. */
+export function mergeFamilies(
+  known: readonly AccountFamily[],
+  next: readonly AccountFamily[],
+): AccountFamily[] {
+  return next.map((family) => {
+    const before = known.find(({ id }) => id === family.id)
+    if (!before) return family
+    if (family.failed && family.accounts.length === 0) return before
+    return {
+      ...family,
+      accounts: family.accounts.map((account) => {
+        const old = before.accounts.find(({ id }) => id === account.id)?.usage
+        const newer = old && account.usage && old.asOfMs > account.usage.asOfMs
+        return newer ? { ...account, usage: old } : account
+      }),
+    }
+  })
+}
+
+/**
+ * The account of `family` a chat runs on, as the harness picks it
+ * (`resolve_turn`): its own choice, its project's, then the one its agent runs
+ * on already. Null: the family's default. Claude Code has keys of its own.
+ */
+export function chatAccountOf(
+  family: AccountFamily,
+  metadata: unknown,
+  project: Pick<ChatProject, 'account' | 'accounts'> | undefined,
+): string | null {
+  const meta = record(metadata)
+  const claude = family.id === CLAUDE_CODE
+  const choice = word(
+    claude ? meta.claude_account : record(meta.accounts)[family.id],
+  )
+  if (choice) return choice === 'global' ? null : choice
+  const pin = parseProjectAccount(
+    claude ? project?.account : record(project?.accounts)[family.id],
+  )
+  if (pin.mode === 'pinned') return pin.account_id
+  const inUse = word(meta.account_in_use)
+  return family.accounts.some(({ id }) => id === inUse) ? inUse : null
+}
+
 /** What a chat runs on: iii's loop goes by the provider, any other by itself. */
 export function familyOf(
   families: readonly AccountFamily[],
@@ -153,6 +215,15 @@ export function familyOf(
   if (!runsOn) return null
   const family = families.find(({ runs }) => runs.includes(runsOn))
   return family && family.accounts.length > 0 ? family : null
+}
+
+/** The window as it stands now: once its reset has come, what was read is over. */
+export function windowAt(
+  window: LimitWindowReading,
+  now: number,
+): LimitWindowReading {
+  const over = window.resetsAtMs !== null && window.resetsAtMs <= now
+  return over ? { ...window, usedPercent: 0, resetSinceRead: true } : window
 }
 
 /** How much of the window is still ahead, 0 to 100; null without its reset. */
@@ -210,13 +281,24 @@ export function windowSpoken(
 
 const OLD_MS = 2 * 60_000
 
-/** What has to stand beside an account's figures: how old they are, or why there are none. */
+const FAILED = 'Couldn’t be read just now'
+
+/** What has to stand beside an account's figures: how old they are, or why there
+ *  are none. `failed`: the reading somebody just asked for didn't come. */
 export function readingNote(
   account: AccountLimits,
   style: TimeStyle,
+  failed = false,
 ): string | null {
   const { usage } = account
-  if (!usage) return 'Unknown: nobody has read its limits yet.'
+  if (!usage?.windows.length) {
+    if (account.signedOut) return 'Not signed in.'
+    if (usage?.error) return `Couldn’t be read: ${usage.error}`
+    if (failed) return `${FAILED}.`
+    return usage
+      ? 'Unknown: its provider names none.'
+      : 'Unknown: nobody has read its limits yet.'
+  }
   const old = style.now - usage.asOfMs >= OLD_MS
   const minutes = Math.floor((style.now - usage.asOfMs) / 60_000)
   const age =
@@ -227,8 +309,7 @@ export function readingNote(
         : minutes < 48 * 60
           ? `${Math.floor(minutes / 60)} hours ago`
           : `${Math.floor(minutes / 1440)} days ago`
-  if (usage.error)
-    return `Couldn’t be read just now${old ? `; these are from ${age}` : ''}.`
-  if (usage.windows.length === 0) return 'Unknown: its provider names none.'
+  if (usage.error || failed)
+    return `${FAILED}${old ? `; these are from ${age}` : ''}.`
   return old ? `Read ${age}.` : null
 }

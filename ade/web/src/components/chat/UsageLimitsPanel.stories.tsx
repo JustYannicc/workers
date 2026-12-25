@@ -16,7 +16,7 @@ const family = (name: string, accounts: object[]) => {
   const [parsed] = parseFamilies({
     harnesses: [{ id: 'made-up', name, default: 'work', accounts }],
   })
-  return { family: parsed, now, reading: false }
+  return { family: parsed, reading: false, failed: false }
 }
 const work = { id: 'work', name: 'Work', plan: 'Pro', usage: usage(83, 41) }
 
@@ -50,6 +50,33 @@ export const SeveralAccounts: Story = {
         usage: usage(12, 30, 3 * HOUR),
       },
       { id: 'new', name: 'New one', usage: null },
+      { id: 'out', name: 'Signed out', state: 'signed_out', usage: null },
     ]),
+  },
+}
+
+/** Its reset has come since the last reading, and the new one didn't. */
+export const NotReadJustNow: Story = {
+  args: {
+    limits: {
+      ...family('Codex', [
+        {
+          ...work,
+          usage: {
+            as_of_ms: now - 9 * HOUR,
+            windows: [
+              { kind: 'five_hour', used_percent: 83, resets_at_ms: now - HOUR },
+              {
+                kind: 'week',
+                model: 'A model with a long name',
+                used_percent: 41,
+                resets_at_ms: now + 60 * HOUR,
+              },
+            ],
+          },
+        },
+      ]),
+      failed: true,
+    },
   },
 }

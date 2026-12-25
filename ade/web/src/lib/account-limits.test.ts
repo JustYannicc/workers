@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chatAccountOf,
   familyOf,
   type LimitWindowReading,
+  mergeFamilies,
   paceOf,
   parseFamilies,
   readingNote,
   timeLeft,
+  windowAt,
   windowNote,
   windowSpoken,
 } from './account-limits'
@@ -29,7 +32,7 @@ const answer = {
           name: 'Studio',
           usage: {
             as_of_ms: now - 10 * 60_000,
-            plan: 'Pro',
+            plan: 'plus',
             windows: [
               {
                 kind: 'five_hour',
@@ -66,7 +69,7 @@ const window = (patch: Partial<LimitWindowReading>): LimitWindowReading => ({
 describe('parseFamilies', () => {
   const [codex] = parseFamilies(answer)
   it('keeps what it can read, and makes up no figure', () => {
-    expect(codex.accounts[0].plan).toBe('Pro')
+    expect(codex.accounts[0].plan).toBe('Plus')
     expect(codex.accounts[0].usage?.windows.map((w) => w.label)).toEqual([
       '5 hours',
       'This week · Opus',
@@ -86,7 +89,80 @@ describe('parseFamilies', () => {
   })
 })
 
+it('names the plan of Claude Code as people do', () => {
+  const [claude] = parseFamilies({
+    harnesses: [
+      {
+        id: 'claude-code',
+        accounts: [{ id: 'a', plan: 'max', tier: 'max_20x' }],
+      },
+    ],
+  })
+  expect(claude.accounts[0].plan).toBe('Max 20×')
+})
+
+describe('mergeFamilies', () => {
+  const [codex] = parseFamilies(answer)
+  const withUsage = (minutes: number) => ({
+    ...codex,
+    accounts: codex.accounts.map((account) => ({
+      ...account,
+      usage: account.usage && {
+        ...account.usage,
+        asOfMs: now - minutes * 60_000,
+      },
+    })),
+  })
+  it('takes the new list, and keeps figures that were read later', () => {
+    const renamed = withUsage(5)
+    renamed.accounts = [{ ...renamed.accounts[0], name: 'Renamed' }]
+    const [merged] = mergeFamilies([withUsage(1)], [renamed])
+    expect(merged.accounts.map(({ name }) => name)).toEqual(['Renamed'])
+    expect(merged.accounts[0].usage?.asOfMs).toBe(now - 60_000)
+  })
+
+  it('does not take an owner that is away for one without accounts', () => {
+    const [away] = parseFamilies({
+      harnesses: [
+        { id: 'codex', accounts: [], error: { code: 'owner_unavailable' } },
+      ],
+    })
+    expect(mergeFamilies([codex], [away])).toEqual([codex])
+    const none = { ...away, failed: false }
+    expect(mergeFamilies([codex], [none])).toEqual([none])
+  })
+})
+
+it('knows the account a chat runs on: its own, its project’s, the default', () => {
+  const [codex] = parseFamilies(answer)
+  const project = { accounts: { codex: { mode: 'pinned', account_id: 'b' } } }
+  const own = (metadata: unknown, pins: typeof project | null = project) =>
+    chatAccountOf(codex, metadata, pins ?? undefined)
+  expect(own({ accounts: { codex: 'a' } })).toBe('a')
+  expect(own({ accounts: { codex: 'global' } })).toBeNull()
+  expect(own({ accounts: { other: 'a' } })).toBe('b')
+  expect(own({ account_in_use: 'b' }, null)).toBe('b')
+  expect(own({ account_in_use: 'gone' }, null)).toBeNull()
+  expect(own(undefined, null)).toBeNull()
+
+  const claude = { ...codex, id: 'claude-code' }
+  const account = project.accounts.codex
+  expect(chatAccountOf(claude, { claude_account: 'a' }, { account })).toBe('a')
+  expect(chatAccountOf(claude, {}, { account })).toBe('b')
+})
+
 describe('a window', () => {
+  it('is over once its reset has come, whoever says so', () => {
+    const passed = windowAt(window({ resetsAtMs: now - HOUR }), now)
+    expect(passed.usedPercent).toBe(0)
+    expect(paceOf(passed, now)).toBeNull()
+    expect(windowSpoken(passed, style)).toBe(
+      '5 hours: 0% used, Reset since the last reading',
+    )
+    for (const at of [now + HOUR, null])
+      expect(windowAt(window({ resetsAtMs: at }), now).usedPercent).toBe(50)
+  })
+
   it('says whether it is used faster than the time passes', () => {
     // Four of five hours have passed.
     expect(timeLeft(window({}), now)).toBe(20)
@@ -115,6 +191,7 @@ describe('readingNote', () => {
         id: 'a',
         name: 'A',
         plan: null,
+        signedOut: false,
         usage: {
           asOfMs: now - minutes * 60_000,
           windows: [window({})],
@@ -134,7 +211,21 @@ describe('readingNote', () => {
       'Couldn’t be read just now; these are from 10 minutes ago.',
     )
     expect(note(0, { windows: [] })).toMatch(/^Unknown/)
-    const none = { id: 'b', name: 'B', plan: null, usage: null }
+    const none = {
+      id: 'b',
+      name: 'B',
+      plan: null,
+      signedOut: false,
+      usage: null,
+    }
     expect(readingNote(none, style)).toMatch(/^Unknown/)
+    expect(readingNote(none, style, true)).toBe('Couldn’t be read just now.')
+    expect(readingNote({ ...none, signedOut: true }, style)).toBe(
+      'Not signed in.',
+    )
+    // No figures above it: no age of any either.
+    expect(note(300, { windows: [], error: 'Try again later.' })).toBe(
+      'Couldn’t be read: Try again later.',
+    )
   })
 })
