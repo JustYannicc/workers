@@ -118,6 +118,15 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         (None, Some(call)) => call.to_string(),
         (None, None) => format!("{name} asks for permission"),
     };
+    let refusals = options
+        .iter()
+        .zip(&ids)
+        .filter(|(option, _)| {
+            let kind = option["kind"].as_str();
+            kind.is_some_and(|kind| kind.starts_with("reject"))
+        })
+        .map(|(_, id)| id.to_string())
+        .collect();
     // A name cut to fit the label is shown whole under it.
     let options: Vec<Value> = labels
         .iter()
@@ -137,16 +146,6 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     if let Some(why) = why.filter(|w| !w.is_empty()) {
         request["about"]["why"] = json!(why);
     }
-    let refuses = |option: &Value| {
-        let kind = option["kind"].as_str();
-        kind.is_some_and(|kind| kind.starts_with("reject"))
-    };
-    let refusals = options
-        .iter()
-        .zip(&ids)
-        .filter(|(option, _)| refuses(option))
-        .map(|(_, id)| id.to_string())
-        .collect();
     Some(Card {
         request,
         labels,
