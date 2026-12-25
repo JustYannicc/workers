@@ -443,6 +443,86 @@ it('a Stop pressed while the connection is down waits for the queue until it is 
   cameBack()
 })
 
+const spoken = () => said.map((m) => ('content' in m ? m.content : ''))
+
+it('nobody can tell where the message is: it is in the box, and the chat says so', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not tell whether your queued message'),
+  ])
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('it still waited after all: the next Stop takes it out, and it is in the box once', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  // Another view of the chat, where the turn still runs.
+  await open(mocks.draft, ['b'])
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  expect(removeQueued).toHaveBeenCalledTimes(2)
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken().at(-1)).toContain('It is back in the composer')
+})
+
+it.each([
+  ['the same view, which knows the queue', ['a'], 'a', false],
+  ['the same view, which has to read the queue', ['a'], 'a', true],
+  ['another view of the chat', ['a', 'b'], 'b', false],
+])(
+  'Remove, then Stop before it has answered, in %s',
+  async (_where, views, view, isUnread) => {
+    let removed = (_removed: boolean) => {}
+    removeQueued.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          removed = resolve
+        }),
+    )
+    await open('', views)
+    for (const _ of views) await read([PLUMS])
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[aria-label="Remove from queue"]')
+        ?.click(),
+    )
+    if (isUnread) {
+      await act(async () => ring())
+      await read('fail')
+    }
+    await open('', [view])
+    await pressStop()
+    await pass()
+    if (isUnread) await read([PLUMS])
+    // Before that the harness would write the message into the chat.
+    expect(abortRun).not.toHaveBeenCalled()
+    await act(async () => removed(true))
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(mocks.draft).toBe('')
+    expect(spoken()).toEqual([])
+  },
+)
+
+it('a Stop that could not read the queue says so', async () => {
+  await open()
+  await read('fail')
+  await stop()
+  await read('fail')
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not check for queued messages'),
+  ])
+})
+
 it('Stop does not wait for a queue that never answers', async () => {
   await open()
   await read('fail')
@@ -450,6 +530,7 @@ it('Stop does not wait for a queue that never answers', async () => {
   expect(abortRun).not.toHaveBeenCalled()
   await pass(2_000)
   expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken().join()).toContain('could not check for queued messages')
 })
 
 const typeOn = async (text: string) => {
