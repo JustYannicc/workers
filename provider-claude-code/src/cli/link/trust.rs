@@ -18,7 +18,7 @@ pub fn trusted(state: &Path, folder: &Path) -> bool {
     let Ok(folder) = folder.canonicalize() else {
         return false;
     };
-    let project = folder.ancestors().find(|dir| dir.join(".git").exists());
+    let project = project(&folder);
     let main = project.and_then(main_project);
     let above = folder.ancestors().skip(1).filter(|_| project.is_none());
     [Some(folder.as_path()), project, main.as_deref()]
@@ -27,6 +27,23 @@ pub fn trusted(state: &Path, folder: &Path) -> bool {
         .chain(above)
         .filter_map(Path::to_str)
         .any(|dir| projects[dir]["hasTrustDialogAccepted"] == true)
+}
+
+/// The Git project `folder`, an absolute path, is in.
+pub fn project(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|dir| dir.join(".git").exists())
+}
+
+/// What a yes for `folder` counts for, as Claude Code writes it down (seen on
+/// 2.1.357): its Git project, the project a worktree belongs to, or itself.
+pub fn counts_for(folder: &Path) -> (PathBuf, &'static str) {
+    match project(folder) {
+        Some(project) => match main_project(project) {
+            Some(main) => (main, "main_project"),
+            None => (project.into(), "git_project"),
+        },
+        None => (folder.into(), "folder"),
+    }
 }
 
 /// The project whose worktree `tree` is. Only when that project's own records
@@ -106,6 +123,10 @@ mod tests {
         }
         assert!(trusted(&state, &root.join("tree")));
         assert!(!trusted(&state, &root.join("stranger")));
+        let main = (root.join("main"), "main_project");
+        assert_eq!(counts_for(&root.join("tree")), main);
+        let stranger = root.join("stranger");
+        assert_eq!(counts_for(&stranger), (stranger, "git_project"));
     }
 
     #[test]

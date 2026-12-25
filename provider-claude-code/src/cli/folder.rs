@@ -147,6 +147,8 @@ pub const FRESH_CLONE_MS: u64 = 60 * 60 * 1000;
 /// harness's 16 KiB whatever `.mcp.json` holds.
 const MCP_NAME_MAX: usize = 64;
 const MCP_NAMES_MAX: usize = 600;
+/// The most characters of a file's path it shows.
+const FILE_MAX: usize = 200;
 
 /// Text a folder wrote, as a trust card shows it: one line, no control,
 /// bidi or invisible character, at most `max` characters.
@@ -171,7 +173,8 @@ fn mcp_names(names: &[String]) -> String {
 }
 
 /// What a folder sets up for Claude Code (contract §2's `found`): hooks in
-/// its settings files, MCP servers in `.mcp.json`, a `CLAUDE.md`.
+/// its settings files and what they allow, MCP servers in `.mcp.json`, a
+/// `CLAUDE.md`.
 pub fn trust_found(dir: &Path) -> Vec<serde_json::Value> {
     let read = |rel: &str| -> Option<serde_json::Value> {
         serde_json::from_slice(&std::fs::read(dir.join(rel)).ok()?).ok()
@@ -195,10 +198,19 @@ pub fn trust_found(dir: &Path) -> Vec<serde_json::Value> {
             .flat_map(|groups| groups.as_array().cloned().unwrap_or_default())
             .map(|group| group["hooks"].as_array().map_or(0, Vec::len))
             .sum();
-        let what = if hooks > 0 {
-            plural(hooks, "hook", "hooks")
-        } else {
-            "settings, no hooks".into()
+        let allowed = settings["permissions"]["allow"]
+            .as_array()
+            .map_or(0, Vec::len);
+        let hooks = (hooks > 0).then(|| plural(hooks, "hook", "hooks"));
+        let allowed = (allowed > 0).then(|| {
+            let tools = plural(allowed, "tool", "tools");
+            format!("{tools} allowed without asking")
+        });
+        let what = match (hooks, allowed) {
+            (Some(hooks), Some(allowed)) => format!("{hooks}, {allowed}"),
+            (hooks, allowed) => hooks
+                .or(allowed)
+                .unwrap_or_else(|| "settings, no hooks".into()),
         };
         out.push(serde_json::json!({ "file": rel, "what": what }));
     }
@@ -276,14 +288,39 @@ pub fn fresh_clone(dir: &Path, now: u64) -> Option<serde_json::Value> {
     Some(serde_json::json!({ "cloned_ms": cloned_ms, "remote": remote }))
 }
 
+/// What `dir` and the Git project `project` it is in set up, the project's
+/// files as seen from there.
+fn trust_found_around(dir: &Path, project: Option<&Path>) -> Vec<serde_json::Value> {
+    let mut found = trust_found(dir);
+    let Some((project, below)) = project
+        .and_then(|project| Some((project, dir.strip_prefix(project).ok()?)))
+        .filter(|(_, below)| !below.as_os_str().is_empty())
+    else {
+        return found;
+    };
+    for entry in &mut found {
+        let file = below.join(entry["file"].as_str().unwrap_or_default());
+        entry["file"] = shown(&file.to_string_lossy(), FILE_MAX).into();
+    }
+    found.extend(trust_found(project));
+    found
+}
+
 /// The `trust` object of a folder's trust card (contract §2).
 pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::Value {
-    let dir = Path::new(cwd);
+    use crate::cli::link::trust;
+    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
+    let project = trust::project(&real);
+    let (counts_for, kind) = trust::counts_for(&real);
+    let counts_for = counts_for.to_string_lossy();
     let ctx = crate::cli::labels::LabelCtx {
         cwd: None,
         home: home_dir().map(|h| h.to_string_lossy().into_owned()),
     };
-    let fresh = fresh_clone(dir, now);
+    let display = |path: &str| {
+        crate::cli::labels::sanitize(&crate::cli::labels::request_path(path, &ctx), false)
+    };
+    let fresh = fresh_clone(project.unwrap_or(&real), now);
     let mut marks = vec![serde_json::json!({
         "mark": "folder_trust", "tone": "caution",
         "text": "Trusting lets Claude Code run what this folder sets up.",
@@ -305,11 +342,18 @@ pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::
     serde_json::json!({
         "v": 2,
         "path": cwd,
-        "display": crate::cli::labels::sanitize(&crate::cli::labels::request_path(cwd, &ctx), false),
+        "display": display(cwd),
+        "counts_for": {
+            "path": counts_for,
+            "display": display(&counts_for),
+            "kind": kind,
+            // Tried on 2.1.357: a repository of its own in there asks again.
+            "note": "Also counts for plain folders inside it.",
+        },
         "first_time": true,
         "fresh_clone": fresh,
         "outside_projects": outside_projects,
-        "found": trust_found(dir),
+        "found": trust_found_around(&real, project),
         "risk": { "level": "high", "marks": marks },
         "choices": [
             { "id": "trust", "label": crate::cli::ask::TRUST, "kind": "trust" },
@@ -1500,7 +1544,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join(".claude/settings.local.json"),
-            r#"{"permissions":{}}"#,
+            r#"{"permissions":{"allow":[]}}"#,
         )
         .unwrap();
         std::fs::write(
@@ -1519,6 +1563,40 @@ mod tests {
             ]
         );
         assert!(trust_found(&dir.join("missing")).is_empty());
+    }
+
+    // Prevents: a yes given for one folder that counts for a whole project,
+    // whose settings let commands run, without a word of either.
+    #[test]
+    fn a_trust_card_says_what_a_yes_counts_for_and_what_it_allows() {
+        let root = tempfile::tempdir().unwrap();
+        let shop = root.path().canonicalize().unwrap().join("shop");
+        std::fs::create_dir_all(shop.join(".git")).unwrap();
+        for (folder, settings) in [
+            ("web", r#"{"permissions":{"allow":["Bash(make *)"]}}"#),
+            (
+                ".",
+                r#"{"permissions":{"allow":["Read","Edit"]},"hooks":{"Stop":[{"hooks":[{}]}]}}"#,
+            ),
+        ] {
+            let claude = shop.join(folder).join(".claude");
+            std::fs::create_dir_all(&claude).unwrap();
+            std::fs::write(claude.join("settings.json"), settings).unwrap();
+        }
+        let now = crate::cli::util::now_ms();
+        let trust = trust_object(&shop.join("web").to_string_lossy(), false, now);
+        assert_eq!(trust["counts_for"]["path"], shop.to_str().unwrap());
+        assert_eq!(trust["counts_for"]["kind"], "git_project");
+        assert_eq!(trust["risk"]["marks"][0]["mark"], "fresh_clone");
+        assert_eq!(
+            trust["found"],
+            serde_json::json!([
+                { "file": "web/.claude/settings.json", "what": "1 tool allowed without asking" },
+                { "file": ".claude/settings.json", "what": "1 hook, 2 tools allowed without asking" },
+            ])
+        );
+        let trust = trust_object(&shop.to_string_lossy(), false, now);
+        assert_eq!(trust["found"].as_array().unwrap().len(), 1);
     }
 
     // Prevents: a clone made minutes ago (a link someone sent) trusted like
