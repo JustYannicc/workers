@@ -1,0 +1,6 @@
+# Files that may be longer than file_size.py's limit.
+#
+# Format: <path> <lines> <reason>, one file per line, sorted by path. <lines>
+# is the most the file may have, so it can't go on growing unseen. Give a
+# reason why splitting would make the code worse (a list, generated tables),
+# not that there was no time. Take a line out once its file is short enough.
