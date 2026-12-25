@@ -86,8 +86,8 @@ pub struct DeviceChangedEvent {
     pub state: String,
     /// The state before this change; empty when the device is new.
     pub previous_state: String,
-    /// `added`, `removed`, `updated`, or `control`: a person took control of
-    /// it or gave it back.
+    /// `added`, `removed`, `updated`; `control` when a person took control of
+    /// it or gave it back; `use` when another chat's agent began to use it.
     pub change: String,
     /// False when the boot came from a surface already showing the
     /// device (the console page), so live previews skip it.

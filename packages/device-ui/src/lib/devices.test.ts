@@ -1,6 +1,6 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
-import { deviceKey, isMissingFunction, parseDeviceKey, runtimeLabel, WORKERS } from './api'
+import { deviceKey, isMissingFunction, missingRoom, parseDeviceKey, runtimeLabel, WORKERS } from './api'
 import { anyArrived, readDevices } from './devices'
 
 const device = (udid: string) => ({
@@ -90,6 +90,12 @@ describe('names', () => {
     expect(runtimeLabel('com.apple.CoreSimulator.SimRuntime.iOS-26-5')).toBe('iOS 26.5')
     expect(runtimeLabel('android-35')).toBe('Android, API 35')
     expect(runtimeLabel('')).toBe('')
+  })
+
+  it('a start without room is told from one that failed', () => {
+    const refusal = 'handler error: not enough room: it takes about 4.0 GB of memory, and 1.8 GB are free'
+    expect(missingRoom(refusal)).toBe('it takes about 4.0 GB of memory, and 1.8 GB are free')
+    expect(missingRoom('the emulator ended')).toBeNull()
   })
 
   it('a missing function is told from a failed one', () => {

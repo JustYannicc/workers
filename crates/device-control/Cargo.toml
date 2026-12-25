@@ -14,11 +14,12 @@ publish = false
 [dependencies]
 # The same exact pin as every worker: one iii-sdk per build graph.
 iii-sdk = "=0.27.0"
+libc = "0.2"
 opentelemetry = { version = "0.32", default-features = false }
 schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["fs", "process", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "test-util"] }

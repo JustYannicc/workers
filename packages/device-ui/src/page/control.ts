@@ -61,6 +61,8 @@ export function useControl(
   useEffect(() => {
     if (!kept) return
     const timer = window.setInterval(() => {
+      // Nobody looks: it ends by itself, and an agent can go on.
+      if (document.hidden) return
       ask(HOLD_SECONDS, true).catch((err) => live.current.onError(errorMessage(err)))
     }, RENEW_MS)
     return () => window.clearInterval(timer)

@@ -492,7 +492,7 @@ interface CardProps {
 function PreviewCard({ host, cardKey, depth, live, expanded, width, onReady, onClick, onExpand, onHide }: CardProps) {
   const { worker, tenant, udid } = parseDeviceKey(cardKey)
   const api = useMemo(() => new DeviceApi(host.iii, worker, tenant), [host, worker, tenant])
-  const { screen } = useLiveScreen(host, api, udid, live)
+  const { screen } = useLiveScreen(host, api, udid, live, true)
   const hasFrame = screen !== null
   useEffect(() => {
     onReady(cardKey, hasFrame)

@@ -140,6 +140,7 @@ fn what_ios_simulator_has_too_takes_the_same_fields() {
         "KeyInput",
         "AppInput",
         "OpenUrlInput",
+        "WatchInput",
         "WatchOutput",
         "FrameInput",
         "FrameOutput",
@@ -153,7 +154,12 @@ async fn every_function_has_a_title() {
     let functions = iii_function_titles::registered(async |iii| {
         let events = android::events::Events::register(&iii);
         let config = android::config::WorkerConfig::default().into_shared();
-        let emulators = android::emulators::Emulators::new(config, None, events);
+        let emulators = android::emulators::Emulators::new(
+            config,
+            None,
+            events,
+            iii_device_control::Chats::new(iii.clone()),
+        );
         android::functions::register_all(&iii, &emulators);
     })
     .await;

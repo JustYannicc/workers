@@ -80,8 +80,21 @@ A person at a console can take control of a device (`android::control`). Until
 they give it back, everybody else's gestures, typing, apps, starts, shutdowns
 and screenshots are refused with `busy: a person has control of this device`.
 What is under way ends first, and lifts its finger. Control ends by itself after
-60 seconds unless it is renewed, and no chat can take it. The rules are
-those of `ios-simulator`.
+60 seconds unless it is renewed, and no chat can take it.
+
+Between chats, the first one uses the device: agents of other chats are refused
+with `in use`, until that chat did nothing there for ten minutes or the device is
+shut down. They may still take screenshots. The rules are those of
+`ios-simulator`.
+
+## Memory and disk
+
+A device an agent started is shut down when nobody used, controlled or watched it
+on the page for `idle_shutdown_minutes`; the small preview doesn't count as
+watching. One a person started never is. A start is refused
+with the numbers when memory or disk are short, and nothing is shut down to make
+room; a person can start it all the same (`anyway`). `android::storage` tells
+what each device takes.
 
 ## Configuration
 
@@ -95,6 +108,9 @@ next operation; an emulator that runs keeps the adb server it was started with.
 | `adb_port` | `5137` | Port of the worker's own adb server. 5037 is refused: that server knows this machine's phones |
 | `max_booted` | `1` | Emulators running at once |
 | `stream_fps` / `stream_max_dimension` / `stream_quality` | `10` / `1000` / `70` | Live view: pictures a second at most, longest edge, JPEG quality |
+| `idle_shutdown_minutes` | `30` | Shut down what an agent started and nobody used for so long; `0` never |
+| `memory_per_device_mb` | `3000` | Memory that has to be free before a start; `0` doesn't look |
+| `min_free_disk_gb` | `5` | Room that stays free on the disk; `0` doesn't look |
 
 ## Observable functions
 

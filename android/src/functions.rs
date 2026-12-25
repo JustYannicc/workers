@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use iii_device_control::{Act, Caller, ControlTold, Gesture, called_by_a_chat, now_ms};
+use iii_device_control::room::Storage;
+use iii_device_control::{
+    Act, ControlTold, Doing, Gesture, UseTold, called_by_a_chat, calling_session, now_ms,
+};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -42,6 +45,10 @@ pub struct BootInput {
     /// that shows the device already passes false.
     #[serde(default)]
     pub preview: Option<bool>,
+    /// Start it although memory or disk are short. For a person who was told:
+    /// an agent's is ignored.
+    #[serde(default)]
+    pub anyway: bool,
     /// The word you took control with (`android::control`).
     #[serde(default)]
     pub holder: Option<String>,
@@ -93,6 +100,9 @@ pub struct DeviceInfo {
     /// A person has control: everybody else is refused until they give it back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<ControlTold>,
+    /// The chat whose agent uses it: other chats' agents wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<UseTold>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -318,6 +328,20 @@ pub struct OpenUrlInput {
     pub holder: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WatchInput {
+    #[serde(default)]
+    pub tenant: Option<String>,
+    pub udid: String,
+    /// It is only the small preview that comes up by itself: nobody has to be
+    /// looking, so an unused device may still be shut down.
+    #[serde(default)]
+    pub preview: bool,
+    /// The word you took control with (`android::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WatchOutput {
     /// Device pixels: the coordinate space of touch.
@@ -391,10 +415,13 @@ functions! {
         "Operator: list tenants. This worker has one, `default`.",
         TenantInput => TenantsOutput;
     DEVICES_LIST = "android::devices::list", "List the virtual devices",
-        "List this machine's Android virtual devices with their state (Booted, Booting, Shutdown). Real phones are never listed.",
+        "List this machine's Android virtual devices with their state (Booted, Booting, Shutdown), and which chat's agent uses each (`used_by`): take one no other chat uses. Real phones are never listed.",
         DevicesInput => DevicesOutput;
+    STORAGE = "android::storage", "Show what the devices take",
+        "How much room the virtual devices and their screenshots take, and how much the disk has left. Reads every file's entry, so it can take a while.",
+        TenantInput => Storage;
     DEVICES_BOOT = "android::devices::boot", "Start a virtual device",
-        "Start an Android emulator without a window and wait until Android runs, 150 seconds at most: one that takes longer comes back as Booting and goes on starting. Takes about 4 GB of memory; refused past max_booted.",
+        "Start an Android emulator without a window and wait until Android runs, 150 seconds at most: one that takes longer comes back as Booting and goes on starting. Takes about 4 GB of memory; refused past max_booted, and when memory or disk are short. One you start is shut down when nobody used it for a while (idle_shutdown_minutes).",
         BootInput => DeviceOutput;
     DEVICES_SHUTDOWN = "android::devices::shutdown", "Shut a virtual device down",
         "Shut an Android emulator down. Its data stays.",
@@ -443,7 +470,7 @@ functions! {
         TouchInput => Ack;
     WATCH = "android::watch", "Keep the live view going",
         "Internal: start or renew the live view of a device for 15s; frames arrive as calls of android::on-frame-event, observed with its udid. Console plumbing; agents use android::screenshot.",
-        DeviceInput => WatchOutput;
+        WatchInput => WatchOutput;
     FRAME = "android::frame", "Read the newest live picture",
         "Internal: newest live-view frame of a watched device, or nothing when since_seq is current. Not an agent function.",
         FrameInput => FrameOutput;
@@ -489,17 +516,21 @@ fn only_tenant(tenant: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Begin an act on a device, or refuse it while a person has control. Call it
-/// before anything else happens, and keep it until the act ended.
-fn begin(
-    e: &Emulators,
+/// Begin an act on a device, or refuse it while a person has control or another
+/// chat uses it. Call it before anything else happens, and keep it until the
+/// act ended.
+async fn begin(
+    e: &Arc<Emulators>,
     tenant: &Option<String>,
     udid: &str,
     holder: &Option<String>,
+    doing: Doing,
 ) -> Result<Act, String> {
     only_tenant(tenant.as_deref())?;
-    let caller = Caller::of_this_call(holder.as_deref());
-    e.controls.begin(&Emulators::key(udid), caller)
+    let key = Emulators::key(udid);
+    e.controls
+        .begin_call(&e.chats, &key, holder.as_deref(), doing)
+        .await
 }
 
 fn output(device: Device) -> DeviceOutput {
@@ -552,6 +583,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
                 control: e
                     .controls
                     .told(&Emulators::key(&device.udid), req.holder.as_deref()),
+                used_by: e.controls.user(&Emulators::key(&device.udid)),
                 device,
             };
             Ok(DevicesOutput {
@@ -560,20 +592,26 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
             })
         },
     );
+    register(iii, emulators, STORAGE, |e, req: TenantInput| async move {
+        only_tenant(req.tenant.as_deref())?;
+        e.storage().await
+    });
     register(
         iii,
         emulators,
         DEVICES_BOOT,
         |e, req: BootInput| async move {
-            let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+            let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
             let preview = req.preview.unwrap_or(true);
-            Ok(output(e.boot(&req.udid, preview, &act).await?))
+            let device = e.boot(&req.udid, preview, req.anyway, &act).await?;
+            act.did();
+            Ok(output(device))
         },
     );
     register(iii, emulators, OPEN, |e, req: DeviceInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
-        let device = e.boot(&req.udid, true, &act).await?;
-        e.used(&req.udid, OPEN.id);
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
+        let device = e.boot(&req.udid, true, false, &act).await?;
+        e.used(&act, &req.udid, OPEN.id);
         Ok(output(device))
     });
     register(
@@ -581,7 +619,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         emulators,
         DEVICES_SHUTDOWN,
         |e, req: DeviceInput| async move {
-            let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+            let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
             Ok(output(e.shutdown(&req.udid, &act).await?))
         },
     );
@@ -605,11 +643,11 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         emulators,
         SCREENSHOT,
         |e, req: ScreenshotInput| async move {
-            let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+            let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Looking).await?;
             let shot = e
                 .screenshot(&req.udid, req.include_image.unwrap_or(true), &act)
                 .await?;
-            e.used(&req.udid, SCREENSHOT.id);
+            e.used(&act, &req.udid, SCREENSHOT.id);
             let (width, height) = (shot.width, shot.height);
             let mut text = format!(
                 "Screenshot of {} saved as {}. Touch coordinates are {width}x{height} px",
@@ -683,7 +721,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         },
     );
     register(iii, emulators, GESTURE, |e, req: GestureInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let gesture = Gesture {
             kind: &req.kind,
             at: (req.x, req.y),
@@ -698,12 +736,12 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
             input::line(cmd)?;
         }
         let shell = e.shell(&req.udid).await?;
-        e.used(&req.udid, GESTURE.id);
+        e.used(&act, &req.udid, GESTURE.id);
         shell.play(steps, &act).await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, BUTTON, |e, req: ButtonInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let phase = match req.phase.as_deref().unwrap_or("press") {
             "press" | "down" => "down",
             "up" => "up",
@@ -714,37 +752,37 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         input::line(&cmd)?;
         let shell = e.shell(&req.udid).await?;
         act.check()?;
-        e.used(&req.udid, BUTTON.id);
+        e.used(&act, &req.udid, BUTTON.id);
         shell.call(cmd).await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, TYPE, |e, req: TypeInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let cmds = input::text(&req.text)?;
         let shell = e.shell(&req.udid).await?;
-        e.used(&req.udid, TYPE.id);
+        e.used(&act, &req.udid, TYPE.id);
         shell
             .play(cmds.into_iter().map(|c| (c, 0)).collect(), &act)
             .await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, KEY, |e, req: KeyInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let cmd = input::chord(&req.keys)?;
         let shell = e.shell(&req.udid).await?;
         act.check()?;
-        e.used(&req.udid, KEY.id);
+        e.used(&act, &req.udid, KEY.id);
         shell.call(cmd).await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, APP_LAUNCH, |e, req: AppInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let line = format!(
             "monkey -p {} -c android.intent.category.LAUNCHER 1 2>&1; true",
             package(&req.bundle_id)?
         );
         worked(&e.run(&req.udid, &line, &act).await?)?;
-        e.used(&req.udid, APP_LAUNCH.id);
+        e.used(&act, &req.udid, APP_LAUNCH.id);
         Ok(Ack { ok: true })
     });
     register(
@@ -752,10 +790,10 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         emulators,
         APP_TERMINATE,
         |e, req: AppInput| async move {
-            let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+            let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
             let line = format!("am force-stop {}", package(&req.bundle_id)?);
             worked(&e.run(&req.udid, &line, &act).await?)?;
-            e.used(&req.udid, APP_TERMINATE.id);
+            e.used(&act, &req.udid, APP_TERMINATE.id);
             Ok(Ack { ok: true })
         },
     );
@@ -764,16 +802,16 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         emulators,
         OPEN_URL,
         |e, req: OpenUrlInput| async move {
-            let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+            let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
             let url = input::quoted(&req.url);
             let line = format!("am start -a android.intent.action.VIEW -d {url} 2>&1");
             worked(&e.run(&req.udid, &line, &act).await?)?;
-            e.used(&req.udid, OPEN_URL.id);
+            e.used(&act, &req.udid, OPEN_URL.id);
             Ok(Ack { ok: true })
         },
     );
     register(iii, emulators, TOUCH, |e, req: TouchInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder)?;
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let mut cmd = json!({ "op": "touch", "phase": req.phase, "x": req.x, "y": req.y });
         if let (Some(x2), Some(y2)) = (req.x2, req.y2) {
             cmd["x2"] = json!(x2);
@@ -787,9 +825,9 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         shell.call(cmd).await?;
         Ok(Ack { ok: true })
     });
-    register(iii, emulators, WATCH, |e, req: DeviceInput| async move {
+    register(iii, emulators, WATCH, |e, req: WatchInput| async move {
         only_tenant(req.tenant.as_deref())?;
-        let frame = e.watch(&req.udid).await?;
+        let frame = e.watch(&req.udid, req.preview).await?;
         Ok(WatchOutput {
             device_width: frame.screen.0,
             device_height: frame.screen.1,
@@ -799,9 +837,9 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
     register(iii, emulators, FRAME, |e, req: FrameInput| async move {
         only_tenant(req.tenant.as_deref())?;
         // Another person may go on watching, a chat may not.
-        let caller = Caller::of_this_call(None);
-        if caller.chat {
-            e.controls.may(&Emulators::key(&req.udid), caller)?;
+        if let Some(session) = calling_session() {
+            let key = Emulators::key(&req.udid);
+            e.controls.may_call(&key, Some(&session), None)?;
         }
         let screen = e
             .screen(&req.udid)

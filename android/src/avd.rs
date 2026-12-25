@@ -17,6 +17,8 @@ pub struct Avd {
     pub model: String,
     /// Its system image is installed.
     pub available: bool,
+    /// Where its disks are.
+    pub folder: Option<PathBuf>,
 }
 
 impl Avd {
@@ -82,6 +84,7 @@ fn read(home: &Path, pointer: &Path, id: String, sdk_root: Option<&Path>) -> Avd
     .flatten()
     .find(|dir| dir.is_dir());
     let config = folder
+        .as_ref()
         .and_then(|dir| std::fs::read_to_string(dir.join("config.ini")).ok())
         .unwrap_or_default();
     let config = ini(&config);
@@ -104,6 +107,7 @@ fn read(home: &Path, pointer: &Path, id: String, sdk_root: Option<&Path>) -> Avd
             .unwrap_or_default()
             .to_string(),
         available: !image.is_empty() && sdk_root.is_some_and(|root| root.join(image).is_dir()),
+        folder,
         id,
     }
 }
@@ -148,6 +152,7 @@ mod tests {
                     runtime: "android-30".into(),
                     model: String::new(),
                     available: false,
+                    folder: None,
                 },
                 Avd {
                     id: "Pixel_7".into(),
@@ -155,6 +160,7 @@ mod tests {
                     runtime: "android-35".into(),
                     model: "pixel_7".into(),
                     available: true,
+                    folder: Some(home.join("Pixel_7.avd")),
                 },
             ]
         );

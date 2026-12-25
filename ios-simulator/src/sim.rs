@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine;
-use iii_device_control::{Act, Asked, Controls, called_by_a_chat, now_ms};
+use iii_device_control::room::{self, DeviceStorage, GB, MB, Needs, Storage, gb};
+use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, now_ms};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
@@ -78,6 +79,7 @@ pub struct Sim {
     admission: Mutex<()>,
     recordings: Mutex<HashMap<String, Recording>>,
     pub controls: Arc<Controls>,
+    pub chats: Chats,
     /// Last observed devices per tenant, for change detection. `None` until
     /// the first poll, which only records the baseline: a worker restart must
     /// not announce every simulator as new.
@@ -93,6 +95,7 @@ impl Sim {
         developer_dir: PathBuf,
         bridges: Bridges,
         events: Arc<Events>,
+        chats: Chats,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
@@ -103,6 +106,7 @@ impl Sim {
             admission: Mutex::new(()),
             recordings: Mutex::new(HashMap::new()),
             controls: Arc::default(),
+            chats,
             seen: Mutex::new(None),
             quiet_boots: StdMutex::new(HashSet::new()),
             poke: Notify::new(),
@@ -185,7 +189,7 @@ impl Sim {
         if asked.changed {
             let sim = self.clone();
             let told = key.clone();
-            tokio::spawn(async move { sim.tell_control(&told).await });
+            tokio::spawn(async move { sim.tell(&told, "control").await });
             if asked.control.is_some() {
                 self.controls.acts_end(&key).await;
                 self.end_a_chats_recording(tenant, udid).await;
@@ -220,8 +224,9 @@ impl Sim {
         tokio::spawn(async move { sim.save_recording(&tenant, &udid, recording).await });
     }
 
-    /// Control of `<tenant>/<udid>` changed: viewers read the list again.
-    async fn tell_control(&self, key: &str) {
+    /// Who has control of `<tenant>/<udid>`, or uses it, changed: viewers read
+    /// the list again.
+    pub async fn tell(&self, key: &str, change: &str) {
         let (tenant, udid) = key.split_once('/').unwrap_or_default();
         let device = {
             let seen = self.seen.lock().await;
@@ -235,10 +240,70 @@ impl Sim {
             name: device.name,
             state: device.state.clone(),
             previous_state: device.state,
-            change: "control".into(),
+            change: change.into(),
             preview: true,
             timestamp: now_ms(),
         });
+    }
+
+    fn not_booted(&self, tenant: &Tenant, device: &Device) -> String {
+        if self.controls.was_given_up(&tenant.key(&device.udid)) {
+            return format!(
+                "simulator '{}' was shut down because nobody used it for {} minutes; boot it again",
+                device.name,
+                self.config.load().idle_shutdown_minutes
+            );
+        }
+        format!(
+            "simulator '{}' is {}; boot it first",
+            device.name, device.state
+        )
+    }
+
+    // ── room ────────────────────────────────────────────────────────────
+
+    /// Where a tenant's simulators take their room.
+    fn set_folder(tenant: &Tenant) -> PathBuf {
+        tenant.set.path.clone().unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            home.join("Library/Developer/CoreSimulator/Devices")
+        })
+    }
+
+    fn disk_needed(&self) -> Needs {
+        Needs {
+            memory: 0,
+            disk: u64::from(self.config.load().min_free_disk_gb) * GB,
+        }
+    }
+
+    /// What a tenant's simulators and their media take. It reads every file's
+    /// entry, so it is asked for and never watched.
+    pub async fn storage(&self, tenant: &Tenant) -> Result<Storage, String> {
+        let devices = self.devices(tenant).await?;
+        let made = tenant.made();
+        let private = tenant.set.path.is_some();
+        let (folder, media) = (Self::set_folder(tenant), tenant.root.join("media"));
+        let limit_bytes = u64::from(self.config.load().max_media_gb) * GB;
+        tokio::task::spawn_blocking(move || Storage {
+            free_bytes: room::free_disk(&folder),
+            media_bytes: room::folder_size(&media),
+            media_limit_bytes: limit_bytes,
+            devices: devices
+                .into_iter()
+                .map(|d| DeviceStorage {
+                    bytes: room::folder_size(&folder.join(&d.udid)),
+                    media_bytes: room::folder_size(&media.join(&d.udid)),
+                    ours: private || made.contains(&d.udid),
+                    udid: d.udid,
+                    name: d.name,
+                })
+                .collect(),
+        })
+        .await
+        .map_err(|e| format!("could not look at the disk: {e}"))
     }
 
     // ── lifecycle ───────────────────────────────────────────────────────
@@ -254,6 +319,8 @@ impl Sim {
         if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
             return Err("name must be 1-64 printable characters".into());
         }
+        let free = room::free_disk(&Self::set_folder(tenant));
+        self.disk_needed().met(None, free, &[])?;
         let cap = self.config.load().max_devices_per_tenant as usize;
         // Admission lock: two concurrent creates cannot both take the last slot.
         let _admit = self.admission.lock().await;
@@ -311,11 +378,13 @@ impl Sim {
 
     /// `preview: false` marks the boot's `on-device-changed` event so live
     /// previews skip it (the caller is already showing the simulator).
+    /// `anyway`: a person wants it although this Mac is short of room.
     pub async fn boot(
         &self,
         tenant: &Tenant,
         udid: &str,
         preview: bool,
+        anyway: bool,
         act: &Act,
     ) -> Result<Device, String> {
         let device = self.device(tenant, udid).await?;
@@ -327,7 +396,8 @@ impl Sim {
         {
             let _admit = self.admission.lock().await;
             let cfg = self.config.load_full();
-            let (total, mine) = self.booted_counts(&tenant.name).await;
+            let (running, mine) = self.booted(&tenant.name).await;
+            let total = running.len();
             if total >= cfg.max_booted as usize {
                 return Err(format!(
                     "this Mac already runs {total} simulators (max_booted {}); shut one down first",
@@ -340,12 +410,25 @@ impl Sim {
                     tenant.name, cfg.max_booted_per_tenant
                 ));
             }
+            if !anyway || act.chat().is_some() {
+                let needs = Needs {
+                    memory: u64::from(cfg.memory_per_device_mb) * MB,
+                    ..self.disk_needed()
+                };
+                let disk = room::free_disk(&Self::set_folder(tenant));
+                needs.met(room::free_memory().await, disk, &running)?;
+            }
             act.check()?;
             // Noted before the boot, so the watcher cannot see it first.
             self.set_quiet(udid, !preview);
-            if let Err(e) = tenant.set.run(&["boot", udid]).await {
-                // Booted meanwhile by someone else (Xcode): that is success.
-                if !e.contains("current state: Booted") {
+            match tenant.set.run(&["boot", udid]).await {
+                Ok(_) => self
+                    .controls
+                    .started(&tenant.key(udid), act.chat().is_some()),
+                // Booted meanwhile by someone else (Xcode): that is success,
+                // and theirs.
+                Err(e) if e.contains("current state: Booted") => {}
+                Err(e) => {
                     self.set_quiet(udid, false);
                     return Err(e);
                 }
@@ -378,6 +461,7 @@ impl Sim {
         {
             return Err(e);
         }
+        self.controls.ended(&tenant.key(udid));
         self.poke.notify_one();
         self.device(tenant, udid).await
     }
@@ -395,28 +479,26 @@ impl Sim {
         self.device(tenant, udid).await
     }
 
-    /// (booted on this Mac across every visible set, booted by `tenant`).
-    async fn booted_counts(&self, tenant: &str) -> (usize, usize) {
-        let mut total = 0;
+    /// The names of the simulators that run on this Mac across every visible
+    /// set, and how many of them are `tenant`'s.
+    async fn booted(&self, tenant: &str) -> (Vec<String>, usize) {
+        let mut all = Vec::new();
         let mut mine = 0;
         for name in tenant::known(&self.config.load()) {
             let Ok(t) = self.tenant(Some(&name)) else {
                 continue;
             };
-            let booted = t
-                .set
-                .devices()
-                .await
-                .unwrap_or_default()
-                .iter()
-                .filter(|d| d.state == "Booted" || d.state == "Booting")
-                .count();
-            total += booted;
+            let devices = t.set.devices().await.unwrap_or_default();
+            let running = devices
+                .into_iter()
+                .filter(|d| d.state == "Booted" || d.state == "Booting");
+            let before = all.len();
+            all.extend(running.map(|d| d.name));
             if name == tenant {
-                mine = booted;
+                mine = all.len() - before;
             }
         }
-        (total, mine)
+        (all, mine)
     }
 
     /// Stop the bridge and any recording of a simulator going away.
@@ -442,10 +524,7 @@ impl Sim {
         }
         let device = self.device(tenant, udid).await?;
         if device.state != "Booted" {
-            return Err(format!(
-                "simulator '{}' is {}; boot it first",
-                device.name, device.state
-            ));
+            return Err(self.not_booted(tenant, &device));
         }
         self.bridges
             .get_or_start(tenant, udid, &self.data_root())
@@ -526,10 +605,7 @@ impl Sim {
     ) -> Result<Shot, String> {
         let device = self.device(tenant, udid).await?;
         if device.state != "Booted" {
-            return Err(format!(
-                "simulator '{}' is {}; boot it first",
-                device.name, device.state
-            ));
+            return Err(self.not_booted(tenant, &device));
         }
         let name = Self::media_name(udid, "screenshot", "png");
         let path = tenant.media_path(&name)?;
@@ -582,9 +658,22 @@ impl Sim {
     ) -> Result<String, String> {
         let device = self.device(tenant, udid).await?;
         if device.state != "Booted" {
+            return Err(self.not_booted(tenant, &device));
+        }
+        let needs = self.disk_needed();
+        let limit = u64::from(self.config.load().max_media_gb) * GB;
+        let media = tenant.root.join("media");
+        let (free, taken) = tokio::task::spawn_blocking(move || {
+            (room::free_disk(&media), room::folder_size(&media))
+        })
+        .await
+        .map_err(|e| format!("could not look at the disk: {e}"))?;
+        needs.met(None, free, &[])?;
+        if limit > 0 && taken >= limit {
             return Err(format!(
-                "simulator '{}' is {}; boot it first",
-                device.name, device.state
+                "screenshots and recordings take {} already (max_media_gb {}): delete some first",
+                gb(taken),
+                limit / GB
             ));
         }
         let key = format!("{}/{udid}", tenant.name);
@@ -648,7 +737,7 @@ impl Sim {
                 name: name.clone(),
                 path,
                 started_ms: now_ms(),
-                by_a_chat: act.by_a_chat(),
+                by_a_chat: act.chat().is_some(),
             },
         );
         // Whoever took control while it started looked for it in vain.
@@ -823,9 +912,14 @@ impl Sim {
         Ok(removed)
     }
 
-    /// Tell live previews that `function` is driving this simulator. Call it in
+    /// `act` does something: tell live previews that `function` drives this
+    /// simulator, and viewers whose it is from now on. Call it in
     /// the handler's own task: it tells whether a chat did it.
-    pub fn used(&self, tenant: &str, udid: &str, function: &str) {
+    pub fn used(self: &Arc<Self>, act: &Act, tenant: &str, udid: &str, function: &str) {
+        if act.did() {
+            let (sim, key) = (self.clone(), format!("{tenant}/{udid}"));
+            tokio::spawn(async move { sim.tell(&key, "use").await });
+        }
         self.events.activity(ActivityEvent {
             tenant: tenant.into(),
             udid: udid.into(),
@@ -888,6 +982,18 @@ impl Sim {
                 if device.state != "Booted" {
                     self.release(&name, udid).await;
                 }
+                let key = format!("{name}/{udid}");
+                match device.state.as_str() {
+                    // Not one that is only new, or about to be booted.
+                    "Shutdown" if !matches!(previous_state.as_str(), "" | "Shutdown") => {
+                        self.controls.ended(&key);
+                    }
+                    // Somebody else brought it back.
+                    "Booted" if self.controls.was_given_up(&key) => {
+                        self.controls.started(&key, false);
+                    }
+                    _ => {}
+                }
                 let quiet = device.state == "Booted"
                     && self
                         .quiet_boots
@@ -927,9 +1033,16 @@ impl Sim {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             self.bridges.sweep().await;
-            for key in self.controls.lapse() {
-                self.let_go(&key).await;
-                self.tell_control(&key).await;
+            for (key, change) in self.controls.lapse() {
+                if change == "control" {
+                    self.let_go(&key).await;
+                }
+                self.tell(&key, change).await;
+            }
+            let idle = self.config.load().idle_shutdown_minutes;
+            if idle > 0 {
+                self.give_up_unused(Duration::from_secs(u64::from(idle) * 60))
+                    .await;
             }
             let max_ms = self.config.load().max_recording_seconds as i64 * 1000;
             let expired: Vec<(String, Recording)> = {
@@ -951,6 +1064,42 @@ impl Sim {
         }
     }
 
+    /// Shut down what an agent started and nobody used, watched or controlled
+    /// for `limit`.
+    pub async fn give_up_unused(self: &Arc<Self>, limit: Duration) {
+        // A movie is being made of it.
+        for key in self.recordings.lock().await.keys() {
+            self.controls.seen(key);
+        }
+        for key in self.controls.unused(limit) {
+            let (name, udid) = key.split_once('/').unwrap_or_default();
+            let Ok(tenant) = self.tenant(Some(name)) else {
+                continue;
+            };
+            // Work in Simulator.app or by xcodebuild goes past this worker.
+            if tenant.set.path.is_none() && xcode_is_at_work().await {
+                self.controls.seen(&key);
+                continue;
+            }
+            // Somebody may have come back meanwhile.
+            let Some(act) = self.controls.begin_giving_up(&key, limit) else {
+                continue;
+            };
+            let (sim, key, udid) = (self.clone(), key.clone(), udid.to_string());
+            tokio::spawn(async move {
+                match sim.shutdown(&tenant, &udid, &act).await {
+                    Ok(device) => {
+                        sim.controls.give_up(&key);
+                        tracing::info!(key, name = device.name, "nobody used it: shut down");
+                    }
+                    Err(error) => {
+                        tracing::warn!(key, error, "an unused simulator stays on");
+                    }
+                }
+            });
+        }
+    }
+
     pub async fn shutdown_all(&self) {
         let recordings: Vec<(String, Recording)> = self.recordings.lock().await.drain().collect();
         for (key, recording) in recordings {
@@ -959,6 +1108,17 @@ impl Sim {
         }
         self.bridges.stop_all().await;
     }
+}
+
+/// Whether somebody works with the Mac's own simulators outside this worker, as
+/// far as that can be seen.
+async fn xcode_is_at_work() -> bool {
+    tokio::process::Command::new("/usr/bin/pgrep")
+        .args(["-x", "Simulator|xcodebuild"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
 }
 
 /// The created simulators that were not deleted since.

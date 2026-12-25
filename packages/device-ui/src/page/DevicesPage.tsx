@@ -29,7 +29,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Plus, Smartphone } from '@iii-workers/icons'
+import { HardDrive, Plus, Smartphone } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_TENANT,
@@ -48,6 +48,7 @@ import { whenWorkersChange } from '../lib/arrivals'
 import { anyArrived, type Devices, NOTHING, readDevices } from '../lib/devices'
 import { CreateDeviceDialog } from './CreateDevice'
 import { Stage } from './Stage'
+import { StorageDialog } from './Storage'
 
 /** What an older page kept, and other workers' panel links send: a bare udid. */
 function chosenKey(kept: string | null, tenant: string) {
@@ -89,6 +90,7 @@ export function DevicesPage({
   const [kept, setSelected] = usePaneState<string | null>(`ios-simulator:${pane}:udid`, null)
   const [drilled, setDrilled] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [storage, setStorage] = useState(false)
   const [tenants, setTenants] = useState<string[]>([DEFAULT_TENANT])
   const [tenantQuery, setTenantQuery] = useState('')
   const selected = chosenKey(kept, tenant)
@@ -187,7 +189,7 @@ export function DevicesPage({
       aria-current={keyOf(d) === selected ? 'true' : undefined}
       leading={<Smartphone size={16} aria-hidden />}
       label={d.name}
-      description={[runtimeLabel(d.runtime), d.state].filter(Boolean).join(' · ')}
+      description={[runtimeLabel(d.runtime), d.state, d.used_by?.chat.name].filter(Boolean).join(' · ')}
       trailing={deviceDot(d)}
       onClick={() => open(keyOf(d))}
     />
@@ -199,7 +201,16 @@ export function DevicesPage({
         icon={<Smartphone size={16} aria-hidden />}
         title={title}
         description={tenant === DEFAULT_TENANT ? 'On the machine that runs their worker' : `Tenant ${tenant}`}
-        actions={<LiveBadge live={live} />}
+        actions={
+          <>
+            {devices.length > 0 ? (
+              <IconButton label="What the devices take" onClick={() => setStorage(true)}>
+                <HardDrive size={16} aria-hidden />
+              </IconButton>
+            ) : null}
+            <LiveBadge live={live} />
+          </>
+        }
         onClose={onRequestClose}
       />
       <PageBody side={panelSide} className="ios-ui-body">
@@ -322,6 +333,7 @@ export function DevicesPage({
           </PageMain>
         ) : null}
       </PageBody>
+      <StorageDialog host={host} workers={workers} tenant={tenant} open={storage} onOpenChange={setStorage} />
       <CreateDeviceDialog
         api={ios}
         open={creating}

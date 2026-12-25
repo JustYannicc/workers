@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_device_control::Chats;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use ios_simulator::bridge::Bridges;
 use ios_simulator::config::WorkerConfig;
@@ -73,6 +74,7 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
         "/Xcode".into(),
         Bridges::new(events.clone()),
         events,
+        Chats::new(iii.clone()),
     );
     register_all(&iii, &sim);
     let last = catalog().last().unwrap().id;
@@ -91,6 +93,7 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
         "ios-simulator::runtimes",
         "ios-simulator::devices::list",
         "ios-simulator::devices::create",
+        "ios-simulator::storage",
         "ios-simulator::media::list",
         "ios-simulator::media::read",
         "ios-simulator::media::delete",

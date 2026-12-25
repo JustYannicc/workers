@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use iii_device_control::{Act, Asked, Controls, called_by_a_chat, now_ms};
+use iii_device_control::room::{self, DeviceStorage, GB, MB, Needs, Storage};
+use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, now_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -80,6 +81,9 @@ struct Running {
     pid: u32,
     /// The port of the adb server it reports to, whatever the settings say now.
     adb_port: u16,
+    /// A chat's agent started it.
+    #[serde(default)]
+    by_an_agent: bool,
     /// Android runs, not only the emulator.
     #[serde(skip)]
     up: bool,
@@ -123,6 +127,7 @@ pub struct Emulators {
     avd_home: Option<PathBuf>,
     events: Arc<Events>,
     pub controls: Arc<Controls>,
+    pub chats: Chats,
     running: StdMutex<HashMap<String, Running>>,
     /// One start at a time: two callers can't both take the last place.
     admission: Mutex<()>,
@@ -137,12 +142,18 @@ pub struct Emulators {
 }
 
 impl Emulators {
-    pub fn new(config: SharedConfig, avd_home: Option<PathBuf>, events: Arc<Events>) -> Arc<Self> {
+    pub fn new(
+        config: SharedConfig,
+        avd_home: Option<PathBuf>,
+        events: Arc<Events>,
+        chats: Chats,
+    ) -> Arc<Self> {
         Arc::new(Self {
             config,
             avd_home,
             events,
             controls: Arc::default(),
+            chats,
             running: StdMutex::default(),
             admission: Mutex::new(()),
             shells: StdMutex::default(),
@@ -222,16 +233,23 @@ impl Emulators {
         let device = self.device(udid)?;
         Err(match device.state.as_str() {
             "Booting" => format!("'{}' is still starting; try again in a moment", device.name),
+            _ if self.controls.was_given_up(&Self::key(udid)) => format!(
+                "'{}' was shut down because nobody used it for {} minutes; boot it again",
+                device.name,
+                self.config.load().idle_shutdown_minutes
+            ),
             _ => format!("'{}' is shut down; boot it first", device.name),
         })
     }
 
     /// Start a device and wait for Android. `preview: false` marks the event,
     /// so that live previews skip a start whose caller shows the device itself.
+    /// `anyway`: a person wants it although this machine is short of room.
     pub async fn boot(
         self: &Arc<Self>,
         udid: &str,
         preview: bool,
+        anyway: bool,
         act: &Act,
     ) -> Result<Device, String> {
         let device = self.device(udid)?;
@@ -254,7 +272,8 @@ impl Emulators {
                     device.name
                 ));
             }
-            self.start(udid, preview, act).await?;
+            let anyway = anyway && act.chat().is_none();
+            self.start(udid, preview, anyway, act).await?;
         }
         let began = tokio::time::Instant::now();
         loop {
@@ -269,7 +288,13 @@ impl Emulators {
         }
     }
 
-    async fn start(self: &Arc<Self>, udid: &str, preview: bool, act: &Act) -> Result<(), String> {
+    async fn start(
+        self: &Arc<Self>,
+        udid: &str,
+        preview: bool,
+        anyway: bool,
+        act: &Act,
+    ) -> Result<(), String> {
         let _admit = self.admission.lock().await;
         let (used, most) = {
             let running = lock(&self.running);
@@ -292,6 +317,9 @@ impl Emulators {
                 "the Android Emulator is not installed: add it in Android Studio's SDK Manager"
                     .into(),
             );
+        }
+        if !anyway {
+            self.has_room(udid).await?;
         }
         let adb = self.adb(self.config.load().adb_port)?;
         adb.start_server().await?;
@@ -334,9 +362,12 @@ impl Emulators {
                 port,
                 pid,
                 adb_port: adb.port,
+                by_an_agent: act.chat().is_some(),
                 up: false,
             },
         );
+        self.controls
+            .started(&Self::key(udid), act.chat().is_some());
         self.write_down();
         self.poke.notify_one();
         tracing::info!(device = udid, port, pid, "emulator started");
@@ -346,6 +377,26 @@ impl Emulators {
             this.ended(&udid, pid).await;
         });
         Ok(())
+    }
+
+    /// Refuse a start this machine has no room for.
+    async fn has_room(&self, udid: &str) -> Result<(), String> {
+        let cfg = self.config.load_full();
+        let needs = Needs {
+            memory: u64::from(cfg.memory_per_device_mb) * MB,
+            disk: u64::from(cfg.min_free_disk_gb) * GB,
+        };
+        let running: Vec<String> = self
+            .devices()
+            .into_iter()
+            .filter(|d| d.state != "Shutdown")
+            .map(|d| d.name)
+            .collect();
+        // The device can lie on another disk than the list of devices.
+        let folder = self.avds().into_iter().find(|avd| avd.id == udid);
+        let folder = folder.and_then(|avd| avd.folder);
+        let disk = folder.as_deref().and_then(room::free_disk);
+        needs.met(room::free_memory().await, disk, &running)
     }
 
     /// An emulator's process is gone, whoever ended it.
@@ -358,6 +409,7 @@ impl Emulators {
             running.remove(udid);
         }
         lock(&self.quiet_boots).remove(udid);
+        self.controls.ended(&Self::key(udid));
         self.write_down();
         self.release(udid).await;
         self.poke.notify_one();
@@ -375,6 +427,7 @@ impl Emulators {
     pub async fn shutdown(self: &Arc<Self>, udid: &str, act: &Act) -> Result<Device, String> {
         self.device(udid)?;
         let Some(running) = lock(&self.running).get(udid).cloned() else {
+            self.controls.ended(&Self::key(udid));
             return self.device(udid);
         };
         act.check()?;
@@ -447,6 +500,8 @@ impl Emulators {
             }
             tracing::info!(device = udid, port = running.port, "emulator found again");
             let pid = running.pid;
+            self.controls
+                .started(&Self::key(&udid), running.by_an_agent);
             lock(&self.running).insert(udid.clone(), running);
             // Not our child any more, so nobody tells when it ends.
             let this = self.clone();
@@ -553,8 +608,11 @@ impl Emulators {
     }
 
     /// Start or renew the live view; returns when there is a picture.
-    pub async fn watch(self: &Arc<Self>, udid: &str) -> Result<Arc<Frame>, String> {
+    pub async fn watch(self: &Arc<Self>, udid: &str, preview: bool) -> Result<Arc<Frame>, String> {
         self.reach(udid)?;
+        if !preview {
+            self.controls.seen(&Self::key(udid));
+        }
         let (screen, new) = {
             let mut screens = lock(&self.screens);
             let known = screens.get(udid).cloned();
@@ -672,7 +730,7 @@ impl Emulators {
         let asked = self.controls.ask(&key, holder, seconds, if_free);
         if asked.changed {
             let (this, told) = (self.clone(), udid.to_string());
-            tokio::spawn(async move { this.tell_control(&told).await });
+            tokio::spawn(async move { this.tell_who(&told, "control").await });
             if asked.control.is_some() {
                 self.controls.acts_end(&key).await;
             }
@@ -689,18 +747,25 @@ impl Emulators {
         }
     }
 
-    async fn tell_control(&self, udid: &str) {
+    /// Who has control of a device, or uses it, changed: viewers read the list
+    /// again.
+    pub async fn tell_who(&self, udid: &str, change: &str) {
         if let Ok(device) = self.device(udid) {
             let state = device.state.clone();
-            self.tell(&device, state, "control", true);
+            self.tell(&device, state, change, true);
         }
     }
 
     // ── events ──────────────────────────────────────────────────────────
 
-    /// Tell live previews that `function` drives this device. Call it in the
+    /// `act` does something: tell live previews that `function` drives this
+    /// device, and viewers whose it is from now on. Call it in the
     /// handler's own task: it tells whether a chat did it.
-    pub fn used(&self, udid: &str, function: &str) {
+    pub fn used(self: &Arc<Self>, act: &Act, udid: &str, function: &str) {
+        if act.did() {
+            let (this, udid) = (self.clone(), udid.to_string());
+            tokio::spawn(async move { this.tell_who(&udid, "use").await });
+        }
         self.events.activity(ActivityEvent {
             tenant: TENANT.into(),
             udid: udid.into(),
@@ -736,7 +801,7 @@ impl Emulators {
     }
 
     /// See which emulators came up, tell what changed, end what nobody uses.
-    async fn look(&self) {
+    async fn look(self: &Arc<Self>) {
         let starting: Vec<(String, Running)> = lock(&self.running)
             .iter()
             .filter(|(_, r)| !r.up)
@@ -758,10 +823,16 @@ impl Emulators {
             self.write_down();
         }
         self.tell_changes().await;
-        for key in self.controls.lapse() {
+        for (key, change) in self.controls.lapse() {
             let (_, udid) = key.split_once('/').unwrap_or_default();
-            self.let_go(udid).await;
-            self.tell_control(udid).await;
+            if change == "control" {
+                self.let_go(udid).await;
+            }
+            self.tell_who(udid, change).await;
+        }
+        let idle = self.config.load().idle_shutdown_minutes;
+        if idle > 0 {
+            self.give_up_unused(Duration::from_secs(u64::from(idle) * 60));
         }
         let idle: Vec<Arc<Shell>> = lock(&self.shells)
             .extract_if(|_, s| !s.is_alive() || s.is_idle_for(SHELL_IDLE_MS))
@@ -770,6 +841,58 @@ impl Emulators {
         for shell in idle {
             shell.close().await;
         }
+    }
+
+    /// Shut down what an agent started and nobody used, watched or controlled
+    /// for `limit`.
+    pub fn give_up_unused(self: &Arc<Self>, limit: Duration) {
+        for key in self.controls.unused(limit) {
+            // Somebody may have come back meanwhile.
+            let Some(act) = self.controls.begin_giving_up(&key, limit) else {
+                continue;
+            };
+            let this = self.clone();
+            tokio::spawn(async move {
+                let (_, udid) = key.split_once('/').unwrap_or_default();
+                match this.shutdown(udid, &act).await {
+                    Ok(_) => {
+                        this.controls.give_up(&key);
+                        tracing::info!(device = udid, "nobody used it: shut down");
+                    }
+                    Err(error) => {
+                        tracing::warn!(device = udid, error, "an unused device stays on");
+                    }
+                }
+            });
+        }
+    }
+
+    // ── room ────────────────────────────────────────────────────────────
+
+    /// What the devices and their screenshots take. It reads every file's
+    /// entry, so it is asked for and never watched.
+    pub async fn storage(&self) -> Result<Storage, String> {
+        let avds = self.avds();
+        let home = self.avd_home.clone().unwrap_or_default();
+        let media = self.media().root;
+        blocking(move || {
+            Ok(Storage {
+                free_bytes: room::free_disk(&home),
+                media_bytes: room::folder_size(&media),
+                media_limit_bytes: 0,
+                devices: avds
+                    .into_iter()
+                    .map(|avd| DeviceStorage {
+                        bytes: avd.folder.as_deref().map_or(0, room::folder_size),
+                        media_bytes: room::folder_size(&media.join(&avd.id)),
+                        ours: false,
+                        udid: avd.id,
+                        name: avd.name,
+                    })
+                    .collect(),
+            })
+        })
+        .await
     }
 
     async fn tell_changes(&self) {
@@ -817,7 +940,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|e| format!("the picture could not be made: {e}"))?
+        .map_err(|e| format!("the work was not finished: {e}"))?
 }
 
 /// Base64 bytes a screenshot preview may take: the harness caps a whole result

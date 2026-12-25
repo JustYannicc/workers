@@ -1,4 +1,4 @@
-//! Who may act on a device right now. A person at the console can take control
+//! Who may act on a device right now, and who uses it. A person at the console can take control
 //! (the worker's `control` function): until they give it back, or stop
 //! renewing it, everybody else is refused at once, and what was under way
 //! ends first. The same rules as the wheel of the `computer` worker.
@@ -6,60 +6,59 @@
 //! It keeps out agents of a chat, not programs on this machine: a call that no
 //! chat makes counts as a person's, and the word a holder is known by tells one
 //! window from another. It is no password.
+//!
+//! Between chats, whoever acts first uses the device, and other chats' agents
+//! wait until that chat did nothing there for a while. Looking is free.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
+use crate::chat::{Chat, Chats, calling_session};
 use crate::now_ms;
 
 /// One hold lasts at most this long: whoever has control renews it, and one
 /// who went away lets go within a minute.
 pub const MAX_SECONDS: u64 = 60;
 /// How long an act under way has to end before control changes hands all the
-/// same: a simulator that hangs is no reason to keep a person from it.
+/// same: a device that hangs is no reason to keep a person from it.
 const ACT_ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 const STOPPED: &str = "stopped: a person took control of this device";
 const BUSY: &str = "busy: a person has control of this device. Wait until `control` is gone \
-from this \
-worker's devices::list, then take a new screenshot: they may have changed the screen";
+from this worker's devices::list, then take a new screenshot: they may have changed the screen";
+/// A chat that did nothing on a device for so long doesn't use it any more.
+pub const FREE_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Whether an agent's chat makes this call: the harness names the chat on the
 /// call itself, or in the baggage of its turn. Read it in the handler's own
 /// task.
 pub fn called_by_a_chat() -> bool {
-    use opentelemetry::baggage::BaggageExt;
-    let named = |value: &str| !value.trim().is_empty();
-    let on_the_call = iii_sdk::current_invocation()
-        .and_then(|call| call.metadata?.get("__harness_session")?.as_str().map(named))
-        .unwrap_or(false);
-    on_the_call
-        || opentelemetry::Context::current()
-            .baggage()
-            .get("iii.session.id")
-            .is_some_and(|id| named(id.as_ref()))
+    calling_session().is_some()
 }
 
 /// Who makes a call.
 #[derive(Debug, Clone, Copy)]
 pub struct Caller<'a> {
-    pub chat: bool,
+    /// The chat whose agent it is; `None` for a person or a script.
+    pub chat: Option<&'a Chat>,
     /// The word they took control with.
     pub holder: Option<&'a str>,
 }
 
-impl<'a> Caller<'a> {
-    pub fn of_this_call(holder: Option<&'a str>) -> Self {
-        Self {
-            chat: called_by_a_chat(),
-            holder,
-        }
-    }
+/// What a call is about to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doing {
+    /// Look at the screen: changes nothing for whoever uses the device.
+    Looking,
+    /// Everything else.
+    Using,
 }
 
 #[derive(Debug, Clone)]
@@ -90,26 +89,72 @@ impl Hold {
     }
 }
 
+/// The chat whose agent used a device last.
+#[derive(Debug, Clone)]
+struct InUse {
+    chat: Chat,
+    last: Instant,
+    last_ms: i64,
+}
+
+/// Who uses a device, as it is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UseTold {
+    pub chat: Chat,
+    /// When its agent last did something there. Ten minutes later the device is
+    /// free for other chats.
+    pub last_ms: i64,
+}
+
 #[derive(Default)]
-struct Simulator {
+struct Device {
     hold: Option<Hold>,
     /// Acts under way.
     acts: usize,
+    in_use: Option<InUse>,
+    /// An agent started it, and since when nobody did, saw or held anything.
+    agents: Option<Instant>,
+    /// It was shut down because nobody used it.
+    given_up: bool,
 }
 
-/// Forget a simulator nothing is known of.
-fn tidy(simulators: &mut HashMap<String, Simulator>, key: &str) {
-    if simulators
+/// Forget a device nothing is known of.
+fn tidy(devices: &mut HashMap<String, Device>, key: &str) {
+    if devices
         .get(key)
-        .is_some_and(|s| s.acts == 0 && s.hold.is_none())
+        .is_some_and(|d| d.acts == 0 && d.used().is_none() && !d.is_known())
     {
-        simulators.remove(key);
+        devices.remove(key);
     }
 }
 
-impl Simulator {
+impl Device {
     fn held(&self) -> Option<&Hold> {
         self.hold.as_ref().filter(|h| h.until > Instant::now())
+    }
+
+    fn used(&self) -> Option<&InUse> {
+        self.in_use
+            .as_ref()
+            .filter(|u| u.last.elapsed() < FREE_AFTER)
+    }
+
+    /// Something has to be remembered of it after everybody left.
+    fn is_known(&self) -> bool {
+        self.hold.is_some() || self.agents.is_some() || self.given_up
+    }
+
+    fn is_unused(&self, limit: Duration) -> bool {
+        let since = self
+            .agents
+            .filter(|_| self.acts == 0 && self.held().is_none());
+        since.is_some_and(|since| since.elapsed() >= limit)
+    }
+
+    fn touch(&mut self) {
+        if let Some(since) = &mut self.agents {
+            *since = Instant::now();
+        }
     }
 }
 
@@ -122,10 +167,10 @@ pub struct Asked {
     pub changed: bool,
 }
 
-/// Control of every simulator, keyed `<tenant>/<udid>`.
+/// Control of every device, keyed `<tenant>/<udid>`.
 #[derive(Default)]
 pub struct Controls {
-    simulators: StdMutex<HashMap<String, Simulator>>,
+    devices: StdMutex<HashMap<String, Device>>,
     act_ended: Notify,
 }
 
@@ -133,17 +178,33 @@ pub struct Controls {
 pub struct Act {
     controls: Arc<Controls>,
     key: String,
-    chat: bool,
+    chat: Option<Chat>,
     holder: Option<String>,
+    doing: Doing,
+    /// The device became this chat's with this act, once it does something.
+    claims: AtomicBool,
+    /// It ends the device because nobody uses it: anybody who comes back stops
+    /// it.
+    gives_up: bool,
 }
 
 impl Act {
     /// Refuse to go on when somebody took control since it began. Ask after
-    /// everything that takes time, right before the simulator is touched or
+    /// everything that takes time, right before the device is touched or
     /// looked at.
     pub fn check(&self) -> Result<(), String> {
+        if self.gives_up {
+            let alone = self
+                .controls
+                .lock()
+                .get(&self.key)
+                .is_some_and(|d| d.acts == 1);
+            if !alone {
+                return Err("somebody uses it again".into());
+            }
+        }
         let caller = Caller {
-            chat: self.chat,
+            chat: self.chat.as_ref(),
             holder: self.holder.as_deref(),
         };
         self.controls
@@ -151,26 +212,44 @@ impl Act {
             .map_err(|_| STOPPED.to_string())
     }
 
-    pub fn by_a_chat(&self) -> bool {
-        self.chat
+    pub fn chat(&self) -> Option<&Chat> {
+        self.chat.as_ref()
+    }
+
+    /// It did something: only now the device is this chat's. True when it was
+    /// not before, which viewers want to know.
+    pub fn did(&self) -> bool {
+        self.claims.swap(false, Ordering::SeqCst)
     }
 }
 
 impl Drop for Act {
     fn drop(&mut self) {
-        let mut simulators = self.controls.lock();
-        if let Some(simulator) = simulators.get_mut(&self.key) {
-            simulator.acts = simulator.acts.saturating_sub(1);
+        let mut devices = self.controls.lock();
+        if let Some(device) = devices.get_mut(&self.key) {
+            device.acts = device.acts.saturating_sub(1);
+            device.touch();
+            if self.claims.load(Ordering::SeqCst) {
+                // It came to nothing, and nobody else has to wait for that.
+                device.in_use = None;
+            }
+            // Counted from its end: an act can take minutes.
+            if self.doing == Doing::Using
+                && let Some(in_use) = &mut device.in_use
+                && self.chat.as_ref().is_some_and(|c| c.id == in_use.chat.id)
+            {
+                (in_use.last, in_use.last_ms) = (Instant::now(), now_ms());
+            }
         }
-        tidy(&mut simulators, &self.key);
-        drop(simulators);
+        tidy(&mut devices, &self.key);
+        drop(devices);
         self.controls.act_ended.notify_waiters();
     }
 }
 
 impl Controls {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Simulator>> {
-        self.simulators.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Device>> {
+        self.devices.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Refuse a caller while somebody else has control.
@@ -178,50 +257,193 @@ impl Controls {
         may(self.lock().get(key), caller)
     }
 
-    /// Begin an act, or refuse it.
-    pub fn begin(self: &Arc<Self>, key: &str, caller: Caller<'_>) -> Result<Act, String> {
-        let mut simulators = self.lock();
-        may(simulators.get(key), caller)?;
-        simulators.entry(key.to_string()).or_default().acts += 1;
+    /// Begin an act, or refuse it. A chat that uses the device from now on
+    /// keeps other chats' agents out for as long as it goes on.
+    pub fn begin(
+        self: &Arc<Self>,
+        key: &str,
+        caller: Caller<'_>,
+        doing: Doing,
+    ) -> Result<Act, String> {
+        let mut devices = self.lock();
+        may(devices.get(key), caller)?;
+        let using = caller
+            .chat
+            .filter(|chat| chat.certain && doing == Doing::Using);
+        let before = devices.get(key).and_then(Device::used);
+        if let (Some(chat), Some(before)) = (using, before)
+            && before.chat.id != chat.id
+        {
+            return Err(in_use(before));
+        }
+        let claims = using.is_some() && before.is_none();
+        let device = devices.entry(key.to_string()).or_default();
+        device.acts += 1;
+        device.touch();
+        if let Some(chat) = using {
+            device.in_use = Some(InUse {
+                chat: chat.clone(),
+                last: Instant::now(),
+                last_ms: now_ms(),
+            });
+        }
         Ok(Act {
             controls: self.clone(),
             key: key.to_string(),
-            chat: caller.chat,
+            chat: caller.chat.cloned(),
             holder: caller.holder.map(str::to_string),
+            doing,
+            claims: AtomicBool::new(claims),
+            gives_up: false,
         })
     }
 
+    /// Begin an act for the call being served, or refuse it. Only while nobody
+    /// has control it takes the time to learn whose call it is.
+    pub async fn begin_call(
+        self: &Arc<Self>,
+        chats: &Chats,
+        key: &str,
+        holder: Option<&str>,
+        doing: Doing,
+    ) -> Result<Act, String> {
+        let session = calling_session();
+        self.may_call(key, session.as_deref(), holder)?;
+        let chat = match session {
+            Some(session) if doing == Doing::Using => Some(chats.of(session).await),
+            // Whose it is doesn't matter to somebody who only looks.
+            Some(session) => Some(Chat::unknown(session)),
+            None => None,
+        };
+        let caller = Caller {
+            chat: chat.as_ref(),
+            holder,
+        };
+        self.begin(key, caller, doing)
+    }
+
+    /// Refuse a call of `session` while a person has control.
+    pub fn may_call(
+        &self,
+        key: &str,
+        session: Option<&str>,
+        holder: Option<&str>,
+    ) -> Result<(), String> {
+        let chat = session.map(|id| Chat::unknown(id.to_string()));
+        let caller = Caller {
+            chat: chat.as_ref(),
+            holder,
+        };
+        self.may(key, caller)
+    }
+
+    /// The chat that uses a device.
+    pub fn user(&self, key: &str) -> Option<UseTold> {
+        let devices = self.lock();
+        let used = devices.get(key)?.used()?;
+        Some(UseTold {
+            chat: used.chat.clone(),
+            last_ms: used.last_ms,
+        })
+    }
+
+    // ── devices nobody uses ─────────────────────────────────────────────
+
+    /// The device was started, by a chat's agent or by somebody else.
+    pub fn started(&self, key: &str, by_an_agent: bool) {
+        let mut devices = self.lock();
+        let device = devices.entry(key.to_string()).or_default();
+        device.agents = by_an_agent.then(Instant::now);
+        device.given_up = false;
+        tidy(&mut devices, key);
+    }
+
+    /// Somebody watches it.
+    pub fn seen(&self, key: &str) {
+        if let Some(device) = self.lock().get_mut(key) {
+            device.touch();
+        }
+    }
+
+    /// The device is shut down. Nobody uses it, and nobody has to remember who
+    /// started it.
+    pub fn ended(&self, key: &str) {
+        let mut devices = self.lock();
+        if let Some(device) = devices.get_mut(key) {
+            device.agents = None;
+            device.in_use = None;
+        }
+        tidy(&mut devices, key);
+    }
+
+    /// Devices an agent started and nobody used, watched or controlled for
+    /// `limit`. One a person started is never among them.
+    pub fn unused(&self, limit: Duration) -> Vec<String> {
+        self.lock()
+            .iter()
+            .filter(|(_, d)| d.is_unused(limit))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// Begin to shut a device down that nobody used for `limit`, if that is
+    /// still so.
+    pub fn begin_giving_up(self: &Arc<Self>, key: &str, limit: Duration) -> Option<Act> {
+        let mut devices = self.lock();
+        let device = devices.get_mut(key).filter(|d| d.is_unused(limit))?;
+        device.acts += 1;
+        Some(Act {
+            controls: self.clone(),
+            key: key.to_string(),
+            chat: None,
+            holder: None,
+            doing: Doing::Looking,
+            claims: AtomicBool::new(false),
+            gives_up: true,
+        })
+    }
+
+    /// It is shut down because nobody used it. Whoever comes back is told.
+    pub fn give_up(&self, key: &str) {
+        self.lock().entry(key.to_string()).or_default().given_up = true;
+    }
+
+    pub fn was_given_up(&self, key: &str) -> bool {
+        self.lock().get(key).is_some_and(|d| d.given_up)
+    }
+
     pub fn told(&self, key: &str, asker: Option<&str>) -> Option<ControlTold> {
-        let simulators = self.lock();
-        Some(simulators.get(key)?.held()?.told(asker))
+        let devices = self.lock();
+        Some(devices.get(key)?.held()?.told(asker))
     }
 
     /// Take control for `seconds`, or go on with one's own; with 0, give one's
     /// own back. `if_free` takes it from nobody else. Nothing new begins from
     /// here on; [`Self::acts_end`] waits for what is under way.
     pub fn ask(&self, key: &str, holder: &str, seconds: u64, if_free: bool) -> Asked {
-        let mut simulators = self.lock();
-        let simulator = simulators.entry(key.to_string()).or_default();
-        let before = simulator.held().map(|h| (h.holder == holder, h.since_ms));
+        let mut devices = self.lock();
+        let device = devices.entry(key.to_string()).or_default();
+        device.touch();
+        let before = device.held().map(|h| (h.holder == holder, h.since_ms));
         let mine = before.and_then(|(mine, since_ms)| mine.then_some(since_ms));
         let taken = before.is_some() && mine.is_none();
         let changed = if seconds == 0 {
             if mine.is_some() {
-                simulator.hold = None;
+                device.hold = None;
             }
             mine.is_some()
         } else if taken && if_free {
             false
         } else {
-            simulator.hold = Some(Hold {
+            device.hold = Some(Hold {
                 holder: holder.to_string(),
                 since_ms: mine.unwrap_or_else(now_ms),
                 until: Instant::now() + Duration::from_secs(seconds.min(MAX_SECONDS)),
             });
             mine.is_none()
         };
-        let control = simulator.held().map(|h| h.told(Some(holder)));
-        tidy(&mut simulators, key);
+        let control = device.held().map(|h| h.told(Some(holder)));
+        tidy(&mut devices, key);
         Asked { control, changed }
     }
 
@@ -242,37 +464,54 @@ impl Controls {
         }
     }
 
-    /// Take out the holds that ended without a word, and name their simulators.
-    pub fn lapse(&self) -> Vec<String> {
-        let mut simulators = self.lock();
-        let lapsed: Vec<String> = simulators
-            .iter()
-            .filter(|(_, s)| s.hold.is_some() && s.held().is_none())
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &lapsed {
-            if let Some(simulator) = simulators.get_mut(key) {
-                simulator.hold = None;
+    /// Take out what ended without a word, and tell what it was: `control`, or
+    /// a chat's `use`.
+    pub fn lapse(&self) -> Vec<(String, &'static str)> {
+        let mut lapsed = Vec::new();
+        let mut devices = self.lock();
+        for (key, device) in devices.iter_mut() {
+            if device.hold.is_some() && device.held().is_none() {
+                device.hold = None;
+                lapsed.push((key.clone(), "control"));
             }
-            tidy(&mut simulators, key);
+            if device.acts == 0 && device.in_use.is_some() && device.used().is_none() {
+                device.in_use = None;
+                lapsed.push((key.clone(), "use"));
+            }
         }
+        devices.retain(|_, d| d.acts > 0 || d.in_use.is_some() || d.is_known());
         lapsed
     }
 
-    /// The simulator was deleted.
+    /// The device was deleted.
     pub fn forget(&self, key: &str) {
         self.lock().remove(key);
     }
 }
 
-fn may(simulator: Option<&Simulator>, caller: Caller<'_>) -> Result<(), String> {
-    match simulator.and_then(Simulator::held) {
+fn may(device: Option<&Device>, caller: Caller<'_>) -> Result<(), String> {
+    match device.and_then(Device::held) {
         // No chat has control, whatever word it says.
-        Some(hold) if caller.chat || caller.holder != Some(hold.holder.as_str()) => {
+        Some(hold) if caller.chat.is_some() || caller.holder != Some(hold.holder.as_str()) => {
             Err(BUSY.into())
         }
         _ => Ok(()),
     }
+}
+
+fn in_use(by: &InUse) -> String {
+    let minutes = by.last.elapsed().as_secs() / 60;
+    let when = match minutes {
+        0 => "just now".to_string(),
+        1 => "a minute ago".to_string(),
+        n => format!("{n} minutes ago"),
+    };
+    format!(
+        "in use: {} works on this device (last {when}). Take another one from this worker's \
+         devices::list, or wait: it is free when that chat did nothing there for {} minutes",
+        by.chat.called(),
+        FREE_AFTER.as_secs() / 60
+    )
 }
 
 #[cfg(test)]
@@ -281,45 +520,55 @@ mod tests {
 
     const KEY: &str = "default/U1";
 
+    use Doing::{Looking, Using};
+
     fn person(holder: &str) -> Caller<'_> {
         Caller {
-            chat: false,
+            chat: None,
             holder: Some(holder),
         }
     }
 
-    const AGENT: Caller<'static> = Caller {
-        chat: true,
-        holder: None,
-    };
+    fn chat(id: &str) -> Chat {
+        Chat {
+            id: id.into(),
+            name: Some(format!("Chat {id}")),
+            certain: true,
+        }
+    }
 
-    /// An agent that learned the word is still an agent.
-    const SPY: Caller<'static> = Caller {
-        chat: true,
-        holder: Some("a"),
-    };
+    fn agent(chat: &Chat) -> Caller<'_> {
+        Caller {
+            chat: Some(chat),
+            // An agent that learned the word is still an agent.
+            holder: Some("a"),
+        }
+    }
 
     #[test]
     fn only_the_holder_acts_until_control_is_given_back() {
+        let one = chat("1");
         let c = Arc::new(Controls::default());
-        assert!(c.begin(KEY, AGENT).is_ok());
+        assert!(c.begin(KEY, agent(&one), Using).is_ok());
         let asked = c.ask(KEY, "a", 30, false);
         assert!(asked.changed && asked.control.unwrap().yours);
 
-        assert!(c.begin(KEY, AGENT).is_err());
-        assert!(c.begin(KEY, SPY).is_err());
-        assert!(c.begin(KEY, person("b")).is_err());
-        assert!(c.begin(KEY, person("a")).is_ok());
-        // Another simulator is not theirs.
-        assert!(c.begin("default/U2", AGENT).is_ok());
+        assert!(c.begin(KEY, agent(&one), Using).is_err());
+        assert!(c.begin(KEY, person("b"), Using).is_err());
+        assert!(c.begin(KEY, person("a"), Using).is_ok());
+        // Another device is not theirs.
+        assert!(c.begin("default/U2", agent(&one), Using).is_ok());
 
         // Somebody else can't give it back.
         assert!(!c.ask(KEY, "b", 0, false).changed);
-        assert!(c.begin(KEY, AGENT).is_err());
+        assert!(c.begin(KEY, agent(&one), Using).is_err());
         let given = c.ask(KEY, "a", 0, false);
         assert!(given.changed && given.control.is_none());
-        assert!(c.begin(KEY, AGENT).is_ok());
-        assert!(c.lock().is_empty(), "nothing is kept of a free simulator");
+        assert!(c.begin(KEY, agent(&one), Using).is_ok());
+        assert!(
+            !c.lock().contains_key(KEY),
+            "nothing is kept of a free device"
+        );
     }
 
     #[test]
@@ -336,13 +585,14 @@ mod tests {
 
     #[test]
     fn control_ends_by_itself_and_that_is_told_once() {
+        let one = chat("1");
         let c = Controls::default();
         c.ask(KEY, "a", 30, false);
         assert!(c.lapse().is_empty());
         c.lock().get_mut(KEY).unwrap().hold.as_mut().unwrap().until = Instant::now();
-        assert!(c.may(KEY, AGENT).is_ok());
+        assert!(c.may(KEY, agent(&one)).is_ok());
         assert!(c.told(KEY, Some("a")).is_none());
-        assert_eq!(c.lapse(), [KEY]);
+        assert_eq!(c.lapse(), [(KEY.to_string(), "control")]);
         assert!(c.lapse().is_empty());
     }
 
@@ -355,8 +605,9 @@ mod tests {
 
     #[tokio::test]
     async fn taking_control_waits_for_the_act_under_way() {
+        let one = chat("1");
         let c = Arc::new(Controls::default());
-        let act = c.begin(KEY, SPY).unwrap();
+        let act = c.begin(KEY, agent(&one), Using).unwrap();
         assert!(act.check().is_ok());
         c.ask(KEY, "a", 30, false);
         assert!(act.check().is_err());
@@ -377,12 +628,118 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_act_that_hangs_keeps_nobody_out() {
+        let one = chat("1");
         let c = Arc::new(Controls::default());
-        let _hangs = c.begin(KEY, AGENT).unwrap();
+        let _hangs = c.begin(KEY, agent(&one), Using).unwrap();
         let began = tokio::time::Instant::now();
         c.ask(KEY, "a", 30, false);
         c.acts_end(KEY).await;
         assert!(began.elapsed() >= ACT_ENDS_WITHIN);
         assert!(began.elapsed() < ACT_ENDS_WITHIN * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_chat_waits_until_the_first_is_done_there() {
+        let c = Arc::new(Controls::default());
+        let (one, two) = (chat("1"), chat("2"));
+        assert!(c.begin(KEY, agent(&one), Using).unwrap().did());
+        assert!(!c.begin(KEY, agent(&one), Using).unwrap().did());
+        let error = c.begin(KEY, agent(&two), Using).err().unwrap();
+        assert!(error.starts_with("in use: the chat 'Chat 1'"), "{error}");
+        assert_eq!(c.user(KEY).unwrap().chat, one);
+        // It may look, which makes the device neither its own nor the other's.
+        assert!(!c.begin(KEY, agent(&two), Looking).unwrap().did());
+        // A person never waits for an agent.
+        assert!(c.begin(KEY, person("a"), Using).is_ok());
+
+        // The first goes on, so the time counts from there.
+        tokio::time::advance(FREE_AFTER - Duration::from_secs(1)).await;
+        let long = c.begin(KEY, agent(&one), Using).unwrap();
+        tokio::time::advance(Duration::from_secs(120)).await;
+        drop(long);
+        tokio::time::advance(FREE_AFTER - Duration::from_secs(1)).await;
+        assert!(c.begin(KEY, agent(&two), Using).is_err());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(c.user(KEY).is_none());
+        assert_eq!(c.lapse(), [(KEY.to_string(), "use")]);
+        assert!(c.begin(KEY, agent(&two), Using).unwrap().did());
+    }
+
+    #[test]
+    fn an_act_that_came_to_nothing_keeps_nobody_waiting() {
+        let c = Arc::new(Controls::default());
+        let (one, two) = (chat("1"), chat("2"));
+        let start = c.begin(KEY, agent(&one), Using).unwrap();
+        assert!(c.begin(KEY, agent(&two), Using).is_err(), "while it tries");
+        // Refused for lack of memory, say.
+        drop(start);
+        assert!(c.begin(KEY, agent(&two), Using).is_ok());
+    }
+
+    #[test]
+    fn a_session_nobody_knows_waits_for_none_and_keeps_none_waiting() {
+        let c = Arc::new(Controls::default());
+        let (one, unknown) = (chat("1"), Chat::unknown("s-9".into()));
+        assert!(!c.begin(KEY, agent(&unknown), Using).unwrap().did());
+        assert!(c.begin(KEY, agent(&one), Using).unwrap().did());
+        assert!(c.begin(KEY, agent(&unknown), Using).is_ok());
+        assert_eq!(c.user(KEY).unwrap().chat, one);
+        // It is an agent all the same.
+        c.ask(KEY, "a", 30, false);
+        assert!(c.begin(KEY, agent(&unknown), Using).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_comes_back_in_time_keeps_the_device() {
+        let c = Arc::new(Controls::default());
+        let (one, limit) = (chat("1"), Duration::from_secs(60));
+        c.started(KEY, true);
+        tokio::time::advance(limit).await;
+        assert_eq!(c.unused(limit), [KEY]);
+        // Between the look and the shutdown,
+        drop(c.begin(KEY, agent(&one), Using).unwrap());
+        assert!(c.begin_giving_up(KEY, limit).is_none());
+        // and while the shutdown waits for its turn.
+        tokio::time::advance(limit).await;
+        let giving_up = c.begin_giving_up(KEY, limit).unwrap();
+        assert!(giving_up.check().is_ok());
+        let _back = c.begin(KEY, agent(&one), Using).unwrap();
+        assert!(giving_up.check().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_what_an_agent_started_and_nobody_uses_is_given_up() {
+        let c = Arc::new(Controls::default());
+        let one = chat("1");
+        let limit = Duration::from_secs(30 * 60);
+        c.started(KEY, true);
+        c.started("default/persons", false);
+        tokio::time::advance(limit - Duration::from_secs(1)).await;
+        c.seen(KEY);
+        tokio::time::advance(limit - Duration::from_secs(1)).await;
+        assert!(c.unused(limit).is_empty(), "somebody watched");
+        let act = c.begin(KEY, agent(&one), Looking).unwrap();
+        tokio::time::advance(limit).await;
+        assert!(c.unused(limit).is_empty(), "something is under way");
+        drop(act);
+        tokio::time::advance(limit).await;
+        assert_eq!(c.unused(limit), [KEY]);
+
+        c.give_up(KEY);
+        c.ended(KEY);
+        assert!(c.unused(Duration::ZERO).is_empty());
+        assert!(c.was_given_up(KEY));
+        c.started(KEY, false);
+        assert!(!c.was_given_up(KEY));
+        assert!(c.lock().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_somebody_controls_is_not_given_up() {
+        let c = Controls::default();
+        c.started(KEY, true);
+        tokio::time::advance(Duration::from_secs(3_600)).await;
+        c.ask(KEY, "a", 30, false);
+        assert!(c.unused(Duration::ZERO).is_empty());
     }
 }

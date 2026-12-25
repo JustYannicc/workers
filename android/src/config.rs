@@ -36,6 +36,19 @@ pub struct WorkerConfig {
     /// JPEG quality (1-100) of live pictures.
     #[schemars(range(min = 1, max = 100))]
     pub stream_quality: u8,
+    /// Shut a device down that an agent started and nobody used or watched for
+    /// so many minutes. One a person started is never shut down. 0 never does
+    /// it.
+    #[schemars(range(max = 10080))]
+    pub idle_shutdown_minutes: u32,
+    /// Memory (MB) that has to be free before an emulator starts. 0 doesn't
+    /// look.
+    #[schemars(range(max = 65536))]
+    pub memory_per_device_mb: u32,
+    /// Room (GB) that stays free on the disk: below it nothing is started. 0
+    /// doesn't look.
+    #[schemars(range(max = 1024))]
+    pub min_free_disk_gb: u32,
 }
 
 /// The port of the adb server everybody else uses.
@@ -51,6 +64,9 @@ impl Default for WorkerConfig {
             stream_fps: 10,
             stream_max_dimension: 1000,
             stream_quality: 70,
+            idle_shutdown_minutes: 30,
+            memory_per_device_mb: 3_000,
+            min_free_disk_gb: 5,
         }
     }
 }

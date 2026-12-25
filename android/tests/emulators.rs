@@ -2,14 +2,18 @@
 
 #![cfg(unix)]
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use android::config::WorkerConfig;
 use android::emulators::Emulators;
 use android::input;
-use iii_device_control::Gesture;
+use iii_device_control::{Caller, Doing, Gesture, room};
 use serde_json::json;
 
 #[path = "support/sdk.rs"]
 mod sdk;
-use sdk::{Sdk, act, screencap, until};
+use sdk::{Sdk, act, act_of, screencap, until};
 
 fn state(emulators: &Emulators, udid: &str) -> String {
     emulators.device(udid).unwrap().state
@@ -28,7 +32,7 @@ async fn a_device_starts_runs_and_shuts_down() {
         let e = e.clone();
         async move {
             let act = act(&e, "Pixel_7");
-            e.boot("Pixel_7", true, &act).await
+            e.boot("Pixel_7", true, false, &act).await
         }
     });
     until("the emulator", || state(e, "Pixel_7") == "Booting").await;
@@ -54,10 +58,15 @@ async fn a_device_starts_runs_and_shuts_down() {
     }
 
     // One takes 4 GB: a second one is refused until this one is gone.
-    let second = e.boot("Tablet", true, &act(e, "Tablet")).await.unwrap_err();
+    let second = e
+        .boot("Tablet", true, false, &act(e, "Tablet"))
+        .await
+        .unwrap_err();
     assert!(second.contains("max_booted 1"), "{second}");
     // Asking for one that runs starts nothing.
-    e.boot("Pixel_7", true, &act(e, "Pixel_7")).await.unwrap();
+    e.boot("Pixel_7", true, false, &act(e, "Pixel_7"))
+        .await
+        .unwrap();
     assert_eq!(sdk.read("emulator-calls").lines().count(), 1);
 
     let device = e.shutdown("Pixel_7", &act(e, "Pixel_7")).await.unwrap();
@@ -84,7 +93,7 @@ async fn a_start_that_fails_says_why_and_leaves_nothing() {
         "INFO         | Android emulator version 36.3.10.0\nERROR        | Not enough space to create userdata partition.\n",
     );
     let error = e
-        .boot("Pixel_7", true, &act(e, "Pixel_7"))
+        .boot("Pixel_7", true, false, &act(e, "Pixel_7"))
         .await
         .unwrap_err();
     assert!(error.contains("room on the disk"), "{error}");
@@ -97,7 +106,9 @@ async fn a_start_that_fails_says_why_and_leaves_nothing() {
     std::fs::remove_file(sdk.dir.path().join("fails")).unwrap();
     sdk.android_comes_up();
     tokio::spawn(e.clone().watch_loop());
-    e.boot("Pixel_7", true, &act(e, "Pixel_7")).await.unwrap();
+    e.boot("Pixel_7", true, false, &act(e, "Pixel_7"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -107,7 +118,7 @@ async fn what_is_missing_is_named() {
     let image = sdk.dir.path().join("sdk/system-images");
     std::fs::remove_dir_all(image).unwrap();
     let error = e
-        .boot("Pixel_7", true, &act(e, "Pixel_7"))
+        .boot("Pixel_7", true, false, &act(e, "Pixel_7"))
         .await
         .unwrap_err();
     assert!(error.contains("SDK Manager"), "{error}");
@@ -123,7 +134,9 @@ async fn booted() -> Sdk {
     sdk.android_comes_up();
     let e = &sdk.emulators;
     tokio::spawn(e.clone().watch_loop());
-    e.boot("Pixel_7", true, &act(e, "Pixel_7")).await.unwrap();
+    e.boot("Pixel_7", true, false, &act(e, "Pixel_7"))
+        .await
+        .unwrap();
     sdk
 }
 
@@ -205,10 +218,10 @@ async fn pictures_are_saved_and_shown_live() {
     assert_eq!(shot.preview.unwrap().1, 240);
     assert_eq!(e.media().list(Some("Pixel_7"))[0].name, shot.media.name);
 
-    let first = e.watch("Pixel_7").await.unwrap();
+    let first = e.watch("Pixel_7", false).await.unwrap();
     assert_eq!(first.screen, (108, 240));
     // The same screen is no new picture, another one is.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let screen = e.screen("Pixel_7").unwrap();
     assert_eq!(screen.latest().unwrap().seq, first.seq);
     sdk.write("screen", screencap(240, 108, 200));
@@ -218,7 +231,12 @@ async fn pictures_are_saved_and_shown_live() {
     .await;
     // An emulator that is gone ends the live view, with a word.
     e.shutdown("Pixel_7", &act(e, "Pixel_7")).await.unwrap();
-    assert!(e.watch("Pixel_7").await.unwrap_err().contains("shut down"));
+    assert!(
+        e.watch("Pixel_7", false)
+            .await
+            .unwrap_err()
+            .contains("shut down")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -291,7 +309,101 @@ async fn an_android_that_takes_no_touches_is_refused() {
         "avd/Tablet.avd/config.ini",
         format!("image.sysdir.1={image}\n"),
     );
-    let error = e.boot("Tablet", true, &act(e, "Tablet")).await.unwrap_err();
+    let error = e
+        .boot("Tablet", true, false, &act(e, "Tablet"))
+        .await
+        .unwrap_err();
     assert!(error.contains("older than 10"), "{error}");
     assert_eq!(sdk.read("emulator-calls"), "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_an_agent_started_and_nobody_uses_is_shut_down() {
+    let sdk = booted().await;
+    let e = &sdk.emulators;
+    e.give_up_unused(Duration::from_secs(3_600));
+    assert_eq!(state(e, "Pixel_7"), "Booted");
+    // A restart of the worker doesn't make it a person's.
+    let again = sdk.restarted();
+    again.adopt().await;
+    tokio::spawn(again.clone().watch_loop());
+    until("the emulator of before", || {
+        state(&again, "Pixel_7") == "Booted"
+    })
+    .await;
+    again.give_up_unused(Duration::ZERO);
+    until("its end", || state(&again, "Pixel_7") == "Shutdown").await;
+    let key = Emulators::key("Pixel_7");
+    until("the note", || again.controls.was_given_up(&key)).await;
+    let told = again.shell("Pixel_7").await.err().unwrap();
+    assert!(told.contains("nobody used it"), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_a_person_started_is_never_shut_down_for_them() {
+    let sdk = Sdk::new();
+    sdk.android_comes_up();
+    let e = &sdk.emulators;
+    tokio::spawn(e.clone().watch_loop());
+    let person = Caller {
+        chat: None,
+        holder: None,
+    };
+    let key = Emulators::key("Pixel_7");
+    let act = e.controls.begin(&key, person, Doing::Using).unwrap();
+    e.boot("Pixel_7", true, false, &act).await.unwrap();
+    drop(act);
+    assert!(e.controls.unused(Duration::ZERO).is_empty());
+    assert_eq!(state(e, "Pixel_7"), "Booted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_chat_waits_and_learns_whose_device_it_is() {
+    let sdk = booted().await;
+    let e = &sdk.emulators;
+    assert!(act(e, "Pixel_7").did());
+    let error = act_of("2", e, "Pixel_7").err().unwrap();
+    assert!(error.contains("the chat 'Chat 1'"), "{error}");
+    assert!(act_of("2", e, "Tablet").is_ok());
+    // Shut down, it is nobody's.
+    e.shutdown("Pixel_7", &act(e, "Pixel_7")).await.unwrap();
+    until("the act to end", || act_of("2", e, "Pixel_7").is_ok()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_without_room_is_refused_but_for_a_person_who_insists() {
+    let sdk = Sdk::new();
+    sdk.android_comes_up();
+    let e = &sdk.emulators;
+    tokio::spawn(e.clone().watch_loop());
+    let config = WorkerConfig {
+        // More than any machine has.
+        min_free_disk_gb: 1_000_000,
+        ..(*e.config.load_full()).clone()
+    };
+    e.config.store(Arc::new(config));
+    for anyway in [false, true] {
+        let agent = act(e, "Pixel_7");
+        let error = e.boot("Pixel_7", true, anyway, &agent).await.unwrap_err();
+        assert!(error.starts_with(room::NO_ROOM), "{error}");
+    }
+    assert_eq!(sdk.read("emulator-calls"), "");
+    let person = Caller {
+        chat: None,
+        holder: None,
+    };
+    let key = Emulators::key("Pixel_7");
+    let act = e.controls.begin(&key, person, Doing::Using).unwrap();
+    e.boot("Pixel_7", true, true, &act).await.unwrap();
+}
+
+#[tokio::test]
+async fn what_the_devices_take_is_told() {
+    let sdk = Sdk::new();
+    sdk.write("avd/Pixel_7.avd/userdata.img", vec![1; 200_000]);
+    let storage = sdk.emulators.storage().await.unwrap();
+    let phone = storage.devices.iter().find(|d| d.udid == "Pixel_7");
+    assert!(phone.unwrap().bytes >= 200_000);
+    assert!(!phone.unwrap().ours);
+    assert!(storage.free_bytes.unwrap() > 0);
 }

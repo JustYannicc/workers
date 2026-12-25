@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use iii_device_control::Chats;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
@@ -107,7 +108,12 @@ async fn main() -> Result<()> {
 
     // Observable functions before the functions that emit them.
     let events = Events::register(&iii);
-    let emulators = Emulators::new(shared.clone(), sdk::avd_home(), events);
+    let emulators = Emulators::new(
+        shared.clone(),
+        sdk::avd_home(),
+        events,
+        Chats::new(iii.clone()),
+    );
     functions::register_all(&iii, &emulators);
     iii_console_ui::register_configuration_identity(&iii, "android", configuration::config_id());
     configuration::observe_config_changes(&iii, shared);

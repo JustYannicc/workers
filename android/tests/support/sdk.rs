@@ -13,7 +13,7 @@ use std::time::Duration;
 use android::config::WorkerConfig;
 use android::emulators::Emulators;
 use android::events::Events;
-use iii_device_control::{Act, Caller};
+use iii_device_control::{Act, Caller, Chat, Chats, Doing};
 use iii_sdk::{InitOptions, register_worker};
 
 const ADB: &str = r#"#!/bin/sh
@@ -162,6 +162,9 @@ fn worker(dir: PathBuf, adb_port: u16) -> Arc<Emulators> {
         data_dir: dir.join("data").to_string_lossy().into_owned(),
         sdk_dir: dir.join("sdk").to_string_lossy().into_owned(),
         adb_port,
+        // What this machine has free is not what these tests are about.
+        memory_per_device_mb: 0,
+        min_free_disk_gb: 0,
         ..WorkerConfig::default()
     };
     // No engine: nobody observes, so no event is ever sent.
@@ -170,19 +173,27 @@ fn worker(dir: PathBuf, adb_port: u16) -> Arc<Emulators> {
         config.into_shared(),
         Some(dir.join("avd")),
         Events::register(&iii),
+        Chats::new(iii.clone()),
     )
 }
 
-/// What an agent does on a device.
-pub fn act(emulators: &Emulators, udid: &str) -> Act {
+/// What the agent of `chat` does on a device.
+pub fn act_of(chat: &str, emulators: &Emulators, udid: &str) -> Result<Act, String> {
+    let chat = Chat {
+        id: chat.into(),
+        name: Some(format!("Chat {chat}")),
+        certain: true,
+    };
     let agent = Caller {
-        chat: true,
+        chat: Some(&chat),
         holder: None,
     };
-    emulators
-        .controls
-        .begin(&Emulators::key(udid), agent)
-        .unwrap()
+    let key = Emulators::key(udid);
+    emulators.controls.begin(&key, agent, Doing::Using)
+}
+
+pub fn act(emulators: &Emulators, udid: &str) -> Act {
+    act_of("1", emulators, udid).unwrap()
 }
 
 pub async fn until(what: &str, condition: impl Fn() -> bool) {

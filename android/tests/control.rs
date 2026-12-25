@@ -9,6 +9,7 @@ use android::config::WorkerConfig;
 use android::emulators::Emulators;
 use android::events::Events;
 use android::functions::{catalog, register_all};
+use iii_device_control::Chats;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -68,7 +69,12 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
     let (address, wire, mut captured) = engine().await;
     let iii: Arc<IIIClient> = Arc::new(register_worker(&address, InitOptions::default()));
     let events = Events::register(&iii);
-    let emulators = Emulators::new(WorkerConfig::default().into_shared(), None, events);
+    let emulators = Emulators::new(
+        WorkerConfig::default().into_shared(),
+        None,
+        events,
+        Chats::new(iii.clone()),
+    );
     register_all(&iii, &emulators);
     let last = catalog().last().unwrap().id;
     while captured.recv().await.unwrap()["id"] != last {}
@@ -85,6 +91,7 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
     let open_to_all = [
         "android::tenants::list",
         "android::devices::list",
+        "android::storage",
         "android::media::list",
         "android::media::read",
         "android::media::delete",

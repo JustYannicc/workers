@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use iii_device_control::Chats;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
@@ -116,6 +117,7 @@ async fn main() -> Result<()> {
         developer_dir,
         Bridges::new(events.clone()),
         events,
+        Chats::new(iii.clone()),
     );
     functions::register_all(&iii, &sim);
     iii_console_ui::register_configuration_identity(

@@ -562,3 +562,10 @@
     opacity var(--motion-duration-panel) var(--motion-ease-enter),
     filter var(--motion-duration-panel) var(--motion-ease-enter);
 }
+
+/* ── what the devices take ───────────────────────────────────────────── */
+
+[data-iii-ui="device-ui"] .ios-ui-storage-list {
+  max-height: 60vh;
+  overflow-y: auto;
+}

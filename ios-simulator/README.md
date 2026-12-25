@@ -103,6 +103,33 @@ watching.
 A picture a person saves while they have control lies with the others, where an
 agent can read it.
 
+**Between chats, the first one uses the simulator.** When an agent of one chat
+does something there, agents of other chats are refused with `in use: the chat
+'…' works on this device`, until that chat did nothing there for ten minutes or
+the simulator is shut down. They may still take screenshots. A sub-agent counts
+as its chat, one whose chat can't be looked up waits for nobody, and a person
+never waits for an agent. `used_by` in
+`ios-simulator::devices::list` says which chat it is, and
+`ios-simulator::on-device-changed` tells with `change: "use"` when a chat
+begins. It decides who waits, and is no protection of one chat from another.
+
+## Memory and disk
+
+- **Nobody uses it:** a simulator an agent booted is shut down when nobody used,
+  recorded, controlled or watched it on the page for `idle_shutdown_minutes`;
+  the small preview doesn't count as watching. One a person booted, in the
+  console, in Xcode or in a terminal, never is. After a restart of the worker,
+  running simulators count as a person's. The Mac's own simulators stay on while
+  Simulator.app or `xcodebuild` runs; other work past this worker, such as
+  `simctl` in a terminal, is not seen.
+- **No room:** a boot is refused with the numbers when less than
+  `memory_per_device_mb` of memory is free, and creating, booting and recording
+  when the disk has less than `min_free_disk_gb` left. Nothing is shut down or
+  deleted to make room. A person can boot it all the same (`anyway`).
+- **Recordings:** none starts when screenshots and recordings together take
+  `max_media_gb`.
+- `ios-simulator::storage` tells what each simulator and its media take.
+
 ## Configuration
 
 Stored in the `configuration` worker under `ios-simulator`; edit it from the
@@ -119,6 +146,10 @@ page's settings action. Every field applies to the next operation.
 | `max_devices_per_tenant` | `10` | Simulators a tenant may create through the worker; the Mac's own Xcode simulators don't count |
 | `stream_fps` / `stream_max_dimension` / `stream_quality` | `30` / `1000` / `70` | Live view: frame rate cap, longest edge, JPEG quality |
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
+| `idle_shutdown_minutes` | `30` | Shut down what an agent booted and nobody used for so long; `0` never |
+| `memory_per_device_mb` | `1500` | Memory that has to be free before a boot; `0` doesn't look |
+| `min_free_disk_gb` | `5` | Room that stays free on the disk; `0` doesn't look |
+| `max_media_gb` | `5` | Screenshots and recordings together; `0` has no limit |
 
 ## Multiple consumers on one Mac
 
