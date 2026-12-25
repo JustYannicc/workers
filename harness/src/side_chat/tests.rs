@@ -2298,3 +2298,52 @@ async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
         .unwrap();
     assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
 }
+
+/// A notice (`crate::notices`), from approval-gate to the phone: it says that
+/// something waits and never what, and it is written down as on its way before
+/// the call is made, so that a restart does not ring again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_reaches_the_phone_without_a_word_of_the_conversation() {
+    const PHONE: &str = "my-phone::notice";
+    let fake = Fake::with_conversation().await;
+    let mut cfg = (*fake.deps.cfg().await).clone();
+    cfg.notices.phone_function = Some(PHONE.into());
+    cfg.notices.phone = crate::notices::PhoneChoice::NeedsYou;
+    *fake.deps.config.write().await = Arc::new(cfg);
+    crate::notices::start(fake.deps.clone()).await;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, MAIN).await;
+    // Two seconds of patience come first.
+    for _ in 0..1_000 {
+        if !fake.calls_to(PHONE).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let call = fake.calls_to(PHONE).remove(0);
+    let item = fake
+        .deps
+        .needs_you
+        .list(&Default::default())
+        .items
+        .remove(0);
+    assert_eq!(
+        call,
+        json!({
+            "op": "send", "id": call["id"], "revision": call["revision"],
+            "kind": "needs-you", "session_id": MAIN,
+            "items": [{ "id": item.id, "kind": "approval", "raised_at": item.since_ms }],
+        })
+    );
+    let calls = fake.data.lock().unwrap().calls.clone();
+    let made = calls.iter().position(|(id, _)| id == PHONE).unwrap();
+    let id = call["id"].as_str().unwrap();
+    let written = calls[..made]
+        .iter()
+        .rfind(|(_, p)| p["scope"] == crate::notices::SCOPE && !p["value"].is_null())
+        .map(|(_, p)| p["value"].clone())
+        .expect("the state was written");
+    assert!(written["phone"][id]["busy"].is_array(), "{written}");
+    for word in ["orders::refund", "Webhook retries"] {
+        assert!(!written.to_string().contains(word), "{written}");
+    }
+}

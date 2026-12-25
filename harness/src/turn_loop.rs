@@ -769,6 +769,7 @@ async fn generate_step(
             .await
             .map(PreparedStep::Finished);
         }
+        crate::notices::turn_started(deps, &record.session_id);
         deps.events
             .emit_started(
                 &record.session_id,
@@ -3853,6 +3854,9 @@ async fn settle_unreseeded(
     if failed {
         crate::snooze::turn_failed(deps, &record.session_id);
     }
+    if terminal {
+        crate::notices::turn_ended(deps, record);
+    }
     let error = record.result_error.as_deref().filter(|_| failed);
     deps.events
         .emit_completed(
@@ -4194,6 +4198,9 @@ async fn finalize_completed(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    if terminal {
+        crate::notices::turn_ended(deps, record);
+    }
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "completed");
     deps.events
@@ -4580,6 +4587,7 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     if !drained_message {
         crate::snooze::turn_failed(deps, &record.session_id);
+        crate::notices::turn_ended(deps, record);
     }
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");

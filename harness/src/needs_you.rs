@@ -232,7 +232,7 @@ pub(crate) fn approval_item_id(session_id: &str, function_call_id: &str) -> Stri
     item_id(APPROVAL_PREFIX, session_id, function_call_id)
 }
 
-fn is_approval_id(id: &str) -> bool {
+pub(crate) fn is_approval_id(id: &str) -> bool {
     id.starts_with(APPROVAL_PREFIX)
 }
 
@@ -978,6 +978,7 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         {
             crate::snooze::wake(deps, &conversation, since);
         }
+        crate::notices::waits_changed(deps, &event.root_session_id);
         // Before anybody can answer it, and once for the whole conversation.
         if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
