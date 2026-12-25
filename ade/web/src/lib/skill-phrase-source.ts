@@ -51,6 +51,24 @@ export function useSkillPhrases(): SkillPhrases {
   return useSyncExternalStore(onSkillPhrases, skillPhrases, () => NONE)
 }
 
+function take(rows: readonly SkillEntry[]) {
+  const phrased = rows.filter((row) => row.phrases?.length)
+  const before = JSON.stringify([...known.skills.values()])
+  if (JSON.stringify(phrased) === before) return
+  const index = indexPhrases(
+    phrased.map((row) => ({
+      id: row.id,
+      phrases: row.phrases ?? [],
+      own: isOwn(row),
+    })),
+  )
+  show(
+    phrased.length === 0
+      ? NONE
+      : { index, skills: new Map(phrased.map((row) => [row.id, row])) },
+  )
+}
+
 /** Reads the list when it is missing or old. Without an answer what is known
  *  stays, and with an older directory worker there are no phrases. */
 export function refreshSkillPhrases(): Promise<void> {
@@ -60,26 +78,8 @@ export function refreshSkillPhrases(): Promise<void> {
   }
   reading = (async () => {
     try {
-      const rows = await listSkills(await getIiiClient())
+      take(await listSkills(await getIiiClient()))
       readAt = Date.now()
-      const phrased = rows.filter((row) => row.phrases?.length)
-      const same =
-        JSON.stringify(phrased) === JSON.stringify([...known.skills.values()])
-      if (same) return
-      show(
-        phrased.length === 0
-          ? NONE
-          : {
-              index: indexPhrases(
-                phrased.map((row) => ({
-                  id: row.id,
-                  phrases: row.phrases ?? [],
-                  own: isOwn(row),
-                })),
-              ),
-              skills: new Map(phrased.map((row) => [row.id, row])),
-            },
-      )
     } catch {
       // The next use of a composer asks again.
     } finally {
@@ -128,4 +128,11 @@ export function resetSkillPhrasesForTests(): void {
   shown = NONE
   readAt = Number.NEGATIVE_INFINITY
   reading = null
+}
+
+/** A list without an engine to ask. */
+export function seedSkillPhrasesForTests(rows: readonly SkillEntry[]): void {
+  resetSkillPhrasesForTests()
+  readAt = Number.POSITIVE_INFINITY
+  take(rows)
 }
