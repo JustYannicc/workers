@@ -3850,7 +3850,7 @@ async fn settle_unreseeded(
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
-    if failed && terminal {
+    if failed {
         crate::snooze::turn_failed(deps, &record.session_id);
     }
     let error = record.result_error.as_deref().filter(|_| failed);
@@ -4578,7 +4578,7 @@ async fn finalize_failed(
         )
         .await;
     crate::session_status::project(session, record).await;
-    if terminal {
+    if !drained_message {
         crate::snooze::turn_failed(deps, &record.session_id);
     }
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.

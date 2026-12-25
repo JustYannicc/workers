@@ -19,7 +19,8 @@ pub(crate) fn is_asleep(metadata: &serde_json::Map<String, serde_json::Value>, n
     snoozed["at"].is_i64() && snoozed["until"].as_i64().is_none_or(|until| until > now)
 }
 
-/// A turn of the conversation has just failed, and nothing follows it. Called
+/// A turn of the conversation has just failed, and no queued message follows it
+/// at once. An observer that may start one later holds nothing back. Called
 /// where a turn ends, not where its status is written: that is written again
 /// whenever somebody asks, and an old failure ends no later snooze.
 pub(crate) fn turn_failed(deps: &Deps, session_id: &str) {

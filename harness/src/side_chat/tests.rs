@@ -2261,3 +2261,29 @@ async fn a_failed_turn_wakes_the_conversation_once() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(fake.calls_to(WAKE).len(), 1);
 }
+
+/// A sub-agent that reports later, or a timer, may start a turn hours from now:
+/// the failure needs the person all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
+    let fake = Fake::with_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let observer = crate::child_report::tests::report_binding(
+        "cr_1",
+        MAIN,
+        "s_child",
+        crate::child_report::Mode::All,
+    );
+    fake.data.lock().unwrap().state.insert(
+        (crate::state::BINDING_SCOPE.into(), observer.id.clone()),
+        json!(observer),
+    );
+    let turn = fake.turn(MAIN).await.unwrap();
+    assert!(crate::bindings::session_observing(&fake.deps, &turn).await);
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn.turn_id, "boom")
+        .await
+        .unwrap();
+    assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
+}
