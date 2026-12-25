@@ -19,11 +19,6 @@ export const WINDOW_MIN_ROWS = 20
 export const WINDOW_OVERSCAN_ROWS = 6
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
-/**
- * Slot of a row that has never been measured. It sizes the spacers, so it only
- * moves the scrollbar: a row's real height replaces it as soon as it mounts.
- */
-export const estimateRowSlot = () => 320
 
 /** One direct child of the transcript stack. Windowing counts these. */
 export type FlatTimelineRow =

@@ -136,10 +136,17 @@ test('older messages landing near the top move nothing either', async ({
 }) => {
   await open(page, 'turns=60&more=1')
   await scrollTo(page, 200)
-  const before = await anchor(page)
+  // The text, not its row: the first reply hands its agent's name to an older
+  // one, so its row gets shorter at the top.
+  const text = () =>
+    page
+      .locator(`${rowSelector('intro-0')} p`)
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().top)
+  const before = await text()
   await page.evaluate(() => window.__transcript?.prepend(20))
   await atRest(page)
-  await expectMoved(page, before, 0, 2)
+  expect(Math.abs((await text()) - before)).toBeLessThan(2)
 })
 
 test('older messages landing on a short chat are corrected once', async ({

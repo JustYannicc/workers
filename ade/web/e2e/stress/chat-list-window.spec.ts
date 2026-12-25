@@ -10,6 +10,11 @@ test.describe('sidebar window', () => {
   const MAX_MOUNTED_ITEMS = 70
 
   const openList = async (page: Page, count: number) => {
+  // Three in the afternoon: the chats are an hour apart, and shortly after
+  // midnight a date heading would stand between the first few.
+  const time = new Date()
+  time.setHours(15, 0, 0, 0)
+  await page.clock.setFixedTime(time)
     await page.goto(`/transcript-stress.html?sidebar=${count}`)
     await page.waitForSelector(ITEM)
     await atRest(page, LIST)

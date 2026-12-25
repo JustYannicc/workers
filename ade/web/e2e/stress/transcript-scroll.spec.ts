@@ -127,14 +127,15 @@ test('jumping back to the tail over measured rows keeps the view covered', async
 test('a scrollbar drag lands on the row its position promised', async ({
   page,
 }) => {
-  // Every row is far over the estimate and none above the tail is measured,
-  // so a row's estimated place is known exactly, and corrections are large.
+  // Every fifth row is one line, the others 800px, and none above the tail is
+  // drawn yet: where a row stands is a guess, and the same part of the height
+  // has to lead to the same part of the chat.
   await open(page, 'turns=200&uniform=46')
-  for (const y of [32000, 16000, 6400]) {
-    await scrollTo(page, y)
+  for (const part of [0.6, 0.3, 0.1]) {
+    await scrollTo(page, (await metrics(page)).scrollHeight * part)
     await expect(
-      page.locator(rowSelector(`row-${Math.floor(y / 320)}`)),
-      `row at ${y} left the view`,
+      page.locator(rowSelector(`row-${Math.round(200 * part)}`)),
+      `row at ${part} left the view`,
     ).toBeInViewport()
   }
 })
