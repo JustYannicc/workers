@@ -148,7 +148,8 @@ pub struct SocketListener {
     pub pid: u32,
 }
 
-/// A TCP socket in LISTEN state of another user, whose program can't be read.
+/// A TCP socket in LISTEN state whose program can't be read: another user's, or
+/// one that doesn't let itself be looked into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignPort {
     pub port: u16,
@@ -166,7 +167,7 @@ pub struct Scanner {
     system: System,
     foreign: Vec<ForeignPort>,
     #[cfg(target_os = "linux")]
-    inode_owners: HashMap<u64, u32>,
+    inode_owners: linux::Owners,
 }
 
 impl Default for Scanner {
@@ -181,7 +182,7 @@ impl Scanner {
             system: System::new(),
             foreign: Vec::new(),
             #[cfg(target_os = "linux")]
-            inode_owners: HashMap::new(),
+            inode_owners: linux::Owners::new(),
         }
     }
 
@@ -257,9 +258,8 @@ impl Scanner {
         out
     }
 
-    /// The ports of other users' programs, as the last [`Scanner::listeners`]
-    /// found them. Empty for root, who gets every program from there, and on
-    /// macOS, which doesn't tell.
+    /// The ports whose program can't be read, as the last
+    /// [`Scanner::listeners`] found them. Empty on macOS, which doesn't tell.
     pub fn foreign_ports(&self) -> &[ForeignPort] {
         &self.foreign
     }

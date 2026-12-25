@@ -48,6 +48,8 @@ const NO_GROUP: &str = "Its process group can't be read, so it can't be stopped 
 
 /// What a process was started with, as far as it matters here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+const NOT_READABLE: &str = "The system doesn't say which program has this port, often because it \
+                            is another user's, so it can't be stopped from here.";
 pub(super) struct Env {
     /// `III_STARTED_FROM_SESSION`
     pub started_from: Option<String>,
@@ -207,13 +209,13 @@ pub(super) fn found(
         .filter_map(|((port, pid), addresses)| look.server(port, pid, &addresses))
         .collect();
     say_what_ends_together(&mut found);
-    found.extend(of_other_users(foreign));
+    found.extend(without_program(foreign));
     found.sort_by_key(|it| it.server.port);
     found
 }
 
 /// The ports of which nothing else can be read, one entry for each.
-fn of_other_users(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
+fn without_program(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
     let mut ports: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
     for ForeignPort { port, address } in foreign {
         ports.entry(*port).or_default().push(address);
@@ -234,7 +236,7 @@ fn of_other_users(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
             job_id: None,
             group: None,
             can_stop: false,
-            why_not: Some(OF_ANOTHER_USER.to_string()),
+            why_not: Some(NOT_READABLE.to_string()),
         },
         // Never read: it can't be stopped.
         pid: 0,

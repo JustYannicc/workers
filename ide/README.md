@@ -387,7 +387,7 @@ localhost? }`, sorted by port:
 | `id` | Names this program and this port, to stop it. A later program with the same process number has another one. |
 | `port`, `host` | Where it listens. `host` is the widest of its addresses: `0.0.0.0` or `::` is the whole network. A program on IPv4 and IPv6 is one server, on two ports it is two, and two programs on one port are two. Helpers that got the port from it (gunicorn's workers) are part of it. |
 | `url` | `http://localhost:<port>`, a guess. The worker sends no request to any port: a stray one has broken programs that were no web servers. |
-| `name` | The program, or the script behind an interpreter (`vite`, not `node`). Never an argument and never the command line, which can hold a password. Absent when the system tells only that another user has the port. |
+| `name` | The program, or the script behind an interpreter (`vite`, not `node`). Never an argument and never the command line, which can hold a password. Absent when the system tells only that the port is taken. |
 | `folder`, `started_at_ms` | Its working folder, and when it started. |
 | `session_id` | The chat it was started from; a sub-agent's own. Absent when it was started from none (only with `{ all: true }`), for other chats' when a call comes from a chat, and always in the event. |
 | `from` | `agent`, `terminal` or `script` (a project's script; `job_id` names it). |
@@ -405,8 +405,14 @@ write any chat into it, so it is for showing. Not listed, `all` or not: the
 engine, compose and workers, an agent's own process with its helper programs,
 and the port a browser is driven through.
 
-**Another user's server** can't be stopped here. Unless the worker runs as root,
-Linux tells its port and address and nothing else, macOS not even that.
+**A program the worker can't look into** has a port and an address on Linux and
+nothing else, not even a `name`, and can't be stopped here. That is another
+user's program, one of its own user that hides itself (`sshd` with a forwarded
+port), and in a container also another user's for a worker that runs as root,
+unless it has `CAP_SYS_PTRACE`. macOS doesn't tell of other users' ports at all.
+
+**How new it is.** Calls of `shell::servers::list` within a second share one
+reading, and `read_at_ms` says when that was. A stop always reads anew.
 
 **Which `localhost`.** The ports are on the one of the `ide` worker. `localhost`
 in the answer names it: a worker that shares it has the same

@@ -77,7 +77,7 @@ pub struct Server {
     /// Where it may answer: a guess, nothing has asked it.
     pub url: String,
     /// The program, or the script an interpreter runs. Never its arguments.
-    /// Absent when the system only tells that another user has the port.
+    /// Absent when the system only tells that the port is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Its working folder.

@@ -389,7 +389,7 @@ fn a_server_and_its_helpers_on_its_port_are_one() {
     );
 }
 
-/// Root can read whose it is, anybody else only that the port is taken.
+/// Of some the program can be read, of others only that the port is taken.
 #[test]
 fn another_users_server_is_shown_and_cant_be_stopped() {
     let mut made = Made::new();
@@ -415,7 +415,11 @@ fn another_users_server_is_shown_and_cant_be_stopped() {
     );
     for server in &servers {
         assert!(!server.can_stop && !server.ask_first);
-        assert_eq!(server.why_not.as_deref(), Some(OF_ANOTHER_USER));
+        let why_not = match server.name {
+            Some(_) => OF_ANOTHER_USER,
+            None => NOT_READABLE,
+        };
+        assert_eq!(server.why_not.as_deref(), Some(why_not));
     }
 }
 
