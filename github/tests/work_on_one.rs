@@ -304,7 +304,7 @@ async fn a_thread_is_opened_again_and_resolved() {
 async fn a_merge_carries_its_message_or_is_not_made() {
     let day = Day::new().await;
     let merge = |method: &str| {
-        let more = json!({ "method": method, "auto": true, "commit_title": "Wait longer (#482)" });
+        let more = json!({ "method": method, "auto": true, "head_sha": HEAD, "commit_title": "Wait longer (#482)" });
         on(482, more)
     };
     let (code, _) = day.refused("github::pr::merge", merge("rebase")).await;

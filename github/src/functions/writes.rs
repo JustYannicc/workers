@@ -2,6 +2,8 @@
 //! adds: a review with comments on lines, dismissing a review, taking
 //! auto-merge back, reverting, marking a file as viewed.
 
+use std::time::Duration;
+
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -64,24 +66,48 @@ pub(crate) async fn of_pull(
     printed(cfg, &args, None).await
 }
 
-/// Stops a merge into another branch than the one that was read. GitHub ties a
-/// merge to a commit and has nothing like it for the branch, so the worker
-/// looks right before: what changes in between, a moment, still goes in.
-pub(crate) async fn same_base(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
-    let Some(read) = r.base.as_deref() else {
+/// What a merge without the commit it is for is told.
+pub(crate) fn head_needed() -> Error {
+    let why = "`head_sha` is missing: name the commit you have read, `card.pr.head_sha` of github::item. Nothing was merged.";
+    failure("head_needed", why)
+}
+
+/// How long GitHub gets to work out whether a pull request can go in.
+const WORKED_OUT_WITHIN: Duration = Duration::from_secs(2);
+
+/// Looks right before a merge, and stops it in two cases.
+///
+/// It goes into another branch than the one that was read: GitHub ties a merge
+/// to a commit and has nothing like it for the branch, so what changes in
+/// between, a moment, still goes in.
+///
+/// GitHub is still working out whether it can go in: asking again later helps.
+/// Auto-merge waits by itself.
+pub(crate) async fn may_go_in(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
+    let waits = r.auto == Some(true);
+    if waits && r.base.is_none() {
         return Ok(());
-    };
+    }
     let repo = Repo::from(&r.repo);
-    let now = of_pull(cfg, &repo, r.number, ".base.ref").await?;
-    if now != read {
-        return Err(failure(
-            BASE_MOVED,
-            format!(
-                "{}#{} goes into {now} now, not into {read}. Nothing was merged.",
-                repo.full(),
-                r.number,
-            ),
-        ));
+    let path = repo.path(&format!("pulls/{}", r.number));
+    let name = format!("{}#{}", repo.full(), r.number);
+    let is_unknown =
+        |now: &Value| !waits && now["state"] == "open" && now["mergeable_state"] == "unknown";
+    let mut now = rest(cfg, repo.host.as_deref(), &path).await?;
+    if is_unknown(&now) {
+        tokio::time::sleep(WORKED_OUT_WITHIN).await;
+        now = rest(cfg, repo.host.as_deref(), &path).await?;
+    }
+    let base = text(&now["base"]["ref"]);
+    if let Some(read) = r.base.as_deref().filter(|read| *read != base) {
+        let why = format!("{name} goes into {base} now, not into {read}. Nothing was merged.");
+        return Err(failure(BASE_MOVED, why));
+    }
+    if is_unknown(&now) {
+        let why = format!(
+            "GitHub is still working out whether {name} can go in. Nothing was merged: try again in a moment."
+        );
+        return Err(failure("merge_unknown", why));
     }
     Ok(())
 }

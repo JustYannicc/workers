@@ -197,6 +197,26 @@ async fn a_merge_goes_into_the_branch_that_was_read() {
     assert_eq!(day.item(482).await["pull"]["auto_method"], "squash");
 }
 
+/// A merge without its commit is refused, and so is one while GitHub does not
+/// know yet whether the pull request can go in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_names_its_commit_and_waits_for_github() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    let mut merge = json!({ "repo": "acme/shop", "number": 482, "method": "squash" });
+    let (code, words) = day.refused("github::pr::merge", merge.clone()).await;
+    assert_eq!(code, "head_needed");
+    assert!(words.contains("card.pr.head_sha"), "{words}");
+    merge["head_sha"] = json!(HEAD);
+    day.change(|s| the(s, 482)["merge_state"] = json!("UNKNOWN"));
+    let (code, _) = day.refused("github::pr::merge", merge.clone()).await;
+    assert_eq!(code, "merge_unknown");
+    assert!(!day.runs().iter().any(|r| r[1] == "merge"));
+    day.change(|s| the(s, 482)["merge_state"] = json!("CLEAN"));
+    day.call("github::pr::merge", merge).await;
+    assert_eq!(day.item(482).await["card"]["state"], "MERGED");
+}
+
 /// Everything as long as GitHub takes it: more than one answer of gh may have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_longest_conversation_is_still_read() {
@@ -466,7 +486,10 @@ async fn after_a_write_the_next_read_is_a_new_one() {
         (
             482,
             "github::pr::merge",
-            on(482, json!({ "method": "squash", "auto": true })),
+            on(
+                482,
+                json!({ "method": "squash", "auto": true, "head_sha": HEAD }),
+            ),
             "/card/pr/auto_merge",
             json!(true),
         ),

@@ -25,7 +25,7 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge: GitHub merges once requirements pass, later pushes by people with write access included, and at once when nothing is missing; github::pr::disable-auto-merge stops it. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged. commit_title and commit_body are the message of the commit it becomes.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. A branch with a merge queue puts it in the queue. commit_title and commit_body are the message of the commit it becomes. Whether a person is asked first depends on the chat's permissions.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
@@ -257,10 +257,13 @@ pub struct MergeRequest {
     /// Delete the head branch after merging. Not for a branch with a merge
     /// queue, where gh refuses it, and nothing with `auto`.
     pub delete_branch: Option<bool>,
-    /// Enable auto-merge: merge automatically once requirements pass.
+    /// Merge now when nothing is missing, or later by itself once requirements
+    /// pass, with whatever people with write access push until then.
     pub auto: Option<bool>,
-    /// The newest commit the caller saw, by its whole id: with a newer one the
-    /// call fails with the code `head_moved` and nothing is merged.
+    /// Required: the newest commit the caller has read, by its whole id. With a
+    /// newer one the call fails with the code `head_moved`, without it with
+    /// `head_needed`, and nothing is merged.
+    #[schemars(required)]
     pub head_sha: Option<String>,
     /// The branch the caller saw it go into: when it goes into another one by
     /// now, the call fails with the code `base_moved` and nothing is merged.
