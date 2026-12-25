@@ -36,9 +36,12 @@ export function mergeWords({ item }: ItemAnswer): string | null {
 function Approvals() {
   const { answer } = useItemActions()
   const review = reviewLook(answer.item.review?.state ?? 'none')
+  // The count says it, and who did stands beside it.
+  const isCounted =
+    answer.item.review?.state === 'approved' && !!answer.approvals?.length
   return (
     <>
-      {review ? (
+      {review && !isCounted ? (
         <span className={cn('inline-flex items-center gap-1', review.tone)}>
           <review.Icon aria-hidden className="size-4" />
           {review.label}

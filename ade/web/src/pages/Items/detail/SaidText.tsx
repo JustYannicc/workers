@@ -56,7 +56,10 @@ export function SaidText({
   const { answer } = useItemActions()
   const { markup, value, base_url, cut } = text
   return (
-    <div dir="auto" className={cn('min-w-0 text-ink wrap-anywhere', className)}>
+    <div
+      dir="auto"
+      className={cn('chat-prose min-w-0 text-ink wrap-anywhere', className)}
+    >
       {markup === 'markdown' ? (
         onBase(
           markdownTree(readableMarkdown(value), true),
