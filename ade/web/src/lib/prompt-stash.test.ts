@@ -99,7 +99,18 @@ it('is back when the page that took it is gone, and only then', async () => {
   other.postMessage('changed')
   await act(async () => new Promise((r) => setTimeout(r, 1_300)))
   expect(list.rows.map(({ text }) => text)).toEqual(['one'])
+  // It was only slow. What it holds is not ours to settle.
+  there = true
+  other.postMessage({ here: 'page-b' })
+  await act(async () => new Promise((r) => setTimeout(r, 50)))
+  expect(list.rows).toEqual([])
+  await act(async () => settleStashed('x'))
+  there = false
+  other.postMessage('changed')
+  await act(async () => new Promise((r) => setTimeout(r, 1_300)))
+  expect(list.rows).toHaveLength(1)
   other.close()
+  await act(async () => void (await takeStashed('x')))
   await act(async () => settleStashed('x'))
   expect(list.rows).toEqual([])
 })

@@ -21,24 +21,20 @@ import { paneRootOf } from '@/lib/pane-focus'
 
 const FIELDS =
   'input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]'
+// Not a button or a link: a click leaves the focus on it, and Enter and Space,
+// all it wants, are never taken from it.
 const TAKES_KEYS = [
-  'button',
-  'a[href]',
-  'summary',
   'audio[controls]',
   'video[controls]',
   'iframe',
-  '[tabindex]:not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"], button, a, summary, [role="button"], [role="switch"], [role="checkbox"])',
   ...[
     'application',
-    'button',
-    'checkbox',
     'gridcell',
     'menuitem',
     'option',
     'radio',
     'slider',
-    'switch',
     'tab',
     'treeitem',
   ].map((role) => `[role="${role}"]`),
@@ -95,7 +91,8 @@ export function composerFor(
 ): { id: string; field: HTMLElement } | null {
   if (!goesNowhere(event)) return null
   const pane =
-    paneRootOf(event.target) ?? (lastPane?.isConnected ? lastPane : null)
+    paneRootOf(event.target) ??
+    (lastPane?.isConnected && isShown(lastPane) ? lastPane : null)
   for (const id of composersByUse()) {
     const field = document.querySelector<HTMLElement>(
       `[data-composer-id="${CSS.escape(id)}"] [contenteditable="true"]`,

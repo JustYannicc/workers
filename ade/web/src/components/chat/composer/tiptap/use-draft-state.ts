@@ -31,6 +31,7 @@ import {
 } from '@/lib/composer-insert'
 import { errText } from '@/lib/errors'
 import {
+  keepUntilSaved,
   type StashedFile,
   type StashedPrompt,
   stashPrompt,
@@ -665,7 +666,7 @@ export function useDraftState(
   }, [clear, read, reportFiles])
 
   const unstash = useCallback(
-    async ({ text, files: stashed }: StashedPrompt) => {
+    async ({ id, text, files: stashed }: StashedPrompt) => {
       const back = await Promise.all(
         stashed.map(async ({ name, type, data, offset }) => {
           const file = new File([data], name, { type })
@@ -679,6 +680,9 @@ export function useDraftState(
         setNotice('First finish the message from the queue that is in the box.')
         return false
       }
+      const { sessionId = hostRef.current.chat.composerId } =
+        hostRef.current.chat
+      keepUntilSaved(sessionId, id)
       // In the list first: a chip the list doesn't know is not drawn.
       reportFiles([...filesRef.current, ...back.map(withoutOffset)], {
         reason: 'attach',

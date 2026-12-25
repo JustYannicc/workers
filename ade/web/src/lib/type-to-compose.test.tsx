@@ -179,7 +179,6 @@ describe('leaves the key where it is', () => {
 
   it.each([
     ['a field', '<input>'],
-    ['a button', '<button>Go</button>'],
     ['a row of a list', '<div role="option" tabindex="-1">Row</div>'],
     ['what takes keys of its own', '<div tabindex="0">Terminal</div>'],
     ['a card for a secret', '<div data-private-entry>Key</div>'],
@@ -191,6 +190,21 @@ describe('leaves the key where it is', () => {
   ])('%s', async (_, html) => {
     await press('h', {}, put(html))
     expect(caret()).toBeNull()
+  })
+
+  it('but not for a button or a link, which the click has left the focus on', async () => {
+    for (const html of [
+      '<button tabindex="0">Fold</button>',
+      '<a href="#x">Link</a>',
+      '<div role="button" tabindex="0">Chat</div>',
+    ]) {
+      const on = put(html)
+      await act(async () => on.focus())
+      await press('Enter', {}, on)
+      expect(caret()).toBeNull()
+      await press('h', {}, on)
+      expect(caret()).toBe('a')
+    }
   })
 
   it.each([

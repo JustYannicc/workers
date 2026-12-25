@@ -39,7 +39,7 @@ import {
 } from '../next-prompt/NextPromptHint'
 import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
 import { useSendLock } from '../send-lock/use-send-lock'
-import { StashBadge, StashList } from '../stash/StashList'
+import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
@@ -258,6 +258,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
+        <StashStatus stash={stash} />
         {stash.open ? (
           <StashList
             stash={stash}

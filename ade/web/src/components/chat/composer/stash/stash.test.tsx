@@ -202,6 +202,27 @@ it('Escape closes the list; a deleted one can come back', async () => {
   expect(words()).toBe('')
 })
 
+it('goes on with the next one after a deletion', async () => {
+  await render()
+  await stashed('one', 'two', 'three')
+  await save()
+  await press('ArrowDown')
+  await press('Backspace', { ctrlKey: true })
+  await press('Backspace', { ctrlKey: true })
+  expect(rows()).toEqual(['three'])
+})
+
+it('lets go of a prompt once its chat has saved it', async () => {
+  await render({ sessionId: 'c' })
+  await stashed('one')
+  await save()
+  expect(words()).toBe('one')
+  expect(await storedCount()).toBe(1)
+  await act(async () => store.settleStashedIn('c'))
+  await settle()
+  expect(await storedCount()).toBe(0)
+})
+
 it('leaves the keys to whoever writes on', async () => {
   await render()
   await stashed('one', 'two')

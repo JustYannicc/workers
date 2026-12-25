@@ -6,19 +6,19 @@ import { errText } from '@/lib/errors'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import {
   putBackStashed,
+  refreshStash,
   type StashedPrompt,
   type StashRow,
   settleStashed,
+  settleStashedIn,
   takeStashed,
   usePromptStash,
 } from '@/lib/prompt-stash'
 import { composerFor, onLastKeyDown } from '@/lib/type-to-compose'
-import type { Attachment } from '@/types/chat'
 
 /** What the stash needs of the draft (`use-draft-state`). */
 interface StashedDraft {
   hasContent: boolean
-  files: readonly Attachment[]
   blocked: boolean
   /** Put the draft aside; it is in the stash or still here. */
   stash: () => Promise<void>
@@ -32,6 +32,9 @@ export interface ComposerStash {
   /** Why this browser keeps none. */
   refused?: string
   open: boolean
+  /** The row that the keys act on. */
+  active: StashRow | undefined
+  pick: (id: string) => void
   /** Those deleted here, until the list closes. */
   deleted: readonly StashedPrompt[]
   /** The shortcut: put the draft aside, or get one back. */
@@ -43,13 +46,6 @@ export interface ComposerStash {
   undoRemove: () => void
 }
 
-/**
- * Prompts with files that are back in a chat's box, by chat. The words of a
- * draft are saved at once; its files only once the chat's session has them,
- * and in a new chat with the first message. Until then the stash keeps them.
- */
-const unsettled = new Map<string, Set<string>>()
-
 const GONE = 'It was already restored or deleted in another tab.'
 
 export function useComposerStash(
@@ -60,7 +56,10 @@ export function useComposerStash(
   const list = usePromptStash()
   const { rows } = list
   const { composerId, sessionId = composerId } = chat
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
   const [open, setOpen] = useState(false)
+  const [picked, setPicked] = useState<string | null>(null)
   const [deleted, setDeleted] = useState<readonly StashedPrompt[]>([])
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -92,17 +91,10 @@ export function useComposerStash(
     setDeleted([])
   }, [settleDeleted])
 
-  const { hasContent, files } = draft
-  const stored = files.every(({ attachmentId }) => attachmentId)
-  const settle = useCallback(() => {
-    for (const id of unsettled.get(sessionId) ?? [])
-      void settleStashed(id).catch(() => undefined)
-    unsettled.delete(sessionId)
-  }, [sessionId])
+  const { hasContent } = draft
   useEffect(() => {
-    // Sent or emptied, or the session has every file.
-    if (!hasContent || stored) settle()
-  }, [hasContent, stored, settle])
+    if (!hasContent) settleStashedIn(sessionId)
+  }, [hasContent, sessionId])
   const restore = useCallback(
     (id: string) =>
       void once(async () => {
@@ -111,17 +103,18 @@ export function useComposerStash(
         if (!entry) return draftRef.current.say(GONE)
         const back = await draftRef.current.unstash(entry).catch(() => false)
         // The chat was closed meanwhile.
-        if (!back) return putBackStashed(entry)
-        if (entry.files.length === 0) return settleStashed(entry.id)
-        const waiting = unsettled.get(sessionId) ?? new Set()
-        unsettled.set(sessionId, waiting.add(entry.id))
+        if (!back) await putBackStashed(entry)
       }),
-    [once, close, sessionId],
+    [once, close],
   )
   const remove = useCallback(
     (id: string) =>
       void once(async () => {
+        // The next one is picked then, so that a second press goes on there.
+        const at = rowsRef.current.findIndex((row) => row.id === id)
+        const next = rowsRef.current[at + 1] ?? rowsRef.current[at - 1]
         const entry = await takeStashed(id)
+        setPicked(next?.id ?? null)
         if (entry) setDeleted((before) => [...before, entry])
       }),
     [once],
@@ -134,12 +127,17 @@ export function useComposerStash(
       setDeleted(deleted.slice(0, -1))
     })
 
+  const show = () => {
+    refreshStash()
+    setPicked(null)
+    setOpen(true)
+  }
   const press = () => {
     if (open) return close()
     if (draft.blocked) return
     if (draft.hasContent) return void once(draft.stash)
     if (rows.length === 1 && rows[0].readable) return restore(rows[0].id)
-    setOpen(true)
+    show()
   }
   const openRef = useRef(open)
   openRef.current = open
@@ -170,7 +168,10 @@ export function useComposerStash(
     open,
     deleted,
     press,
-    toggle: () => (open ? close() : setOpen(true)),
+    // None in an empty stash.
+    active: rows.find((row) => row.id === picked) ?? rows[0],
+    pick: setPicked,
+    toggle: () => (open ? close() : show()),
     close,
     restore,
     remove,

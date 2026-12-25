@@ -2,13 +2,7 @@
 // Changed for ADE.
 
 import { Bookmark, Paperclip, X } from '@iii-workers/icons'
-import {
-  type RefObject,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState,
-} from 'react'
+import { type RefObject, useEffect, useEffectEvent, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { deriveTitle } from '@/hooks/use-conversations'
@@ -44,6 +38,23 @@ export function StashBadge({ stash }: { stash: ComposerStash }) {
   )
 }
 
+/**
+ * The focus can stay in the draft, so this says where the list is. On the page
+ * before the list opens: a screen reader reads what changes.
+ */
+export function StashStatus({ stash }: { stash: ComposerStash }) {
+  const { open, active, rows } = stash
+  return (
+    <p role="status" className="sr-only">
+      {!open
+        ? null
+        : active
+          ? `${stashSnippet(active)}, ${rows.indexOf(active) + 1} of ${rows.length} in the stash. Enter restores it, Escape closes.`
+          : 'The stash is empty.'}
+    </p>
+  )
+}
+
 /** One line of what is in it. */
 export function stashSnippet({ readable, text, files }: StashRow): string {
   if (!readable) return 'Made by a newer version. Reload the page to use it.'
@@ -66,12 +77,9 @@ export function StashList({
   /** Something is written in the box. */
   inDraft: boolean
 }) {
-  const { rows, refused, deleted, restore, remove, undoRemove, close } = stash
+  const { rows, refused, active, pick, deleted, restore, remove } = stash
+  const { undoRemove, close } = stash
   const listRef = useRef<HTMLDivElement>(null)
-  const [picked, setPicked] = useState<string | null>(null)
-  // None in an empty stash.
-  const active: StashRow | undefined =
-    rows.find((row) => row.id === picked) ?? rows[0]
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return
@@ -105,7 +113,7 @@ export function StashList({
     if (step !== 0 && active) {
       take()
       const next = (rows.indexOf(active) + step + rows.length) % rows.length
-      setPicked(rows[next].id)
+      pick(rows[next].id)
       const row = listRef.current?.querySelectorAll<HTMLElement>(
         '[data-stash-restore]',
       )[next]
@@ -120,7 +128,9 @@ export function StashList({
   })
   const onPointerDown = useEffectEvent((event: PointerEvent) => {
     const target = event.target as Element
-    if (listRef.current?.contains(target) || target.closest(BADGE)) return
+    if (listRef.current?.contains(target)) return
+    // This composer's own badge closes the list itself.
+    if (shellRef.current?.contains(target) && target.closest(BADGE)) return
     close()
   })
   useEffect(() => {
@@ -166,8 +176,8 @@ export function StashList({
                   'relative mx-1 flex min-h-control-md items-center gap-2 rounded-sm px-2 pointer-coarse:min-h-11',
                   row === active && 'bg-surface-hover',
                 )}
-                onMouseMove={() => setPicked(row.id)}
-                onFocus={() => setPicked(row.id)}
+                onMouseMove={() => pick(row.id)}
+                onFocus={() => pick(row.id)}
               >
                 <button
                   type="button"
@@ -213,12 +223,6 @@ export function StashList({
             ))}
           </ul>
         )}
-        {/* The focus can stay in the draft, so the list says where it is. */}
-        <p role="status" className="sr-only">
-          {active
-            ? `${stashSnippet(active)}, ${rows.indexOf(active) + 1} of ${rows.length} in the stash. Enter restores it, Escape closes.`
-            : null}
-        </p>
         <div role="status">
           {deleted.length > 0 ? (
             <div className="flex items-center justify-between gap-2 border-t border-border py-1 pr-1 pl-3 text-muted-foreground">

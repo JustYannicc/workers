@@ -99,9 +99,30 @@ export async function takeStashed(id: string): Promise<StashedPrompt | null> {
   return got
 }
 
-/** It is safe elsewhere, or was deleted for good. */
+/** What this page took is safe elsewhere, or was deleted for good. */
 export function settleStashed(id: string): Promise<void> {
-  return change((store) => void store.delete(id))
+  return change((store) => {
+    const found = store.get(id)
+    found.onsuccess = () => {
+      // Slow to answer, it may have lost it to another page.
+      if ((found.result as StashedPrompt | undefined)?.taken === PAGE)
+        store.delete(id)
+    }
+  })
+}
+
+/** Prompts that are back in a chat's box, by chat, until that is saved. */
+const unsaved = new Map<string, Set<string>>()
+
+export function keepUntilSaved(chatId: string, id: string): void {
+  unsaved.set(chatId, (unsaved.get(chatId) ?? new Set()).add(id))
+}
+
+/** The chat's draft is saved, words and files, or sent, or emptied. */
+export function settleStashedIn(chatId: string): void {
+  const ids = unsaved.get(chatId)
+  unsaved.delete(chatId)
+  for (const id of ids ?? []) void settleStashed(id).catch(() => undefined)
 }
 
 /** Back where it was, for a deletion that is undone or a restore that failed. */
@@ -126,8 +147,11 @@ function channel(): BroadcastChannel | undefined {
   opened = new BroadcastChannel(NAME)
   opened.onmessage = ({ data }: MessageEvent<PageMessage>) => {
     if (data === 'changed') return void read()
-    if ('here' in data) askedPages.delete(data.here)
-    else if (data.ask === PAGE) tell({ here: PAGE })
+    if ('here' in data) {
+      askedPages.delete(data.here)
+      // It was only slow: what it took is its own again.
+      if (gonePages.delete(data.here)) void read()
+    } else if (data.ask === PAGE) tell({ here: PAGE })
   }
   return opened
 }
@@ -197,7 +221,18 @@ function rowOf(entry: StashedPrompt): StashRow {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   channel()
-  return () => listeners.delete(listener)
+  if (listeners.size === 1)
+    document.addEventListener('visibilitychange', refreshStash)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0)
+      document.removeEventListener('visibilitychange', refreshStash)
+  }
+}
+
+/** Read again: a page that took something may have gone without a word. */
+export function refreshStash(): void {
+  void read()
 }
 
 const current = () => list
