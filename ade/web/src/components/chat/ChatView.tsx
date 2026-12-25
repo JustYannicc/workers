@@ -575,6 +575,29 @@ const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
 
 /**
+ * The composer clears itself right after it hands a message over. One turned
+ * away at once waits for that, or it would be cleared with the draft it is
+ * put back into.
+ */
+const composerCleared = () => Promise.resolve()
+
+/**
+ * Messages that came back to the composer, by entry id, so none does twice:
+ * a Stop and a failed send can both bring one back, from two views of a chat.
+ */
+const backInComposer = new Set<string>()
+
+/**
+ * What was put back of messages that may have arrived, by entry id. One that
+ * did can wait in the queue: a Stop that takes it out brings back what the
+ * person has deleted of this copy by then.
+ */
+const unsureCopies = new Map<
+  string,
+  QueuedRow & { attachments: Attachment[] }
+>()
+
+/**
  * Remount the composers of each chat's open views, also for a draft that a
  * view that is gone put back.
  */
@@ -4354,7 +4377,6 @@ export function ChatView({
             attachments: filesWithPulledBack(
               getDraftAttachments(conversationId),
               taking,
-              getDraftText(conversationId),
             ),
           }),
           new Promise((resolve) => setTimeout(resolve, STOP_SAVES_DRAFT_MS)),
