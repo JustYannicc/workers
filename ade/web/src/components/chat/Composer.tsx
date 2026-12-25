@@ -33,6 +33,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import type { NextPrompt } from '@/hooks/use-next-prompt'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -89,6 +90,11 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload } from './composer/host'
+import {
+  suggestionPlaceholder,
+  UseSuggestion,
+} from './composer/next-prompt/NextPromptHint'
+import { useNextPromptKeys } from './composer/next-prompt/use-next-prompt-keys'
 import {
   SendLockLatch,
   SendLockStrike,
@@ -320,6 +326,8 @@ interface ComposerProps {
    * draft text, and the editor keeps its `message composer` label.
    */
   idlePlaceholder?: string
+  /** What the person might write next, in the placeholder's place. */
+  suggestion?: NextPrompt
   /**
    * The editor's accessible name when it is not the chat's own composer (a
    * side chat's: "Ask aside…"); default `message composer`.
@@ -564,6 +572,7 @@ export function Composer({
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
+  suggestion,
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
   inputLabel,
   autoFocus,
@@ -820,6 +829,21 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  /** Text somebody picked instead of writing it. */
+  const fillEmptyBox = (text: string) => {
+    if (textRef.current.trim()) return
+    const target = lexicalEditorRef.current
+    // Commit the content before focus adds a history-merge tag,
+    // which the editor's draft-change listener deliberately skips.
+    target?.update(
+      () => {
+        $fillComposerMarkdown(text)
+        $getRoot().getLastChild()?.selectEnd()
+      },
+      { discrete: true },
+    )
+    target?.focus()
+  }
   const lock = useSendLock(sessionId)
   const sendLocked = lock?.on === true
   const sendLockedRef = useRef(sendLocked)
@@ -1243,6 +1267,7 @@ export function Composer({
   // `use-file-drop`. A drop onto the transcript, where people actually let go
   // of a screenshot, lands here too, and the editor never gets to eat it.
   const shell = useRef<HTMLDivElement>(null)
+  useNextPromptKeys(shell, suggestion, fillEmptyBox)
   // The typeahead menus take the card's width and hang above it.
   const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({
@@ -1384,6 +1409,7 @@ export function Composer({
                 : 'Generating a response…'
               : idlePlaceholder
         }
+        {...(suggestion && suggestionPlaceholder(suggestion, fillEmptyBox))}
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
@@ -1397,6 +1423,11 @@ export function Composer({
         onOpenFileMention={onOpenFileMention}
         menuFrameRef={card}
         onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
+      />
+      <UseSuggestion
+        suggestion={suggestion}
+        shown={!hasText && attachments.length === 0}
+        accept={fillEmptyBox}
       />
     </ComposerAttachmentsContext.Provider>
   )
@@ -1675,20 +1706,7 @@ export function Composer({
       {showSuggestions && !inputDisabled && !isStreaming ? (
         <StarterPrompts
           dormant={hasText || attachments.length > 0}
-          onPick={(prompt) => {
-            if (textRef.current.trim()) return
-            const target = lexicalEditorRef.current
-            // Commit the content before focus adds a history-merge tag,
-            // which the editor's draft-change listener deliberately skips.
-            target?.update(
-              () => {
-                $fillComposerMarkdown(prompt)
-                $getRoot().getLastChild()?.selectEnd()
-              },
-              { discrete: true },
-            )
-            target?.focus()
-          }}
+          onPick={fillEmptyBox}
         />
       ) : null}
 
