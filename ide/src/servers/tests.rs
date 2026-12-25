@@ -2,9 +2,12 @@
 //! listens ([`listener`]), through the worker's own ways to run a command.
 //! Every test ends what it started, by its number.
 
+use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -18,8 +21,28 @@ const LISTEN: &str = "SERVERS_TEST_LISTEN";
 const REPORT: &str = "SERVERS_TEST_REPORT";
 const WITH_CHILD: &str = "SERVERS_TEST_WITH_CHILD";
 const STAYS: &str = "SERVERS_TEST_STAYS";
+const WITH_HEIR: &str = "SERVERS_TEST_WITH_HEIR";
+#[cfg(target_os = "linux")]
+const HIDES: &str = "SERVERS_TEST_HIDES";
 /// Stands for a password in a command line: one more test name to run.
 const PASSWORD: &str = "hunter2-in-an-argument";
+
+static ASKED_TO_END: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn asked_to_end(_: libc::c_int) {
+    ASKED_TO_END.store(true, Ordering::Relaxed);
+}
+
+/// Where a listener that `report`s says that it was asked to end.
+fn farewell(report: &str) -> String {
+    format!("{report}.ended")
+}
+
+/// The file in a listener's folder that has it close its own socket, and that it
+/// then removes.
+fn let_go(pid: u32) -> String {
+    format!("let-go-{pid}")
+}
 
 /// Not a test of its own: with the variables above it is the server of the
 /// others. It listens, writes its number and its port to a file, and waits to
@@ -29,23 +52,52 @@ fn listener() {
     let (Ok(address), Ok(report)) = (std::env::var(LISTEN), std::env::var(REPORT)) else {
         return;
     };
-    if std::env::var(STAYS).is_ok() {
-        // SAFETY: only this process's own handling of SIGTERM changes.
-        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    let on_end = if std::env::var(STAYS).is_ok() {
+        libc::SIG_IGN
+    } else {
+        asked_to_end as *const () as libc::sighandler_t
+    };
+    // SAFETY: only this process's own handling of SIGTERM changes, and the
+    // handler does nothing but store a flag.
+    unsafe { libc::signal(libc::SIGTERM, on_end) };
+    #[cfg(target_os = "linux")]
+    if std::env::var(HIDES).is_ok() {
+        let no: libc::c_ulong = 0;
+        // SAFETY: it changes who may look into this process, and nothing else.
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, no) }, 0);
     }
     let Ok(socket) = std::net::TcpListener::bind(&address) else {
         std::fs::write(&report, "taken").unwrap();
         std::process::exit(1);
     };
     let port = socket.local_addr().unwrap().port();
-    let child = std::env::var(WITH_CHILD)
-        .is_ok()
-        .then(|| Command::new("sleep").arg("120").spawn().unwrap().id());
+    let mut sleep = Command::new("sleep");
+    sleep.arg("120");
+    let with_heir = std::env::var(WITH_HEIR).is_ok();
+    if with_heir {
+        // In another group, with the socket as its input.
+        let socket = OwnedFd::from(socket.try_clone().unwrap());
+        sleep.stdin(Stdio::from(socket)).process_group(0);
+    }
+    let child =
+        (with_heir || std::env::var(WITH_CHILD).is_ok()).then(|| sleep.spawn().unwrap().id());
+    drop(sleep);
     let half = format!("{report}.half");
     let pid = std::process::id();
     std::fs::write(&half, format!("{pid} {port} {}", child.unwrap_or(0))).unwrap();
     std::fs::rename(&half, &report).unwrap();
-    std::thread::sleep(Duration::from_secs(120));
+    let mut socket = Some(socket);
+    for _ in 0..12_000 {
+        if ASKED_TO_END.load(Ordering::Relaxed) {
+            std::fs::write(farewell(&report), "").unwrap();
+            break;
+        }
+        if socket.is_some() && Path::new(&let_go(pid)).exists() {
+            socket = None;
+            std::fs::remove_file(let_go(pid)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     std::process::exit(0);
 }
 
@@ -130,20 +182,25 @@ impl Bench {
         let (first, second) = (self.report(), self.report());
         let script =
             format!(r#"({before} export {REPORT}="$SECOND"; exec "$0" "$@") & exec "$0" "$@""#);
+        let env = json!({ LISTEN: "127.0.0.1:0", REPORT: first, "SECOND": second });
+        let job = self.shell_job(&script, env).await;
+        let first = running(&written(&first).await);
+        (job, first, running(&written(&second).await))
+    }
+
+    /// A job of chat `a` in which a shell runs `script`; `"$0" "$@"` is the
+    /// listener there.
+    async fn shell_job(&self, script: &str, env: Value) -> String {
         let (program, more) = listener_command();
-        let mut args = vec!["-c".to_string(), script, program];
+        let mut args = vec!["-c".to_string(), script.to_string(), program];
         args.extend(more);
-        let request = json!({ "command": "sh", "args": args, "session_id": "a",
-            "env": { LISTEN: "127.0.0.1:0", REPORT: first, "SECOND": second } });
+        let request = json!({ "command": "sh", "args": args, "session_id": "a", "env": env });
         let started = exec_bg::handle(
             config(),
             no_engine(),
             serde_json::from_value(request).unwrap(),
-        )
-        .await
-        .unwrap();
-        let first = running(&written(&first).await);
-        (started.job_id, first, running(&written(&second).await))
+        );
+        started.await.unwrap().job_id
     }
 
     async fn listed(&self, all: bool) -> Vec<Server> {
@@ -214,6 +271,16 @@ async fn written(report: &Path) -> String {
     panic!("the listener did not report");
 }
 
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..1_000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("not in time: {what}");
+}
+
 fn running(report: &str) -> Running {
     let numbers: Vec<u32> = report
         .split(' ')
@@ -240,7 +307,6 @@ fn end_now(pid: u32) {
 
 /// One started by hand, outside iii, in a group of its own or in this one.
 fn by_hand(bench: &Bench, own_group: bool) -> (Child, PathBuf) {
-    use std::os::unix::process::CommandExt;
     let report = bench.report();
     let (program, args) = listener_command();
     let mut command = Command::new(program);
@@ -371,6 +437,92 @@ async fn a_server_stays_with_its_chat_after_its_command_and_ends_once() {
     assert_eq!(states, [StopState::Stopped, StopState::Gone]);
     assert!(!runs(server.pid));
     assert!(bench.at(server.port).await.is_none());
+}
+
+/// The same as a background job: it runs on while the server holds its output,
+/// but there is no command left for it to signal.
+#[tokio::test]
+async fn a_server_whose_jobs_command_has_ended_is_asked_to_end_first() {
+    let bench = Bench::new().await;
+    let (report, go) = (bench.report(), bench.report());
+    let job = bench
+        .shell_job(
+            r#""$0" "$@" & while [ ! -e "$GO" ]; do sleep 0.05; done"#,
+            json!({ LISTEN: "127.0.0.1:0", REPORT: report, "GO": go }),
+        )
+        .await;
+    let server = running(&written(&report).await);
+    let found = bench.at(server.port).await.unwrap();
+    assert_eq!(found.job_id.as_deref(), Some(job.as_str()));
+
+    let handle = jobs::get(&job).await.unwrap();
+    let command = handle.lock().await.host_pid.unwrap();
+    std::fs::write(&go, "").unwrap();
+    until("the command has ended", || {
+        iii_processes::process_group(command).is_none()
+    })
+    .await;
+    assert_eq!(bench.click(&found.id, false).await, Ok(StopState::Stopped));
+    assert!(!runs(server.pid));
+    let asked = farewell(&report.to_string_lossy());
+    assert!(Path::new(&asked).exists(), "it was ended without a word");
+    let record = finished(&job).await;
+    assert_eq!(record.status, JobStatus::Killed);
+    assert_eq!(record.stopped_by, Some(StoppedBy::Person));
+    jobs::JOBS.map.lock().await.remove(&job);
+}
+
+/// A program opened the port, handed it to one in another group and lives on
+/// without it.
+#[tokio::test]
+async fn one_that_gave_its_port_away_is_not_stopped_for_it() {
+    let bench = Bench::new().await;
+    // While somebody observes, the last reading's owners are remembered.
+    bench.servers.observe_for_test(true);
+    let (job, server) = bench.job("a", "127.0.0.1:0", &[WITH_HEIR]).await;
+    let server = running(&server);
+    let before = bench.at(server.port).await.unwrap();
+    let let_go = bench.folder.path().join(let_go(server.pid));
+    std::fs::write(&let_go, "").unwrap();
+    until("the socket is closed", || !let_go.exists()).await;
+
+    assert_eq!(bench.click(&before.id, false).await, Ok(StopState::Gone));
+    assert!(runs(server.pid) && runs(server.child));
+    let heir = bench.at(server.port).await.unwrap();
+    assert_ne!(heir.id, before.id);
+    assert_eq!(bench.click(&heir.id, false).await, Ok(StopState::Stopped));
+    assert!(runs(server.pid) && !runs(server.child));
+
+    end_now(server.pid);
+    finished(&job).await;
+    jobs::JOBS.map.lock().await.remove(&job);
+}
+
+/// A program of this user that doesn't let itself be looked into, as `sshd`'s
+/// with a forwarded port: the port is taken, by nobody knows whom.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_port_whose_program_hides_is_shown_and_cant_be_stopped() {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    if unsafe { libc::getuid() } == 0 {
+        eprintln!("[skip] root may look into every program");
+        return;
+    }
+    let bench = Bench::new().await;
+    let (job, server) = bench.job("a", "127.0.0.1:0", &[HIDES]).await;
+    let server = running(&server);
+    let found = bench.at(server.port).await;
+    let refused = bench.click(&format!("port-{}", server.port), true).await;
+    let still = runs(server.pid);
+    end_now(server.pid);
+    finished(&job).await;
+    jobs::JOBS.map.lock().await.remove(&job);
+
+    let found = found.expect("the port is taken");
+    assert_eq!((&found.name, &found.session_id), (&None, &None));
+    assert!(!found.can_stop && found.why_not.is_some());
+    assert_eq!(refused, Err("cannot_stop".to_string()));
+    assert!(still);
 }
 
 #[tokio::test]

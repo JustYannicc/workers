@@ -27,7 +27,6 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use super::{ListRequest, ON_CHANGED_FN, Server, Servers, ServersAnswer, localhost};
-use crate::jobs::now_ms;
 
 const READ_EVERY: Duration = Duration::from_secs(3);
 
@@ -180,7 +179,7 @@ fn wants(id: &str, args: &Value, call: &Call) -> bool {
 }
 
 impl Servers {
-    fn is_observed(&self) -> bool {
+    pub(super) fn is_observed(&self) -> bool {
         #[cfg(test)]
         if self.0.iii.is_none() {
             return self
@@ -216,8 +215,10 @@ impl Servers {
 
     async fn read_after(&self, before: Option<&Shown>) -> Shown {
         let read = self.read().await;
-        let read = read.map(|found| found.into_iter().map(|found| found.server).collect());
-        Shown::after(before, read, now_ms())
+        let servers = read
+            .found
+            .map(|found| found.iter().map(|found| found.server.clone()).collect());
+        Shown::after(before, servers, read.at_ms)
     }
 
     /// One round: a reading, and a call for each answer that changed. `false`
@@ -226,6 +227,7 @@ impl Servers {
         let mut shown = self.0.feed.shown.lock().await;
         if !self.is_observed() {
             *shown = None;
+            self.0.reader.lock().await.scanner = None;
             return false;
         }
         let now = self.read_after(shown.as_ref()).await;

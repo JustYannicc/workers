@@ -35,6 +35,10 @@ use crate::jobs::script_chat;
 const AGENT_SESSION_KEY: &str = "III_SESSION_ID";
 const WORKER_KEY: &str = "III_WORKER_NAME";
 
+/// Agents a person may start by hand, which then have no chat of their own in
+/// their environment. The four the `tmux` worker knows by default.
+const AGENTS: &[&str] = &["claude", "codex", "opencode", "gemini"];
+
 const MAX_NAME_CHARS: usize = 60;
 
 const WITH_III: &str =
@@ -44,6 +48,8 @@ const WITH_AGENT: &str =
 const WITH_TERMINAL: &str =
     "It runs in one process group with its terminal, so it can't be stopped on its own.";
 const OF_ANOTHER_USER: &str = "It runs as another user, so it can't be stopped from here.";
+const NOT_READABLE: &str = "The system doesn't say which program has this port, often because it \
+                            is another user's, so it can't be stopped from here.";
 const NO_GROUP: &str = "Its process group can't be read, so it can't be stopped from here.";
 
 /// What a process was started with, as far as it matters here.
@@ -207,13 +213,13 @@ pub(super) fn found(
         .filter_map(|((port, pid), addresses)| look.server(port, pid, &addresses))
         .collect();
     say_what_ends_together(&mut found);
-    found.extend(of_other_users(foreign));
+    found.extend(without_program(foreign));
     found.sort_by_key(|it| it.server.port);
     found
 }
 
 /// The ports of which nothing else can be read, one entry for each.
-fn of_other_users(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
+fn without_program(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
     let mut ports: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
     for ForeignPort { port, address } in foreign {
         ports.entry(*port).or_default().push(address);
@@ -234,7 +240,7 @@ fn of_other_users(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
             job_id: None,
             group: None,
             can_stop: false,
-            why_not: Some(OF_ANOTHER_USER.to_string()),
+            why_not: Some(NOT_READABLE.to_string()),
         },
         // Never read: it can't be stopped.
         pid: 0,
@@ -318,7 +324,7 @@ impl<'a> Look<'a> {
             }
         });
         let why_not = if self.machine.same_user(pid) {
-            self.why_not_alone(group)
+            self.why_not_alone(group, &lineage)
         } else {
             Some(OF_ANOTHER_USER)
         };
@@ -429,6 +435,13 @@ impl<'a> Look<'a> {
         None
     }
 
+    /// An agent's program, by its name.
+    fn is_agent(&self, pid: u32) -> bool {
+        self.table
+            .get(pid)
+            .is_some_and(|proc| proc.names().any(|name| AGENTS.contains(&name)))
+    }
+
     fn is_in_terminal(&self, pid: u32, lineage: &[u32]) -> bool {
         let session = self.machine.session(pid);
         self.roots
@@ -437,8 +450,9 @@ impl<'a> Look<'a> {
             .any(|terminal| lineage.contains(&terminal.pid) || session == Some(terminal.pid))
     }
 
-    /// Why a signal to `group` would reach something that has to stay.
-    fn why_not_alone(&self, group: Option<u32>) -> Option<&'static str> {
+    /// Why a signal to `group`, the one of the server with this `lineage`, would
+    /// reach something that has to stay.
+    fn why_not_alone(&self, group: Option<u32>, lineage: &[u32]) -> Option<&'static str> {
         let Some(group) = group.filter(|group| *group > 1) else {
             return Some(NO_GROUP);
         };
@@ -451,6 +465,12 @@ impl<'a> Look<'a> {
             self.agent_above(pid)
                 .is_some_and(|agent| members.contains(&agent))
         }) {
+            return Some(WITH_AGENT);
+        }
+        // One started by hand, above the server or leading its group. One below
+        // it is something the server uses itself.
+        let mut above = lineage.iter().filter(|pid| members.contains(pid));
+        if above.any(|pid| self.is_agent(*pid)) || self.is_agent(group) {
             return Some(WITH_AGENT);
         }
         if any(&|pid| {

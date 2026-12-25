@@ -5,18 +5,19 @@
 //! a question. An agent may stop what was started in its own chat, and which
 //! chat that is the harness says, never the call's input.
 //!
-//! The `id` a caller has can be old, so everything is read again: a program
-//! that took over the process number has another id, and one that got into a
-//! group with something that has to stay is refused.
+//! The `id` a caller has can be old, so everything is read again, also who has
+//! the port: a program that took over the process number has another id, and one
+//! that got into a group with something that has to stay is refused.
 //!
 //! The whole process group is asked to end (SIGTERM). What still runs after
 //! three seconds is ended, but only while one of those that were asked is still
 //! in the group: the system may give the number to somebody else once the group
 //! is empty.
 //!
-//! A background job of this worker is ended by its own task, which holds the
-//! process and knows that its number is still the job's. So its record says
-//! what happened, and who asked.
+//! A background job of this worker is ended by its own task as long as its
+//! command runs: the task holds the process and knows that its number is still
+//! the job's. What the command left behind is signalled here. Either way the
+//! job's record says what happened, and who asked.
 
 use std::time::Duration;
 
@@ -78,8 +79,9 @@ impl Servers {
         });
         let _one_at_a_time = self.0.stopping.lock().await;
         let read = self
-            .read()
+            .read_anew()
             .await
+            .found
             .ok_or_else(|| ExecError::new("S216", "running servers can't be read here"))?;
         let Some(found) = read.iter().find(|found| found.server.id == id) else {
             return gone;
@@ -112,7 +114,10 @@ impl Servers {
                  the program and its folder, then pass asked: true",
             ));
         }
-        let state = end(found, matches!(by, By::Person { .. })).await?;
+        let ended = end(found, matches!(by, By::Person { .. })).await;
+        // That reading still has it.
+        self.0.reader.lock().await.last = None;
+        let state = ended?;
         self.0.feed.expect_gone(&together).await;
         Ok(StopResponse { state })
     }

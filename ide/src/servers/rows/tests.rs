@@ -317,6 +317,18 @@ fn one_that_shares_its_group_with_what_must_stay_cant_be_stopped() {
     made.runs(90, 40, 90, "acp-client", Some(worker()));
     made.runs(100, 90, 100, "codex", Some(agent_session("another chat")));
     assert_eq!(why(&made), WITH_AGENT);
+    // One started by hand in a terminal of the chat: nothing tells it from the
+    // chat's other programs but its name. It listens itself, has a helper that
+    // does, or left one behind.
+    for (pid, ppid) in [(100, 1), (300, 100), (300, 1)] {
+        let mut made = Made::new();
+        made.runs(100, 1, 100, "claude", Some(started_from("chat")));
+        if pid != 100 {
+            made.runs(pid, ppid, 100, "node", Some(started_from("chat")));
+        }
+        made.listens(pid, "127.0.0.1", 5173);
+        assert_eq!(why(&made), WITH_AGENT, "{pid} under {ppid}");
+    }
     // A terminal's program: this worker's, and anybody's.
     let mut made = with(80);
     made.runs(80, WORKER, 80, "zsh", None);
@@ -333,6 +345,18 @@ fn one_that_shares_its_group_with_what_must_stay_cant_be_stopped() {
     let mut made = with(200);
     made.group.remove(&300);
     assert_eq!(why(&made), NO_GROUP);
+}
+
+/// What an agent started by hand runs as a command has a group of its own, and
+/// a server may use an agent itself.
+#[test]
+fn a_server_beside_an_agent_started_by_hand_can_be_stopped() {
+    let mut made = Made::new();
+    made.runs(100, 1, 100, "claude", Some(started_from("chat")));
+    made.runs(300, 100, 300, "node", Some(started_from("chat")));
+    made.listens(300, "127.0.0.1", 5173);
+    made.runs(301, 300, 300, "codex", Some(started_from("chat")));
+    assert!(made.server(5173).unwrap().can_stop);
 }
 
 #[test]
@@ -389,7 +413,7 @@ fn a_server_and_its_helpers_on_its_port_are_one() {
     );
 }
 
-/// Root can read whose it is, anybody else only that the port is taken.
+/// Of some the program can be read, of others only that the port is taken.
 #[test]
 fn another_users_server_is_shown_and_cant_be_stopped() {
     let mut made = Made::new();
@@ -415,7 +439,11 @@ fn another_users_server_is_shown_and_cant_be_stopped() {
     );
     for server in &servers {
         assert!(!server.can_stop && !server.ask_first);
-        assert_eq!(server.why_not.as_deref(), Some(OF_ANOTHER_USER));
+        let why_not = match server.name {
+            Some(_) => OF_ANOTHER_USER,
+            None => NOT_READABLE,
+        };
+        assert_eq!(server.why_not.as_deref(), Some(why_not));
     }
 }
 
