@@ -6,7 +6,7 @@
 const NOTES = new Map([
   [
     'persistent',
-    'Works on by itself, for hours or days, until you stop it. Can use a lot of your limit.',
+    'Works by itself for hours or days. Can use a lot of your limit.',
   ],
 ])
 

@@ -168,7 +168,12 @@ export function ProviderModelPicker({
             </span>
           ) : null}
           {/* Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer. */}
-          <span className="max-w-56 min-w-0 flex-1 truncate">{title}</span>
+          <span
+            data-model-picker-name
+            className="max-w-56 min-w-0 flex-1 truncate"
+          >
+            {title}
+          </span>
           {triggerSuffix}
           {unavailable ? <Badge variant="outline">Unavailable</Badge> : null}
         </span>
