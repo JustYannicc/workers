@@ -136,6 +136,7 @@ import {
   loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
+  loadNewChatDraftNoProject,
   saveActiveId,
   saveDraftText,
   saveLastModel,
@@ -2498,7 +2499,8 @@ export function useConversations(
       draftText: at === 0 ? [text, typed].filter(Boolean).join('\n\n') : text,
     }))
     if (held.length > 0) return held
-    return [typed ? { ...draft, draftText: typed } : draft]
+    const noProject = loadNewChatDraftNoProject() || undefined
+    return [typed ? { ...draft, draftText: typed, noProject } : draft]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
@@ -2511,6 +2513,11 @@ export function useConversations(
     if (newChatDraftOwnerRef.current !== id) return
     newChatDraftOwnerRef.current = null
     saveNewChatDraft('')
+  }, [])
+  /** The place of the chat whose text is saved changed. */
+  const saveNewChatPlace = useCallback((id: string, noProject: boolean) => {
+    if (newChatDraftOwnerRef.current === id)
+      saveNewChatDraft(loadNewChatDraft(), noProject)
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
@@ -4443,6 +4450,7 @@ export function useConversations(
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
       })
+      if (dir) saveNewChatPlace(id, false)
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       if (dir && serverEnabled && opts?.remember !== false)
@@ -4452,7 +4460,7 @@ export function useConversations(
       // which records the claim before updating the dir).
       void releaseConsoleClaimIfAny(id, { keepPath: dir })
     },
-    [editMeta, serverEnabled],
+    [editMeta, serverEnabled, saveNewChatPlace],
   )
 
   const prefillWorkingDir = useCallback(
@@ -4480,8 +4488,9 @@ export function useConversations(
       patchConversation(id, (c) =>
         c.draft ? { ...c, workingDir: null, noProject: true } : c,
       )
+      saveNewChatPlace(id, true)
     },
-    [setWorkingDir, patchConversation],
+    [setWorkingDir, patchConversation, saveNewChatPlace],
   )
 
   /* The first ask names the chat twice: at once with its opening words
@@ -4896,7 +4905,7 @@ export function useConversations(
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
       if (conv?.draft) {
-        saveNewChatDraft(text)
+        saveNewChatDraft(text, conv.noProject)
         saveDraftText(id, text)
         newChatDraftOwnerRef.current = id
       }

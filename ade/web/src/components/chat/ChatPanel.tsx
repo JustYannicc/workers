@@ -730,6 +730,7 @@ export function ChatPanel({
           ref={askProjectRef}
           conversations={conversations}
           shownId={displayedId}
+          pane={surfaceRef}
           ready={shellAvailable}
           drafts={drafts}
           onWorkingDir={setWorkingDir}
