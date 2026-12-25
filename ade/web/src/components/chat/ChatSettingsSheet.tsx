@@ -75,6 +75,8 @@ interface ChatSettingsSheetProps {
   harnessChoice?: HarnessChoice
   /** Why the model can't be changed; its page still opens and says so. */
   modelLockedReason?: string | null
+  /** The same for the moment only: a turn runs. */
+  modelPausedReason?: string | null
   /** See `ComposerModelsHost.switching`. */
   modelSwitching?: boolean
   /** The harness's own providers; absent for iii's, which are set up here. */
@@ -170,6 +172,7 @@ export function ChatSettingsSheet({
   harness,
   harnessChoice,
   modelLockedReason,
+  modelPausedReason,
   modelSwitching,
   modelProviders,
   showReasoningEffort,
@@ -212,7 +215,8 @@ export function ChatSettingsSheet({
   const configurationGuard = useUnsavedGuard()
   const ctxProviders = useConversationsCtxOptional()?.presentProviders ?? []
   const providers = modelProviders ?? ctxProviders
-  const modelOff = (disabled && !modelLockedReason) || modelDisabled
+  const modelOff =
+    (disabled && !(modelLockedReason ?? modelPausedReason)) || modelDisabled
   const accounts = useModelAccounts(providers)
   const modelPresentation = getModelPresentation(model, modelOptions, providers)
   // A harness that chooses its own model lists none, so none is missing.
@@ -374,8 +378,9 @@ export function ChatSettingsSheet({
               harness={harness}
               choice={harnessChoice}
               providers={modelProviders}
-              lockedReason={
-                modelLockedReason ??
+              lockedReason={modelLockedReason}
+              pausedReason={
+                modelPausedReason ??
                 (modelOff ? 'The model can’t be changed right now.' : null)
               }
               switching={modelSwitching}

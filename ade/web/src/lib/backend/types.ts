@@ -136,7 +136,7 @@ export type StreamEvent =
 
 export interface ChatStreamOptions {
   /** The send was refused after `signal` aborted, when the stream is over. */
-  onSendFailed?: (error: Error) => void
+  onSendFailed?: (error: Error, handoverRefusal?: HarnessRefusal) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native

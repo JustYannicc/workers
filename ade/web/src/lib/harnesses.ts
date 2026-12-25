@@ -377,11 +377,9 @@ let inflight: Promise<HarnessCatalog> | null = null
 const listeners = new Set<() => void>()
 
 function set(next: HarnessCatalog): void {
-  if (JSON.stringify(next) === JSON.stringify(current)) {
-    read = true
-    return
-  }
-  current = next
+  const same = JSON.stringify(next) === JSON.stringify(current)
+  if (same && read) return
+  if (!same) current = next
   read = true
   for (const listener of listeners) listener()
 }
@@ -436,6 +434,12 @@ export function useHarnessCatalog(enabled: boolean): HarnessCatalog {
     getHarnessCatalog,
   )
   return enabled ? catalog : BUILT_IN_CATALOG
+}
+
+/** Whether the catalogue was read at least once; until then it is iii alone. */
+export function useHarnessCatalogRead(): boolean {
+  const wasRead = () => read
+  return useSyncExternalStore(subscribe, wasRead, wasRead)
 }
 
 /** Tests and stories: pin an answer (no engine reads until reset). */

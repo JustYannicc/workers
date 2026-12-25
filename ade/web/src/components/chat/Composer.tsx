@@ -217,7 +217,7 @@ const actionPressSpring = {
 } as const
 
 /** The project row chevron folds the editor away on phones. */
-interface ComposerProps {
+export interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
   catalogLoading?: boolean
@@ -314,6 +314,9 @@ interface ComposerProps {
    * composer cannot send. The host's, so a remount does not lose them.
    */
   heldSends?: { readonly current: string[] }
+  /** See `ComposerSendHost.holdsDropped`. */
+  holdsDropped?: number
+  onHoldsDropped?: (waited: boolean) => void
   /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
@@ -576,6 +579,8 @@ export function Composer({
   submitBlocked,
   holdSubmit,
   heldSends,
+  holdsDropped,
+  onHoldsDropped,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
@@ -1232,6 +1237,17 @@ export function Composer({
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
+  // Before the effect that sends: both can come with the same render.
+  const dropsSeen = useRef(holdsDropped)
+  useEffect(() => {
+    if (dropsSeen.current === holdsDropped) return
+    dropsSeen.current = holdsDropped
+    const waited =
+      (pendingSubmitRef.current !== null && textRef.current.trim() !== '') ||
+      heldSendsRef.current.length > 0
+    pendingSubmitRef.current = null
+    onHoldsDropped?.(waited)
+  }, [holdsDropped, onHoldsDropped, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
@@ -1748,7 +1764,8 @@ export function Composer({
         modelOptions={modelOptions}
         harness={harness}
         harnessChoice={harnessChoice}
-        modelLockedReason={modelLockedReason ?? modelPaused}
+        modelLockedReason={modelLockedReason}
+        modelPausedReason={modelPaused}
         modelSwitching={modelSwitching}
         modelProviders={modelProviders}
         showReasoningEffort={harnessControls.effort}

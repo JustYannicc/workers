@@ -12,7 +12,6 @@ const stored = {
   thinking_level: 'high',
   speed: 'fast',
   model_options: [{ id: 'thinking', value: true }, { id: 3 }],
-  anyway: true,
   picked_at: 1,
 }
 
@@ -26,7 +25,6 @@ describe('the agent picked for the next message', () => {
       thinkingLevel: 'high',
       speed: 'fast',
       modelOptions: [{ id: 'thinking', value: true }],
-      anyway: true,
     })
     // And goes back under the same names.
     expect(pick && handoverChoiceFields(pick)).toEqual({
@@ -34,7 +32,6 @@ describe('the agent picked for the next message', () => {
       thinking_level: 'high',
       speed: 'fast',
       model_options: [{ id: 'thinking', value: true }],
-      anyway: true,
     })
   })
 

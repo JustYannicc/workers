@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
 import { realBackend } from './real'
-import type { StreamEvent } from './types'
+import type { ChatStreamOptions, StreamEvent } from './types'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
@@ -276,10 +276,15 @@ describe('harness::switch that counts with the next message', () => {
 })
 
 describe('harness::send refusal', () => {
-  async function refusedSend(body: Record<string, unknown>) {
+  async function refusedSend(
+    body: Record<string, unknown>,
+    options: Partial<ChatStreamOptions> = {},
+    onSend = () => {},
+  ) {
     vi.mocked(getIiiClient).mockResolvedValue({
       call: async (id: string) => {
         if (id !== 'harness::send') return {}
+        onSend()
         throw {
           code: 'invocation_failed',
           message: `handler error: ${JSON.stringify(body)}`,
@@ -294,6 +299,7 @@ describe('harness::send refusal', () => {
       messageId: 'm-1',
       harness: 'codex',
       approvalGateAvailable: false,
+      ...options,
     }))
       return event
   }
@@ -322,6 +328,27 @@ describe('harness::send refusal', () => {
         pending: 'claude-code',
       }),
     ).toMatchObject({ handoverRefusal: { pending: 'claude-code' } })
+  })
+
+  it('says it after a Stop too, when nobody reads the stream any more', async () => {
+    const stop = new AbortController()
+    let failed: unknown[] = []
+    await refusedSend(
+      { code: 'send_stopped', message: 'Stopped.', harness: 'codex' },
+      {
+        signal: stop.signal,
+        onSendFailed: (...args) => {
+          failed = args
+        },
+      },
+      () => stop.abort(),
+    )
+    await vi.waitFor(() =>
+      expect(failed[1]).toMatchObject({
+        code: 'send_stopped',
+        message: 'Stopped.',
+      }),
+    )
   })
 
   it('leaves every other failure of a send as it was', async () => {

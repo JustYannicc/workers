@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { ChatBackend } from '@/lib/backend'
+import type { HarnessRefusal } from '@/lib/backend/harness-refusal'
 import {
   DEFAULT_HARNESS_ID,
   type HarnessCatalog,
@@ -41,7 +42,7 @@ interface Options {
 }
 
 /** Whether trying again can't help: this chat never goes to that harness. */
-const never = ({ code, reason }: { code: string | null; reason?: string }) =>
+const never = ({ code, reason }: HarnessRefusal) =>
   code === 'target_cannot_switch' || reason === 'not_switchable'
 
 /** Confirm, then move the chat to another harness; follow a chat moved elsewhere. */
@@ -49,6 +50,14 @@ export function useHarnessSwitch(options: Options): {
   request: (target: HarnessEntry, pick?: HarnessPick) => Promise<void>
   /** A send came back harness_mismatch: re-read the session and say where the chat went. Stable. */
   followMove: (fallback: string) => Promise<void>
+  /** Whether to hand the chat over although its old agent's worker is gone. */
+  askAnyway: (target: HarnessEntry, message: string) => Promise<boolean>
+  /** Offers a new chat for one that can never go there. False: nothing was asked. */
+  offerNewChat: (
+    target: HarnessEntry,
+    refusal: HarnessRefusal,
+    pick?: HarnessPick,
+  ) => Promise<boolean>
   dialog: ReactNode
   pending: boolean
 } {
@@ -58,11 +67,36 @@ export function useHarnessSwitch(options: Options): {
   current.current = options
   const active = useRef(false)
 
+  // The harness's sentence says what is lost, so this one is red.
+  const askAnyway = (target: HarnessEntry, message: string) =>
+    confirm({
+      title: `Hand over to ${target.name} anyway?`,
+      description: `${message} ${target.name} gets the earlier messages as text either way.`,
+      confirmLabel: 'Hand over anyway',
+      tone: 'danger',
+    })
+
+  const offerNewChat = async (
+    target: HarnessEntry,
+    refusal: HarnessRefusal,
+    pick?: HarnessPick,
+  ): Promise<boolean> => {
+    const { onNewChat } = current.current
+    if (!onNewChat || !never(refusal)) return false
+    const start = await confirm({
+      title: `This chat can’t go on in ${target.name}`,
+      description: refusal.message,
+      confirmLabel: `New chat in ${target.name}`,
+    })
+    if (start) onNewChat(target.id, pick)
+    return true
+  }
+
   const request = async (
     target: HarnessEntry,
     pick?: HarnessPick,
   ): Promise<void> => {
-    const { backend, sessionId, harness, onSwitched, onNotice, onNewChat } =
+    const { backend, sessionId, harness, onSwitched, onNotice } =
       current.current
     if (active.current || !backend.switchHarness) return
     active.current = true
@@ -78,14 +112,7 @@ export function useHarnessSwitch(options: Options): {
       let result = await backend.switchHarness(sessionId, target.id)
       if (result.status === 'refused' && result.workerGone) {
         setPending(false)
-        // The harness's sentence says what is lost, so this one is red.
-        const anyway = await confirm({
-          title: `Hand over to ${target.name} anyway?`,
-          description: `${result.message} ${target.name} gets the earlier messages as text either way.`,
-          confirmLabel: 'Hand over anyway',
-          tone: 'danger',
-        })
-        if (!anyway) return
+        if (!(await askAnyway(target, result.message))) return
         setPending(true)
         result = await backend.switchHarness(sessionId, target.id, {
           anyway: true,
@@ -95,16 +122,8 @@ export function useHarnessSwitch(options: Options): {
         onSwitched(result.to, pick)
         return
       }
-      if (onNewChat && never(result)) {
-        setPending(false)
-        const start = await confirm({
-          title: `This chat can’t go on in ${target.name}`,
-          description: result.message,
-          confirmLabel: `New chat in ${target.name}`,
-        })
-        if (start) onNewChat(target.id, pick)
-        return
-      }
+      setPending(false)
+      if (await offerNewChat(target, result, pick)) return
       onNotice(result.message)
       // No refusal but a failure on the way: the chat may have moved.
       if (!result.code || !/^(switch|target)_/.test(result.code)) {
@@ -130,5 +149,5 @@ export function useHarnessSwitch(options: Options): {
     }
   }, [])
 
-  return { request, followMove, dialog, pending }
+  return { request, followMove, askAnyway, offerNewChat, dialog, pending }
 }

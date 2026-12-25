@@ -24,7 +24,12 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  {
+    submitBlocked = false,
+    holdSubmit = false,
+    holdsDropped = 0,
+    onHoldsDropped = (_waited: boolean) => {},
+  } = {},
 ) {
   await act(async () =>
     root?.render(
@@ -40,6 +45,8 @@ async function render(
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
+        holdsDropped={holdsDropped}
+        onHoldsDropped={onHoldsDropped}
       />,
     ),
   )
@@ -120,6 +127,20 @@ describe('an Enter while the chat cannot send yet', () => {
     await render(onSubmit)
     await edit('W')
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('stays with the person when the chat gives it back', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    // Both in one: sending is possible again, and it must not go.
+    const onHoldsDropped = vi.fn()
+    await render(onSubmit, { holdsDropped: 1, onHoldsDropped })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onHoldsDropped).toHaveBeenCalledExactlyOnceWith(true)
+    expect(document.body.textContent).toContain(PROMPT)
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 
   it('does not send words written after it', async () => {

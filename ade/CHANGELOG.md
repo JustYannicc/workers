@@ -43,6 +43,16 @@
   and the same folder, which takes the half-written words and attached files along. An agent is
   shown by its name, not its id, also on its replies and when the list lacks it. It needs a
   `harness` worker that hands iii's chats over; with an older one the pick is as before.
+- **A handover counts with your next message.** Picking a model of another agent in a running chat
+  only picks it. A line at the end of the chat says "Handover pending", with both agents and their
+  models, how many messages go to whom, and what ends or stays behind. The question before the move
+  is gone. Until you send, a model of the chat's own agent or "Stay with …" on the line takes the
+  pick back, and the picker changes its model and effort. Every window shows the same pick, also
+  after a reload, and a message sent before the page can show it stays in the composer, for you to
+  send again. An agent profile that fixes the model of an iii chat no longer keeps the chat from
+  going to another agent. When the chat can't be handed over after all, your message is back in the
+  composer with its files, and the console says why. It needs a `harness` worker that can wait for
+  the next message; with an older one the console asks first and moves the chat at once, as before.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.

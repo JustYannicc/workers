@@ -23,7 +23,8 @@ export interface HandoverChoice {
   thinkingLevel: ThinkingLevel
   speed: SpeedLevel
   modelOptions?: ProviderOptionSelection[]
-  /** The chat moves although its old agent's worker is gone. */
+  /** The chat moves although its old agent's worker is gone. Only sent: the
+   *  chat's metadata does not say it. */
   anyway?: boolean
 }
 
@@ -74,7 +75,6 @@ export function parsePendingHandover(value: unknown): PendingHandover | null {
     thinkingLevel: text(pick.thinking_level) ?? DEFAULT_THINKING_LEVEL,
     speed: speedFromMetadata(pick),
     ...(modelOptions ? { modelOptions } : {}),
-    ...(pick.anyway === true ? { anyway: true } : {}),
   }
 }
 

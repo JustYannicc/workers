@@ -546,7 +546,8 @@ async function* realStream(
           console.warn('[real-backend] harness::send failed', err)
         }
         // After a Stop nobody reads this stream any more.
-        if (signal?.aborted) opts?.onSendFailed?.(kickoffError)
+        if (signal?.aborted)
+          opts?.onSendFailed?.(kickoffError, handoverRefusal ?? undefined)
         wake()
       })
 

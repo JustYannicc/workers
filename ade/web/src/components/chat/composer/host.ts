@@ -200,6 +200,14 @@ export interface ComposerSendHost {
    */
   heldSends: { readonly current: string[] }
   /**
+   * Goes up when what waits must not go out by itself any more: it stays in
+   * the draft, for the person to send.
+   */
+  holdsDropped?: number
+  /** The composer has let go of what waited, and says whether there was any.
+   *  The host then empties `heldSends`. */
+  onHoldsDropped?: (waited: boolean) => void
+  /**
    * Claims a send decided before the composer mounted, once: the text it was
    * decided for. Ask only when the composer can send and has a model, since
    * asking uses the claim up, and send only if the draft still is that text.

@@ -29,6 +29,7 @@ export function harnessRefusalOf(err: unknown): HarnessRefusal {
 
 const HANDOVER_CODES: ReadonlySet<string | null> = new Set([
   'harness_mismatch',
+  'send_stopped',
   'switch_refused',
   'target_unavailable',
   'target_cannot_switch',
