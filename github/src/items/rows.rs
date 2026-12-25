@@ -19,6 +19,7 @@ fragment PullRow on PullRequest {
   __typename id number title url state isDraft createdAt updatedAt
   headRefName baseRefName headRefOid baseRefOid isCrossRepository
   mergeable mergeStateStatus isInMergeQueue reviewDecision
+  autoMergeRequest { mergeMethod } mergeQueueEntry { position state }
   repository { nameWithOwner isPrivate }
   author { ...Somebody }
   milestone { number title }
@@ -211,11 +212,18 @@ fn review(node: &Value, parts: Option<&Value>, me: &Me, wants_me: bool) -> Revie
 fn merge(node: &Value, checks: Option<&Checks>) -> Merge {
     let status = node["mergeStateStatus"].as_str().unwrap_or("UNKNOWN");
     let running = checks.is_some_and(|c| c.running > 0) || rollup(node) == "PENDING";
+    let lower = |value: &Value| some(value).map(|word| word.to_ascii_lowercase());
+    let auto = lower(&node["autoMergeRequest"]["mergeMethod"]).map(|method| AutoMerge { method });
+    let entry = &node["mergeQueueEntry"];
+    let queue = entry["position"].as_u64().zip(lower(&entry["state"]));
+    let queue = queue.map(|(position, state)| Queued { position, state });
     let state = match status {
         _ if node["isInMergeQueue"] == true => {
             return Merge {
                 state: MergeState::Waiting,
                 name: Some("queued".into()),
+                auto,
+                queue,
             };
         }
         _ if node["mergeable"] == "CONFLICTING" => MergeState::Conflict,
@@ -230,6 +238,8 @@ fn merge(node: &Value, checks: Option<&Checks>) -> Merge {
     Merge {
         state,
         name: Some(status.to_ascii_lowercase()),
+        auto,
+        queue,
     }
 }
 
@@ -409,6 +419,23 @@ mod tests {
         );
         assert_eq!(of(json!({ "isDraft": true })), Some(MergeState::Blocked));
         assert_eq!(of(json!({ "state": "MERGED" })), None);
+    }
+
+    #[test]
+    fn how_it_goes_in_by_itself() {
+        let of = |over: Value| row(&me(), &pull(over), None, false).unwrap().merge.unwrap();
+        let by_hand = of(json!({ "autoMergeRequest": null, "mergeQueueEntry": null }));
+        assert_eq!((by_hand.auto, by_hand.queue), (None, None));
+        let auto = of(json!({ "autoMergeRequest": { "mergeMethod": "SQUASH" } }));
+        assert_eq!(auto.auto.unwrap().method, "squash");
+        let entry = json!({ "position": 3, "state": "AWAITING_CHECKS" });
+        let queued = of(json!({ "isInMergeQueue": true, "mergeQueueEntry": entry }));
+        assert_eq!(queued.name.as_deref(), Some("queued"));
+        let queue = queued.queue.unwrap();
+        assert_eq!(
+            (queue.position, queue.state.as_str()),
+            (3, "awaiting_checks")
+        );
     }
 
     #[test]

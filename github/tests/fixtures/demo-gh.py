@@ -610,7 +610,7 @@ class Graph:
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, reviews=[t for t in talk if t['__typename'] == 'PullRequestReview'], closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
-            mergeQueueEntry={'position': i['queue']} if i.get('queue') else None,
+            mergeQueueEntry={'position': i['queue'], 'state': 'QUEUED'} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED' or 'merge_state' in i, viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
             viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),

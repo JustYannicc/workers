@@ -187,6 +187,30 @@ pub struct Merge {
     /// GitHub's word: `clean`, `unstable`, `behind`, `blocked`, `dirty`…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Set while GitHub merges it by itself once nothing is missing, also for
+    /// somebody who cannot stop that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto: Option<AutoMerge>,
+    /// Its place in the merge queue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Queued>,
+}
+
+/// It goes in by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AutoMerge {
+    /// `merge`, `squash` or `rebase`.
+    pub method: String,
+}
+
+/// It waits in the merge queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Queued {
+    /// 1 is next.
+    pub position: u64,
+    /// GitHub's word: `queued`, `awaiting_checks`, `mergeable`, `unmergeable`
+    /// or `locked`.
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]

@@ -308,6 +308,19 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "AutoMerge": {
+        "description": "It goes in by itself.",
+        "properties": {
+          "method": {
+            "description": "`merge`, `squash` or `rebase`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
       "Branch": {
         "description": "The branch a pull request brings, and the one it goes into.",
         "properties": {
@@ -650,12 +663,34 @@
       "Merge": {
         "description": "Whether it can go in.",
         "properties": {
+          "auto": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AutoMerge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while GitHub merges it by itself once nothing is missing, also for somebody who cannot stop that."
+          },
           "name": {
             "description": "GitHub's word: `clean`, `unstable`, `behind`, `blocked`, `dirty`…",
             "type": [
               "string",
               "null"
             ]
+          },
+          "queue": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Queued"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its place in the merge queue."
           },
           "state": {
             "$ref": "#/definitions/MergeState"
@@ -803,6 +838,26 @@
             "type": "string"
           }
         ]
+      },
+      "Queued": {
+        "description": "It waits in the merge queue.",
+        "properties": {
+          "position": {
+            "description": "1 is next.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "GitHub's word: `queued`, `awaiting_checks`, `mergeable`, `unmergeable` or `locked`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position",
+          "state"
+        ],
+        "type": "object"
       },
       "Review": {
         "properties": {
