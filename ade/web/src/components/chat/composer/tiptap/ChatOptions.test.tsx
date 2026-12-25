@@ -354,6 +354,7 @@ describe('each entry leads to its choice and back', () => {
     await click(button('attach files, model and settings'))
     expect(names()).toEqual([
       'Attach files',
+      'Open the stash',
       expect.stringMatching(/^Model/),
       'Permissionsmanual',
       'AgentDefault',
