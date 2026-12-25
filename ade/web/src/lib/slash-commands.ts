@@ -34,8 +34,9 @@ export interface SlashCommand {
   disabled?: string
   /** With words behind it, it is a sentence and no command. */
   alone?: boolean
-  /** Picked, it acts at once and only its own letters go. */
-  run?: () => void
+  /** Picked, it acts at once and only its own letters go. Sent, it gets the
+   *  line behind it; longer words go back into the box. */
+  run?: (line: string) => void
 }
 
 /** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */
@@ -296,27 +297,36 @@ export function loadedSkillIds(
  * A skill in `loaded` (see `loadedSkillIds`) expands to a short pointer
  * instead of refetching the body — the full block is already in context, so
  * a repeat invocation shouldn't cost another copy of it.
+ *
+ * `said`: skills the person asked for in words of their own (`skill-phrases`).
+ * They go the same way.
  */
 export async function expandSlashInvocations(
   text: string,
   loaded?: ReadonlySet<string>,
+  said: readonly string[] = [],
 ): Promise<SlashExpansion[]> {
   const invocations = parseSlashInvocations(text)
-  if (invocations.length === 0) return []
+  const named = new Set(invocations.map((inv) => inv.id))
+  const also = said
+    .filter((id) => !named.has(id))
+    .map((id): SlashInvocation => ({ kind: 'skill', id }))
   const offered =
-    dynamicSlashEntries ?? (await fetchSkillEntries().catch(() => null))
-  if (!offered) {
-    return invocations.map((inv) => ({
-      status: 'failed',
-      command: invocationCommand(inv),
-    }))
-  }
+    invocations.length === 0
+      ? []
+      : (dynamicSlashEntries ?? (await fetchSkillEntries().catch(() => null)))
+  const typed = invocations.map(
+    (inv): SlashExpansion | SlashInvocation | null =>
+      !offered
+        ? { status: 'failed', command: invocationCommand(inv) }
+        : offered.some((e) => e.command === invocationCommand(inv))
+          ? inv
+          : null,
+  )
   return Promise.all(
-    invocations
-      .filter((inv) =>
-        offered.some((e) => e.command === invocationCommand(inv)),
-      )
-      .map((inv) => expandOne(inv, loaded)),
+    [...typed, ...also]
+      .filter((one) => one !== null)
+      .map((one) => ('status' in one ? one : expandOne(one, loaded))),
   )
 }
 

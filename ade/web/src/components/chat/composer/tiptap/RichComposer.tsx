@@ -19,6 +19,7 @@ import {
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
+import { isNoMessage } from '@/lib/slash-lists'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
@@ -43,6 +44,8 @@ import { useSendLock } from '../send-lock/use-send-lock'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
+import { SkillPhraseCard } from './SkillPhraseCard'
+import { tellCommands } from './skill-phrases'
 import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
 
@@ -104,6 +107,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       return animateComposerHeight(slotRef.current, editor.view.dom)
     }
   }, [editor])
+  const { harness } = chat
+  const { slash } = host.commands
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    tellCommands(editor.view, (text) => isNoMessage(text, harness, slash ?? []))
+  }, [editor, harness, slash])
 
   const submit = () =>
     state.submit(() => {
@@ -165,6 +174,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const draftEditor = (
     <DraftEditor
       ref={editorRef}
+      chatId={chat.sessionId}
       onEditor={setEditor}
       initialText={host.draft.initialText ?? ''}
       initialChips={host.draft.initialAttachments ?? []}
@@ -261,6 +271,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
+        <SkillPhraseCard editor={editor} />
         <div
           ref={cardRef}
           className={cn(

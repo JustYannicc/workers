@@ -18,6 +18,7 @@ export const GENERAL_ANCHOR = {
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   composer: 'settings-general-composer',
+  skillPhrases: 'settings-general-skill-phrases',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -135,6 +136,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'Shows bold, headings, lists and code as you type.',
     keywords: ['message box', 'editor', 'markdown', 'formatting'],
     anchor: A.composer,
+  },
+  {
+    key: 'skillPhrases',
+    label: 'Skill phrases',
+    trail: ['Chat'],
+    description: 'Words in your message take a skill along.',
+    keywords: ['skills', 'triggers', 'babysit', 'highlight', 'composer'],
+    anchor: A.skillPhrases,
   },
 ]
 

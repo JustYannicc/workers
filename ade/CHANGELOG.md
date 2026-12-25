@@ -41,6 +41,12 @@
 
 ### Added
 
+- **Say it, and the skill comes along** (rich text composer). "babysit this PR" lights up when a
+  skill lists `babysit` as a phrase, and the message takes the skill with it, as if you had picked
+  it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
+  takes it back. A phrase of a kit's, a worker's or a project's skill is only offered, with a dotted
+  line, until you press Tab or click. Pasted text, quotes and code never light up. Settings › Chat
+  has the switch. Needs an iii-directory that answers `phrases`.
 - **`/goal` lets the agent go on until something is reached.** `/goal all tests pass` sends that as
   your message, and after each turn a small model reads whether it is met. If not, the next turn
   starts by itself, at most 25 times. A line above the composer shows the turn, the time, the checks

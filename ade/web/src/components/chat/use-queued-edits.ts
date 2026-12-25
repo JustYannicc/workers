@@ -7,7 +7,12 @@ import {
 } from 'react'
 import type { Attachment, UserMessage } from '@/types/chat'
 
-export type QueuedEditPayload = { text: string; attachments: Attachment[] }
+export type QueuedEditPayload = {
+  text: string
+  attachments: Attachment[]
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
+}
 
 /** Why an edit (or an untouched original) came back to the composer. */
 export type KeptReason = 'edit' | 'original'
@@ -155,7 +160,11 @@ export function useQueuedEdits({
     (id: string): QueuedEditPayload | undefined => {
       const draft = queuedDraftsRef.current.find((d) => d.id === id)
       if (draft) {
-        return { text: draft.content, attachments: draft.attachments ?? [] }
+        return {
+          text: draft.content,
+          attachments: draft.attachments ?? [],
+          ...(draft.skills ? { skills: draft.skills } : {}),
+        }
       }
       return originalsRef.current.get(id)
     },
