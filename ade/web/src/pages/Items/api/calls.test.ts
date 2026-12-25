@@ -29,6 +29,11 @@ it('takes a refusal with a code it doesn’t know for a refusal', () => {
   expect(gotNoAnswer(new Error('The connection closed.'))).toBe(true)
   const late = Object.assign(new Error('Too long.'), { code: 'TIMEOUT' })
   expect(gotNoAnswer(late)).toBe(true)
+  // The worker went away in the middle of it.
+  const stopped = { code: 'invocation_stopped', message: 'Invocation stopped' }
+  expect(gotNoAnswer(stopped)).toBe(true)
+  const gone = { code: 'function_not_found', message: 'No such function.' }
+  expect(gotNoAnswer(gone)).toBe(false)
 })
 
 it('takes the code an error has as a field', () => {

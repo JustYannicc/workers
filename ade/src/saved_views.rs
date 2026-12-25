@@ -137,6 +137,26 @@ async fn save(place: &WorkspaceStore, view: SavedView) -> Result<(), Refused> {
     store(&dir, views).await
 }
 
+/// Only what is named changes, so that a new name in one window and new filters
+/// in another both stay. One that was deleted doesn't come back.
+async fn change(place: &WorkspaceStore, input: ChangeInput) -> Result<(), Refused> {
+    let _guard = place.lock().await;
+    let dir = place.dir().await;
+    let mut views = load(&dir).await?;
+    let there = views
+        .iter_mut()
+        .find(|one| one.kind == input.kind && one.id == input.id)
+        .ok_or_else(|| Refused::Invalid("this view is no longer there".into()))?;
+    if let Some(name) = input.name {
+        there.name = name;
+    }
+    if let Some(view) = input.view {
+        there.view = view;
+    }
+    check(there)?;
+    store(&dir, views).await
+}
+
 /// False when there was no such view.
 async fn delete(place: &WorkspaceStore, kind: Kind, id: &str) -> Result<bool, Refused> {
     let _guard = place.lock().await;
@@ -160,6 +180,18 @@ pub struct ListInput {
 pub struct ListOutput {
     /// In the order they were first saved.
     pub views: Vec<SavedView>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChangeInput {
+    pub kind: Kind,
+    pub id: String,
+    /// Left out, it stays as it is.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Left out, it stays as it is.
+    #[serde(default)]
+    pub view: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -201,7 +233,21 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
                 Ok::<_, Error>(Done { ok: true })
             }
         })
-        .description("Internal: a person saves, changes or renames one view.")
+        .description("Internal: a person saves a view under a name.")
+        .metadata(internal()),
+    );
+
+    let views = place.clone();
+    iii.register_function(
+        "ade::saved-views::change",
+        RegisterFunction::new_async(move |input: ChangeInput| {
+            let place = views.clone();
+            async move {
+                change(&place, input).await?;
+                Ok::<_, Error>(Done { ok: true })
+            }
+        })
+        .description("Internal: a person renames a saved view or gives it other filters.")
         .metadata(internal()),
     );
 
@@ -251,6 +297,36 @@ mod tests {
         assert_eq!(delete(&place, kind, "a").await, Ok(true));
         assert_eq!(delete(&place, kind, "a").await, Ok(false));
         assert_eq!(list(&place, kind).await, Ok(vec![view(kind, "b", "Bugs")]));
+    }
+
+    #[tokio::test]
+    async fn a_change_leaves_the_rest_as_it_is_now() {
+        let (_dir, place) = bench();
+        let kind = Kind::Issue;
+        let change_to = |id: &str, name: Option<&str>, query: Option<&str>| ChangeInput {
+            kind,
+            id: id.into(),
+            name: name.map(Into::into),
+            view: query.map(|query| BTreeMap::from([("query".into(), json!(query))])),
+        };
+        save(&place, view(kind, "a", "Bugs")).await.unwrap();
+        // One window has new filters, the other a new name.
+        for input in [
+            change_to("a", None, Some("label:crash")),
+            change_to("a", Some("Crashes"), None),
+        ] {
+            change(&place, input).await.unwrap();
+        }
+        let kept = list(&place, kind).await.unwrap();
+        assert_eq!(kept[0].name, "Crashes");
+        assert_eq!(kept[0].view["query"], json!("label:crash"));
+
+        let nameless = change(&place, change_to("a", Some(" "), None)).await;
+        assert!(matches!(nameless, Err(Refused::Invalid(_))));
+        delete(&place, kind, "a").await.unwrap();
+        let gone = change(&place, change_to("a", Some("Back"), None)).await;
+        assert!(matches!(gone, Err(Refused::Invalid(_))));
+        assert_eq!(list(&place, kind).await, Ok(vec![]));
     }
 
     #[tokio::test]

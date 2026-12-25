@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import type { ItemKind } from '../types'
-import { defaultView, type View } from './view'
+import { defaultView, type View, viewFrom } from './view'
 
 const lastKey = (kind: ItemKind) => `iii-items:1:${kind}:last`
 
 function readLast(kind: ItemKind): View {
   try {
-    const raw = localStorage.getItem(lastKey(kind))
-    return raw === null ? defaultView(kind) : JSON.parse(raw)
+    return viewFrom(
+      kind,
+      JSON.parse(localStorage.getItem(lastKey(kind)) ?? 'null'),
+    )
   } catch {
     return defaultView(kind)
   }

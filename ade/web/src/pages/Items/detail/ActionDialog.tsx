@@ -10,8 +10,9 @@ import type { Need } from '../types'
 import { ActionField } from './ActionField'
 import { wordsOf } from './allowed-actions'
 import { summarizeChecks } from './checks'
+import { keepWords } from './drafts'
 import { type Extra, type Question, useItemActions } from './item-actions'
-import { NOTE, type Outcome } from './outcome'
+import { isThere, NOTE, type Outcome } from './outcome'
 
 const isEmpty = (value: unknown) =>
   value === undefined ||
@@ -35,15 +36,16 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
  * counts for this commit and this base only.
  */
 export function ActionDialog({
-  question: { action, filled, still, about, onDone },
+  question: { action, filled, still, about, onDone, settled },
   onClose,
 }: {
   question: Question
   onClose: () => void
 }) {
-  const { answer, busy, moved, run } = useItemActions()
-  /** What became of the last press. */
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const { answer, busy, drafts, moved, run } = useItemActions()
+  /** What became of the last press, or of an earlier one without an answer. */
+  const [pressed, setOutcome] = useState<Outcome | null>(null)
+  const outcome = settled ?? pressed
   const [isPosted, setPosted] = useState(false)
   const { item, checks } = answer
   const { label, danger } = wordsOf(action)
@@ -75,8 +77,14 @@ export function ActionDialog({
   const ready = needs.every(
     ({ field, required }) => !required || !isEmpty(values[field]),
   )
-  // Refused for good: this question was about another commit.
-  const over = outcome?.became === 'moved'
+  // Refused for good, since it was about another commit; or done already.
+  const over = !!settled || outcome?.became === 'moved'
+
+  /** What was written here isn't there: it goes back into its box. */
+  const leave = (words: Extra) => {
+    keepWords(drafts, { action, extra: words, about }, filled)
+    onClose()
+  }
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -109,14 +117,18 @@ export function ActionDialog({
       setValues((now) => ({ ...now, [NOTE]: '' }))
     }
     // Without an answer it stands above the tabs until the item tells.
-    if (became.became === 'done' || became.became === 'unsure') onClose()
+    if (became.became !== 'done' && became.became !== 'unsure') return
+    if (isThere(became)) onClose()
+    else leave(extra)
   }
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose()
+        if (open || busy) return
+        if (over) leave(values)
+        else onClose()
       }}
     >
       <FormDialogContent className="flex max-h-[85dvh] flex-col overflow-hidden [--dialog-max-width:28rem]">
@@ -177,14 +189,18 @@ export function ActionDialog({
                 : 'It goes into another branch now. This is still about the one named here.'}
             </p>
           ) : null}
-          {outcome && outcome.became !== 'done' ? (
+          {outcome && (settled || outcome.became !== 'done') ? (
             <p role="alert" className="text-xs text-alert wrap-anywhere">
               {outcome.text}
             </p>
           ) : null}
         </form>
         <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border px-5 py-3">
-          <Button variant="secondary" disabled={!!busy} onClick={onClose}>
+          <Button
+            variant="secondary"
+            disabled={!!busy}
+            onClick={() => (over ? leave(values) : onClose())}
+          >
             {outcome ? 'Close' : 'Cancel'}
           </Button>
           <Button

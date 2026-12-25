@@ -68,6 +68,9 @@ export function problemOf(error: unknown): Problem {
   return { code, message: words }
 }
 
+/** The last one: the worker went away in the middle of it. */
+const LOST = new Set(['unavailable', 'STREAM_CLOSED', 'invocation_stopped'])
+
 /**
  * No answer came back, or the worker got none itself: a write may have been
  * done all the same. Any other code is a refusal, also one not known here.
@@ -77,7 +80,7 @@ export function gotNoAnswer(error: unknown): boolean {
   if (code === 'timeout') return true
   if (code !== 'unavailable') return false
   const own = codeOf(error)
-  return own === null || own === 'unavailable' || own === 'STREAM_CLOSED'
+  return own === null || LOST.has(own)
 }
 
 /**

@@ -23,6 +23,12 @@ vi.mock('@/lib/iii-client', () => ({
       if (name === 'list')
         return { views: server.views.filter(({ kind }) => kind === input.kind) }
       if (server.down) throw new Error('the saved views can’t be written')
+      if (name === 'change') {
+        const there = server.views.find(({ id }) => id === input.id)
+        if (!there) throw new Error('this view is no longer there')
+        Object.assign(there, input)
+        return { ok: true }
+      }
       const others = server.views.filter(({ id }) => id !== input.id)
       server.views = name === 'save' ? [...others, input] : others
       return { ok: true }
@@ -84,6 +90,33 @@ it('has the views of the server, also one from an older console', async () => {
   expect(onApply).toHaveBeenCalledWith({
     ...defaultView('issue'),
     query: 'label:bug',
+  })
+})
+
+it('changes the filters alone, and keeps the name another window gave', async () => {
+  const usual = defaultView('issue')
+  server.views = [{ kind: 'issue', id: 'a', name: 'Bugs', view: usual }]
+  await show(usual)
+  await openMenu()
+  await pick('Bugs')
+  await show({ ...usual, query: 'label:bug' })
+  server.views[0].name = 'All bugs'
+  await openMenu()
+  await pick('Update')
+  expect(server.views).toMatchObject([
+    { name: 'All bugs', view: { query: 'label:bug' } },
+  ])
+})
+
+it('takes what it can use of a view with another form', async () => {
+  const view = { places: null, query: 'login', sort: 7 }
+  server.views = [{ kind: 'issue', id: 'a', name: 'Odd', view }]
+  await show(defaultView('issue'))
+  await openMenu()
+  await pick('Odd')
+  expect(onApply).toHaveBeenCalledWith({
+    ...defaultView('issue'),
+    query: 'login',
   })
 })
 

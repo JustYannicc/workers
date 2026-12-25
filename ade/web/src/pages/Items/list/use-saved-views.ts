@@ -2,7 +2,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getIiiClient } from '@/lib/iii-client'
 import type { ItemKind } from '../types'
-import { defaultView, type View } from './view'
+import { type View, viewFrom } from './view'
 
 export interface SavedView {
   id: string
@@ -18,8 +18,8 @@ async function call<Answer>(name: string, input: Record<string, unknown>) {
 const NONE: SavedView[] = []
 
 /**
- * The views saved on the server, the same in every browser. Each change is for
- * one view alone, so two windows don't undo each other's.
+ * The views saved on the server, the same in every browser. A change names only
+ * what changes in one view, so two windows don't undo each other's.
  */
 export function useSavedViews(kind: ItemKind) {
   const queries = useQueryClient()
@@ -28,11 +28,10 @@ export function useSavedViews(kind: ItemKind) {
     queryKey,
     queryFn: async () => {
       const { views } = await call<{ views: SavedView[] }>('list', { kind })
-      // One from an older console may lack what views have now.
       return views.map(({ id, name, view }) => ({
         id,
         name,
-        view: { ...defaultView(kind), ...view },
+        view: viewFrom(kind, view),
       }))
     },
   })
@@ -58,11 +57,14 @@ export function useSavedViews(kind: ItemKind) {
     undone: words(change.error),
     /** Read them again, and forget what went wrong before. */
     refresh: () => {
-      change.reset()
+      // One on its way still has to say how it ended.
+      if (!change.isPending) change.reset()
       void query.refetch()
     },
     /** Resolves to whether it was done. */
     save: (view: SavedView) => run('save', view),
+    change: (id: string, what: Partial<Pick<SavedView, 'name' | 'view'>>) =>
+      run('change', { id, ...what }),
     remove: (id: string) => run('delete', { id }),
   }
 }

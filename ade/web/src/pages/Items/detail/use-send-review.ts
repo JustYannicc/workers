@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { threadsKey } from '../api/queries'
 import type { FilesAnswer } from '../types'
 import {
@@ -21,14 +21,14 @@ export function useSendReview() {
   const queries = useQueryClient()
   const head = answer.item.branch?.head_sha ?? ''
   /** Those that can still go to their lines in the code as it is loaded. */
-  const placed = (waiting: readonly DraftComment[]) =>
-    forDiff(waiting, {
-      head_sha: head,
-      version: queries.getQueryData<FilesAnswer>(
-        threadsKey(worker, answer.item.id, head),
-      )?.version,
-    })
-  const { ready, old } = placed(comments)
+  const placed = (
+    waiting: readonly DraftComment[],
+    files: FilesAnswer | undefined,
+  ) => forDiff(waiting, { head_sha: head, version: files?.version })
+  // Only looks at what the code tab has read.
+  const queryKey = threadsKey(worker, answer.item.id, head)
+  const { data } = useQuery<FilesAnswer>({ queryKey, enabled: false })
+  const { ready, old } = placed(comments, data)
 
   /** False when something went wrong; the rest then stays where it is. */
   const send = async (
@@ -45,9 +45,12 @@ export function useSendReview() {
       // some of them, also while a question stood here.
       const still = () => {
         if (step === steps.at(-1) && !isStill()) return null
-        const mine = placed(readDrafts(drafts).comments).ready.filter(
+        const now = queries.getQueryData<FilesAnswer>(queryKey)
+        const mine = placed(readDrafts(drafts).comments, now).ready.filter(
           ({ id }) => step.sent.includes(id),
         )
+        // Another window has sent this review: no second one without them.
+        if (step.sent.length > 0 && mine.length === 0) return null
         went = mine.map(({ id }) => id)
         if (mine.length === step.sent.length) return step.extra
         const again = build(mine).find(({ action }) => action === step.action)
