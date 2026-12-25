@@ -124,8 +124,6 @@ export interface AsideRequest {
   section?: string
   /** Of the Project section: open its folder picker, or go to its branch. */
   folder?: FolderRequest['part']
-  /** Engine side chats: open a new one forked at this entry ("Side chat"). */
-  fork?: { entryId?: string }
   /** Engine side chats: open this one (its mark in the transcript). */
   openId?: string
 }
@@ -499,7 +497,7 @@ export function ChatAside({
   }, [])
 
   const openNewSideChat = useCallback(
-    async (target: { entryId?: string; quote?: SideChatQuote }) => {
+    async (target: { quote?: SideChatQuote }) => {
       if (openingRef.current) return
       openingRef.current = true
       setOpening(true)
@@ -745,7 +743,7 @@ export function ChatAside({
     [setTab, phone, onSheetOpenChange, listLoading, ensureFork, engine],
   )
 
-  // An outside request (a message's "Ask in side chat", the palette).
+  // An outside request (a side chat's mark, the palette).
   const handledRequest = useRef(0)
   // What the Project section is asked to open; it takes it once in sight.
   const [folderAsk, setFolderAsk] = useState<FolderRequest['part'] | null>(null)
@@ -758,9 +756,7 @@ export function ChatAside({
       if (phone) onSheetOpenChange(false)
       else setExpandSeq((seq) => seq + 1)
       if (request.openId) openExistingSideChat(request.openId)
-      else if (request.fork) {
-        void openNewSideChat({ entryId: request.fork.entryId })
-      } else if (request.quote) {
+      else if (request.quote) {
         // Into the side chat on screen, else a new one that opens about it.
         if (openIdRef.current) setComposerKey((key) => key + 1)
         else void openNewSideChat({ quote: request.quote })
