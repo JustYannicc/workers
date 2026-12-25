@@ -49,6 +49,7 @@ import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { ChatOptionsMenu } from './ChatOptionsMenu'
+import type { QuietControl } from './composer/quiet-controls'
 import {
   DirectoryPicker,
   type FolderPickerProps,
@@ -159,6 +160,9 @@ interface ChatSettingsSheetProps {
    * live here, under the model, instead of on the one-row toolbar.
    */
   controls?: ReactNode
+  /** Those of them that only follow their default, on a desktop. */
+  quietControls?: readonly QuietControl[]
+  onQuietControl?: (id: string) => void
   /** A worker's controls that belong to the folder (its branch). */
   projectControls?: ReactNode
   /** The chat's agent profile; its picker draws the page into `pageRef`. */
@@ -261,6 +265,8 @@ export function ChatSettingsSheet({
   onAttachFiles,
   attachDisabled,
   controls,
+  quietControls = [],
+  onQuietControl,
   projectControls,
   agent,
   agentOptions,
@@ -281,6 +287,9 @@ export function ChatSettingsSheet({
     (navigation.page === 'directory' && !showWorkingDir)
   const page = gone ? 'settings' : navigation.page
   const contentRef = useRef<HTMLDivElement>(null)
+  // The row stays and its control waits until the menu has closed: a closing
+  // menu takes back the focus that a vanished row or an opening control took.
+  const chosenControl = useRef<string | null>(null)
   useEffect(() => {
     const target =
       openAt === 'directory' && page === 'directory'
@@ -387,6 +396,7 @@ export function ChatSettingsSheet({
       permissionNote ||
       agent ||
       (showMemoryBank && onMemoryBankChange) ||
+      quietControls.length > 0 ||
       agentOptions ? (
         <SettingsSection id="chat-settings-behavior" label="Behavior">
           {permissionNote ? (
@@ -439,6 +449,18 @@ export function ChatSettingsSheet({
               onClick={() => navigation.push('memory')}
             />
           ) : null}
+          {quietControls.map(({ id, label }) => (
+            <SheetMenuRow
+              key={id}
+              label={label}
+              value="Default"
+              icon={<SlidersHorizontal className="size-4.5" aria-hidden />}
+              onClick={() => {
+                chosenControl.current = id
+                handleOpenChange(false)
+              }}
+            />
+          ))}
           {agentOptions ? (
             <SheetMenuRow
               label="Mode"
@@ -708,6 +730,11 @@ export function ChatSettingsSheet({
       <ChatOptionsMenu
         open={open}
         onOpenChange={handleOpenChange}
+        onClosed={() => {
+          const id = chosenControl.current
+          chosenControl.current = null
+          if (id !== null) onQuietControl?.(id)
+        }}
         atList={page === 'settings'}
         // As in the row above the composer: a worker's control that is making
         // a worktree still moves the chat there after this closes.

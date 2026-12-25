@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { act, type ComponentProps } from 'react'
+import { act, type ComponentProps, useLayoutEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { AgentEntry } from '@/lib/backend/directory-prompts'
 import type { AgentProfileSnapshot } from '@/types/chat'
+import type { ComposerControlProps } from '@/types/injectable-ui'
 import { AgentProfilePicker } from '../../AgentProfilePicker'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from '../../system-prompt-selection'
+import { composerControlNodes } from '../worker-controls'
 import { RichComposerFromProps } from './like-classic/props.fixture'
 
 /** "Chat options", and buttons only for what differs from the default. */
@@ -413,4 +420,139 @@ it("the phone's row for the permissions has the mode's own icon", async () => {
   expect(icon()).toBe('shield-check')
   await render({ permissionMode: 'full' })
   expect(icon()).toBe('shield-off')
+})
+
+describe("a worker's control at its default", () => {
+  /** Like the judge's: it says so itself, and counts in its own state. */
+  function Picker({ metadata, reportAtDefault }: ComposerControlProps) {
+    const [opened, setOpened] = useState(0)
+    const atDefault = metadata.choice === undefined
+    useLayoutEffect(
+      () => reportAtDefault?.(atDefault),
+      [atDefault, reportAtDefault],
+    )
+    return (
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) setOpened(opened + 1)
+        }}
+      >
+        <DropdownMenuTrigger aria-label="Decision model">
+          opened {opened}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>its own menu</DropdownMenuContent>
+      </DropdownMenu>
+    )
+  }
+  const Silent = () => <button type="button" aria-label="Silent" />
+  const controls = (
+    choice?: string,
+    { label = 'Decision model', sessionId = 'one' } = {},
+  ): Partial<Props> => ({
+    sessionId,
+    options: { menu: { shown: false } },
+    composerControls: composerControlNodes(
+      [
+        { id: 'judge-provider', label, render: Picker },
+        { id: 'silent', label: 'Silent', render: Silent },
+      ],
+      { sessionId, isStreaming: false, metadata: { choice }, setMetadata() {} },
+    ).footer,
+  })
+  const picker = () => button('Decision model')
+  const inToolbar = () => picker()?.closest('[hidden]') === null
+
+  it('is a row in the menu, which is there for it alone', async () => {
+    await render(controls())
+    expect(inToolbar()).toBe(false)
+    expect(button('Silent')?.closest('[hidden]')).toBeNull()
+    await openMenu()
+    expect(row('Decision model')?.textContent).toContain('Default')
+    expect(row('Silent')).toBeUndefined()
+  })
+
+  it('comes back beside the model as soon as it differs, the same one', async () => {
+    await render(controls())
+    const before = picker()
+    await render(controls('other'))
+    expect(inToolbar()).toBe(true)
+    expect(picker()).toBe(before)
+    expect(button('Chat options')).toBeNull()
+  })
+
+  it('its row brings it back and opens it, and it stays in this chat', async () => {
+    await render(controls())
+    await openMenu()
+    await click(row('Decision model'))
+    await settle()
+    expect(popup()).toBeNull()
+    // Still open after "Chat options" has given its focus back.
+    expect(document.querySelector('[role="menu"]')?.textContent).toBe(
+      'its own menu',
+    )
+    expect(picker()?.textContent).toBe('opened 1')
+    expect(inToolbar()).toBe(true)
+    // Another choice and back: what has the focus doesn't go from under it.
+    await render(controls('other'))
+    await render(controls())
+    expect(inToolbar()).toBe(true)
+    await render(controls(undefined, { sessionId: 'two' }))
+    expect(inToolbar()).toBe(false)
+  })
+
+  it('opens only once the menu has closed, which holds the focus until then', async () => {
+    let close = () => {}
+    const finished = new Promise<void>((resolve) => {
+      close = resolve
+    })
+    const animated = Element.prototype as { getAnimations?: unknown }
+    const before = animated.getAnimations
+    await render({ ...controls(), options: { menu: { shown: true } } })
+    await openMenu()
+    animated.getAnimations = () => [{ finished, playState: 'running' }]
+    try {
+      await click(row('Decision model'))
+      expect(inToolbar()).toBe(false)
+      expect(document.querySelector('[role="menu"]')).toBeNull()
+      close()
+      await settle()
+    } finally {
+      animated.getAnimations = before
+    }
+    await settle()
+    expect(popup()).toBeNull()
+    expect(document.querySelector('[role="menu"]')?.textContent).toBe(
+      'its own menu',
+    )
+  })
+
+  it('used where it stands, it stays there', async () => {
+    await render(controls('other'))
+    await act(async () => picker()?.focus())
+    await render(controls())
+    expect(inToolbar()).toBe(true)
+  })
+
+  it('stays in view without a name for its row', async () => {
+    await render(controls(undefined, { label: '' }))
+    expect(inToolbar()).toBe(true)
+    expect(button('Chat options')).toBeNull()
+  })
+
+  it('leaves the menu when its worker goes', async () => {
+    await render(controls())
+    await render({
+      options: { menu: { shown: false } },
+      composerControls: null,
+    })
+    expect(button('Chat options')).toBeNull()
+  })
+
+  it('is in the sheet on a phone, as before', async () => {
+    phone = true
+    await render(controls())
+    await click(button('attach files, model and settings'))
+    expect(inToolbar()).toBe(true)
+    expect(row('Decision model')).toBeUndefined()
+  })
 })

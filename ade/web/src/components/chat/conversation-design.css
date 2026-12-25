@@ -879,6 +879,14 @@
   display: none;
 }
 
+/* Nor for controls that are all in the menu, at their default. */
+.composer-shell[data-composer="rich"]
+.composer-fold:has(> [data-composer-control]):not(
+  :has(> [data-composer-control]:not([hidden]) > :not([data-iii-ui]:empty))
+) {
+  display: none;
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
    choice stays in each trigger's accessible name. The widths are the row's
