@@ -89,6 +89,27 @@ impl Tenant {
         self.root.join("media").join(udid)
     }
 
+    /// The simulators this worker created in the Mac's own set, where they lie
+    /// among Xcode's and the ones made by hand. One udid a line.
+    fn made_path(&self) -> PathBuf {
+        self.root.join("created.txt")
+    }
+
+    pub fn made(&self) -> Vec<String> {
+        std::fs::read_to_string(self.made_path())
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|udid| is_udid(udid))
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn remember_made(&self, udids: &[String]) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.root)?;
+        std::fs::write(self.made_path(), udids.join("\n"))
+    }
+
     /// Resolve a media name (`<udid>/<file>`) to its path, refusing anything
     /// that is not exactly one of this tenant's screenshots or recordings.
     pub fn media_path(&self, name: &str) -> Result<PathBuf, String> {
@@ -153,6 +174,21 @@ mod tests {
             t.set.path,
             Some(PathBuf::from("/srv/sim/tenants/acme/devices"))
         );
+    }
+
+    #[test]
+    fn created_simulators_are_remembered_and_only_udids() {
+        let dir = std::env::temp_dir().join(format!("ios-simulator-made-{}", std::process::id()));
+        let cfg = WorkerConfig {
+            data_dir: dir.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let t = resolve(&cfg, Path::new("/Xcode"), None).unwrap();
+        assert!(t.made().is_empty());
+        let udid = "5FEFD8EB-AB2D-4B6A-A5AB-6604312D1993".to_string();
+        t.remember_made(&[udid.clone(), "../x".into()]).unwrap();
+        assert_eq!(t.made(), vec![udid]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
