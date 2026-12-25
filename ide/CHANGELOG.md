@@ -272,6 +272,8 @@
 
 ### Fixed
 
+- **The terminal's 16 colours fit a light page.** The terminal couldn't read a page colour written as
+  `oklch()`, which a theme's is, and took the colours for a dark page: yellow on white.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
