@@ -510,6 +510,16 @@ describe('a draft that comes back', () => {
     expect(lit()).toEqual([])
   })
 
+  // Prevents: what a page inserts goes out with a skill, as it begins like a
+  // message that was sent before.
+  it('is dark when it only begins like a message that was sent', async () => {
+    await render({ sessionId: 'sent-before' })
+    await type('babysit')
+    expect((await send()).skills).toEqual(['babysit-pr'])
+    await again({ sessionId: 'sent-before', initialText: 'babysit the deploy' })
+    expect(lit()).toEqual([])
+  })
+
   it('after it was sent and refused is as it was', async () => {
     await render()
     await type(' babysit and polish')

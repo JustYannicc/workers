@@ -195,12 +195,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
 
-  // An answer is put aside nowhere, and an empty one is no message done with.
+  // The stash is the message's: an answer is put aside nowhere, takes nothing
+  // from it, and an empty one is no message done with.
   const stash = useComposerStash(
     shellRef,
     chat,
     answering ? { ...state, blocked: true, hasContent: true } : state,
   )
+
+  const showsStash = stash.rows.length > 0 && !answering
 
   const { folder } = files
   const folderShown = folder.shown || folder.pending
@@ -401,7 +404,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           : send.streaming
             ? "What's off can't be changed while the agent works."
             : chat.blocked
-              ? "What's off can't be changed until the harness runs."
+              ? answering
+                ? "What's off can't be changed until the question is answered."
+                : "What's off can't be changed until the harness runs."
               : undefined
       }
       showModel={phone}
@@ -465,11 +470,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {mountsTray || stash.rows.length > 0 ? (
+      {mountsTray || showsStash ? (
         <div
           ref={trayRef}
           className={
-            tray || stash.rows.length > 0
+            tray || showsStash
               ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
               : 'hidden'
           }
@@ -483,17 +488,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               <DirectoryPicker
                 {...folderPicker}
                 color={folder.color}
-                disabled={locked || folder.pending}
+                // Out of sight it takes no request, now or once it is back.
+                disabled={locked || folder.pending || !tray}
                 openRequest={
-                  tray && request?.part === 'folder' ? request.seq : undefined
+                  request?.part === 'folder' ? request.seq : undefined
                 }
                 triggerAppearance="chip"
                 popoverAlign="start"
                 // Beside the stash there is less room: no fixed share then.
                 className={
-                  stash.rows.length > 0
-                    ? 'min-w-16'
-                    : 'min-w-0 max-w-[55%] shrink-0'
+                  showsStash ? 'min-w-16' : 'min-w-0 max-w-[55%] shrink-0'
                 }
               />
               <div data-project-controls="" className="contents">
@@ -510,7 +514,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               ) : null}
             </div>
           ) : null}
-          <StashBadge stash={stash} />
+          {showsStash ? <StashBadge stash={stash} /> : null}
         </div>
       ) : null}
       <div className="relative">
@@ -525,7 +529,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         />
         <SkillPhraseCard editor={editor} openFile={openFile} />
         <StashStatus stash={stash} />
-        {stash.open ? (
+        {stash.open && !answering ? (
           <StashList
             stash={stash}
             shellRef={shellRef}

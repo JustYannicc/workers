@@ -1184,7 +1184,7 @@
    under "Chat options" too. */
 @container (max-width: 20rem) {
   .composer-shell[data-composer="rich"]
-    .composer-fold:is([data-fold="agent"], [data-fold="memory"]) {
+    :is(.composer-agent-trigger, .composer-fold[data-fold="memory"]) {
     display: none;
   }
 }

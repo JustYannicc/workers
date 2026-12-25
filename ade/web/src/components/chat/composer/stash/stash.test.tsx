@@ -419,3 +419,29 @@ it('puts no answer aside, and lets go of nothing beside one', async () => {
   expect(words()).toBe('a fig')
   expect(await storedCount()).toBe(1)
 })
+
+// Prevents: a prompt that is restored into an answer, which drops it, and the
+// stash lets go of it.
+it('is not there while an answer has the box', async () => {
+  await stashed('one two')
+  await render({ answerActions: <button type="button">Submit</button> })
+  expect(badge()).toBeNull()
+  await render()
+  expect(badge()?.textContent).toBe('Stash1')
+})
+
+// Prevents: a draft that grew after its composer went is emptied.
+it('empties no draft once its composer is gone', async () => {
+  await render()
+  await type('one')
+  await act(async () => {
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }),
+    )
+    root.unmount()
+  })
+  await settle()
+  expect(await storedCount()).toBe(1)
+  expect(onTextChange).not.toHaveBeenCalledWith('')
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})

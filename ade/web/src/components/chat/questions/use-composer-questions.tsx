@@ -369,13 +369,23 @@ export function useComposerQuestions(
       ),
       draft: {
         initialText: shown.seed.customAnswer ?? '',
-        onTextChange: (text) => {
+        onTextChange: (text, places) => {
           if (!isShown()) return
           box.current.text = text
           const answer = readDraft(key).answers[index] ?? {}
-          if (text === (answer.customAnswer ?? '')) return
+          const files = answer.files?.map((file) => ({
+            ...file,
+            offset: places?.get(file.id) ?? file.offset,
+          }))
+          const moved = files?.some(
+            ({ offset }, i) => offset !== answer.files?.[i].offset,
+          )
+          if (text === (answer.customAnswer ?? '')) {
+            if (moved) writeAnswer(key, index, { ...answer, files })
+            return
+          }
           writeAnswer(key, index, {
-            files: answer.files,
+            files,
             ...setPendingUserInputCustomAnswer(
               panelQuestion(question, index),
               answer,

@@ -748,6 +748,7 @@ export function useDraftState(
       setNotice('This can be stashed as soon as the pasted files are here.')
       return
     }
+    const inner = editorRef.current?.editor()
     const words = textRef.current
     const ids = filesRef.current.map(({ id }) => id).join()
     const { text, attachments } = read()
@@ -766,8 +767,11 @@ export function useDraftState(
       setNotice(`Not stashed: ${errText(err)}`)
       return
     }
-    // Written on meanwhile: then it is in both, never in neither.
+    // Written on meanwhile, here or, with this composer gone, anywhere: then it
+    // is in both, never in neither.
     const same =
+      Boolean(inner) &&
+      editorRef.current?.editor() === inner &&
       textRef.current === words &&
       filesRef.current.map(({ id }) => id).join() === ids
     if (!same) return
@@ -777,7 +781,7 @@ export function useDraftState(
     clear()
     hostRef.current.draft.onTextChange('')
     reportFiles([], { reason: 'remove' })
-  }, [clear, read, reportFiles, hold])
+  }, [editorRef, clear, read, reportFiles, hold])
 
   const unstash = useCallback(
     async ({ id, text, files: stashed }: StashedPrompt) => {
@@ -791,6 +795,8 @@ export function useDraftState(
       const editor = editorRef.current
       const inner = editor?.editor()
       if (!editor || !inner) return false
+      // An answer took the box: the prompt stays in the stash.
+      if (hostRef.current.send.answerActions !== undefined) return false
       if (browsedRef.current !== null) {
         setNotice('First finish the message from the queue that is in the box.')
         return false

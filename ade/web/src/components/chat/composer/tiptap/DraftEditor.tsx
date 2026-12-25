@@ -52,6 +52,7 @@ import {
 } from './paste'
 import {
   choicesChanged,
+  leaveDraft,
   openAsOwn,
   recallDraft,
   rememberDraft,
@@ -358,7 +359,7 @@ export function DraftEditor(props: DraftEditorProps) {
     const { chatId } = latest.current
     recallDraft(chatId, editor.view)
     return () => {
-      if (onPage(editor)) rememberDraft(chatId, editor.state)
+      if (onPage(editor)) leaveDraft(chatId, editor.state)
     }
   }, [editor])
 

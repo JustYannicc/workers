@@ -284,21 +284,27 @@ export function rememberDraft(
   }
 }
 
-/** A draft that something was added to behind it, such as the words of an
- *  answer: what was there is known as before, the rest stays dark. */
+/** What stood in a chat's box when it went from the page: while a question has
+ *  its place, that draft can grow. */
+const left = new Map<string, string>()
+
+/** Before the box itself goes. */
+export function leaveDraft(chat: string | undefined, state: EditorState): void {
+  rememberDraft(chat, state)
+  if (chat !== undefined)
+    left.set(chat, (Key.getState(state)?.text ?? '').trim())
+}
+
+/** The draft of the box that went, with something added behind it, such as the
+ *  words of an answer: what was there is known as before, the rest stays dark. */
 function knownStart(chat: string, text: string): Kept | undefined {
-  const whole = keyOf(chat, text)
-  let start = ''
-  for (const key of remembered.keys()) {
-    const goesOn = whole.startsWith(key) && /^\s/.test(whole.slice(key.length))
-    if (goesOn && key.length > start.length) start = key
-  }
-  const kept = remembered.get(start)
+  const start = left.get(chat)
+  const whole = text.trim()
+  if (!start || !whole.startsWith(start)) return undefined
+  if (!/^\s/.test(whole.slice(start.length))) return undefined
+  const kept = remembered.get(keyOf(chat, start))
   if (!kept) return undefined
-  const added = {
-    start: start.length - keyOf(chat, '').length,
-    end: text.trim().length,
-  }
+  const added = { start: start.length, end: whole.length }
   return { ...kept, foreign: [...kept.foreign, added] }
 }
 

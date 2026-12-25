@@ -326,6 +326,33 @@ describe('the folder row', () => {
     expect(button()).toBeNull()
   })
 
+  // Prevents: a list of folders that opens on its own and takes the caret.
+  it('opens no picker by itself when it comes back', async () => {
+    await open(newChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    await run('folder')
+    expect(folderNamed('other')).not.toBeNull()
+    await act(async () =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    await settle()
+    expect(folderNamed('other')).toBeNull()
+    await send('On you go')
+    expect(row()).toBeNull()
+    await act(async () => saveKeepFolderRow(true))
+    await settle()
+    expect(row()).not.toBeNull()
+    expect(folderNamed('other')).toBeNull()
+  })
+
   it('stays with the setting', async () => {
     await open(oldChat)
     expect(row()).toBeNull()
