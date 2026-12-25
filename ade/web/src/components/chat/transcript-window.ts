@@ -295,7 +295,7 @@ export function rowsWithSpacers(
 }
 
 /** The stack child a node belongs to. Group items carry the attribute too. */
-export const TOP_LEVEL_ROW_SELECTOR = '.chat-message-stack > [data-message-row]'
+const TOP_LEVEL_ROW_SELECTOR = '.chat-message-stack > [data-message-row]'
 
 export function topLevelRowKey(target: Element | null): string | undefined {
   return (

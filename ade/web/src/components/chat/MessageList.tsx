@@ -128,7 +128,6 @@ import {
   rowIndexByEntryId,
   rowSlot,
   rowsWithSpacers,
-  TOP_LEVEL_ROW_SELECTOR,
   topLevelRowKey,
   useSelectedRowKeys,
   WINDOW_MIN_ROWS,
@@ -723,9 +722,14 @@ export function MessageList({
     () => flattenTimelineRows(rows, knownRowKeysRef.current),
     [rows],
   )
+  // The same list on every word of a reply: a new one makes the virtualizer
+  // work out every row's place again.
+  const rowKeys = useKept(
+    useMemo(() => flatRows.map((flat) => flat.key), [flatRows]),
+  )
   useLayoutEffect(() => {
-    knownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
-  }, [flatRows])
+    knownRowKeysRef.current = new Set(rowKeys)
+  }, [rowKeys])
   const rowIndexById = useMemo(() => rowIndexByEntryId(flatRows), [flatRows])
   // A thought folded into an earlier one has no row of its own: a jump to it
   // lands on the fold, which carries the first thought's id.
@@ -871,8 +875,8 @@ export function MessageList({
   const landed = tailState !== 'initializing'
   // biome-ignore lint/correctness/useExhaustiveDependencies: `landed` asks for the heights again, see above.
   const getRowKey = useCallback(
-    (index: number) => flatRows[index]?.key ?? index,
-    [flatRows, landed],
+    (index: number) => rowKeys[index] ?? index,
+    [rowKeys, landed],
   )
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: windowed,
@@ -1419,38 +1423,12 @@ export function MessageList({
  cascades in on a short first page. `didInitialScrollRef` is left alone,
  this is not the open. */
   const prevMetricsRef = useRef<PrependScrollMetrics | null>(null)
-  // The first row that starts in view, and its place in the list. A page
-  // landing above can also change a row in view (the first reply hands its
-  // agent's name to an older one), and then the list grew by something else
-  // than this row moved.
-  const rowInViewRef = useRef<{ node: HTMLElement; offset: number } | null>(
-    null,
-  )
-  const hasOlder = history?.hasMore === true
-  const recordScrollMetrics = useCallback(
-    (container: HTMLElement) => {
-      prevMetricsRef.current = {
-        scrollTop: container.scrollTop,
-        scrollHeight: container.scrollHeight,
-      }
-      rowInViewRef.current = null
-      // It reads where rows stand, and this runs on every scroll: only while a
-      // page can land above somebody who reads, not for each word of a reply.
-      if (!hasOlder || tailStateRef.current !== 'paused') return
-      const box = container.getBoundingClientRect()
-      for (const node of container.querySelectorAll<HTMLElement>(
-        TOP_LEVEL_ROW_SELECTOR,
-      )) {
-        const { top } = node.getBoundingClientRect()
-        if (top < box.top) continue
-        if (top < box.bottom) {
-          rowInViewRef.current = { node, offset: node.offsetTop }
-        }
-        break
-      }
-    },
-    [hasOlder],
-  )
+  const recordScrollMetrics = useCallback((container: HTMLElement) => {
+    prevMetricsRef.current = {
+      scrollTop: container.scrollTop,
+      scrollHeight: container.scrollHeight,
+    }
+  }, [])
   useLayoutEffect(() => {
     const container = containerRef.current
     // The raw head: a checklist notice takes its id from the first call it
@@ -1461,16 +1439,14 @@ export function MessageList({
     if (!container) return
     const previous = prevMetricsRef.current
     if (previous !== null && isHistoryPrepend(prevFirstId, rawMessages)) {
-      const seen = rowInViewRef.current
-      const [before, now] =
-        tailStateRef.current === 'paused' && seen?.node.isConnected
-          ? [seen.offset, seen.node.offsetTop]
-          : [previous.scrollHeight, container.scrollHeight]
       writeScrollTop(
         container,
         scrollTopAfterPrepend(
-          { scrollTop: container.scrollTop, scrollHeight: before },
-          now,
+          {
+            scrollTop: container.scrollTop,
+            scrollHeight: previous.scrollHeight,
+          },
+          container.scrollHeight,
         ),
       )
     }
@@ -1650,6 +1626,19 @@ export function MessageList({
     })
   }, [cancelTailAnimation, leavePlace, transitionTailState, writeScrollTop])
 
+  const jumpToCard = useCallback(
+    (container: HTMLElement, card: HTMLElement) => {
+      cancelTailAnimation()
+      // The scroll up to the card is a button's doing; the scroll handler
+      // no longer reads direction, so pause here. A card at the very end is
+      // the tail: what comes once it is answered is followed.
+      transitionTailState('paused')
+      leavePlace()
+      if (scrollRowToCenter(container, card)) transitionTailState('following')
+    },
+    [cancelTailAnimation, leavePlace, scrollRowToCenter, transitionTailState],
+  )
+
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current
     const content = contentRef.current
@@ -1666,27 +1655,14 @@ export function MessageList({
       return
     }
 
-    cancelTailAnimation()
-    // The scroll up to the card is this button's doing; the scroll handler
-    // no longer reads direction, so pause here. A card at the very end is
-    // the tail: what comes once it is answered is followed.
-    transitionTailState('paused')
-    leavePlace()
-    if (scrollRowToCenter(container, approval)) transitionTailState('following')
+    jumpToCard(container, approval)
 
     const action = approval.querySelector<HTMLElement>(
       '[data-approval-actions] button:not([disabled])',
     )
     const focusTarget = action ?? approval
     focusTarget.focus({ preventScroll: true })
-  }, [
-    cancelTailAnimation,
-    handleJumpToLatest,
-    leavePlace,
-    newestPendingApprovalId,
-    scrollRowToCenter,
-    transitionTailState,
-  ])
+  }, [handleJumpToLatest, jumpToCard, newestPendingApprovalId])
 
   // Land on a waiting card: center it, flash it, and put focus on its first
   // control so the keyboard can answer at once. The next notice jump goes on
@@ -1718,10 +1694,7 @@ export function MessageList({
         }
         return
       }
-      cancelTailAnimation()
-      transitionTailState('paused')
-      leavePlace()
-      if (scrollRowToCenter(container, card)) transitionTailState('following')
+      jumpToCard(container, card)
       // The answer controls first: the card's own header toggle comes before
       // them in the DOM, and landing there would not let the keyboard answer.
       const control =
@@ -1745,9 +1718,8 @@ export function MessageList({
     [
       cancelTailAnimation,
       flatRows,
+      jumpToCard,
       rowIndexById,
-      leavePlace,
-      scrollRowToCenter,
       transitionTailState,
       virtualizer,
     ],

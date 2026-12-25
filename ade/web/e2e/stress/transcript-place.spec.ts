@@ -75,6 +75,14 @@ const scrollTo = async (page: Page, part: number) => {
   await settle(page)
 }
 
+/** How far a row's middle is from the middle of the page. */
+const fromMiddle = (page: Page, key: string) =>
+  page.evaluate((id) => {
+    const row = document.querySelector(`[data-message-row="${id}"]`)
+    const rect = row?.getBoundingClientRect()
+    return rect ? (rect.top + rect.bottom - innerHeight) / 2 : Number.NaN
+  }, key)
+
 const leaveAndReturn = async (page: Page, meanwhile = '') => {
   await drive(page, 't.show(null)')
   await expect(page.locator('[data-message-list]')).toHaveCount(0)
@@ -273,16 +281,28 @@ test.describe('the reading place', () => {
     expect(back.row).toBe(next.next)
   })
 
+  test('a jump stays on its message while pictures arrive', async ({
+    page,
+  }) => {
+    await page.route('**/stress-picture/**', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      await route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${PICTURE.width}" height="${PICTURE.height}"/>`,
+      })
+    })
+    await open(page, 'turns=100&mixed=1&pictures=1')
+    await leaveAndReturn(page, "t.focus('user-20')")
+    await expect
+      .poll(() => fromMiddle(page, 'user-20').then(Math.abs))
+      .toBeLessThan(3)
+  })
+
   test('a jump and a waiting call come first', async ({ page }) => {
     await open(page, 'turns=100&mixed=1')
     await scrollTo(page, 0.4)
     await leaveAndReturn(page, "t.focus('user-20')")
-    const off = await page.evaluate(() => {
-      const row = document.querySelector('[data-message-row="user-20"]')
-      const rect = row?.getBoundingClientRect()
-      return rect ? (rect.top + rect.bottom - innerHeight) / 2 : Number.NaN
-    })
-    expect(Math.abs(off)).toBeLessThan(3)
+    expect(Math.abs(await fromMiddle(page, 'user-20'))).toBeLessThan(3)
     await scrollTo(page, 0.4)
     await leaveAndReturn(page, "t.holdCall('next-99')")
     expect((await place(page)).end).toBeLessThan(2)
@@ -389,14 +409,13 @@ test.describe('pictures', () => {
   })
 })
 
-test('a very long answer does not spoil the height of the list', async ({
-  page,
-}) => {
+/** The list's height when it opened, against the one with every row drawn. */
+const openedHeight = async (page: Page, query: string) => {
   const height = () =>
     page.evaluate(
       () => document.querySelector('[data-message-list]')?.scrollHeight ?? 0,
     )
-  await open(page, 'turns=60&mixed=1&giant=200000')
+  await open(page, query)
   const opened = await height()
   // Without an observer the list draws every row.
   await page.addInitScript(() => {
@@ -404,7 +423,22 @@ test('a very long answer does not spoil the height of the list', async ({
   })
   await page.reload()
   await shown(page)
-  expect(Math.abs(opened / (await height()) - 1)).toBeLessThan(0.05)
+  return opened / (await height())
+}
+
+test('a very long answer does not spoil the height of the list', async ({
+  page,
+}) => {
+  const share = await openedHeight(page, 'turns=60&mixed=1&giant=200000')
+  expect(Math.abs(share - 1)).toBeLessThan(0.05)
+})
+
+test('on a phone the rows are guessed for its narrow column', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const share = await openedHeight(page, 'turns=200&mixed=1')
+  expect(Math.abs(share - 1)).toBeLessThan(0.05)
 })
 
 test.describe('the end', () => {

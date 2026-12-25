@@ -29,38 +29,51 @@ function personMessage(row: FlatTimelineRow): UserMessage | null {
     : message
 }
 
+function itemText(message: UserMessage): string {
+  if (/\S/.test(message.content)) return message.content
+  return message.attachments?.map(({ name }) => name).join(', ') ?? ''
+}
+
 export function deriveTimelineMinimapItems(
   rows: ReadonlyArray<FlatTimelineRow>,
 ): TimelineMinimapItem[] {
   const items: TimelineMinimapItem[] = []
-  for (const [rowIndex, row] of rows.entries()) {
-    const message = personMessage(row)
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const message = personMessage(rows[rowIndex])
     if (!message) continue
-    const files = message.attachments?.map(({ name }) => name).join(', ')
-    const userText = /\S/.test(message.content) ? message.content : files
-    items.push({ id: row.key, rowIndex, userText: userText ?? '' })
+    items.push({
+      id: rows[rowIndex].key,
+      rowIndex,
+      userText: itemText(message),
+    })
   }
   return items
 }
 
 /**
  * Hands out the same items until one of them is another one. It runs on every
- * word of a reply, over all messages of the chat, so it compares only the three
- * fields an item has.
+ * word of a reply, over all messages of the chat, so it makes nothing new to
+ * find that out.
  */
 export function createTimelineMinimapItems() {
   let kept: TimelineMinimapItem[] = []
-  return (rows: ReadonlyArray<FlatTimelineRow>): TimelineMinimapItem[] => {
-    const items = deriveTimelineMinimapItems(rows)
-    const same =
-      items.length === kept.length &&
-      items.every(
-        (item, at) =>
-          item.id === kept[at].id &&
-          item.rowIndex === kept[at].rowIndex &&
-          item.userText === kept[at].userText,
+  const same = (rows: ReadonlyArray<FlatTimelineRow>) => {
+    let at = 0
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      const message = personMessage(rows[rowIndex])
+      if (!message) continue
+      const item = kept[at++]
+      if (
+        item?.rowIndex !== rowIndex ||
+        item.id !== rows[rowIndex].key ||
+        item.userText !== itemText(message)
       )
-    if (!same) kept = items
+        return false
+    }
+    return at === kept.length
+  }
+  return (rows: ReadonlyArray<FlatTimelineRow>): TimelineMinimapItem[] => {
+    if (!same(rows)) kept = deriveTimelineMinimapItems(rows)
     return kept
   }
 }
