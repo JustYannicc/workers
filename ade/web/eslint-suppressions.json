@@ -50,9 +50,6 @@
     "shadcn/no-arbitrary-values": {
       "count": 1
     },
-    "shadcn/no-inline-styles": {
-      "count": 3
-    },
     "shadcn/no-restyle": {
       "count": 36
     }

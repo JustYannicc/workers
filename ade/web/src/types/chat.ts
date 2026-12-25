@@ -168,6 +168,9 @@ export interface UserMessage extends BaseMessage {
   role: 'user'
   content: string
   attachments?: Attachment[]
+  /** Client-only, while it waits in the queue: skills the person asked for in
+   *  words of their own. */
+  skills?: string[]
   notification?: boolean
   /**
    * Harness observer that produced a machine-authored notification. Live
@@ -185,6 +188,9 @@ export interface UserMessage extends BaseMessage {
    * never typed by anyone.
    */
   validation?: boolean
+  /** The turn of the chat's goal (`/goal`) this message starts: written by
+   *  the harness, never typed by anyone. */
+  goalTurn?: { turn: number; maxTurns?: number }
   /**
    * The firing event (or join inputs) `harness::spawn` appended to the task,
    * split off by the entry mapper: rendered as collapsible JSON, not prose.
@@ -457,6 +463,9 @@ export interface SystemMessage extends BaseMessage {
   provisional?: boolean
   summaryText?: string
   tokensBefore?: number
+  /** A `compaction` record that draws the line of a fresh session (`/clear`)
+   *  instead of summing up. */
+  cleared?: boolean
   /**
    * A `compaction` record's phase-3 fields (trigger, threshold, rule, the
    * context before and after, chat-projects contract C). Absent from older

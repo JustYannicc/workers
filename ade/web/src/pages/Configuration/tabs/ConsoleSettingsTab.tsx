@@ -63,6 +63,10 @@ import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
+  saveSkillPhrasesOn,
+  useSkillPhrasesOn,
+} from '@/lib/skill-phrase-source'
+import {
   loadUiSoundsEnabled,
   playUiSound,
   saveUiSoundsEnabled,
@@ -175,6 +179,7 @@ export function ConsoleSettingsTab({
   const sendKey = useSendKey()
   const composer = useComposerChoice()
   const keepFolderRow = useKeepFolderRow()
+  const skillPhrasesOn = useSkillPhrasesOn()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -586,6 +591,20 @@ export function ConsoleSettingsTab({
               />
             }
           />
+          {composer === 'rich' ? (
+            <SettingsRow
+              id={GENERAL_ANCHOR.skillPhrases}
+              label="Skill phrases"
+              description="“Babysit this PR” lights up and takes its skill along. Escape in the words takes it back. Each skill lists its own phrases."
+              control={
+                <Switch
+                  aria-label="Skill phrases"
+                  checked={skillPhrasesOn}
+                  onCheckedChange={saveSkillPhrasesOn}
+                />
+              }
+            />
+          ) : null}
         </SettingsList>
       </SettingsSection>
 

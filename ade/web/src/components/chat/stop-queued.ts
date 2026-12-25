@@ -68,25 +68,38 @@ export function draftWithPulledBack(
 /**
  * The files of that same draft. Each keeps its place in its own message,
  * counted from where the message now starts; the files already in the
- * composer stay with the words being typed, which come last.
+ * composer keep theirs in the words being typed, which come last.
  */
 export function filesWithPulledBack(
   attached: readonly Attachment[] | undefined,
   pulled: readonly (QueuedRow & { attachments?: readonly Attachment[] })[],
+  typed = '',
 ): Attachment[] {
   let start = 0
   const files = pulled.flatMap((row) => {
     const at = start
     const length = row.text.trim().length
     if (length > 0) start += length + 2
-    const own = row.attachments ?? []
-    if (at === 0) return [...own]
+    // `/compact` gives back its files without its words.
+    const own = (row.attachments ?? []).map((a) =>
+      (a.offset ?? 0) > length ? { ...a, offset: length } : a,
+    )
+    if (at === 0) return own
     return shiftOffsets(
       own.map((a) => ({ ...a, offset: a.offset ?? 0 })),
       at,
     )
   })
-  return [...files, ...(attached ?? []).map((a) => ({ ...a, offset: start }))]
+  // `draftWithPulledBack` trims what was typed.
+  const lead = typed.length - typed.trimStart().length
+  const last = typed.trim().length
+  return [
+    ...files,
+    ...(attached ?? []).map((a) => ({
+      ...a,
+      offset: start + Math.min(Math.max((a.offset ?? 0) - lead, 0), last),
+    })),
+  ]
 }
 
 /**

@@ -14,26 +14,32 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
+import type { EditorPlace, SavedPlace } from '@/lib/composer-place'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   attachmentIds,
   type ChipPlacement,
   caretToEnd,
+  changeChip,
   type DraftChip,
   insertChips,
   isBlank,
   keepingSelection,
   loadDraft,
   openWithChips,
+  placesInDraft,
   removeChips,
   type SentDraft,
   sentDraft,
+  takeChipBack,
 } from './draft'
 import { COMPOSER_EXTENSIONS, COMPOSER_SCHEMA } from './extensions'
+import { holdEditorPlace } from './hold-place'
 import { type ComposerKeyHandlers, handleComposerKey } from './keys'
 import { type ComposerChips, ComposerChipsContext } from './nodes'
 import {
@@ -42,6 +48,14 @@ import {
   insertPastedText,
   pastedText,
 } from './paste'
+import {
+  choicesChanged,
+  openAsOwn,
+  recallDraft,
+  rememberDraft,
+  skillsOfDraft,
+  takeBackAtCaret,
+} from './skill-phrases'
 import { useEditable } from './use-editable'
 import { wrapSelection } from './wrap-selection'
 import './draft-editor.css'
@@ -50,8 +64,19 @@ export interface DraftEditorHandle {
   focus: () => void
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
-  /** Open another draft; it starts its own undo history. */
-  load: (text: string, chips?: readonly DraftChip[]) => void
+  /** Where each chip stands in the text last reported. */
+  places: () => DraftPlaces | undefined
+  /** The skills whose phrases are lit and go along with the message. */
+  skills: () => string[]
+  /** The person took one of them back, or picked one, since the draft opened. */
+  choseSkills: () => boolean
+  /** Open another draft; it starts its own undo history. `sentWith`: it is a
+   *  message of the person's that waits, and these skills go with it. */
+  load: (
+    text: string,
+    chips?: readonly DraftChip[],
+    sentWith?: readonly string[],
+  ) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
   insertText: (text: string, chips?: DraftChip[]) => void
   /**
@@ -66,11 +91,19 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  changeChip: (id: string, next: string) => void
+  takeChipBack: (id: string) => void
+  /** Mark the caret or selection, or a place in the saved text, for later. */
+  holdPlace: (at?: SavedPlace | null) => EditorPlace | null
+  /** The draft as it is saved. */
+  text: () => string | null
   editor: () => Editor | null
 }
 
 interface DraftEditorProps {
   ref: Ref<DraftEditorHandle>
+  /** The chat the draft belongs to. Without one nothing of it is remembered. */
+  chatId?: string
   initialText: string
   initialChips: readonly DraftChip[]
   placeholder: string
@@ -84,7 +117,7 @@ interface DraftEditorProps {
   /** The editor on the page; another one after a slow start. */
   onEditor?: (editor: Editor | null) => void
   /** The person changed the draft: its text, and the chips now in it. */
-  onChange: (text: string, chips: string[]) => void
+  onChange: (text: string, chips: string[], places?: DraftPlaces) => void
   /** True = the paste was taken (files, a copied prompt). */
   onPaste: (event: ClipboardEvent) => boolean
   /** `chips`: the files in the copied part, placed in its text. */
@@ -141,6 +174,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const known = useRef({
     text: props.initialText,
     ids: attachmentIds(initial.doc),
+    places: placesInDraft(initial.doc, props.initialText),
   })
 
   const attributes = useMemo(
@@ -164,10 +198,18 @@ export function DraftEditor(props: DraftEditorProps) {
     const { doc } = editor.state
     const ids = attachmentIds(doc)
     const text = draftText(doc, opened.current)
-    if (text === known.current.text && sameIds(ids, known.current.ids)) return
-    known.current = { text, ids }
+    const places = placesInDraft(doc, text)
+    const was = known.current
+    if (
+      text === was.text &&
+      sameIds(ids, was.ids) &&
+      ids.every((id) => places?.get(id) === was.places?.get(id))
+    ) {
+      return
+    }
+    known.current = { text, ids, places }
     setEmpty(text === '' && ids.length === 0)
-    latest.current.onChange(text, ids)
+    latest.current.onChange(text, ids, places)
   }
 
   const editor = useEditor(
@@ -226,7 +268,7 @@ export function DraftEditor(props: DraftEditorProps) {
             composing.current = false
             return false
           },
-          keydown: (_view, event) => {
+          keydown: (view, event) => {
             const { key, shiftKey, altKey, metaKey, ctrlKey } = event
             lastKey.current = { key, shiftKey, altKey, metaKey, ctrlKey }
             if (key !== 'Escape') return false
@@ -236,7 +278,8 @@ export function DraftEditor(props: DraftEditorProps) {
             const ime =
               composing.current || event.isComposing || event.keyCode === 229
             if (ime) event.stopPropagation()
-            else if (latest.current.keys.menu(event)) event.preventDefault()
+            else if (latest.current.keys.menu(event) || takeBackAtCaret(view))
+              event.preventDefault()
             return true
           },
           copy: (view, event) => copy(view.state, event),
@@ -290,6 +333,11 @@ export function DraftEditor(props: DraftEditorProps) {
     const { tr, doc } = editor.state
     editor.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
     showEnd(editor)
+    const { chatId } = latest.current
+    recallDraft(chatId, editor.view)
+    return () => {
+      if (onPage(editor)) rememberDraft(chatId, editor.state)
+    }
   }, [editor])
 
   useEditable(editor, disabled)
@@ -308,11 +356,24 @@ export function DraftEditor(props: DraftEditorProps) {
       focus: () => onPage(editor)?.view.focus(),
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
-      load: (text, placed = []) => {
+      places: () => known.current.places,
+      skills: () => (onPage(editor) ? skillsOfDraft(editor.view) : []),
+      choseSkills: () =>
+        onPage(editor) !== null && choicesChanged(editor.state),
+      load: (text, placed = [], sentWith) => {
         if (!onPage(editor)) return
+        const { chatId } = latest.current
+        rememberDraft(chatId, editor.state)
         opened.current = openWithChips(editor.schema, text, placed)
         loadDraft(editor, opened.current)
-        known.current = { text, ids: attachmentIds(opened.current.doc) }
+        if (sentWith) openAsOwn(editor.view, sentWith)
+        else recallDraft(chatId, editor.view)
+        const { doc } = opened.current
+        known.current = {
+          text,
+          ids: attachmentIds(doc),
+          places: placesInDraft(doc, text),
+        }
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)
       },
@@ -338,6 +399,20 @@ export function DraftEditor(props: DraftEditorProps) {
       },
       removeChips: (ids) => {
         if (onPage(editor)) removeChips(editor, ids)
+      },
+      changeChip: (id, next) => {
+        if (onPage(editor)) changeChip(editor, id, next)
+      },
+      takeChipBack: (id) => {
+        if (onPage(editor)) takeChipBack(editor, id)
+      },
+      text: () => {
+        const live = onPage(editor)
+        return live && draftText(live.state.doc, opened.current)
+      },
+      holdPlace: (at) => {
+        const live = onPage(editor)
+        return live && holdEditorPlace(live, () => opened.current, at)
       },
       editor: () => onPage(editor),
     }),

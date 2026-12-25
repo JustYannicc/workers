@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   mentionDetail,
   mentionKey,
@@ -38,11 +39,8 @@ import {
 import { useMentionSearch } from '@/lib/mentions/search'
 import { formatMention } from '@/lib/mentions/token'
 import { primeMentionView } from '@/lib/mentions/views'
-import {
-  fuzzyFilterSlash,
-  type SlashCommand,
-  slashCommandLabel,
-} from '@/lib/slash-commands'
+import { fuzzyFilterSlash, slashCommandLabel } from '@/lib/slash-commands'
+import { useSlashEntries } from '@/lib/slash-lists'
 import { cn } from '@/lib/utils'
 import { type MenuSection, stackTop } from '../../lexical/FlipMenu'
 import {
@@ -56,7 +54,6 @@ import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
 import { insertDraftText } from './paste'
 import { type ComposerTrigger, findTrigger } from './trigger'
-import { useSlashCommands } from './use-slash-commands'
 
 interface MenuItem {
   key: string
@@ -64,6 +61,8 @@ interface MenuItem {
   row: ReactNode
   /** What replaces the trigger; a function acts instead. */
   pick: string | (() => void)
+  /** Listed, but not to be picked now; its row says why. */
+  disabled?: boolean
   /** It makes the list longer, and the highlight goes to the first new row. */
   grows?: boolean
 }
@@ -78,8 +77,8 @@ interface ComposerMenuProps {
   editor: Editor | null
   /** The card the menu hangs above, at its width. */
   frameRef: RefObject<HTMLElement | null>
-  /** The harness whose own commands `/` lists; `null` = iii's skills. */
-  harness: string | null
+  /** The chat's harness: one other than iii has commands of its own. */
+  harness: string | undefined
   compact: boolean
   commands: ComposerCommandsHost
   search: ComposerFilesHost['search']
@@ -101,7 +100,7 @@ export function ComposerMenu({
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
   // Escape closes the menu until another trigger is typed.
   const dismissed = useRef<number | null>(null)
-  const ownCommands = harness !== null
+  const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
   const files = search !== undefined
   useEffect(() => {
     if (!editor) return
@@ -114,7 +113,8 @@ export function ComposerMenu({
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
-        current?.from === shown?.from
+        current?.from === shown?.from &&
+        current?.leads === shown?.leads
           ? current
           : shown,
       )
@@ -133,7 +133,17 @@ export function ComposerMenu({
     insertDraftText(editor, text)
     editor.view.focus()
   }
-  const slash = useSlashItems(trigger, harness, compact)
+  const slash = useSlashItems(
+    trigger,
+    harness,
+    compact,
+    commands.slash,
+    (act) => {
+      replace('')
+      // Once the editor has let go of its letters.
+      queueMicrotask(act)
+    },
+  )
   const mentions = useMentionItems(trigger, commands, search, replace)
   const menu = trigger?.kind === 'slash' ? slash : mentions
   const { items, title, count, note } = menu
@@ -158,7 +168,13 @@ export function ComposerMenu({
     setPlaced(place)
     setActiveRow(0)
   }
+  // A list that lands late must not move the row under the person's Enter.
+  if (trigger?.kind === 'slash' && typeof activeRow === 'number') {
+    const row = items[active]?.key
+    if (row !== undefined) setActiveRow(row)
+  }
   const pick = (item: MenuItem) => {
+    if (item.disabled) return
     if (item.grows) setActiveRow(items.indexOf(item))
     if (typeof item.pick === 'string') replace(item.pick)
     else item.pick()
@@ -253,6 +269,7 @@ export function ComposerMenu({
                 id={`${listId}-${index}`}
                 tabIndex={-1}
                 aria-selected={index === active}
+                aria-disabled={item.disabled || undefined}
                 onMouseMove={() => setActiveRow(item.key)}
                 onMouseDown={(event) => {
                   // The caret stays in the draft.
@@ -262,6 +279,7 @@ export function ComposerMenu({
                 className={cn(
                   'mx-1 flex h-control-md cursor-pointer items-center gap-2 rounded-sm px-2',
                   index === active && 'bg-surface-hover',
+                  item.disabled && 'cursor-default opacity-60',
                 )}
               >
                 {item.row}
@@ -341,31 +359,51 @@ interface MenuContent {
 
 function useSlashItems(
   trigger: ComposerTrigger | null,
-  harness: string | null,
+  harness: string | undefined,
   compact: boolean,
+  page: ComposerCommandsHost['slash'],
+  /** Takes the typed letters out and then acts. */
+  run: (act: () => void) => void,
 ): MenuContent {
   const query = trigger?.kind === 'slash' ? trigger.query : null
-  const entries = useSlashCommands(query !== null, harness, compact)
-  return useMemo(() => {
-    const items =
-      query === null
-        ? []
-        : fuzzyFilterSlash(query, entries).map((entry: SlashCommand) => ({
-            key: entry.command,
-            row: (
-              <SlashRow
-                name={slashCommandLabel(entry.command)}
-                detail={entry.description}
-              />
-            ),
-            pick: `${entry.command} `,
-          }))
+  const { entries, note, refresh } = useSlashEntries({
+    harness,
+    compact,
+    page,
+    leads: trigger?.leads ?? true,
+  })
+  const open = query !== null
+  useEffect(() => {
+    if (open) refresh()
+  }, [open, refresh])
+  const found = useMemo(
+    () => (query === null ? [] : fuzzyFilterSlash(query, entries)),
+    [query, entries],
+  )
+  if (query === null) return { items: [] }
+  const items = found.map((entry): MenuItem => {
+    const act = entry.run
     return {
-      title: harness ? 'Commands' : 'Skills',
-      items,
-      count: items.length,
+      key: entry.command,
+      row: (
+        <SlashRow
+          name={slashCommandLabel(entry.command)}
+          detail={entry.disabled ?? entry.description}
+          origin={entry.origin}
+        />
+      ),
+      disabled: Boolean(entry.disabled),
+      pick: act ? () => run(() => act('')) : `${entry.command} `,
     }
-  }, [query, entries, harness])
+  })
+  const none = items.length === 0
+  return {
+    title: none ? undefined : 'Commands and skills',
+    items,
+    count: items.length,
+    note:
+      note ?? (none ? 'No matching command. It goes out as text.' : undefined),
+  }
 }
 
 function useMentionItems(

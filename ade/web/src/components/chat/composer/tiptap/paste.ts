@@ -11,10 +11,12 @@ import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-sour
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
+import type { Dictation } from '@/lib/composer-place'
 import { isInCodeBlock } from './code-position'
 import { type DraftChip, withChips } from './draft'
 import { hasAncestor } from './input-rules'
 import { listToPaste } from './paste-list'
+import { markAsDictation } from './place'
 
 /** The plain text of a paste or drop. A leading BOM is not content. */
 export function pastedText(data: Pick<DataTransfer, 'getData'>): string {
@@ -41,12 +43,16 @@ function listJsonAtCaret(
  * Into code it goes as it is. With `newLineAt` it gets a line of its own at
  * that place between two blocks. Files' `chips` go to their offsets in `text`
  * once all of it is read: in pieces, a quote or list would take in the lines
- * after it.
+ * after it. `dictation` marks it as spoken (`dictationIn`).
  */
 export function insertDraftText(
   editor: Editor,
   text: string,
-  { newLineAt, chips = [] }: { newLineAt?: number; chips?: DraftChip[] } = {},
+  {
+    newLineAt,
+    chips = [],
+    dictation,
+  }: { newLineAt?: number; chips?: DraftChip[]; dictation?: Dictation } = {},
 ): void {
   if (!text) return
   const { view } = editor
@@ -63,12 +69,9 @@ export function insertDraftText(
         chips.length === 0 &&
         findComposerTokens(text).length === 0))
   if (literal) {
-    view.dispatch(
-      markAsClipboardEdit(
-        view.state.tr.insertText(text, selection.from, selection.to),
-        'paste',
-      ).scrollIntoView(),
-    )
+    const tr = view.state.tr.insertText(text, selection.from, selection.to)
+    if (dictation) markAsDictation(tr, dictation)
+    view.dispatch(markAsClipboardEdit(tr, 'paste').scrollIntoView())
     return
   }
   const nested = ['listItem', 'taskItem', 'blockquote'].some((name) =>
@@ -86,6 +89,7 @@ export function insertDraftText(
     .chain()
     .command(({ tr }) => {
       markAsClipboardEdit(tr, 'paste')
+      if (dictation) markAsDictation(tr, dictation)
       if (ownLine) {
         tr.insert(newLineAt, schema.nodes.paragraph.create())
         tr.setSelection(TextSelection.create(tr.doc, newLineAt + 1))

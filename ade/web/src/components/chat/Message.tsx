@@ -72,6 +72,8 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { CiteCard, MessageCitesContext, wordsWithCites } from './cites/CiteCard'
+import { FreshSessionDivider } from './FreshSession'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -81,6 +83,7 @@ import { formatModelLabel, providerName } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
+import { TranscriptDivider } from './TranscriptDivider'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
@@ -216,7 +219,17 @@ function MessageBody({
       ) : message.spawn ? (
         <SpawnTaskMessage message={message} context={spawnContext} />
       ) : message.validation ? (
-        <ValidationNudgeMessage message={message} />
+        <HarnessPromptMessage
+          message={message}
+          label="Validator · corrective prompt"
+        />
+      ) : message.goalTurn ? (
+        <HarnessPromptMessage
+          message={message}
+          label={`Goal · turn ${message.goalTurn.turn}${
+            message.goalTurn.maxTurns ? ` of ${message.goalTurn.maxTurns}` : ''
+          }`}
+        />
       ) : (
         <UserMessage message={message} sessionId={sessionId} />
       )
@@ -303,6 +316,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.cleared ? (
+        <FreshSessionDivider />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
@@ -381,20 +396,7 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
 function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
   const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
   const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
-  return (
-    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
-    <div
-      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
-      role="separator"
-      aria-label={label}
-      data-harness-switch=""
-      className="my-2 flex items-center gap-3"
-    >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-      <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-    </div>
-  )
+  return <TranscriptDivider label={label} data-harness-switch="" />
 }
 
 export { parseNotification } from '@/components/observer-activity/model'
@@ -467,17 +469,23 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
 }
 
 /**
- * A validation nudge (`validation: true`): the harness re-prompting the turn
- * after the output contract or a `harness::hook::on-post-turn` validator
- * rejected its result. Labeled and left-aligned like the other
+ * The harness prompting the agent again: a validation nudge, after the output
+ * contract or a `harness::hook::on-post-turn` validator rejected the turn's
+ * result, or the next turn of a goal. Labeled and left-aligned like the other
  * machine-authored user entries so it never reads as something the human
  * typed — the loop is visible AS a loop.
  */
-function ValidationNudgeMessage({ message }: { message: UserMessageType }) {
+function HarnessPromptMessage({
+  message,
+  label,
+}: {
+  message: UserMessageType
+  label: string
+}) {
   return (
     <article className="flex flex-col items-start gap-2">
       <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⟳">Validator · corrective prompt</Prompt>
+        <Prompt symbol="⟳">{label}</Prompt>
       </Eyebrow>
       <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
         <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
@@ -614,6 +622,8 @@ function useComposerHandoff(
   }, [messageId, bubbleRef])
 }
 
+const NO_CITES_APART: ReadonlySet<string> = new Set()
+
 function UserMessage({
   message,
   sessionId,
@@ -633,13 +643,20 @@ function UserMessage({
   const chips = attachments.filter(
     (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
   )
+  // A quote stands in the words, everything else above them.
+  const [apart, setApart] = useState<ReadonlySet<string>>(NO_CITES_APART)
+  const { text: content, cites } = useMemo(
+    () => wordsWithCites(message.content, message.attachments ?? [], apart),
+    [message.content, message.attachments, apart],
+  )
+  const files = chips.filter((a) => !cites.has(a.id))
   // In a side chat, a question asked about a quote opens with that quote.
   const sideQuotes = useContext(SideChatQuotesContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const quoted = sideQuotes
-    ? splitQuotedMessage(message.content, sideQuotes.quotes)
+    ? splitQuotedMessage(content, sideQuotes.quotes)
     : null
-  const text = quoted ? quoted.rest : message.content
+  const text = quoted ? quoted.rest : content
   // Blocks a worker wrote into the message (a workflow node's input) are
   // nobody's words: the bubble keeps the prose, its renderer draws each one.
   const blockRenderers = useExtMessageBlockRenderers()
@@ -649,6 +666,19 @@ function UserMessage({
   )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
+  // Markdown draws no card in code or a link: that quote goes under the words.
+  useLayoutEffect(() => {
+    const bubble = bubbleRef.current
+    if (!bubble || cites.size === 0) return
+    const drawn = new Set(
+      Array.from(
+        bubble.querySelectorAll<HTMLElement>('[data-cite-card]'),
+        (card) => card.dataset.citeCard,
+      ),
+    )
+    const missing = [...cites.keys()].filter((id) => !drawn.has(id))
+    if (missing.length > 0) setApart((now) => new Set([...now, ...missing]))
+  }, [cites])
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
@@ -693,12 +723,12 @@ function UserMessage({
             >
               {/* What the person attached rides in their message, above
                   its words, not on a line of its own under the bubble. */}
-              {chips.length > 0 ? (
+              {files.length > 0 ? (
                 <div
                   data-user-attachments=""
                   className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
                 >
-                  {chips.map((a) => (
+                  {files.map((a) => (
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
@@ -710,10 +740,17 @@ function UserMessage({
                 </div>
               ) : null}
               {prose.trim() ? (
-                <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                  {prose}
-                </Markdown>
+                <MessageCitesContext.Provider value={cites}>
+                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+                    {prose}
+                  </Markdown>
+                </MessageCitesContext.Provider>
               ) : null}
+              {[...cites].map(([id, cite]) =>
+                apart.has(id) ? (
+                  <CiteCard key={id} id={id} cite={cite} />
+                ) : null,
+              )}
             </div>
             {/* The copy affordance rides the bubble's top-right edge and
  shows on hover; the bubble's shape already says who spoke. */}

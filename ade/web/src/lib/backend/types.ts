@@ -1,7 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { Attachment, ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -256,6 +256,8 @@ export interface ChatStreamOptions {
    * different value with `side_chat_locked`.
    */
   sideChatLocked?: boolean
+  /** The message starts a fresh session: the agent sees nothing before it. */
+  freshSession?: boolean
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
@@ -307,6 +309,8 @@ export type HarnessSwitchResult =
 export interface QueuedMessagePreview {
   id: string
   text: string
+  /** The message's quotes, each at its place in `text`. */
+  attachments?: Attachment[]
   queuedAt: number
   /**
    * Who parked the row: `direct` is a person's message (this tab or another);

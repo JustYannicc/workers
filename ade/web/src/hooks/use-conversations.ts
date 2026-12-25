@@ -46,7 +46,9 @@ import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
+  type DraftPlaces,
   draftAttachmentIds,
+  draftAttachmentOffsets,
   draftAttachmentsFromMeta,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
@@ -65,6 +67,7 @@ import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { connectStoredDrafts } from '@/lib/composer-place'
 import {
   applyPatchToMetadata,
   buildDetailsPatch,
@@ -128,6 +131,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { withoutGoalCommand } from '@/lib/slash-commands'
 import {
   loadActiveId,
   loadDraftText,
@@ -234,6 +238,8 @@ export interface PendingDraft {
   id: string
   text: string
   attachmentIds?: string[]
+  /** Where the stored chips stand in `text`, by server id. */
+  offsets?: Record<string, number>
 }
 
 /** What the last successful save for a session carried; `attachmentIds` is
@@ -241,6 +247,7 @@ export interface PendingDraft {
 export interface SavedDraft {
   text: string
   attachmentIds?: string[]
+  offsets?: Record<string, number>
 }
 
 /**
@@ -254,6 +261,12 @@ export function draftSaveIsRedundant(
   pending: PendingDraft,
 ): boolean {
   if (!saved || saved.text !== pending.text) return false
+  if (
+    JSON.stringify(saved.offsets ?? {}) !==
+    JSON.stringify(pending.offsets ?? {})
+  ) {
+    return false
+  }
   if (pending.attachmentIds === undefined) return true
   if (saved.attachmentIds === undefined) return false
   return (
@@ -304,7 +317,8 @@ const UNTITLED_CHAT = 'New chat'
 /** The ask as typed — its casing too, so `KAN-12`, `API` and file names
  *  keep their meaning and a derived title reads like a renamed one. */
 export function deriveTitle(text: string): string {
-  const clean = fileMentionTitleText(mentionTitleText(text))
+  const words = withoutGoalCommand(text)
+  const clean = fileMentionTitleText(mentionTitleText(words))
     .replace(/\s+/g, ' ')
     .trim()
   if (!clean) return UNTITLED_CHAT
@@ -2018,7 +2032,7 @@ export interface ConversationsApi {
    * the debounced event-silent `session::set-draft` so a page refresh
    * restores what the user was typing.
    */
-  setDraftText: (id: string, text: string) => void
+  setDraftText: (id: string, text: string, places?: DraftPlaces) => void
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -4538,7 +4552,7 @@ export function useConversations(
       ) {
         requestHeading(
           id,
-          message.content,
+          withoutGoalCommand(message.content),
           before.model,
           deriveTitle(message.content),
         )
@@ -4833,9 +4847,11 @@ export function useConversations(
           pending.id,
           pending.text || null,
           pending.attachmentIds,
+          pending.offsets,
         )
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
+          offsets: pending.offsets,
           // A text-only save leaves the server's list as it was.
           attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
         })
@@ -4849,6 +4865,25 @@ export function useConversations(
         if (chain.get(pending.id) === tail) chain.delete(pending.id)
       })
     chain.set(pending.id, tail)
+  }, [])
+
+  /**
+   * The draft's chips where the server says they stand, while its text is the
+   * server's too: nobody wrote here yet, but another tab may have since.
+   */
+  const placedByServer = useCallback((id: string): Attachment[] | undefined => {
+    if (draftTextsRef.current.has(id)) return undefined
+    const parked = conversationsRef.current.find(
+      (c) => c.id === id,
+    )?.draftAttachments
+    const live = draftAttachmentsRef.current.get(id)
+    if (live === undefined) return parked
+    const places = new Map(parked?.map((a) => [a.attachmentId, a.offset]))
+    return live.map((a) =>
+      a.attachmentId && places.has(a.attachmentId)
+        ? { ...a, offset: places.get(a.attachmentId) }
+        : a,
+    )
   }, [])
 
   /** Queue one debounced save for a server-backed session. Text and list
@@ -4872,17 +4907,27 @@ export function useConversations(
         id,
         text,
         ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+        offsets: draftAttachmentOffsets(
+          placedByServer(id) ?? draftAttachmentsRef.current.get(id),
+        ),
       }
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
       draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DEBOUNCE_MS)
     },
-    [flushDraft],
+    [flushDraft, placedByServer],
   )
 
   const setDraftText = useCallback(
-    (id: string, text: string) => {
-      draftTextsRef.current.set(id, text)
+    (id: string, text: string, places?: DraftPlaces) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
+      const before = draftTextsRef.current.get(id) ?? conv?.draftText ?? ''
+      const known = placedByServer(id)
+      draftTextsRef.current.set(id, text)
+      if (known) {
+        draftAttachmentsRef.current.delete(id)
+        draftAttachmentsRef.current.set(id, known)
+      }
+      draftAttachmentsRef.current.place(id, before, text, places)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
       if (conv?.draft) {
@@ -4894,7 +4939,7 @@ export function useConversations(
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, queueDraftSave, placedByServer],
   )
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -5007,11 +5052,32 @@ export function useConversations(
     (id: string): Attachment[] | undefined => {
       // A recorded empty list is a real answer (the chips went out on a
       // send); only an unknown conversation falls back to the boot snapshot.
-      const live = draftAttachmentsRef.current.get(id)
-      if (live !== undefined) return live.length > 0 ? live : undefined
+      const list = placedByServer(id) ?? draftAttachmentsRef.current.get(id)
+      if (list !== undefined) return list.length > 0 ? list : undefined
       return conversationsRef.current.find((c) => c.id === id)?.draftAttachments
     },
-    [],
+    [placedByServer],
+  )
+
+  // Text that was on its way when its chat left the screen (dictation).
+  useEffect(
+    () =>
+      connectStoredDrafts({
+        text: (id) =>
+          conversationsRef.current.some((c) => c.id === id)
+            ? (getDraftText(id) ?? '')
+            : null,
+        places: (id) => {
+          const placed = (getDraftAttachments(id) ?? []).flatMap((chip) =>
+            chip.offset === undefined
+              ? []
+              : [[chip.id, chip.offset] as [string, number]],
+          )
+          return placed.length > 0 ? new Map(placed) : undefined
+        },
+        write: setDraftText,
+      }),
+    [getDraftText, getDraftAttachments, setDraftText],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so

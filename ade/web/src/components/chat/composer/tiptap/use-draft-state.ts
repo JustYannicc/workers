@@ -8,17 +8,21 @@ import {
 } from 'react'
 import { uid } from '@/hooks/use-conversations'
 import {
+  asFresh,
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { LONG_PASTE_NOTICE, longPaste } from '@/lib/attachments/long-paste'
 import {
   hasPromptOffsets,
   promptClipboardEntries,
   promptClipboardPayload,
+  promptWords,
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
@@ -28,6 +32,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { flushPlaces, registerPlaceKeeper } from '@/lib/composer-place'
 import type { Attachment } from '@/types/chat'
 import {
   type HistoryNavResult,
@@ -35,13 +40,21 @@ import {
   queuedTargetFor,
 } from '../../queue-history'
 import type { ComposerHost, ComposerSubmitPayload } from '../host'
+import { usePasteAsText } from '../use-paste-as-text'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
+import { pastedText } from './paste'
 
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
   void offset
   return attachment
+}
+
+/** A send that waits: what was written then, and the skills that were lit. */
+interface HeldSend {
+  text: string
+  skills: readonly string[]
 }
 
 /**
@@ -114,11 +127,11 @@ export function useDraftState(
 
   // The draft a send waits for: an Enter while the chat still loads, or an
   // answer with nowhere to go yet. Once it changes, it is the person's again.
-  const waiting = useRef<string | null>(null)
+  const waiting = useRef<HeldSend | null>(null)
   // Files of a pasted prompt that are still on their way, and the draft whose
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
-  const waitsForFiles = useRef<string | null>(null)
+  const waitsForFiles = useRef<HeldSend | null>(null)
   // Closing the send lock takes back a send that waits, also one that was
   // decided before the chat opened.
   useEffect(() => {
@@ -130,41 +143,51 @@ export function useDraftState(
     setNotice(null)
   }, [sendLocked])
 
-  const read = useCallback((): ComposerSubmitPayload => {
-    // An unchanged draft keeps its own spelling, unless files sit in it:
-    // their places are measured in the document's.
-    const sent: SentDraft | undefined =
-      filesRef.current.length > 0 ? editorRef.current?.read() : undefined
-    const written = sent?.text ?? textRef.current
-    const text = written.trim()
-    const lead = written.length - written.trimStart().length
-    const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
-    return {
-      text,
-      attachments: filesRef.current.map((file) => {
-        const at = places.get(file.id)
-        return at === undefined || text === ''
-          ? file
-          : { ...file, offset: Math.min(Math.max(at - lead, 0), text.length) }
-      }),
-    }
-  }, [editorRef])
+  /** `held`: the skills that were lit when it was sent. One that lit up since
+   *  stays here, one that was taken back since too. */
+  const read = useCallback(
+    (held?: readonly string[]): ComposerSubmitPayload => {
+      // An unchanged draft keeps its own spelling, unless files sit in it:
+      // their places are measured in the document's.
+      const sent: SentDraft | undefined =
+        filesRef.current.length > 0 ? editorRef.current?.read() : undefined
+      const written = sent?.text ?? textRef.current
+      const text = written.trim()
+      const lead = written.length - written.trimStart().length
+      const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+      const skills = (editorRef.current?.skills() ?? []).filter(
+        (id) => !held || held.includes(id),
+      )
+      return {
+        text,
+        ...(skills.length > 0 ? { skills } : {}),
+        attachments: filesRef.current.map((file) => {
+          const at = places.get(file.id)
+          return at === undefined || text === ''
+            ? file
+            : { ...file, offset: Math.min(Math.max(at - lead, 0), text.length) }
+        }),
+      }
+    },
+    [editorRef],
+  )
 
   const submit = useCallback(
-    (beforeSend?: () => void) => {
+    (beforeSend?: () => void, held?: readonly string[]) => {
       if (sendLockedRef.current) return
       const { send: now, queue } = hostRef.current
-      const payload = read()
+      const payload = read(held)
+      const asked = { text: textRef.current, skills: payload.skills ?? [] }
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
       if (!canSendRef.current) {
         if (now.holdSubmit && browsed === null && payload.text !== '') {
-          waiting.current = textRef.current
+          waiting.current = asked
         }
         return
       }
       if (arriving.current > 0) {
-        waitsForFiles.current = textRef.current
+        waitsForFiles.current = asked
         setNotice('This goes out as soon as the pasted files are here.')
         return
       }
@@ -181,6 +204,7 @@ export function useDraftState(
       hostRef.current.draft.onTextChange('')
       // `remove` would delete the files the message now carries.
       reportFiles([], { reason: browsed === null ? 'submit' : 'edit' })
+      flushPlaces(hostRef.current.chat.composerId)
     },
     [browse, clear, read, reportFiles],
   )
@@ -192,8 +216,11 @@ export function useDraftState(
     // Asking uses the claim up, so only now, and also when it is not needed:
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
-    const decided = waiting.current ?? claimed
-    if (decided?.trim() && decided === textRef.current) submit()
+    // Of a send decided before this composer nobody saw a phrase light up.
+    const decided = waiting.current ?? { text: claimed ?? '', skills: [] }
+    if (decided.text.trim() && decided.text === textRef.current) {
+      submit(undefined, decided.skills)
+    }
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
@@ -201,21 +228,18 @@ export function useDraftState(
 
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
-    (text: string, ids: string[]) => {
+    (text: string, ids: string[], places?: DraftPlaces) => {
       textRef.current = text
       setHasText(text.trim() !== '')
-      if (waiting.current !== text) waiting.current = null
-      if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
+      if (waiting.current?.text !== text) waiting.current = null
+      if (waitsForFiles.current && waitsForFiles.current.text !== text) {
         waitsForFiles.current = null
         setNotice(null)
-      }
-      if (browsedRef.current === null) {
-        hostRef.current.draft.onTextChange(text)
       }
       const present = new Set(ids)
       const kept = filesRef.current.filter((file) => present.has(file.id))
       const gone = filesRef.current.filter((file) => !present.has(file.id))
-      for (const file of gone) deleted.current.set(file.id, file)
+      for (const file of gone) deleted.current.set(file.id, asFresh(file))
       if (gone.length > 0) reportFiles(kept, { reason: 'remove' })
       const known = new Set(kept.map((file) => file.id))
       const back = ids.flatMap((id) => {
@@ -226,19 +250,15 @@ export function useDraftState(
       if (back.length > 0) {
         reportFiles([...kept, ...back], { reason: 'attach' })
       }
+      // After the files: a place counts for one the draft has.
+      if (browsedRef.current === null) {
+        hostRef.current.draft.onTextChange(text, places)
+      }
     },
     [reportFiles],
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
-
-  // The places are used up; saved with the draft they would soon be wrong.
-  useEffect(() => {
-    const { initialAttachments, onAttachmentsChange } = hostRef.current.draft
-    if (initialAttachments?.some((file) => file.offset !== undefined)) {
-      onAttachmentsChange(filesRef.current, { reason: 'hydrate' })
-    }
-  }, [])
 
   // Ids, bytes and thumbnails the host learned since.
   const { syncedAttachments } = draft
@@ -272,6 +292,16 @@ export function useDraftState(
     [attach],
   )
 
+  /** A quote with another comment: a new file, or the store would keep the
+      old one's bytes. */
+  const change = useCallback(
+    (id: string, next: Attachment) => {
+      reportFiles([...filesRef.current, next], { reason: 'attach' })
+      editorRef.current?.changeChip(id, next.id)
+    },
+    [editorRef, reportFiles],
+  )
+
   /** Take a pasted prompt's files in once they are here (`null` = gone). */
   const receive = useCallback(
     async <T>(
@@ -283,17 +313,17 @@ export function useDraftState(
       arriving.current -= 1
       // The files change the draft themselves; only the person's own changes
       // take the send back.
-      const sends = waitsForFiles.current !== null
+      const sends = waitsForFiles.current
       const whole = take(found ?? []) !== false
       waitsForFiles.current = null
       if (!whole) return
       if (found === null || found.includes(null)) {
         setNotice('A pasted file is gone. Attach it again, or send without it.')
       } else if (sends && arriving.current > 0) {
-        waitsForFiles.current = textRef.current
+        waitsForFiles.current = { ...sends, text: textRef.current }
       } else if (sends) {
         setNotice(null)
-        submitRef.current()
+        submitRef.current(undefined, sends.skills)
       }
     },
     [],
@@ -320,14 +350,26 @@ export function useDraftState(
     },
     [],
   )
+  const pasteAsText = usePasteAsText()
   const onPaste = useCallback(
     (event: ClipboardEvent): boolean => {
+      const asText = pasteAsText()
       const payload = readPromptClipboard(event.clipboardData)
       const editor = editorRef.current
-      if (!payload || !editor) return false
-      const words = event.clipboardData?.getData('text/plain') ?? ''
+      if (!editor) return false
       const state = editor.editor()?.state
       const inCode = state !== undefined && isInCodeBlock(state)
+      if (!payload) {
+        if (asText || inCode || !event.clipboardData) return false
+        const file = longPaste(
+          pastedText(event.clipboardData),
+          filesRef.current,
+        )
+        if (!file) return false
+        if (attach([file])) setNotice(LONG_PASTE_NOTICE)
+        return true
+      }
+      const words = promptWords(event.clipboardData, payload)
       if (!words || inCode || !hasPromptOffsets(payload)) {
         // Into an empty draft the chips lead, as above the message they are from.
         const blank =
@@ -338,8 +380,11 @@ export function useDraftState(
             blank ? 'start' : 'caret',
           ),
         )
-        // Chips alone carry no words; else the words paste as any text.
-        return !words
+        // Chips alone carry no words; else the words paste as any text. The
+        // clipboard's own text would bring the quotes a second time.
+        if (payload.text === undefined) return !words
+        editor.insertText(words)
+        return true
       }
       const ids = payload.attachments.map(() => uid())
       editor.insertText(
@@ -362,11 +407,15 @@ export function useDraftState(
         })
         if (back.length > 0) {
           reportFiles([...filesRef.current, ...back], { reason: 'attach' })
+          // The words came before the files and said nothing of their places.
+          if (browsedRef.current === null) {
+            hostRef.current.draft.onTextChange(textRef.current, editor.places())
+          }
         }
       })
       return true
     },
-    [attach, editorRef, receive, reportFiles],
+    [attach, editorRef, pasteAsText, receive, reportFiles],
   )
 
   /** Back to an empty draft of the person's own. */
@@ -374,6 +423,7 @@ export function useDraftState(
     browse(null)
     show([])
     clear()
+    flushPlaces(hostRef.current.chat.composerId)
   }, [browse, clear, show])
 
   const load = useCallback(
@@ -390,7 +440,9 @@ export function useDraftState(
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
-      editorRef.current?.load(target.text, target.attachments)
+      const sentWith = target.id === null ? undefined : (target.skills ?? [])
+      editorRef.current?.load(target.text, target.attachments, sentWith)
+      if (target.id === null) flushPlaces(hostRef.current.chat.composerId)
       if (target.id !== null) {
         void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
           if (reserved || browseCount.current !== count) return
@@ -417,9 +469,10 @@ export function useDraftState(
           textRef.current,
           direction,
           filesRef.current,
+          editorRef.current?.choseSkills(),
         ),
       ),
-    [load],
+    [editorRef, load],
   )
 
   // The queue's Edit. A request already here on mount was answered before.
@@ -440,6 +493,7 @@ export function useDraftState(
           textRef.current,
           request.id,
           filesRef.current,
+          editorRef.current?.choseSkills(),
         ),
       )
       editorRef.current?.focus()
@@ -461,6 +515,21 @@ export function useDraftState(
 
   // The insert bus: IDE, browser, voice, question cards and worker pages.
   const { composerId, externalInput, sessionId } = chat
+  // Dictation goes where the caret was (`lib/composer-place`). A side chat has
+  // a mic as well, so it keeps places too, though no page may write into it.
+  useEffect(
+    () =>
+      registerPlaceKeeper(composerId, {
+        chatId: sessionId,
+        element: () => editorRef.current?.editor()?.view.dom ?? null,
+        hold: () => editorRef.current?.holdPlace() ?? null,
+        holdAt: (place) => editorRef.current?.holdPlace(place) ?? null,
+        text: () => editorRef.current?.text() ?? null,
+        subject: () => browsedRef.current,
+        focus: () => editorRef.current?.focus(),
+      }),
+    [composerId, editorRef, sessionId],
+  )
   useEffect(() => {
     if (!externalInput) return
     // A page hands a longer text over line by line. Written as one, its blank
@@ -511,7 +580,7 @@ export function useDraftState(
           textRef.current = text
           setHasText(true)
           seed.onTextChange(text)
-          waiting.current = text
+          waiting.current = { text, skills: [] }
         }
       }, composerId),
     ]
@@ -531,6 +600,7 @@ export function useDraftState(
     submit,
     attach,
     attachFiles,
+    change,
     history,
     onEditorChange,
     onPaste,

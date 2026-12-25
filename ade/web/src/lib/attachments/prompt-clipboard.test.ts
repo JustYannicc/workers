@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
+import { type Cite, citeAttachment } from '@/lib/cites/cite'
 import type { Attachment } from '@/types/chat'
 import {
   attachmentsFromPromptClipboard,
+  copyPromptWithAttachments,
   hasPromptOffsets,
   PROMPT_CLIPBOARD_MIME,
   promptClipboardEntries,
   promptClipboardPayload,
+  promptWords,
   readPromptClipboard,
   writePromptClipboard,
 } from './prompt-clipboard'
@@ -51,6 +54,38 @@ describe('prompt clipboard', () => {
         dataUrl: 'data:text/plain,hello',
       },
     ])
+  })
+
+  it('spells a quote out for other apps, and brings a chip here', () => {
+    const cite: Cite = {
+      version: 1,
+      text: 'cache first',
+      comment: 'why?',
+      source: { kind: 'page', url: 'https://example.com' },
+    }
+    const data = transfer()
+    const stub = () => {
+      const event = new Event('copy', { cancelable: true })
+      Object.assign(event, { clipboardData: data })
+      return document.dispatchEvent(event)
+    }
+    Object.assign(document, { execCommand: stub })
+    const chips = [{ ...citeAttachment(cite, 'q'), offset: 5 }]
+    expect(copyPromptWithAttachments('Look at', chips)).toBe(true)
+    expect(data.getData('text/plain')).toBe(
+      'Look at\n\nQuote from a page:\n> cache first\nComment: why?',
+    )
+    const payload = readPromptClipboard(data)
+    if (!payload) throw new Error('expected a payload')
+    expect(promptWords(data, payload)).toBe('Look at')
+    expect(payload.attachments[0]).toMatchObject({ offset: 5 })
+    // Only quotes: nothing but the chip is pasted.
+    copyPromptWithAttachments('', chips)
+    const alone = readPromptClipboard(data)
+    expect(alone && promptWords(data, alone)).toBe('')
+    // Files alone leave the words as they were.
+    copyPromptWithAttachments('words ', [chip()])
+    expect(data.getData('text/plain')).toBe('words ')
   })
 
   it("carries each chip's place in the words, and drops a bad one", () => {

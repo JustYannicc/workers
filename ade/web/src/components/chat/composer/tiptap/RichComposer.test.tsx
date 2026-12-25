@@ -24,7 +24,7 @@ vi.mock('@/lib/backend/directory-prompts', async (original) => ({
 }))
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
-  getIiiClient: async () => ({}),
+  getIiiClient: async () => ({ call: async () => ({}) }),
 }))
 const stored = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/attachments/prompt-clipboard', async (original) => ({
@@ -159,6 +159,45 @@ const paste = (words: string, offset?: number) =>
     )
     field().dispatchEvent(event)
   })
+
+it('attaches a long pasted text, and keeps it with Shift', async () => {
+  const long = 'word '.repeat(7_000)
+  const pasteText = (text: string) =>
+    act(async () => {
+      const event = Object.assign(
+        new Event('paste', { bubbles: true, cancelable: true }),
+        {
+          clipboardData: {
+            files: [],
+            getData: (kind: string) => (kind === 'text/plain' ? text : ''),
+          },
+        },
+      )
+      field().dispatchEvent(event)
+    })
+  await render()
+  await pasteText(long)
+  await pasteText(long)
+  expect(field().textContent).not.toContain('word word')
+  expect(document.body.textContent).toContain('attached as a file')
+  await click('send message')
+  const sent = onSubmit.mock.calls[0][0] as { attachments: Attachment[] }
+  expect(sent.attachments.map((file) => file.name)).toEqual([
+    'pasted-text.txt',
+    'pasted-text-2.txt',
+  ])
+  field().dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'v',
+      code: 'KeyV',
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+    }),
+  )
+  await pasteText(long)
+  expect(field().textContent).toContain('word word')
+})
 
 it('leaves a press to the pickers, and to a phone its caret', async () => {
   const press = (target: Element) => {
@@ -299,7 +338,7 @@ it('takes the place of a pasted file out when the file is gone', async () => {
     if (node.type.name === 'composer-attachment') chips += 1
   })
   expect(chips).toBe(0)
-  expect(onTextChange).toHaveBeenLastCalledWith('see it here')
+  expect(onTextChange).toHaveBeenLastCalledWith('see it here', undefined)
 })
 
 it('expands a skill whose list arrives after it was typed', async () => {
@@ -314,6 +353,61 @@ it('expands a skill whose list arrives after it was typed', async () => {
   expect(await expandSlashInvocations(text, new Set(['late-one']))).toEqual([
     expect.objectContaining({ status: 'attached' }),
   ])
+})
+
+const PAGE = [
+  { command: '/tidy', description: 'Tidy up', run: vi.fn() },
+  { command: '/later', description: 'Later', disabled: 'Not in this chat.' },
+  { command: '/model', description: 'Pick one', anywhere: true, run: vi.fn() },
+]
+
+it("runs the chat's own command at once, and only its letters go", async () => {
+  await render({ slashCommands: PAGE })
+  await type('/ti')
+  expect(rows()).toEqual(['/tidyTidy up'])
+  await press('Enter')
+  expect(PAGE[0].run).toHaveBeenCalledOnce()
+  expect(editor().getText()).toBe('')
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('lists what cannot run now with its reason, and does not pick it', async () => {
+  await render({ slashCommands: PAGE })
+  await type('/later')
+  expect(rows()).toEqual(['/laterNot in this chat.'])
+  await press('Enter')
+  expect(editor().getText()).toBe('/later')
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('offers behind other words only what does something there', async () => {
+  // The list from the test before is old by now, so it is read again.
+  const later = Date.now() + 60_000
+  vi.spyOn(Date, 'now').mockReturnValue(later)
+  skills.mockResolvedValue([{ id: 'tidy-code', title: 'Tidy code' }])
+  await render({ slashCommands: PAGE })
+  await type('first')
+  await press('Enter', { shiftKey: true })
+  await type('/')
+  const names = rows().join(' ')
+  expect(names).toContain('/model')
+  expect(names).toContain('tidy-code')
+  expect(names).not.toMatch(/tidyTidy|compact|later/)
+  vi.mocked(Date.now).mockRestore()
+})
+
+it('says when no command matches, and Enter sends it as text', async () => {
+  await render({ slashCommands: PAGE })
+  await type('/nothing-like-it')
+  expect(rows()).toEqual([])
+  expect(document.querySelector('[data-composer-menu]')?.textContent).toContain(
+    'It goes out as text.',
+  )
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    text: '/nothing-like-it',
+    attachments: [],
+  })
 })
 
 it('closes the menu with the draft it belonged to', async () => {
@@ -334,7 +428,10 @@ it('picks with the chord that sends while a menu is open', async () => {
   await type('use @engine')
   await press('Enter', { ctrlKey: true, metaKey: true })
   expect(onSubmit).not.toHaveBeenCalled()
-  expect(onTextChange).toHaveBeenLastCalledWith('use @fn(engine::echo) ')
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    'use @fn(engine::echo) ',
+    undefined,
+  )
 })
 
 it('goes on at the first new row after "more"', async () => {
@@ -396,7 +493,10 @@ it('keeps a reply whole that a page hands over line by line', async () => {
   await act(async () => {
     for (const line of lines) insertIntoComposer(line, { focus: false })
   })
-  expect(onTextChange).toHaveBeenLastCalledWith(['mine', ...lines].join('\n'))
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    ['mine', ...lines].join('\n'),
+    undefined,
+  )
 })
 
 it('sends an answer alone that comes right after text for the draft', async () => {
@@ -411,7 +511,7 @@ it('sends an answer alone that comes right after text for the draft', async () =
     text: 'the answer',
     attachments: [],
   })
-  expect(onTextChange).toHaveBeenLastCalledWith('a pick')
+  expect(onTextChange).toHaveBeenLastCalledWith('a pick', undefined)
 })
 
 it("shows Claude Code's own mode in place of iii's", async () => {

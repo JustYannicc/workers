@@ -20,8 +20,9 @@ import {
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
 import { markComposerUsed } from '@/lib/composer-insert'
-import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
+import { isNoMessage } from '@/lib/slash-lists'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
@@ -33,6 +34,7 @@ import {
 } from '../../ChatSettingsSheet'
 import { focusProjectControl } from '../../ComposerFolderButton'
 import { ComposerModelPicker } from '../../ComposerModelPicker'
+import { CiteDraftContext } from '../../cites/context'
 import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
@@ -50,6 +52,8 @@ import { useSendLock } from '../send-lock/use-send-lock'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
+import { SkillPhraseCard } from './SkillPhraseCard'
+import { tellCommands } from './skill-phrases'
 import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
 
@@ -94,6 +98,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     setSettingsPage(page)
     setSettingsOpen(true)
   }, [])
+  // The narrowest panes keep the model picker in the settings sheet only: a
+  // request to open it opens that.
+  const { openRequest } = models
+  const answered = useRef(openRequest)
+  useEffect(() => {
+    if (answered.current === openRequest) return
+    answered.current = openRequest
+    const picker = shellRef.current?.querySelector('.composer-mobile-model')
+    if (picker && getComputedStyle(picker).display === 'none') {
+      openSettings('settings')
+    }
+  }, [openRequest, openSettings])
 
   const lock = useSendLock(chat.sessionId)
   const sendLocked = lock?.on === true
@@ -106,6 +122,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       return animateComposerHeight(slotRef.current, editor.view.dom)
     }
   }, [editor])
+  const { harness } = chat
+  const { slash } = host.commands
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    tellCommands(editor.view, (text) => isNoMessage(text, harness, slash ?? []))
+  }, [editor, harness, slash])
 
   const submit = () =>
     state.submit(() => {
@@ -145,8 +167,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     () => ({ attachments: state.files, openFile }),
     [state.files, openFile],
   )
-  const ownHarness =
-    chat.harness && chat.harness !== DEFAULT_HARNESS_ID ? chat.harness : null
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
     : send.streaming
@@ -210,29 +230,46 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { permissions, memory } = options
   const oneRow = phone && chat.compact === true
 
+  const { change } = state
+  const sendRef = useRef(submit)
+  useLayoutEffect(() => {
+    sendRef.current = submit
+  })
+  const cites = useMemo(
+    () => ({
+      change,
+      remove: (id: string) => editorRef.current?.takeChipBack(id),
+      send: () => sendRef.current(),
+      focus: () => editorRef.current?.focus(),
+    }),
+    [change],
+  )
   const draftEditor = (
-    <DraftEditor
-      ref={editorRef}
-      onEditor={setEditor}
-      initialText={host.draft.initialText ?? ''}
-      initialChips={host.draft.initialAttachments ?? []}
-      placeholder={placeholder}
-      {...(suggestion && suggestionPlaceholder(suggestion, acceptSuggestion))}
-      ariaLabel={chat.inputLabel ?? 'message composer'}
-      disabled={state.blocked}
-      autoFocus={chat.autoFocus && !state.blocked}
-      chips={chips}
-      keys={{
-        sendKey,
-        sendLocked,
-        submit,
-        menu: (event) => menuRef.current?.onKey(event) ?? false,
-        history: state.history,
-      }}
-      onChange={state.onEditorChange}
-      onPaste={state.onPaste}
-      onCopy={state.onCopy}
-    />
+    <CiteDraftContext.Provider value={cites}>
+      <DraftEditor
+        ref={editorRef}
+        chatId={chat.sessionId}
+        onEditor={setEditor}
+        initialText={host.draft.initialText ?? ''}
+        initialChips={host.draft.initialAttachments ?? []}
+        placeholder={placeholder}
+        {...(suggestion && suggestionPlaceholder(suggestion, acceptSuggestion))}
+        ariaLabel={chat.inputLabel ?? 'message composer'}
+        disabled={state.blocked}
+        autoFocus={chat.autoFocus && !state.blocked}
+        chips={chips}
+        keys={{
+          sendKey,
+          sendLocked,
+          submit,
+          menu: (event) => menuRef.current?.onKey(event) ?? false,
+          history: state.history,
+        }}
+        onChange={state.onEditorChange}
+        onPaste={state.onPaste}
+        onCopy={state.onCopy}
+      />
+    </CiteDraftContext.Provider>
   )
   const sendButton = (
     <SendButton
@@ -409,11 +446,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ref={menuRef}
           editor={editor}
           frameRef={cardRef}
-          harness={ownHarness}
+          harness={chat.harness}
           compact={capabilities.compact}
           commands={host.commands}
           search={files.search}
         />
+        <SkillPhraseCard editor={editor} />
         <div
           ref={cardRef}
           className={cn(

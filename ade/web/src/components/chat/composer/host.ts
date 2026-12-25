@@ -34,7 +34,10 @@
  */
 import type { ReactNode } from 'react'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import type {
+  DraftAttachmentChange,
+  DraftPlaces,
+} from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { PermissionNote } from '@/lib/chat-permissions'
@@ -44,6 +47,7 @@ import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { SlashCommand } from '@/lib/slash-commands'
 import type {
   Attachment,
   ModelId,
@@ -57,6 +61,7 @@ import type { FolderRequest } from '../ComposerFolderButton'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
+import type { QueuedForEdit } from '../queue-history'
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -64,6 +69,8 @@ import type { HarnessChoice } from '../model-picker/types'
  */
 export interface ComposerSubmitPayload {
   text: string
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
   attachments: Attachment[]
 }
 
@@ -99,14 +106,14 @@ export interface ComposerChatHost {
 export interface ComposerDraftHost {
   initialText?: string
   /**
-   * One with an `offset` goes back to that place in the text: a message that
-   * could not be sent. The place is for the mount only, so the composer then
-   * reports its files without it (reason `hydrate`).
+   * One with an `offset` goes back to that place in the text. The place is
+   * for the mount only: from then on `onTextChange` says where each stands.
    */
   initialAttachments?: Attachment[]
   /** What the host learned about chips since: server ids, bytes, thumbnails. */
   syncedAttachments?: Attachment[]
-  onTextChange: (text: string) => void
+  /** `places`: where each chip stands in `text` (UTF-16), by chip id. */
+  onTextChange: (text: string, places?: DraftPlaces) => void
   onAttachmentsChange: (
     attachments: Attachment[],
     change: DraftAttachmentChange,
@@ -153,11 +160,13 @@ export interface ComposerModelsHost {
 }
 
 /**
- * What the `@` menu offers besides files. The `/` menu reads its own list, for
+ * What the `@` menu offers besides files, and the `/` commands the chat carries
+ * out itself. The rest of the `/` menu comes from `useSlashEntries`, for
  * `chat.harness` and with `/compact` when `chat.capabilities` has it.
  */
 export interface ComposerCommandsHost {
   functions?: FunctionEntry[]
+  slash?: readonly SlashCommand[]
   /** Where worker mention searches (`@kanban:…`) are asked from. */
   mentionContext?: MentionSearchContext
 }
@@ -233,7 +242,7 @@ export interface ComposerQueueHost {
    * Editable messages, oldest first. When the one being edited is no longer
    * here, it was delivered: drop the copy, or it is sent twice.
    */
-  messages: Array<{ id: string; text: string; attachments: Attachment[] }>
+  messages: QueuedForEdit[]
   /** Send the edit, or remove the message (`null`). */
   onEdit: (id: string, payload: ComposerSubmitPayload | null) => void
   /** Take it out of the queue; `false` = it stayed or already went: drop the copy. */

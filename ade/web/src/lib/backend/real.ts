@@ -24,10 +24,12 @@ import {
 } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import { parseCiteBlock, readCites } from '@/lib/cites/message'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { SKILL_PREFIX } from '@/lib/slash-search'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -107,6 +109,14 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
 }
 
 export function toHarnessSendError(err: unknown): Error {
+  // The harness wrote this refusal for the person.
+  const refusal = parseProjectError(err)
+  if (
+    (refusal?.code === 'clear_refused' || refusal?.code === 'goal_refused') &&
+    refusal.message
+  ) {
+    return new Error(refusal.message)
+  }
   return err instanceof Error ? err : new Error(errText(err))
 }
 
@@ -222,16 +232,21 @@ export function buildMessageInput(
   // at that point, so the transcript keeps where it was (placement.ts); the
   // harness turns each into its `<attachment>` note in place.
   const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
+  const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
+  // Another harness's agent reads a message that starts with `/` as a command
+  // of its own, and `/skill:` is none: the skill's text goes first there.
+  const skillLeads = prompt.trimStart().startsWith(SKILL_PREFIX)
   return {
     role: 'user' as const,
     content: [
+      ...(skillLeads ? blocks : []),
       // Images last: the text says what was asked, and a provider that trims
       // content to fit its own window should drop pixels before the question.
       // The other file references sit between: they cost the model nothing
       // (the harness strips them) and belong with the text that describes
       // the same files.
       ...lead,
-      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...(skillLeads ? [] : blocks),
       ...rest,
       ...attachedImages,
     ],
@@ -289,6 +304,7 @@ async function buildSendRequest(
     provider,
     idempotency_key: messageId,
     ...(opts?.harness ? { harness: opts.harness } : {}),
+    ...(opts?.freshSession ? { fresh_session: true } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,
@@ -325,6 +341,7 @@ export function buildLockedSendRequest(
       opts?.attachedFiles ?? [],
     ),
     idempotency_key: messageId,
+    ...(opts?.freshSession ? { fresh_session: true } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       metadata: { session_id: sessionId, message_id: messageId },
@@ -347,7 +364,9 @@ async function realQueueMessage(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   const req = await buildSendRequest(prompt, model, sessionId, messageId, opts)
-  await sendTurn(client, req)
+  await sendTurn(client, req).catch((err) => {
+    throw toHarnessSendError(err)
+  })
 }
 
 /**
@@ -583,16 +602,25 @@ async function realListQueued(
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId)
-  return (status?.queued ?? []).map((row) => ({
-    id: row.entry_id,
-    text: (row.message.content ?? [])
-      .filter((b) => b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text)
-      .join('\n'),
-    queuedAt: row.queued_at,
-    channel: row.channel,
-    origin: row.origin,
-  }))
+  return (status?.queued ?? []).map((row) => {
+    const texts = (row.message.content ?? []).flatMap((b) =>
+      b.type === 'text' && typeof b.text === 'string' ? [b.text] : [],
+    )
+    const cited = texts.map(parseCiteBlock)
+    const { text, attachments } = readCites(
+      row.entry_id,
+      texts.filter((_, i) => !cited[i]).join('\n'),
+      cited.filter((cite) => cite !== null),
+    )
+    return {
+      id: row.entry_id,
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      queuedAt: row.queued_at,
+      channel: row.channel,
+      origin: row.origin,
+    }
+  })
 }
 
 async function realConnected(): Promise<void> {

@@ -19,6 +19,7 @@ export const GENERAL_ANCHOR = {
   sendKey: 'settings-general-send-key',
   composer: 'settings-general-composer',
   folderRow: 'settings-general-folder-row',
+  skillPhrases: 'settings-general-skill-phrases',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -144,6 +145,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'They stay there after a chat has started.',
     keywords: ['folder', 'branch', 'worktree', 'directory', 'row', 'composer'],
     anchor: A.folderRow,
+  },
+  {
+    key: 'skillPhrases',
+    label: 'Skill phrases',
+    trail: ['Chat'],
+    description: 'Words in your message take a skill along.',
+    keywords: ['skills', 'triggers', 'babysit', 'highlight', 'composer'],
+    anchor: A.skillPhrases,
   },
 ]
 
