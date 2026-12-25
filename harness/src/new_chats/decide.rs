@@ -3,9 +3,10 @@
 use serde_json::{Map, Value};
 
 use super::fit::{Fitted, fit};
+use super::level::{self, Level};
 use super::setting::{NewChats, Selection, own_default};
 use super::usage::{self, OutOfUsage};
-use super::{NewChatModelResponse, Skipped, Source, Why, level};
+use super::{NewChatModelResponse, Skipped, Source, Why};
 use crate::deps::Deps;
 use crate::functions::harnesses::{self, HarnessModelsRequest, HarnessState, III};
 use crate::projects::Project;
@@ -155,8 +156,16 @@ async fn stand_in(
     };
     let mut fitted = runs(deps, fallback).await.map_err(not)?;
     let same_harness = fallback.harness == selection.harness;
-    if !same_harness && !fitted.follows && !level::is_full(deps, at.session_id).await {
-        return Err(not(Why::Permissions));
+    if !same_harness {
+        // Without the gate a level sets nothing, in no harness.
+        let safe = match level::of(deps, at.session_id).await {
+            Some(Level::Full) => true,
+            Some(Level::Asks) => fitted.follows,
+            None => false,
+        };
+        if !safe {
+            return Err(not(Why::Permissions));
+        }
     }
     let options = &mut fitted.selection.options;
     options.retain(|pick| !fitted.modes.contains(&pick.id));

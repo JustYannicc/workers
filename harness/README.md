@@ -1647,8 +1647,8 @@ starts, too.
 
 The fallback never asks for less than the chat would have. It brings no mode of
 its own; in the same harness the default's goes on. Another harness is taken
-only where it goes by the chat's permission level (`capabilities.mode_follows`),
-or where the chat is on Full in approval-gate. Else the default runs, and
+only where approval-gate says the chat's permission level, and that is Full or
+the harness goes by it (`capabilities.mode_follows`). Else the default runs, and
 `skipped` has the fallback with `permissions`.
 
 An agent's mode decides what it asks before it acts, so it is set through the

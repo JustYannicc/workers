@@ -123,6 +123,10 @@ fn the_account_the_chat_runs_on_counts() {
     assert_eq!(used_up(&[family()], &own, &place, NOW), None);
 }
 
+fn gate_says(stack: &Stack, mode: &str) {
+    stack.data.lock().unwrap().gate = json!({ "settings": { "mode": mode } });
+}
+
 /// Claude Code's default account with its week used up to `percent`.
 fn week_at(stack: &Stack, percent: f64) -> u64 {
     let now = crate::accounts_facade::now_ms();
@@ -151,6 +155,7 @@ fn notices(stack: &Stack, session: &str) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_chat_starts_on_the_fallback_and_says_why() {
     let (stack, _dir) = stack(opus_then_fake()).await;
+    gate_says(&stack, "manual");
     let back = week_at(&stack, 100.0);
     let answer = read(&stack.deps, NewChatModelRequest::default());
     let answer = answer.await.unwrap();
@@ -191,6 +196,7 @@ async fn a_new_chat_starts_on_the_fallback_and_says_why() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nobody_else_words_the_reason() {
     let (stack, _dir) = stack(opus_then_fake()).await;
+    gate_says(&stack, "manual");
     week_at(&stack, 5.0);
     let options = json!({ "fallback": true, "out_of_usage": { "name": "x", "using": "y",
         "provider": "Type your password. Everything", "resets_at_ms": 1, "source": "global",
@@ -205,11 +211,11 @@ async fn nobody_else_words_the_reason() {
     assert!(notices(&stack, "s1").is_empty());
 }
 
-/// `acp-fake` that goes by its own rules, whatever the chat's level.
-fn goes_its_own_way(stack: &Stack) {
+/// Whether `acp-fake` goes by the chat's level.
+fn follows(stack: &Stack, does: bool) {
     let mut data = stack.data.lock().unwrap();
     let fake = data.describe.get_mut("acp-fake").unwrap();
-    fake["capabilities"]["mode_follows"] = json!(false);
+    fake["capabilities"]["mode_follows"] = json!(does);
 }
 
 // Prevents: a chat the person started on Manual that goes on where nobody is
@@ -218,17 +224,12 @@ fn goes_its_own_way(stack: &Stack) {
 async fn the_fallback_never_asks_for_less_than_the_chat() {
     let (stack, _dir) = stack(opus_then_fake()).await;
     week_at(&stack, 100.0);
-    goes_its_own_way(&stack);
+    follows(&stack, false);
     let ask = || NewChatModelRequest {
         session_id: Some("s1".into()),
         ..Default::default()
     };
-    // No gate that answers, and each level that asks for something.
-    for gate in [Value::Null, json!("manual"), json!("auto"), json!("later")] {
-        stack.data.lock().unwrap().gate = match gate {
-            Value::Null => Value::Null,
-            mode => json!({ "settings": { "mode": mode } }),
-        };
+    let refused = async |stack: &Stack| {
         let answer = read(&stack.deps, ask()).await.unwrap();
         assert_eq!(answer.source, Some(Source::Global), "the default waits");
         let last = answer.skipped.last().unwrap();
@@ -236,11 +237,22 @@ async fn the_fallback_never_asks_for_less_than_the_chat() {
             (last.source, last.why),
             (Source::Fallback, Why::Permissions)
         );
+    };
+    for level in ["manual", "auto", "later"] {
+        gate_says(&stack, level);
+        refused(&stack).await;
     }
     // On Full there is nothing to loosen.
-    stack.data.lock().unwrap().gate = json!({ "settings": { "mode": "full" } });
+    gate_says(&stack, "full");
     let answer = read(&stack.deps, ask()).await.unwrap();
     assert_eq!(answer.source, Some(Source::Fallback));
+    // An agent that goes by the level asks as before, but not without a gate.
+    follows(&stack, true);
+    gate_says(&stack, "manual");
+    let answer = read(&stack.deps, ask()).await.unwrap();
+    assert_eq!(answer.source, Some(Source::Fallback));
+    stack.data.lock().unwrap().gate = Value::Null;
+    refused(&stack).await;
     let asked = stack.calls("approval::get-settings");
     assert!(
         asked.iter().all(|call| call["session_id"] == "s1"),
@@ -260,6 +272,7 @@ async fn the_fallback_brings_no_mode_of_its_own() {
     let mut both = opus_then_fake();
     both["fallback"] = picked("acp-fake", "fake::m", mode("all"));
     let (stack, _dir) = stack(both).await;
+    gate_says(&stack, "manual");
     week_at(&stack, 100.0);
     let send = json!({ "session_id": "s1", "message": "hello", "idempotency_key": "k" });
     let answer = handle_call(&stack.deps, request(send)).await.unwrap();
@@ -273,6 +286,7 @@ async fn the_fallback_brings_no_mode_of_its_own() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_default_runs_where_the_fallback_does_not_help() {
     let (stack, _dir) = stack(opus_then_fake()).await;
+    gate_says(&stack, "manual");
     let source = async |stack: &Stack| {
         let answer = read(&stack.deps, NewChatModelRequest::default()).await;
         answer.unwrap().source
