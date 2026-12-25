@@ -1577,6 +1577,20 @@ fn on(s: &Started, chat: &str) {
     s.host.answer(GATE, settings);
 }
 
+/// What the harness is told of a new chat: left out where its permission mode
+/// sets nothing.
+async fn told_to_follow(s: &Started) -> bool {
+    let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+    let capabilities = described.await.unwrap()["capabilities"].clone();
+    match capabilities.get("mode_follows") {
+        Some(follows) => {
+            assert_eq!(follows, true);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Each mode the agent was given, in order.
 fn given(s: &Started) -> Vec<String> {
     let sets = logged(s, "session/set_config_option");
@@ -1621,6 +1635,7 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
         );
         let own = ["read-only", LOCKED].contains(&start);
         assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
+        assert_eq!(told_to_follow(&s).await, !own, "{chat}, {start}");
         assert_eq!(view["chosen"], false);
     }
 }
@@ -1655,6 +1670,7 @@ async fn a_written_out_auto_allow_leaves_the_agents_mode_alone() {
         assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
         assert_eq!(given(&s), Vec::<String>::new(), "{level}");
         assert_eq!(get(&s, "s1").await["mode_follows"], false);
+        assert!(!told_to_follow(&s).await, "{level}");
     }
 }
 
@@ -1759,6 +1775,11 @@ async fn a_picked_mode_and_the_entrys_win_over_the_chats() {
         .unwrap();
     run(&s, "s1", "t2").await;
     assert_eq!(given(&s), ["agent-full-access", "workspace-write"]);
+    // One chat's pick says nothing about the next chat.
+    set(&s, "s1", "mode", json!("agent-full-access"))
+        .await
+        .unwrap();
+    assert!(told_to_follow(&s).await);
 
     let s = following(
         codex("agent"),
@@ -1769,6 +1790,7 @@ async fn a_picked_mode_and_the_entrys_win_over_the_chats() {
     run(&s, "s1", "t1").await;
     assert_eq!(given(&s), ["agent-full-access"]);
     assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    assert!(!told_to_follow(&s).await);
 }
 
 #[tokio::test]
@@ -1786,6 +1808,7 @@ async fn without_the_gate_or_codexs_modes_the_agent_keeps_its_own() {
     run(&s, "s1", "t1").await;
     assert_eq!(given(&s), Vec::<String>::new());
     assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    assert!(!told_to_follow(&s).await);
 }
 
 #[tokio::test]
@@ -2128,6 +2151,7 @@ async fn fxs_mode_follows_the_chats_and_is_never_loosened() {
         let view = get(&s, "s1").await;
         assert_eq!(value(&view, "mode"), wanted, "{chat}, {start}");
         assert_eq!(view["mode_follows"], true, "{chat}, {start}");
+        assert!(told_to_follow(&s).await, "{chat}, {start}");
     }
 }
 
@@ -2148,6 +2172,7 @@ async fn a_later_fx_keeps_the_mode_its_person_saved() {
         let view = get(&s, "s1").await;
         assert_eq!(value(&view, "mode"), "auto");
         assert_eq!(view["mode_follows"], false);
+        assert!(!told_to_follow(&s).await, "{chat}");
         // What the person picks there is theirs to change.
         set(&s, "s1", "mode", json!("ask")).await.unwrap();
         run(&s, "s1", "t2").await;
@@ -2205,6 +2230,7 @@ async fn kiros_autopilot_follows_the_chat_and_goes_back() {
         assert_eq!(value(&view, "autopilot"), off_value);
         assert_eq!(value(&view, "mode"), "kiro_default");
         assert_eq!(view["mode_follows"], true);
+        assert!(told_to_follow(&s).await, "{program}");
         // Auto asks too.
         on(&s, "auto");
         run(&s, "s1", "t2").await;
@@ -2228,6 +2254,7 @@ async fn an_agent_of_kiros_leaves_autopilot_to_the_chat_and_a_picked_autopilot_w
         let agent = ("mode".to_string(), json!("planner"));
         let off = ("autopilot".to_string(), off_value);
         assert_eq!(sent(&s), [agent, off]);
+        assert!(told_to_follow(&s).await);
 
         let view = set(&s, "s1", "autopilot", on_value.clone()).await.unwrap();
         assert_eq!(view["asks"], true);
@@ -2270,6 +2297,7 @@ async fn a_written_out_auto_allow_leaves_autopilot_alone_and_so_does_one_that_is
     on(&s, "manual");
     run(&s, "s1", "t1").await;
     assert!(sent(&s).is_empty());
+    assert!(!told_to_follow(&s).await);
 
     let (_dir, other) = as_program("other");
     let more = select("autopilot", "on", &["on", "off", "careful"]);
@@ -2277,6 +2305,7 @@ async fn a_written_out_auto_allow_leaves_autopilot_alone_and_so_does_one_that_is
     run(&s, "s1", "t1").await;
     assert!(sent(&s).is_empty());
     assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    assert!(!told_to_follow(&s).await);
 }
 
 /// An agent that lists its models only with an update after a model was set,

@@ -34,7 +34,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   written out leave its mode alone, and so does an engine without
   approval-gate. If approval-gate goes away, a chat whose mode it had set
   counts as Manual. Other agents
-  keep their own mode. The options view has a new `mode_follows`.
+  keep their own mode. The options view has a new `mode_follows`, and
+  `harness::describe` a capability of that name for new chats.
 - **The chat's permission mode sets Kiro's Autopilot too,** by the same
   rules, and the mode of fx 0.0.13. On Manual fx asks and Autopilot is off;
   on Auto fx reviews its own calls and Autopilot is off; on Full both keep

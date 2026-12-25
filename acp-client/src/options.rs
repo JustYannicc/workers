@@ -327,6 +327,31 @@ async fn chat_mode(host: &dyn Host, session_id: &str) -> Option<ChatMode> {
     }
 }
 
+/// Whether a new chat's permission mode sets the agent's: what the view says
+/// as `mode_follows`, before there is a session or a pick.
+pub(crate) fn follows_new_chats(
+    entry: &AgentEntry,
+    cache: Option<&AgentCache>,
+    setting: AutoAllow,
+) -> bool {
+    let Some(cache) = cache.filter(|_| setting.chat_sets_mode()) else {
+        return false;
+    };
+    let modes = Modes::of(entry, [cache]);
+    let ruled = modes.id(cache);
+    if entry.mode.is_some() && ruled == cache.mode_id() {
+        return false;
+    }
+    let options = cache.chat_options();
+    let ruled = options
+        .iter()
+        .find(|option| Some(&option.id) == ruled.as_ref());
+    ruled.is_some_and(|option| {
+        let start = option.current.as_ref();
+        modes.given(ChatMode::Manual, option, start).is_some()
+    })
+}
+
 /// The permission mode that sets the agent's: `chat`, or `Manual` when
 /// approval-gate is gone and the chat's mode set the agent's before, whose
 /// session may start again in a mode that asks nobody.
