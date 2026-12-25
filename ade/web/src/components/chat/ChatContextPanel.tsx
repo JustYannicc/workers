@@ -47,6 +47,7 @@ import {
 } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
+import { MergeWhenReadyItem } from '@/components/pull-request/MergeWhenReadyItem'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -161,6 +162,7 @@ import {
   newestOpenFirst,
   unlinkItem,
 } from '@/lib/linked-items'
+import { mergeWhenReady } from '@/lib/merge-when-ready'
 import { requestPanelOpen } from '@/lib/panel-context'
 import {
   builtOn,
@@ -238,7 +240,7 @@ import { ScriptMenuItems } from './ScriptMenuItems'
 import { ScriptsRow } from './ScriptsRow'
 import { ServersSection, serversOfChat } from './ServersSection'
 import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
-import { useMergeWhenReady } from './use-merge-when-ready'
+import { useMergeQuestion } from './use-merge-question'
 import {
   type PullRequestTask,
   usePullRequestTasks,
@@ -890,13 +892,20 @@ export function ChatContextPanel({
     busy(pr, true)
     setPrError(null)
     try {
-      const asks = action === 'merge-when-ready' || action === 'merge'
-      if (asks) mergeAskedOn.current.set(pullRequestKey(pr), pr.merge)
-      const error = asks
-        ? await askToMerge(gh, pr, action === 'merge')
+      // It opens its question, and reads the list again after a yes.
+      if (action === 'merge') {
+        mergeAskedOn.current.set(pullRequestKey(pr), pr.merge)
+        const problem = await askToMerge(gh, pr)
+        if (problem) setPrError(`#${pr.number}: ${problem}`)
+        return
+      }
+      const merges = action === 'merge-when-ready'
+      const error = merges
+        ? pr.merge && (await mergeWhenReady(gh, pr, pr.merge))
         : await runPullRequestAction(gh, pr, action)
       if (error) setPrError(`#${pr.number}: ${error}`)
-      else if (!asks) rereadPrs()
+      // A refused merge was about a row that may be old by now.
+      if (!error || merges) rereadPrs()
     } finally {
       busy(pr, false)
     }
@@ -919,7 +928,7 @@ export function ChatContextPanel({
     })
   // The question stays as it was asked; what the rows learn meanwhile can
   // only take the answer away.
-  const { ask: askToMerge, dialog: mergeDialog } = useMergeWhenReady(
+  const { ask: askToMerge, dialog: mergeDialog } = useMergeQuestion(
     rereadPrs,
     (asked, subject) => {
       const key = pullRequestKey(asked)
@@ -1884,6 +1893,7 @@ export function ChatContextPanel({
                         : undefined
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
+                    canMerge={next?.kind === 'merge' && !next.blocked}
                     canWrite={ghVia !== null}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
@@ -1895,6 +1905,7 @@ export function ChatContextPanel({
                         : openExternal(`${pr.url}/files`)
                     }
                     onAction={(action) => void actOnPr(pr, action)}
+                    announce={announce}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
                     linked={linkedPrIds.has(githubPullRequestId(pr))}
                     onDismiss={
@@ -2873,11 +2884,13 @@ type PrAction = MenuAction | 'merge'
 function PullRequestMenu({
   pr,
   busy,
+  canMerge,
   canWrite,
   autoFix,
   autoFixAvailable,
   onViewChanges,
   onAction,
+  announce,
   onAutoFix,
   linked,
   onDismiss,
@@ -2895,11 +2908,14 @@ function PullRequestMenu({
   onShow?: () => void
   pr: PullRequestRow
   busy: boolean
+  /** The row's button merges it now. */
+  canMerge: boolean
   canWrite: boolean
   autoFix: boolean
   autoFixAvailable: boolean
   onViewChanges: () => void
   onAction: (action: MenuAction) => void
+  announce: (text: string) => void
   onAutoFix: (on: boolean) => void
   onDismiss?: () => void
 }) {
@@ -2915,9 +2931,10 @@ function PullRequestMenu({
       </span>
     ) : null
   const autoFixReason = autoFixAvailable ? null : 'needs gh'
-  const mergeReason = !canWrite ? 'needs gh' : draft ? 'draft' : null
+  // The second click on "Merge when ready" closes it, not every click there.
+  const [open, setOpen] = useState(false)
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -2925,7 +2942,8 @@ function PullRequestMenu({
               <Pressable
                 className={uiClasses.treeItemAction}
                 aria-label={`Actions for ${pr.repo}#${pr.number}`}
-                disabled={busy}
+                // Not `disabled`: the closing menu gives it the focus back.
+                aria-busy={busy || undefined}
                 onClick={(event) => event.stopPropagation()}
               >
                 <EllipsisVertical aria-hidden />
@@ -2958,13 +2976,13 @@ function PullRequestMenu({
           <>
             <DropdownMenuSeparator />
             {newChatTask ? (
-              <DropdownMenuItem onSelect={newChatTask.onSelect}>
+              <DropdownMenuItem disabled={busy} onSelect={newChatTask.onSelect}>
                 <MessagesSquare aria-hidden className="size-4 text-ink-faint" />
                 {newChatTask.label}
               </DropdownMenuItem>
             ) : null}
             {onWatch ? (
-              <DropdownMenuItem onSelect={onWatch}>
+              <DropdownMenuItem disabled={busy} onSelect={onWatch}>
                 <Eye aria-hidden className="size-4 text-ink-faint" />
                 Watch for changes
               </DropdownMenuItem>
@@ -2980,25 +2998,20 @@ function PullRequestMenu({
               Auto-fix
               {reason('fix', autoFixReason)}
             </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem
-              box
-              checked={pr.autoMerge}
-              disabled={!canWrite || draft || busy}
-              aria-label="Merge when ready"
-              aria-describedby={mergeReason ? `${ids}-merge` : undefined}
-              // Turning it on opens a question, which takes the menu's place.
-              closeOnClick={!pr.autoMerge}
-              onCheckedChange={(on) =>
-                onAction(
-                  on === true ? 'merge-when-ready' : 'cancel-merge-when-ready',
-                )
-              }
-            >
-              Merge when ready
-              {reason('merge', mergeReason)}
-            </DropdownMenuCheckboxItem>
+            <MergeWhenReadyItem
+              pr={pr}
+              canWrite={canWrite}
+              canMerge={canMerge}
+              busy={busy}
+              onTurnOn={() => {
+                setOpen(false)
+                onAction('merge-when-ready')
+              }}
+              onTurnOff={() => onAction('cancel-merge-when-ready')}
+              announce={announce}
+            />
             <DropdownMenuItem
-              disabled={!canWrite}
+              disabled={!canWrite || busy}
               onSelect={() => onAction(draft ? 'ready' : 'draft')}
             >
               {draft ? (

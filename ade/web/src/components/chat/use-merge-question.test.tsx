@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it } from 'vitest'
 import type { GhRunner } from '@/lib/chat-aside'
-import { useMergeWhenReady } from './use-merge-when-ready'
+import { useMergeQuestion } from './use-merge-question'
 
 let root: Root | undefined
 afterEach(() => {
@@ -23,13 +23,15 @@ it('asks about one pull request at a time, whichever answer comes first', async 
         headRefName: 'feature',
         headRefOid: `${number}`.repeat(10),
         baseRefName: 'main',
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
       }
       const stdout = JSON.stringify(args[1] === 'checks' ? [] : pull)
       waiting.push(() => resolve({ exitCode: 0, stdout, stderr: '' }))
     })
-  let ask: ReturnType<typeof useMergeWhenReady>['ask'] | undefined
+  let ask: ReturnType<typeof useMergeQuestion>['ask'] | undefined
   function Panel() {
-    const merge = useMergeWhenReady(
+    const merge = useMergeQuestion(
       () => {},
       () => null,
     )

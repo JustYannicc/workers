@@ -399,19 +399,32 @@ describe('Merge', () => {
     expect(wrote()[0]).toContain('--rebase --match-head-commit')
   })
 
-  it.each([
-    [{ can: { merge: false } }, 'This account may not merge there.'],
-    [{ queue: true }, 'main takes pull requests through a merge queue.'],
-  ])('asks nothing where it could not go in: %o', async (over, words) => {
+  it('asks nothing where this account may not merge', async () => {
     github.item = {
-      pull: { base: 'main', methods: ['squash'], queue: false, ...over },
-      can: { merge: true },
-      ...('can' in over ? over : {}),
+      pull: { base: 'main', methods: ['squash'], queue: false },
+      can: { merge: false },
     }
     await render({ capabilities: { pullRequestItem: true } })
     await press('Merge #9')
     expect(question()).toBeNull()
-    expect(section()?.textContent).toContain(words)
+    expect(section()?.textContent).toContain(
+      'This account may not merge there.',
+    )
+  })
+
+  it('goes into the merge queue where there is one, and says so', async () => {
+    github.item = {
+      pull: { base: 'main', methods: ['squash'], queue: true },
+      can: { merge: true },
+    }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('through the merge queue')
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(wrote()).toEqual([
+      'pr merge 9 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+    ])
   })
 
   it('can ask again after a read that went wrong', async () => {

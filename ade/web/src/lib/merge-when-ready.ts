@@ -17,8 +17,15 @@ import {
   type PullRequestRef,
   runGh,
 } from './chat-aside'
+import {
+  autoMergeLabel,
+  autoMergeWaits,
+  refusal,
+  sureLabel,
+} from './merge-button'
 
-export type MergeMethod = 'squash' | 'merge' | 'rebase'
+/** `queue`: the target branch has a merge queue, which has its own way. */
+export type MergeMethod = 'squash' | 'merge' | 'rebase' | 'queue'
 
 /** What the question is about. */
 export interface MergeSubject {
@@ -124,10 +131,7 @@ export async function readMergeRules(
     .catch(() => null)
   if (!item?.pull) return usual
   if (!item.can.merge) return { problem: 'This account may not merge there.' }
-  if (item.pull.queue)
-    return {
-      problem: `${item.pull.base} takes pull requests through a merge queue. "Merge when ready" in the row's menu puts it in.`,
-    }
+  if (item.pull.queue) return { method: 'queue' }
   const method = item.pull.methods.find((name): name is MergeMethod =>
     Object.hasOwn(IN_WORDS, name),
   )
@@ -138,6 +142,7 @@ const IN_WORDS: Record<MergeMethod, string> = {
   squash: 'squashed into one commit',
   merge: 'with a merge commit',
   rebase: 'its commits rebased onto it',
+  queue: 'through the merge queue there, when its turn comes',
 }
 
 /**
@@ -217,28 +222,30 @@ export async function mergeNow(
     String(pr.number),
     '-R',
     pr.repo,
-    `--${method}`,
+    // `gh` puts it into the queue, and says that the queue chooses the way.
+    ...(method === 'queue' ? ['--auto', '--squash'] : [`--${method}`]),
     '--match-head-commit',
     asked.head,
   ])
 }
 
-/** The question, with everything the answer stands for. */
-export function mergeQuestion(pr: PullRequestRef, subject: MergeSubject) {
+/** What is said before "Merge when ready" is turned on. ponytail: it
+ * squashes, as these repositories do; one that forbids it says so. */
+export function mergeQuestion(pr: PullRequestRef, { head, base }: AskedMerge) {
+  const commit = head.slice(0, 7)
   return {
-    title: `Merge ${pr.repo}#${pr.number} when it is ready?`,
-    description: [
-      `${from(subject)}, squashed into one commit unless a merge queue there does it its own way.`,
-      checksInWords(subject.checks),
-      'GitHub merges it by itself as soon as nothing it requires is missing, which can be right now. What people with write access push until then goes in too.',
-    ].join(' '),
+    /** What the second click does. */
+    question: sureLabel('turn-on-auto-merge', head, base, 'github'),
+    /** What the question leaves out. */
+    note: `Now at ${commit}, squashed.`,
+    /** All of it, before the first click too. */
+    what: `${autoMergeLabel('squash')}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}. ${autoMergeWaits('github')}`,
   }
 }
 
 /**
  * Hand it over to GitHub, if it still is what the question showed; the error
- * text, or null when it went through. ponytail: it squashes, as these
- * repositories do; one that forbids it says so.
+ * text, or null when it went through.
  */
 export async function mergeWhenReady(
   gh: GhRunner,
@@ -247,7 +254,7 @@ export async function mergeWhenReady(
 ): Promise<string | null> {
   const now = await readAgain(gh, pr, asked)
   if ('problem' in now) return now.problem
-  return runGh(gh, [
+  const error = await runGh(gh, [
     'pr',
     'merge',
     String(pr.number),
@@ -258,4 +265,5 @@ export async function mergeWhenReady(
     '--match-head-commit',
     asked.head,
   ])
+  return error && refusal('turn-on-auto-merge', error)
 }

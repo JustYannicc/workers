@@ -19,6 +19,10 @@ export interface MergeFacts {
   head: string
 }
 
+/** Nothing it requires is missing: GitHub merges it at once when told to. */
+export const nothingMissing = ({ status }: Pick<MergeFacts, 'status'>) =>
+  ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status)
+
 export type PullRequestButton =
   | { kind: 'resolve' | 'ready' | 'fix' }
   /** The agent is on it already: said in the place of Fix and Resolve. */
@@ -76,10 +80,10 @@ export function whyNoMerge(
 }
 
 const newerCommit = (head: string) =>
-  `A newer commit, ${head.slice(0, 7)}, was pushed meanwhile. Close this and look at it first.`
+  `A newer commit, ${head.slice(0, 7)}, was pushed meanwhile. Nothing was merged. Look at it first.`
 
 const otherBase = (asked: string, now: string) =>
-  `It goes into ${now} now, no longer into ${asked}. Close this and look at it first.`
+  `It goes into ${now} now, no longer into ${asked}. Nothing was merged. Look at it first.`
 
 /** The commit and the branch it goes into: what a question asked about. */
 export type AskedMerge = Pick<MergeFacts, 'head' | 'base'>
@@ -122,7 +126,7 @@ export function mergeBlocked(
     return `It builds on #${onTopOf}, which has to go in first.`
   if (status === 'BEHIND')
     return `Its branch is behind ${base} and has to be updated first.`
-  if (['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status)) return null
+  if (nothingMissing({ status })) return null
   if (review === 'REVIEW_REQUIRED') return 'A review is missing.'
   if (review === 'CHANGES_REQUESTED') return 'A reviewer asked for changes.'
   return `GitHub doesn't let it in: a rule of ${base} isn't met, or this account may not merge there.`

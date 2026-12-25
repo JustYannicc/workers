@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  mergeNow,
+  mergeNowQuestion,
   mergeQuestion,
   mergeWhenReady,
   readMergeSubject,
@@ -29,6 +31,20 @@ const answering =
       ? { exitCode: 8, stderr: '', stdout: JSON.stringify(checks) }
       : { exitCode: 1, stderr: checks ?? NONE, stdout: '' }
   }
+
+/** GitHub, with the pull request as it is now and its answer to a merge. */
+const github = (now: object | null, stderr = '') =>
+  vi.fn(async (args: string[]) =>
+    args[1] === 'merge'
+      ? { exitCode: stderr ? 1 : 0, stdout: '', stderr }
+      : {
+          exitCode: 0,
+          stdout: JSON.stringify(args[1] === 'checks' ? [] : now),
+          stderr: '',
+        },
+  )
+const merges = (gh: ReturnType<typeof github>) =>
+  gh.mock.calls.filter(([args]) => args[1] === 'merge')
 
 describe('readMergeSubject', () => {
   it('counts a cancelled check as failed', async () => {
@@ -64,11 +80,11 @@ describe('readMergeSubject', () => {
   })
 })
 
-describe('mergeQuestion', () => {
+describe('mergeNowQuestion', () => {
   const ask = async (gh: ReturnType<typeof answering>) => {
     const now = await readMergeSubject(gh, pr)
     if ('problem' in now) throw new Error(now.problem)
-    return mergeQuestion(pr, now)
+    return mergeNowQuestion(pr, now, 'squash')
   }
 
   it('tells no checks from checks nobody could read', async () => {
@@ -77,7 +93,7 @@ describe('mergeQuestion', () => {
     const skipped = await ask(answering(open, [{ bucket: 'skipping' }]))
     expect(skipped.description).toContain('Checks: 1 skipped.')
     const { title, description } = await ask(answering(open))
-    expect(title).toBe('Merge o/r#7 when it is ready?')
+    expect(title).toBe('Merge o/r#7?')
     expect(description).toContain(
       'commit abcdef0, goes from fix/till into main',
     )
@@ -97,23 +113,54 @@ describe('mergeQuestion', () => {
   })
 })
 
+describe('mergeNow', () => {
+  it('puts it into the merge queue where there is one', async () => {
+    const read = answering({
+      ...open,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+    })
+    const gh = vi.fn(async (args: string[]) => read(args))
+    await mergeNow(gh, pr, asked, 'queue')
+    expect(gh.mock.calls.at(-1)?.[0].join(' ')).toBe(
+      'pr merge 7 -R o/r --auto --squash --match-head-commit abcdef0123456789',
+    )
+  })
+})
+
+describe('mergeQuestion', () => {
+  it('names the commit, the branch, the way and what a push does', () => {
+    const { question, note, what } = mergeQuestion(pr, asked)
+    expect(question).toBe('Auto-merge into main, later pushes too?')
+    expect(note).toBe('Now at abcdef0, squashed.')
+    expect(what).toBe(
+      'Auto-merge (squash and merge): o/r#7, commit abcdef0 into main. It is merged by itself once nothing is missing. What is pushed until then goes in too.',
+    )
+  })
+})
+
 describe('mergeWhenReady', () => {
-  it('passes on what gh says when the commit is no longer the newest', async () => {
+  it('passes on what gh says, or what to look at', async () => {
     const moved = 'GraphQL: Head branch was modified. Review and try again.'
-    const read = answering(open)
-    const gh = async (args: string[]) =>
-      args[1] === 'merge'
-        ? { exitCode: 1, stdout: '', stderr: `${moved}\n` }
-        : read(args)
-    expect(await mergeWhenReady(gh, pr, asked)).toBe(moved)
+    expect(await mergeWhenReady(github(open, `${moved}\n`), pr, asked)).toBe(
+      moved,
+    )
+    expect(
+      await mergeWhenReady(github(open, 'gh failed.'), pr, asked),
+    ).toContain('Check that this repository allows auto-merge')
+    expect(await mergeWhenReady(github(open), pr, asked)).toBeNull()
   })
 
-  it('hands over nothing that goes elsewhere by now', async () => {
-    const read = answering({ ...open, baseRefName: 'release' })
-    const gh = vi.fn(async (args: string[]) => read(args))
-    expect(await mergeWhenReady(gh, pr, asked)).toContain(
-      'It goes into release now, no longer into main.',
-    )
-    expect(gh.mock.calls.some(([args]) => args[1] === 'merge')).toBe(false)
+  it.each([
+    [{ ...open, baseRefName: 'release' }, 'It goes into release now'],
+    [{ ...open, headRefOid: '1111111222' }, 'A newer commit, 1111111'],
+    [{ ...open, state: 'MERGED' }, 'It is merged already.'],
+    [{ ...open, isDraft: true }, 'It is a draft.'],
+    [{ ...open, headRefOid: '' }, 'Nothing was merged.'],
+    [null, 'Nothing was merged.'],
+  ])('hands over nothing that is %o by now', async (now, words) => {
+    const gh = github(now)
+    expect(await mergeWhenReady(gh, pr, asked)).toContain(words)
+    expect(merges(gh)).toEqual([])
   })
 })
