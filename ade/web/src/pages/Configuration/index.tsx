@@ -195,7 +195,7 @@ const CONFIGURATION_NAMES: Record<string, string> = {
   worktree: 'Worktree',
 }
 
-interface ConfigurationProps {
+export interface ConfigurationProps {
   /** Only the workspace can reveal another pane behind Settings. */
   hasWorkspace?: boolean
   theme: ThemePreference
