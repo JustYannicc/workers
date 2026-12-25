@@ -276,7 +276,13 @@ fn check_available(
     id: &str,
     max: usize,
 ) -> Result<(), String> {
-    if registry.contains_key(id) {
+    // One that a restart ended or lost gives its id free: whoever starts it again uses
+    // the same.
+    let from_before = |job: &Arc<Mutex<JobHandle>>| {
+        job.try_lock()
+            .is_ok_and(|job| job.finalized && job.record.stopped_by == Some(StoppedBy::Restart))
+    };
+    if registry.get(id).is_some_and(|job| !from_before(job)) {
         return Err(format!("job_id '{id}' already exists"));
     }
     let mut running = 0usize;

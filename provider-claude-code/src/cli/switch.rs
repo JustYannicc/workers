@@ -476,7 +476,10 @@ impl Worker {
             });
         }
         let commands = self
-            .with(id, |s| s.background.live_labels())
+            .with(id, |s| {
+                s.background.stopping(now_ms());
+                s.background.live_labels()
+            })
             .unwrap_or_default();
         stopped.commands = commands.len() as u32;
         let ended = Ended {

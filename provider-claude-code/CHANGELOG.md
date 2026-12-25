@@ -18,8 +18,9 @@
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
 - **A background task that is lost says so in the Chat.** One line with its
-  description, never its command, when nobody saw how it ended: after a crash of
-  Claude Code, say. Before, it only left the list.
+  description, never its command, when it ended with a crash of Claude Code, when
+  Claude Code was stopped to forget removed permission rules, or when nobody saw how
+  it ended. Before, it only left the list.
 - **A background command names its process groups.** An item of
   `claude-code::background::list` has `groups`, the same names
   `shell::servers::list` gives, so that a dev server Claude Code started is

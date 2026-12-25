@@ -147,6 +147,7 @@ async fn it_is_said_once_however_often_it_is_tried() {
 // saying that there is no such job.
 #[tokio::test]
 async fn a_lost_job_is_there_again_as_one_that_ended() {
+    let _gauge = jobs::GAUGE_TEST_GUARD.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = Store::open(dir.path()).await.unwrap();
     let (killed, gone) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
@@ -168,6 +169,16 @@ async fn a_lost_job_is_there_again_as_one_that_ended() {
         assert!(handle.record.finished_at_ms.is_some());
         assert!(handle.record.stderr.contains("restarted"));
     }
+
+    // Whoever starts it again can call it the same.
+    let again = crate::functions::exec_bg::spawn_host_job(
+        None,
+        Some(gone.to_string()),
+        Arc::new(crate::config::ShellConfig::default()),
+        vec!["true".into()],
+        Default::default(),
+    );
+    again.await.expect("its id is free");
 }
 
 // Prevents: the end of the worker forgetting what it ended, or telling an agent only that
@@ -175,8 +186,8 @@ async fn a_lost_job_is_there_again_as_one_that_ended() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_end_of_the_worker_keeps_what_it_ended() {
-    let _sweep = jobs::HOST_SWEEP_TEST_GUARD.lock().await;
     let _gauge = jobs::GAUGE_TEST_GUARD.lock().await;
+    let _sweep = jobs::HOST_SWEEP_TEST_GUARD.lock().await;
     let dir = tempfile::tempdir().unwrap();
     assert!(open(dir.path()).await.is_empty());
     let started = crate::functions::exec_bg::spawn_host_job(
