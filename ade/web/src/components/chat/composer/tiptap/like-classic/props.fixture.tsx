@@ -56,6 +56,7 @@ export function RichComposerFromProps(props: Props) {
     commands: {
       functions: props.functionEntries,
       mentionContext: props.mentionContext,
+      slash: props.slashCommands,
     },
     files: {
       search: props.searchFiles,
