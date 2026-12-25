@@ -224,21 +224,24 @@ export function useConfirm(): {
   React.useEffect(() => () => resolveRef.current?.(false), [])
   // ConfirmDialog closes (onOpenChange) before it reports the outcome, so
   // only onConfirm/onCancel settle the promise.
+  // The key counts among this one's dialogs, not among its neighbours.
   const dialog = (
-    <ConfirmDialog
-      key={question}
-      open={options !== null}
-      onOpenChange={(open) => {
-        if (!open) setOptions(null)
-      }}
-      title={options?.title ?? ''}
-      description={options?.description}
-      confirmLabel={options?.confirmLabel}
-      cancelLabel={options?.cancelLabel}
-      tone={options?.tone}
-      onConfirm={() => resolve(true)}
-      onCancel={() => resolve(false)}
-    />
+    <>
+      <ConfirmDialog
+        key={question}
+        open={options !== null}
+        onOpenChange={(open) => {
+          if (!open) setOptions(null)
+        }}
+        title={options?.title ?? ''}
+        description={options?.description}
+        confirmLabel={options?.confirmLabel}
+        cancelLabel={options?.cancelLabel}
+        tone={options?.tone}
+        onConfirm={() => resolve(true)}
+        onCancel={() => resolve(false)}
+      />
+    </>
   )
   return { confirm, dialog }
 }

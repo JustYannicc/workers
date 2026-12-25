@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog, type ConfirmOptions, useConfirm } from './ConfirmDialog'
 
 ;(
@@ -74,6 +74,32 @@ describe('useConfirm', () => {
     expect(document.activeElement).not.toBe(button('Anyway'))
     act(() => button('Cancel')?.click())
     await expect(second).resolves.toBe(false)
+  })
+
+  it('sits beside the dialog of another one', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const asks: Array<ReturnType<typeof useConfirm>> = []
+    function Two() {
+      asks[0] = useConfirm()
+      asks[1] = useConfirm()
+      return (
+        <>
+          {asks[0].dialog}
+          {asks[1].dialog}
+        </>
+      )
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => root.render(<Two />))
+    await act(async () => void asks[1].confirm({ title: 'Move it?' }))
+    expect(dialog()?.textContent).toContain('Move it?')
+    // React names two children with the same key.
+    expect(said).not.toHaveBeenCalled()
+    said.mockRestore()
+    await act(async () => root.unmount())
+    host.remove()
   })
 
   it('takes no half of a double click for a dangerous yes', async () => {
