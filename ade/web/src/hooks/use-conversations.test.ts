@@ -1475,6 +1475,20 @@ describe('mergeHydratedTranscript', () => {
     expect(merged.some((m) => m.role === 'function-call' && m.unloaded)).toBe(
       false,
     )
+
+    // The call ended while nobody looked: the page knows, the window does not.
+    const running = toMessages([callItem(false)]).map((m) =>
+      m.role === 'function-call' ? { ...m, running: true } : m,
+    )
+    const ended = mergeHydratedTranscript(fetched, running, [], opts)
+    expect(ended[2]).toMatchObject({
+      input: { cmd: 'ls' },
+      running: false,
+      unloaded: true,
+      resultEntryId: 'e_r1',
+    })
+    // The next reconnect keeps the reply whole: its thought and that input.
+    expect(mergeHydratedTranscript(fetched, ended, [], opts)).toEqual(ended)
   })
 
   it('lets the page stand for an entry it holds whole', () => {
