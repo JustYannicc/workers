@@ -383,6 +383,18 @@ describe('Merge', () => {
     expect(section()?.textContent).toContain(words)
   })
 
+  it('can ask again after a read that went wrong', async () => {
+    // Not what the worker answers today.
+    github.item = { pull: { base: 'main' } }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    expect(question()).toBeNull()
+    expect(section()?.textContent).toContain("Couldn't read how it stands")
+    github.item = null
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('Merge o/r#9?')
+  })
+
   it('does not merge a commit pushed since, and says so', async () => {
     await render()
     await press('Merge #9')

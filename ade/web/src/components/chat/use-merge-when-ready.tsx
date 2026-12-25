@@ -7,6 +7,7 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import type { GhRunner, PullRequestRef } from '@/lib/chat-aside'
+import { errText } from '@/lib/errors'
 import {
   type MergeMethod,
   type MergeSubject,
@@ -47,10 +48,16 @@ export function useMergeWhenReady(
   const ask = async (gh: GhRunner, pr: PullRequestRef, now = false) => {
     if (underWay.current) return null
     underWay.current = true
-    const [subject, rules] = await Promise.all([
+    const read = await Promise.all([
       readMergeSubject(gh, pr),
       now ? readMergeRules(pr) : null,
-    ])
+    ]).catch((err: unknown) => errText(err))
+    if (typeof read === 'string') {
+      // Or nothing could be asked again until the page is loaded anew.
+      underWay.current = false
+      return `Couldn't read how it stands: ${read}`
+    }
+    const [subject, rules] = read
     const problem =
       'problem' in subject
         ? subject.problem
