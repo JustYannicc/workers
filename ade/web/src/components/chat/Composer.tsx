@@ -1518,33 +1518,41 @@ export function Composer({
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MotionPressable
-              initial="rest"
-              animate="rest"
-              whileHover={reduceMotion ? undefined : 'hover'}
-              whileTap={reduceMotion ? undefined : 'pressed'}
-              variants={actionPressVariants}
-              transition={actionPressSpring}
-              onClick={onStop}
-              disabled={stopping}
-              aria-label={stopping ? 'stopping' : 'stop generating'}
-              className={cn(actionButtonClass, actionReadyClass)}
-            >
-              {stopping ? (
-                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-              ) : (
-                <Square aria-hidden className="size-4 shrink-0 fill-current" />
-              )}
-            </MotionPressable>
-          }
-        />
-        <TooltipContent side="top">
-          {stopping ? 'Stopping' : 'Stop generating'}
-        </TooltipContent>
-      </Tooltip>
+      <SendLockLatch lock={lock} sends={false}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MotionPressable
+                initial="rest"
+                animate="rest"
+                whileHover={reduceMotion ? undefined : 'hover'}
+                whileTap={reduceMotion ? undefined : 'pressed'}
+                variants={actionPressVariants}
+                transition={actionPressSpring}
+                onClick={onStop}
+                disabled={stopping}
+                aria-label={stopping ? 'stopping' : 'stop generating'}
+                className={cn(actionButtonClass, actionReadyClass)}
+              >
+                {stopping ? (
+                  <Loader2
+                    aria-hidden
+                    className="size-4 shrink-0 animate-spin"
+                  />
+                ) : (
+                  <Square
+                    aria-hidden
+                    className="size-4 shrink-0 fill-current"
+                  />
+                )}
+              </MotionPressable>
+            }
+          />
+          <TooltipContent side="top">
+            {stopping ? 'Stopping' : 'Stop generating'}
+          </TooltipContent>
+        </Tooltip>
+      </SendLockLatch>
     ) : (
       <SendLockLatch lock={lock}>
         <Tooltip>
