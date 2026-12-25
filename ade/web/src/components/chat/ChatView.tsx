@@ -5525,6 +5525,7 @@ export function ChatView({
                           chatProjects.projects.find(
                             ({ id }) => id === conversation.projectId,
                           ),
+                          runsOn === DEFAULT_HARNESS_ID,
                         )
                   }
                   onClose={() => {
