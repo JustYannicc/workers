@@ -73,11 +73,9 @@ export function ActionDialog({
         .map(({ field }) => [field, values[field]] as const)
         .filter(([, value]) => !isEmpty(value)),
     )
-    const { became, note } = await run(action, extra, about)
+    const { became, note } = await run(action, extra, about, onDone)
     // It is there already: sending it once more would say it twice.
     if (note === 'posted') setValues((now) => ({ ...now, [NOTE]: '' }))
-    if (note === 'posted' || (became === 'done' && note !== 'missing'))
-      onDone?.()
     if (became === 'done') onClose()
   }
 

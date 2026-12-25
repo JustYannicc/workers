@@ -1,21 +1,13 @@
-import { createContext, type ReactNode, use, useRef, useState } from 'react'
+import { createContext, type ReactNode, use, useEffect, useState } from 'react'
 import { runAction } from '../api/calls'
 import type { ItemAction, ItemAnswer } from '../types'
 import { ActionDialog } from './ActionDialog'
 import { opensDialog } from './allowed-actions'
 import { draftsKey } from './files/review-drafts'
-import { type Outcome, outcomeOf } from './outcome'
+import { isThere, type Outcome, outcomeOf } from './outcome'
+import { alone, setLast, useWrites } from './writes'
 
 export type Extra = Record<string, unknown>
-
-interface Done {
-  action: ItemAction
-  extra: Extra
-  about?: string
-  before: ItemAnswer
-  failure: unknown
-  outcome: Outcome
-}
 
 export interface Question {
   action: ItemAction
@@ -40,7 +32,13 @@ export interface ItemActions {
   outcome: Outcome | null
   dismiss: () => void
   /** `about`: the entry of the conversation. */
-  run: (action: ItemAction, extra?: Extra, about?: string) => Promise<Outcome>
+  run: (
+    action: ItemAction,
+    extra?: Extra,
+    about?: string,
+    /** Once it is there, however late that is known. */
+    onDone?: () => void,
+  ) => Promise<Outcome>
   /** Opens the dialog. */
   ask: (question: Question) => void
   /** Does it at once, or asks first where the action wants that. */
@@ -70,55 +68,64 @@ export function ItemActionsProvider({
   readAgain: () => Promise<ItemAnswer | null>
   children: ReactNode
 }) {
-  const [busy, setBusy] = useState<ItemAction | null>(null)
-  const [done, setDone] = useState<Done | null>(null)
+  const key = draftsKey(worker, answer.item.id)
+  const { busy, last } = useWrites(key)
   const [question, setQuestion] = useState<Question | null>(null)
-  const running = useRef(false)
 
-  const run: ItemActions['run'] = async (action, extra = {}, about) => {
-    if (running.current)
-      return {
-        became: 'refused',
-        text: 'Something else is still being done. Nothing was sent.',
-      }
-    running.current = true
-    setBusy(action)
-    setDone(null)
+  const run: ItemActions['run'] = async (action, extra = {}, about, onDone) => {
     const before = latest
-    let failure: unknown = null
-    try {
-      await runAction(action, extra)
-    } catch (error) {
-      failure = error ?? new Error('No answer came.')
+    let outcome: Outcome = {
+      became: 'refused',
+      text: 'Something else is still on its way, here or in another window. Nothing was sent.',
     }
-    const after = await readAgain()
-    const facts = { action, extra, about, before, failure }
-    const outcome = outcomeOf({ ...facts, after })
-    setDone({ ...facts, outcome })
-    setBusy(null)
-    running.current = false
+    await alone(key, action, async () => {
+      setLast(key, null)
+      let failure: unknown = null
+      let said: unknown = null
+      try {
+        said = await runAction(action, extra)
+      } catch (error) {
+        failure = error ?? new Error('No answer came.')
+      }
+      const after = await readAgain()
+      const facts = { action, extra, about, before, failure, said }
+      outcome = outcomeOf({ ...facts, after })
+      setLast(key, { ...facts, outcome, onDone })
+      if (isThere(outcome)) onDone?.()
+    })
     return outcome
   }
 
   // A later reading can still show what no answer came for.
-  const outcome =
-    done?.outcome.became === 'unsure' && latest !== done.before
-      ? outcomeOf({ ...done, after: latest })
-      : (done?.outcome ?? null)
+  const isLate = last?.outcome.became === 'unsure' && latest !== last.before
+  const outcome = isLate
+    ? outcomeOf({ ...last, after: latest })
+    : (last?.outcome ?? null)
+  const settled = isLate && outcome?.became === 'done' ? last : null
+  useEffect(() => {
+    if (!settled) return
+    setLast(key, {
+      ...settled,
+      outcome: outcomeOf({ ...settled, after: latest }),
+    })
+    // Neither the dialog nor the box may offer it once more.
+    settled.onDone?.()
+    setQuestion(null)
+  }, [settled, key, latest])
 
   const ask = (next: Question) => {
-    setDone(null)
+    setLast(key, null)
     setQuestion(next)
   }
   const value: ItemActions = {
     worker,
     answer,
     service,
-    drafts: draftsKey(worker, answer.item.id),
+    drafts: key,
     moved,
     busy,
     outcome,
-    dismiss: () => setDone(null),
+    dismiss: () => setLast(key, null),
     run,
     ask,
     start: (action, about) => {

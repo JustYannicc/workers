@@ -1,6 +1,7 @@
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { CircleDot, GitPullRequest, RefreshCw } from '@iii-workers/icons'
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef } from 'react'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
 import {
@@ -11,6 +12,7 @@ import {
 } from '@/components/ui/PageChrome'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
+import { lookAgain } from './api/fresh'
 import { useItemSources, useItemsChange, useItemWorkers } from './api/queries'
 import { ItemDetail } from './detail/ItemDetail'
 import { ItemsList } from './list/ItemsList'
@@ -44,7 +46,7 @@ export default function ItemsPage({
 }: ItemsPageProps) {
   const queries = useQueryClient()
   const { workers, isPending, error, refetch } = useItemWorkers()
-  const { sources, failed } = useItemSources(kind, workers)
+  const { sources, failed } = useItemSources(kind, workers, visible)
   useItemsChange(kind, workers, visible)
   const reading = useIsFetching({ queryKey: ['items'] }) > 0
   const [open, setOpen] = usePaneState<ItemRow | null>(
@@ -54,8 +56,33 @@ export default function ItemsPage({
   const [shellRef, narrow] = useContainerNarrow(NARROW)
   const { title, icon: Icon } = PAGES[kind]
 
+  // In a narrow pane the item takes the list's place, and the other way round:
+  // the keyboard goes along instead of staying on something hidden.
+  const place = useRef<HTMLDivElement>(null)
+  const keepShell = useCallback(
+    (node: HTMLDivElement | null) => {
+      place.current = node
+      shellRef(node)
+    },
+    [shellRef],
+  )
+  const openId = open?.id ?? null
+  const before = useRef(openId)
+  useEffect(() => {
+    const closed = before.current
+    before.current = openId
+    if (closed === openId) return
+    const next = openId
+      ? narrow && '[data-item-pane]'
+      : `[data-item-id="${CSS.escape(closed ?? '')}"]`
+    if (next)
+      place.current
+        ?.querySelector<HTMLElement>(next)
+        ?.focus({ preventScroll: true })
+  }, [openId, narrow])
+
   return (
-    <PageShell ref={shellRef}>
+    <PageShell ref={keepShell}>
       <PageHeader
         icon={<Icon />}
         title={title}
@@ -63,9 +90,7 @@ export default function ItemsPage({
           <IconButton
             label="Look again"
             disabled={reading || workers.length === 0}
-            onClick={() =>
-              void queries.invalidateQueries({ queryKey: ['items'] })
-            }
+            onClick={() => void lookAgain(queries, ['items'])}
           >
             <RefreshCw className={cn(reading && 'motion-safe:animate-spin')} />
           </IconButton>
@@ -108,7 +133,11 @@ export default function ItemsPage({
               />
             </PageMain>
             {open ? (
-              <PageMain>
+              <PageMain
+                data-item-pane=""
+                tabIndex={-1}
+                aria-label={`${open.label} ${open.title}`}
+              >
                 <ItemDetail
                   key={open.id}
                   worker={open.worker}

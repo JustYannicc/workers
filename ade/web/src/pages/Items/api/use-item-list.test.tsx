@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { Item, ListAnswer, ListRequest, Problem } from '../types'
+import { lookAgain } from './fresh'
+import { useItemSources, useItemsChange } from './queries'
+import { useItemList } from './use-item-list'
+
+const mocks = vi.hoisted(() => ({
+  callWorker: vi.fn(),
+  tell: undefined as undefined | ((event: { items: string[] }) => void),
+}))
+vi.mock('./calls', async (original) => ({
+  ...(await original<typeof import('./calls')>()),
+  callWorker: mocks.callWorker,
+}))
+vi.mock('@/lib/observe-events', () => ({
+  subscribeObserved: async (_: string, __: object, tell: typeof mocks.tell) => {
+    mocks.tell = tell
+    return () => {}
+  },
+}))
+
+const item = (key: string, scope = 'quay/tide'): Item => ({
+  id: `pull_request:code.example/${scope}#${key}`,
+  kind: 'pull_request',
+  provider: 'made-up',
+  host: 'code.example',
+  scope,
+  key,
+  label: `#${key}`,
+  url: `https://code.example/${scope}/${key}`,
+  title: key,
+  state: { category: 'open' },
+  created_at: '2026-12-01T00:00:00Z',
+  updated_at: '2026-12-01T00:00:00Z',
+})
+const answer = (more: Partial<ListAnswer> = {}): ListAnswer => ({
+  items: [],
+  problems: [],
+  read_at: '2026-12-02T00:00:00Z',
+  refresh_after_ms: 60_000,
+  ...more,
+})
+
+let list: ReturnType<typeof useItemList>
+let first: ListAnswer
+let sources: object[]
+const WORKERS = ['a']
+function List() {
+  useItemsChange('pull_request', WORKERS, true)
+  useItemSources('pull_request', WORKERS, true)
+  list = useItemList({ kind: 'pull_request' }, WORKERS, true)
+  return null
+}
+const asked = (name = 'list') =>
+  mocks.callWorker.mock.calls
+    .filter(([, called]) => called === name)
+    .map(([, , input]) => input as ListRequest)
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+const keys = () => list.rows.map(({ key }) => key)
+
+let root: Root
+let queries: QueryClient
+beforeEach(async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  sources = []
+  first = answer({ items: [item('1')], next: 'p2' })
+  mocks.callWorker
+    .mockReset()
+    .mockImplementation(async (_, name: string, input: ListRequest) =>
+      name === 'sources'
+        ? { sources }
+        : input.cursor
+          ? answer({ items: [item('2')] })
+          : first,
+    )
+  queries = new QueryClient()
+  root = createRoot(document.createElement('div'))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  queries.clear()
+  focusManager.setFocused(undefined)
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+const show = async () => {
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <List />
+      </QueryClientProvider>,
+    ),
+  )
+  await pass(10)
+}
+
+it('asks only for the first page again, until its rows change', async () => {
+  await show()
+  await act(async () => list.loadMore())
+  await pass(10)
+  expect(keys()).toEqual(['1', '2'])
+  mocks.callWorker.mockClear()
+  await pass(5 * 60_000)
+  expect(asked().map(({ cursor }) => cursor)).toEqual(Array(5).fill(undefined))
+
+  // A new one moves the border between the pages.
+  first = answer({ items: [item('3')], next: 'p2' })
+  await pass(60_000)
+  expect(asked().at(-1)?.cursor).toBe('p2')
+})
+
+it('keeps the rows of a place that can’t be read, and says every problem', async () => {
+  first = answer({ items: [item('1'), item('9', 'quay/gone')] })
+  await show()
+  const problem = (place: string): Problem => ({
+    code: 'not_found',
+    message: 'Not there.',
+    place,
+  })
+  first = answer({
+    items: [item('1')],
+    problems: [problem('quay/gone'), problem('quay/other')],
+  })
+  await pass(60_000)
+  expect(keys()).toEqual(['1', '9'])
+  expect(list.late).toHaveLength(1)
+  first = answer({ problems: [problem('quay/gone'), problem('quay/other')] })
+  await pass(60_000)
+  expect(keys()).toEqual(['1', '9'])
+  expect(list.problems.map(({ place }) => place)).toEqual([
+    'quay/gone',
+    'quay/other',
+  ])
+})
+
+it('reads nothing on an event while nobody sees it, and does on coming back', async () => {
+  await show()
+  mocks.callWorker.mockClear()
+  await act(async () => focusManager.setFocused(false))
+  mocks.tell?.({ items: [item('1').id] })
+  await pass(1_000)
+  expect(asked()).toHaveLength(0)
+  await act(async () => focusManager.setFocused(true))
+  await pass(10)
+  expect(asked()).toHaveLength(1)
+})
+
+it('asks the service itself only when somebody presses for it', async () => {
+  await show()
+  expect(asked()[0].fresh).toBeUndefined()
+  await act(async () => lookAgain(queries, ['items']))
+  await pass(10)
+  expect(asked().at(-1)?.fresh).toBe(true)
+  await pass(60_000)
+  expect(asked().at(-1)?.fresh).toBeUndefined()
+})
+
+it('notices that somebody has signed in', async () => {
+  const source = { id: 's', kinds: ['pull_request'] }
+  sources = [{ ...source, problem: { code: 'not_signed_in', message: '' } }]
+  await show()
+  sources = [source]
+  await pass(60_000)
+  expect(asked('sources')).toHaveLength(2)
+  await pass(10 * 60_000)
+  expect(asked('sources')).toHaveLength(2)
+})

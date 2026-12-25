@@ -34,6 +34,7 @@ export function EditButton({
         variant="quiet"
         aria-label={label}
         aria-disabled={why ? true : undefined}
+        aria-description={why}
         disabled={!!busy}
         onClick={why ? undefined : onClick}
       >

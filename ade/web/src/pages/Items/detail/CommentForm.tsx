@@ -44,8 +44,7 @@ export function CommentForm({
   }
   const send = async () => {
     if (!ready) return
-    const { became } = await run(comment, { ...values, [field]: text.trim() })
-    if (became === 'done') sent()
+    await run(comment, { ...values, [field]: text.trim() }, undefined, sent)
   }
   return (
     <form

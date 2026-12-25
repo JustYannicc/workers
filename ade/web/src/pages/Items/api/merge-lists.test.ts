@@ -53,7 +53,7 @@ it('keeps the rows of a worker that fails, with why and since when', () => {
   const merged = mergeLists([
     {
       parts: [
-        { worker: 'a', failed, kept: answer([item('1')]) },
+        { worker: 'a', failed: [failed], kept: answer([item('1')]) },
         { worker: 'b', answer: answer([item('2')]) },
       ],
     },
@@ -63,17 +63,6 @@ it('keeps the rows of a worker that fails, with why and since when', () => {
   expect(merged.late).toEqual([
     { worker: 'a', since: '2026-01-03T00:00:00Z', problem: failed },
   ])
-})
-
-it('forgets a failed "Load more" once the next try went on', () => {
-  const failed = { code: 'timeout', message: 'It took too long.' } as const
-  const pages = [
-    { parts: [{ worker: 'a', answer: answer([item('1')]) }] },
-    { parts: [{ worker: 'a', failed }] },
-  ]
-  expect(mergeLists(pages).problems).toEqual([{ ...failed, worker: 'a' }])
-  const later = { parts: [{ worker: 'a', answer: answer([item('2')]) }] }
-  expect(mergeLists([...pages, later]).problems).toEqual([])
 })
 
 it('says a problem once, however many pages repeat it', () => {

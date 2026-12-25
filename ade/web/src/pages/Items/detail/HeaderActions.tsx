@@ -82,6 +82,7 @@ function PrimaryAction() {
     <Button
       size="xs"
       aria-disabled={why ? true : undefined}
+      aria-description={why}
       disabled={!!busy}
       onClick={why ? undefined : () => start(action)}
     >
@@ -123,6 +124,7 @@ function ApproveAction({ onFinishReview }: { onFinishReview: () => void }) {
       size="xs"
       variant="secondary"
       aria-disabled={why ? true : undefined}
+      aria-description={why}
       disabled={!!busy}
       onClick={why ? undefined : () => ask({ action: approve, filled: {} })}
     >

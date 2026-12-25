@@ -23,6 +23,7 @@ export function ResolveButton({ thread }: { thread: Talk }) {
       size="xs"
       variant="quiet"
       aria-disabled={why ? true : undefined}
+      aria-description={why}
       disabled={!!busy}
       onClick={why ? undefined : () => start(resolve, thread.id)}
     >
@@ -45,6 +46,7 @@ function AnswerForm({ thread }: { thread: Talk }) {
         size="xs"
         variant="quiet"
         aria-disabled={why ? true : undefined}
+        aria-description={why}
         onClick={why ? undefined : () => setOpened(true)}
       >
         Answer
@@ -54,14 +56,10 @@ function AnswerForm({ thread }: { thread: Talk }) {
   }
   const send = async () => {
     if (!text.trim() || busy || why) return
-    const { became } = await run(
-      answer,
-      { [textField(answer)]: text.trim() },
-      thread.id,
-    )
-    if (became !== 'done') return
-    clearDraft(drafts, thread.id, text)
-    setOpened(false)
+    await run(answer, { [textField(answer)]: text.trim() }, thread.id, () => {
+      clearDraft(drafts, thread.id, text)
+      setOpened(false)
+    })
   }
   return (
     <form

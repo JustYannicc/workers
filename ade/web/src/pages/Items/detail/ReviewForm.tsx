@@ -54,10 +54,11 @@ export function ReviewForm({
         })
         return onSent()
       }
-      const { became } = await run(action, extra)
+      const { became } = await run(action, extra, undefined, () => {
+        dropComments(drafts, sent)
+        if (step === steps.at(-1)) clearDraft(drafts, REVIEW, text)
+      })
       if (became !== 'done') return
-      dropComments(drafts, sent)
-      if (step === steps.at(-1)) clearDraft(drafts, REVIEW, text)
     }
     onSent()
   }

@@ -3,7 +3,8 @@ import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
-import { useItemList, type WorkerSource } from '../api/queries'
+import type { WorkerSource } from '../api/queries'
+import { useItemList } from '../api/use-item-list'
 import type { ItemKind, ItemRow, Problem } from '../types'
 import { EmptyList, ListGhost } from './EmptyList'
 import { placeNames } from './FiltersMenu'
@@ -70,7 +71,7 @@ export function ItemsList({
     askedWorkers,
     visible,
   )
-  const pages = list.data?.pages ?? []
+  const { pages, isLoadingMore, moreFailed, hasMore, loadMore } = list
   const isAnswered = !list.isPlaceholderData && query === view.query
 
   const [seen, setSeen] = useState(NOTHING_SEEN)
@@ -130,12 +131,6 @@ export function ItemsList({
     return its ? sourceName(its, sources) : row.host
   }
 
-  const { isFetchingNextPage: isLoadingMore, hasNextPage } = list
-  const loadMore = () => void list.fetchNextPage()
-  const lastPage = pages.length > 1 ? pages[pages.length - 1] : undefined
-  const moreFailed =
-    !isLoadingMore &&
-    !!lastPage?.parts.some(({ failed, kept }) => failed && !kept)
   const clear = () => setView(cleared(kind, view))
 
   return (
@@ -180,7 +175,7 @@ export function ItemsList({
               serviceOf={serviceOf}
               onSelect={onSelect}
             />
-            {hasNextPage ? (
+            {hasMore ? (
               <div className="flex flex-col items-center gap-1.5 px-3 pt-4 text-xs text-ink-faint">
                 {moreFailed ? (
                   <p role="alert">
@@ -222,7 +217,7 @@ export function ItemsList({
             reason={emptyReason(pages, lines.length, isNarrowed(view))}
             query={typed.text}
             onClear={clear}
-            onLoadMore={hasNextPage && !isLoadingMore ? loadMore : undefined}
+            onLoadMore={hasMore && !isLoadingMore ? loadMore : undefined}
             onRetry={() => void list.refetch()}
           />
         )}

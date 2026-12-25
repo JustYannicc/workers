@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act as settle } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { ItemAnswer } from '../types'
+import { act, answerWith, said } from './detail.fixtures'
+import { COMMENT, useDraft } from './drafts'
+import { useEarlierTalk } from './earlier-talk'
+import { draftsKey, readDrafts, setAnswer } from './files/review-drafts'
+import { ItemActionsProvider, useItemActions } from './item-actions'
+import { NOTE } from './outcome'
+import { alone } from './writes'
+
+const calls = vi.hoisted(() => ({ runAction: vi.fn(), callWorker: vi.fn() }))
+vi.mock('../api/calls', async (original) => ({
+  ...(await original<typeof import('../api/calls')>()),
+  ...calls,
+}))
+
+const comment = act('comment')
+const KEY = draftsKey('made-up', answerWith().item.id)
+const LOST = { code: 'timeout', message: 'No answer in 30 seconds.' }
+
+function Box() {
+  const { run, ask, outcome, busy } = useItemActions()
+  const [text, setText] = useDraft(KEY, COMMENT)
+  const done = () => setText('')
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void run(comment, { body: text }, undefined, done)}
+      >
+        send
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          ask({ action: act('close', { asks: true }), filled: {} })
+        }
+      >
+        close it
+      </button>
+      <output>{busy ? 'on its way' : outcome?.text}</output>
+    </>
+  )
+}
+
+let root: Root
+let queries: QueryClient
+let now: ItemAnswer
+async function show(latest: ItemAnswer) {
+  now = latest
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemActionsProvider
+          worker="made-up"
+          answer={latest}
+          latest={latest}
+          service="Harbor"
+          moved={null}
+          readAgain={async () => now}
+        >
+          <Box />
+        </ItemActionsProvider>
+      </QueryClientProvider>,
+    ),
+  )
+}
+const press = (name: string) =>
+  settle(async () => {
+    const all = [...document.querySelectorAll('button')]
+    all
+      .filter((node) => node.textContent === name)
+      .at(-1)
+      ?.click()
+  })
+const shown = () => document.querySelector('output')?.textContent
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  localStorage.clear()
+  calls.runAction.mockReset().mockResolvedValue({})
+  queries = new QueryClient()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+afterEach(async () => {
+  await settle(async () => root.unmount())
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+})
+
+it('lets no second write in while one is on its way, from wherever', async () => {
+  let end = () => {}
+  calls.runAction.mockReturnValue(
+    new Promise<void>((resolve) => {
+      end = resolve
+    }),
+  )
+  await show(answerWith())
+  await press('send')
+  expect(shown()).toBe('on its way')
+  const other = vi.fn(async () => {})
+  expect(await alone(KEY, comment, other)).toBe(false)
+  expect(other).not.toHaveBeenCalled()
+  await settle(async () => end())
+  expect(await alone(KEY, comment, other)).toBe(true)
+})
+
+it('still says what became of it after another item was open', async () => {
+  let fail = (_: unknown) => {}
+  calls.runAction.mockReturnValue(
+    new Promise((_, reject) => {
+      fail = reject
+    }),
+  )
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Looks right'))
+  await press('send')
+  await settle(async () => root.render(null))
+  await settle(async () => fail(LOST))
+  await show(now)
+  expect(shown()).toContain('may have been done')
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Looks right')
+
+  // It arrived after all: the box is emptied, so it can't go out twice.
+  const body = { markup: 'markdown', value: 'Looks right' }
+  await show(answerWith({ talk: [said('mine', { body })] }))
+  expect(readDrafts(KEY).answers[COMMENT]).toBeUndefined()
+})
+
+it('closes the question once it turns out to be done', async () => {
+  calls.runAction.mockRejectedValue(LOST)
+  await show(answerWith())
+  await press('close it')
+  await settle(async () =>
+    document.querySelector<HTMLElement>('[type=submit]')?.click(),
+  )
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+    'may have been done',
+  )
+  await show(answerWith({}, { state: { category: 'closed' } }))
+  expect(document.querySelector('[role=dialog]')).toBeNull()
+  expect(calls.runAction).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a comment the answer says was not sent', async () => {
+  calls.runAction.mockResolvedValue({
+    unchanged: true,
+    note: 'It was closed already.',
+  })
+  let outcome: unknown
+  function Close() {
+    const { run } = useItemActions()
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          void run(act('close'), { [NOTE]: 'Not needed' }).then((became) => {
+            outcome = became
+          })
+        }
+      >
+        with a comment
+      </button>
+    )
+  }
+  await settle(async () =>
+    root.render(
+      <ItemActionsProvider
+        worker="made-up"
+        answer={answerWith()}
+        latest={answerWith()}
+        service="Harbor"
+        moved={null}
+        readAgain={async () =>
+          answerWith({}, { state: { category: 'closed' } })
+        }
+      >
+        <Close />
+      </ItemActionsProvider>,
+    ),
+  )
+  await press('with a comment')
+  expect(outcome).toMatchObject({
+    note: 'missing',
+    text: 'Nothing had to be changed. It was closed already. Your comment was not sent.',
+  })
+})
+
+it('reads earlier parts again once something was said', async () => {
+  let talk: ReturnType<typeof useEarlierTalk>
+  function Said({ answer }: { answer: ItemAnswer }) {
+    talk = useEarlierTalk('made-up', answer)
+    return null
+  }
+  const ids = () => talk.talk.map(({ id, resolved }) => `${id} ${resolved}`)
+  const part = (resolved: boolean) => ({
+    talk: [said('old', { resolved })],
+    earlier: null,
+  })
+  calls.callWorker.mockResolvedValue(part(false))
+  const newest = [said('new', { resolved: false })]
+  await settle(async () =>
+    root.render(<Said answer={answerWith({ talk: newest, earlier: 'p' })} />),
+  )
+  await settle(async () => talk.readEarlier())
+  expect(ids()).toEqual(['old false', 'new false'])
+
+  calls.callWorker.mockResolvedValue(part(true))
+  const later = [...newest, said('answer', { resolved: false })]
+  await settle(async () =>
+    root.render(<Said answer={answerWith({ talk: later, earlier: 'p' })} />),
+  )
+  expect(ids()).toEqual(['old true', 'new false', 'answer false'])
+
+  // All of it is there now: what was deleted meanwhile goes.
+  await settle(async () =>
+    root.render(<Said answer={answerWith({ talk: later })} />),
+  )
+  expect(ids()).toEqual(['new false', 'answer false'])
+})

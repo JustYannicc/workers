@@ -6,9 +6,10 @@ import { Button } from '@/components/shadcn/button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
 import { problemOf } from '../api/calls'
-import { useItem, useItemSources } from '../api/queries'
+import { lookAgain } from '../api/fresh'
+import { itemKey, useItem, useItemSources } from '../api/queries'
 import { SharedHints } from '../list/hint'
-import type { ItemRow, Problem } from '../types'
+import type { ItemAnswer, ItemRow, Problem } from '../types'
 import { Clock, useNow } from './Ago'
 import { DetailGhost, RowCrumbs } from './Ghosts'
 import { IssueDetail } from './IssueDetail'
@@ -115,7 +116,11 @@ export function ItemDetail({
   } = useItem(worker, id, visible)
   const { answer, moved, load } = useSeenCommit(latest)
   const item = answer?.item ?? row
-  const { sources } = useItemSources(item?.kind ?? 'pull_request', [worker])
+  const { sources } = useItemSources(
+    item?.kind ?? 'pull_request',
+    [worker],
+    visible,
+  )
   const service =
     sources.find(
       ({ host, provider }) => host === item?.host && provider === item.provider,
@@ -128,7 +133,7 @@ export function ItemDetail({
     failed,
     reading: isFetching,
     visible,
-    onRefresh: () => void refetch(),
+    onRefresh: () => void lookAgain(queries, itemKey(worker, id)),
     onLoad: load,
     onClose,
   }
@@ -144,10 +149,12 @@ export function ItemDetail({
             moved={moved}
             readAgain={async () => {
               void queries.invalidateQueries({
-                queryKey: ['items', 'files', worker, id],
+                queryKey: ['items', 'threads', worker, id],
               })
-              const { isSuccess, data } = await refetch()
-              return isSuccess ? data : null
+              const queryKey = itemKey(worker, id)
+              await lookAgain(queries, queryKey)
+              const state = queries.getQueryState<ItemAnswer>(queryKey)
+              return state?.status === 'success' ? (state.data ?? null) : null
             }}
           >
             {answer.item.kind === 'issue' ? (

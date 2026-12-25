@@ -79,6 +79,17 @@ export function showsIt(
   }
 }
 
+interface WriteAnswer {
+  /** A sentence for the person, though it ended well. */
+  note?: string | null
+  /** It was so already; a comment sent along isn't there. */
+  unchanged?: boolean | null
+}
+
+/** There now: what was written for it can go from its box. */
+export const isThere = ({ became, note }: Outcome) =>
+  note === 'posted' || (became === 'done' && note !== 'missing')
+
 /**
  * What became of a write, from its failure and from the item as it is now.
  * A write is never done twice, so this has to be plain about what isn't known.
@@ -89,6 +100,7 @@ export function outcomeOf({
   before,
   after,
   failure,
+  said,
   about,
 }: {
   action: ItemAction
@@ -97,10 +109,31 @@ export function outcomeOf({
   /** `null` when it couldn't be read again. */
   after: ItemAnswer | null
   failure: unknown
+  /** What the function answered. */
+  said?: unknown
   about?: string
 }): Outcome {
   const { done, label } = wordsOf(action)
-  if (failure === null) return { became: 'done', text: done }
+  if (failure === null) {
+    const { note, unchanged } = (said ?? {}) as WriteAnswer
+    if (!note && !unchanged) return { became: 'done', text: done }
+    const comment = text(extra[NOTE])
+    // Of two steps one can fail, or both were no longer needed.
+    const isMissing =
+      !!comment &&
+      (unchanged === true || (!!after && !isNew(comment, before, after)))
+    return {
+      became: 'done',
+      text: [
+        unchanged ? 'Nothing had to be changed.' : done,
+        note,
+        isMissing ? 'Your comment was not sent.' : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      ...(isMissing ? { note: 'missing' as const } : {}),
+    }
+  }
   const problem = problemOf(failure)
   const shows = after && showsIt(action, extra, before, after, about)
   const comment = text(extra[NOTE])

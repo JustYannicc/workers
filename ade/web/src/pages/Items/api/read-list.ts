@@ -1,0 +1,100 @@
+import type { Item, ListAnswer, ListRequest, Problem } from '../types'
+import { callWorker, problemOf } from './calls'
+import type { ListPage, WorkerPage } from './merge-lists'
+
+/** Where each worker goes on; `null` when it has no more. */
+export type Cursors = Record<string, string | null>
+
+const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** Whether a problem is about the place, or the account, of a row. */
+function isAbout({ place, account }: Problem, item: Item): boolean {
+  if (place)
+    return [item.scope, `${item.host}/${item.scope}`].some((name) =>
+      sameWord(name, place),
+    )
+  return !!account && !!item.account && sameWord(account, item.account)
+}
+
+/**
+ * An answer with problems, and the rows it had before of what couldn't be
+ * read this time: they aren't gone, only unread.
+ */
+function withKept(
+  worker: string,
+  answer: ListAnswer,
+  kept: ListAnswer | undefined,
+): WorkerPage {
+  const { items, problems } = answer
+  if (!kept || problems.length === 0) return { worker, answer }
+  // Nothing but problems: what was there is still the better news.
+  if (items.length === 0) return { worker, failed: problems, kept }
+  const known = new Set(items.map(({ id }) => id))
+  const unread = kept.items.filter(
+    (item) =>
+      !known.has(item.id) && problems.some((problem) => isAbout(problem, item)),
+  )
+  if (unread.length === 0) return { worker, answer }
+  return {
+    worker,
+    answer: {
+      ...answer,
+      items: [...items, ...unread],
+      late: answer.late ?? {
+        since: kept.late?.since ?? kept.read_at,
+        problem: problems[0],
+      },
+    },
+  }
+}
+
+/** One page of the list from every worker that has more. */
+export async function readPage(
+  request: ListRequest,
+  workers: readonly string[],
+  cursors: Cursors,
+  before: ListPage | undefined,
+): Promise<ListPage> {
+  const parts = await Promise.all(
+    workers
+      .filter((worker) => cursors[worker] !== null)
+      .map(async (worker): Promise<WorkerPage> => {
+        const cursor = cursors[worker]
+        const had = before?.parts.find((part) => part.worker === worker)
+        const kept = had?.answer ?? had?.kept
+        try {
+          const answer = await callWorker<ListAnswer>(worker, 'list', {
+            ...request,
+            ...(cursor ? { cursor } : {}),
+          })
+          return withKept(worker, answer, kept)
+        } catch (error) {
+          return { worker, failed: [problemOf(error)], kept }
+        }
+      }),
+  )
+  return { parts }
+}
+
+/** The place after a page, or nothing when every worker is through. */
+export function cursorsAfter(
+  page: ListPage,
+  workers: readonly string[],
+): Cursors | undefined {
+  const next: Cursors = Object.fromEntries(
+    workers.map((worker) => {
+      const part = page.parts.find((one) => one.worker === worker)
+      return [worker, (part?.answer ?? part?.kept)?.next ?? null]
+    }),
+  )
+  return Object.values(next).some(Boolean) ? next : undefined
+}
+
+/** A worker failed there, and has nothing older to show. */
+export const isUnread = (page: ListPage | undefined) =>
+  !!page?.parts.some(({ failed, kept }) => failed && !kept)
+
+export const idsOf = (page: ListPage | undefined): string[] =>
+  (page?.parts ?? []).flatMap(({ answer, kept }) =>
+    ((answer ?? kept)?.items ?? []).map(({ id }) => id),
+  )

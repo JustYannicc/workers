@@ -1,13 +1,12 @@
 import {
-  type InfiniteData,
-  keepPreviousData,
-  type QueryKey,
+  focusManager,
+  type Query,
   useInfiniteQuery,
   useQueries,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { useEffect, useMemo } from 'react'
+import { useEffect } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { subscribeObserved } from '@/lib/observe-events'
 import type {
@@ -15,12 +14,12 @@ import type {
   ItemAnswer,
   ItemKind,
   ItemsChanged,
-  ListAnswer,
-  ListRequest,
   Source,
 } from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
-import { type ListPage, mergeLists, type WorkerPage } from './merge-lists'
+import { takeFresh } from './fresh'
+import type { ListPage } from './merge-lists'
+import { idsOf } from './read-list'
 
 const ROOT = 'items'
 const NO_WORKERS: string[] = []
@@ -46,13 +45,35 @@ export interface WorkerSource extends Source {
   worker: string
 }
 
+interface SourcesAnswer {
+  sources: Source[]
+}
+
+const hasProblem = ({
+  data,
+  error,
+}: {
+  data?: SourcesAnswer
+  error: unknown
+}) => !!error || !!data?.sources.some(({ problem }) => problem)
+
 /** The accounts and hosts of one kind of item. */
-export function useItemSources(kind: ItemKind, workers: readonly string[]) {
+export function useItemSources(
+  kind: ItemKind,
+  workers: readonly string[],
+  visible: boolean,
+) {
   return useQueries({
     queries: workers.map((worker) => ({
       queryKey: [ROOT, 'sources', worker],
-      queryFn: () => callWorker<{ sources: Source[] }>(worker, 'sources'),
+      queryFn: () => callWorker<SourcesAnswer>(worker, 'sources'),
       staleTime: 5 * 60_000,
+      // Somebody signs in elsewhere and comes back: the page has to notice.
+      refetchOnWindowFocus: ({ state }: Query<SourcesAnswer>) =>
+        hasProblem(state) ? 'always' : true,
+      refetchInterval: ({ state }: Query<SourcesAnswer>) =>
+        visible && hasProblem(state) ? 60_000 : false,
+      enabled: visible,
     })),
     combine: (results) => ({
       isPending: results.some((result) => result.isPending),
@@ -70,101 +91,29 @@ export function useItemSources(kind: ItemKind, workers: readonly string[]) {
   })
 }
 
-/** Where each worker goes on; `null` when it has no more. */
-type Cursors = Record<string, string | null>
-
-/**
- * One list over all workers. Asks no sooner than they say, and nothing while
- * nobody sees it. A worker that fails keeps its rows and says why.
- */
-export function useItemList(
-  request: Omit<ListRequest, 'cursor' | 'fresh'>,
-  workers: readonly string[],
-  visible: boolean,
-) {
-  const queries = useQueryClient()
-  const queryKey: QueryKey = [ROOT, 'list', request, workers]
-  const query = useInfiniteQuery({
-    queryKey,
-    initialPageParam: {} as Cursors,
-    queryFn: async ({ pageParam }): Promise<ListPage> => {
-      const before = queries.getQueryData<InfiniteData<ListPage>>(queryKey)
-      const parts = await Promise.all(
-        workers
-          .filter((worker) => pageParam[worker] !== null)
-          .map(async (worker): Promise<WorkerPage> => {
-            const cursor = pageParam[worker]
-            // What it had for this very place, not just any older answer.
-            const at = before?.pageParams.findIndex(
-              (cursors) => (cursors as Cursors)[worker] === cursor,
-            )
-            const had = before?.pages[at ?? -1]?.parts.find(
-              (part) => part.worker === worker,
-            )
-            const kept = had?.answer ?? had?.kept
-            try {
-              const answer = await callWorker<ListAnswer>(worker, 'list', {
-                ...request,
-                ...(cursor ? { cursor } : {}),
-              })
-              // Nothing but problems: what was there is still the better news.
-              if (
-                answer.items.length === 0 &&
-                answer.problems.length > 0 &&
-                kept?.items.length
-              )
-                return { worker, failed: answer.problems[0], kept }
-              return { worker, answer }
-            } catch (error) {
-              return { worker, failed: problemOf(error), kept }
-            }
-          }),
-      )
-      return { parts }
-    },
-    getNextPageParam: (last, _pages, asked): Cursors | undefined => {
-      const next: Cursors = Object.fromEntries(
-        workers.map((worker) => {
-          const part = last.parts.find((one) => one.worker === worker)
-          if (!part) return [worker, null]
-          const { answer, kept } = part
-          // A failed "Load more" goes on from the same place.
-          if (!answer && !kept) return [worker, asked[worker] ?? null]
-          return [worker, (answer ?? kept)?.next ?? null]
-        }),
-      )
-      return Object.values(next).some(Boolean) ? next : undefined
-    },
-    enabled: visible && workers.length > 0,
-    placeholderData: keepPreviousData,
-    refetchInterval: ({ state }) =>
-      visible && state.data
-        ? mergeLists(state.data.pages).refreshAfterMs
-        : false,
-    refetchOnWindowFocus: true,
-    staleTime: 15_000,
-    retry: false,
-  })
-  const merged = useMemo(
-    () => mergeLists(query.data?.pages ?? []),
-    [query.data],
-  )
-  return { ...query, ...merged }
-}
+export const itemKey = (worker: string, id: string) => [
+  ROOT,
+  'item',
+  worker,
+  id,
+]
 
 const LIVE_STATES = new Set(['open', 'draft'])
 
 /** One item. A merged or closed one asks nothing more by itself. */
 export function useItem(worker: string, id: string, visible: boolean) {
+  const queryKey = itemKey(worker, id)
   return useQuery({
-    queryKey: [ROOT, 'item', worker, id],
-    queryFn: () => callWorker<ItemAnswer>(worker, 'read', { id }),
+    queryKey,
+    queryFn: () =>
+      callWorker<ItemAnswer>(worker, 'read', { id, ...takeFresh(queryKey) }),
     enabled: visible,
     refetchInterval: ({ state }) =>
       visible && state.data && LIVE_STATES.has(state.data.item.state.category)
         ? Math.max(state.data.refresh_after_ms, 15_000)
         : false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: ({ state }) =>
+      !state.data || LIVE_STATES.has(state.data.item.state.category),
     staleTime: 15_000,
     retry: false,
   })
@@ -238,12 +187,26 @@ export function useItemsChange(
     const changed = new Set<string>()
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = () => {
-      void queries.invalidateQueries({ queryKey: [ROOT, 'list'] })
+      const isIn = (page: ListPage | undefined) =>
+        idsOf(page).some((id) => changed.has(id))
+      // Behind another window or tab it is only marked: coming back reads it.
+      const refetchType = focusManager.isFocused() ? 'active' : 'none'
       void queries.invalidateQueries({
-        predicate: ({ queryKey: [root, what, , id] }) =>
-          root === ROOT &&
-          (what === 'item' || what === 'files') &&
-          (changed.has('') || changed.has(String(id))),
+        refetchType,
+        predicate: ({ queryKey, state }) => {
+          const [root, what, , id] = queryKey
+          if (root !== ROOT) return false
+          if (what === 'list')
+            return (
+              Object.keys(id as object).length === 0 ||
+              isIn(state.data as ListPage | undefined)
+            )
+          // The patches of a commit don't change; what is said about them does.
+          return (
+            (what === 'item' || what === 'threads') &&
+            (changed.has('') || changed.has(String(id)))
+          )
+        },
       })
       changed.clear()
     }

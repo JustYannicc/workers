@@ -4,8 +4,8 @@ import type { ItemRow, Late, ListAnswer, Problem, ProblemCode } from '../types'
 export interface WorkerPage {
   worker: string
   answer?: ListAnswer
-  /** The call failed. `kept` is what it answered before. */
-  failed?: Problem
+  /** Nothing new could be read. `kept` is what it answered before. */
+  failed?: Problem[]
   kept?: ListAnswer
 }
 
@@ -48,20 +48,12 @@ export function mergeLists(pages: readonly ListPage[]): MergedList {
     if (!problems.has(key)) problems.set(key, { ...problem, worker })
   }
 
-  for (const [index, { parts }] of pages.entries()) {
+  for (const { parts } of pages) {
     for (const { worker, answer, failed, kept } of parts) {
-      // A failed "Load more" stays a page, though a later try went on from
-      // the same place.
-      const wentOn = () =>
-        pages
-          .slice(index + 1)
-          .some((page) =>
-            page.parts.some((part) => part.worker === worker && part.answer),
-          )
-      if (failed && (kept || !wentOn())) addProblem(worker, failed)
+      for (const problem of failed ?? []) addProblem(worker, problem)
       const shown = answer ?? kept
       if (failed && kept)
-        late.push({ worker, since: kept.read_at, problem: failed })
+        late.push({ worker, since: kept.read_at, problem: failed[0] })
       if (!shown) continue
       for (const problem of shown.problems) addProblem(worker, problem)
       if (shown.late) late.push({ ...shown.late, worker })

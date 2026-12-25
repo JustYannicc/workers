@@ -59,7 +59,11 @@ export function SaidBody({
 }) {
   const { busy, run, ask } = useItemActions()
   const [from, setFrom] = useState<string | null>(null)
-  const edit = findAction(entry.can, 'edit')
+  // Saving a cut text would lose its rest; other markup would open raw.
+  const edit =
+    entry.body?.markup === 'markdown' && !entry.body.cut
+      ? findAction(entry.can, 'edit')
+      : undefined
   const remove = findAction(entry.can, 'delete')
   const value = entry.body?.value ?? ''
   if (from !== null && edit)
