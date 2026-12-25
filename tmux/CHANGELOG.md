@@ -66,13 +66,14 @@
 
 ### Fixed
 
-- **An account's folder stays while Claude Code uses it, wherever that runs.**
+- **An account's folder stays while Claude Code uses it, in a tmux pane or not.**
   `tmux::accounts::remove` with `delete_files` counted one Claude Code per pane, by what the
   feed showed, which could be a guess (below). One in a Chat, in the background, in a terminal
   outside tmux or behind a wrapper script did not count, and its sign-in and conversations were
-  deleted under it. Every Claude Code process on the computer is now asked right before the
-  deletion, and one that can't be told keeps the folder (another user's in a pane; on macOS
-  anywhere).
+  deleted under it. Every Claude Code process the worker can see is now asked right before the
+  deletion, on Linux also one in a container, and one that can't be told keeps the folder.
+  README says which ones of other users count, and what the worker can't see: a container in a
+  virtual machine, as Docker's are on macOS.
 - **A process seen while it is still starting is looked at again.** For a moment a new process
   goes by its name while its environment is empty or still its parent's. The worker kept what
   it read then for as long as the process lived: a Claude Code pane on another account showed

@@ -350,10 +350,19 @@ when it is a real folder directly inside the accounts folder (a link is never
 followed out of it), and is refused while a sign-in from the app runs on it
 (until its Claude Code is gone), while any pane is being moved, when tmux could
 not list its panes, or while Claude Code uses it. For that the worker asks every
-Claude Code process on this computer, in a pane or not, right before it
-deletes. One that doesn't let it see its folder counts as using it. Another
-user's does so only in a pane, or anywhere on macOS, which hides where it runs
-(and one that runs there through `node`, which can't be told from any other).
+Claude Code process it can see, in a pane or not, right before it deletes.
+
+- One that doesn't let the worker see its folder counts as using it. Another
+  user's does so only in a pane, in a container, or anywhere on macOS, which
+  hides where it runs. macOS also hides that another user's `node` runs
+  Claude Code: that one isn't noticed.
+- In a container on Linux, what counts is the folder it really has there, not
+  its path. One that runs as another user there (often root) can't be told:
+  while it runs, no account's folder is deleted.
+- Docker on macOS, or in any other virtual machine, is out of sight. End a
+  Claude Code there yourself before you delete a folder you gave it.
+- So is a Claude Code that starts in the moment between the look and the
+  deletion.
 
 `only_if_signed_out: true` is for a caller that cleans up with nobody asked
 (an account made for a sign-in that never came): an account that holds a

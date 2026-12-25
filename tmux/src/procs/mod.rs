@@ -296,6 +296,49 @@ pub fn environ(pid: u32) -> Vec<String> {
     }
 }
 
+/// Whether `pid` has files of its own under the paths used here, as one in a
+/// container has (Linux). `None` when that can't be read. Blocking.
+pub fn has_own_files(pid: u32) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::has_own_files(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        Some(false)
+    }
+}
+
+/// Device and inode of what `pid`, which has files of its own, finds at
+/// `path`: the same as here for a folder both of them see. Blocking.
+pub fn file_seen_by(pid: u32, path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::file_seen_by(pid, path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, path);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Whether `pid` runs in a container, whoever it belongs to (Linux; macOS
+/// runs containers in a virtual machine, whose processes it doesn't list).
+/// Blocking.
+pub fn in_container(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::in_container(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Whether process `pid` is there, whoever it belongs to.
 pub fn exists(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {

@@ -892,11 +892,12 @@ async fn a_folder_is_deleted_only_when_no_claude_code_uses_it() {
         &command,
     ]);
     w.claude_pid(&pane).await;
-    let refused = remove().await.unwrap_err();
-    assert!(
-        refused.contains(&pane) && refused.contains("can't tell"),
-        "{refused}"
-    );
+    // One that a test beside it is just starting may be named first.
+    eventually("the refusal for the pane that can't be told", || async {
+        let refused = remove().await.err()?;
+        (refused.contains(&pane) && refused.contains("can't tell")).then_some(())
+    })
+    .await;
     assert!(folder.is_dir());
 
     // Nobody left.
