@@ -415,15 +415,17 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       onWorkingDirChange={folder.onChange}
       onThinkingLevelChange={models.onThinkingLevelChange}
       onPermissionModeChange={permissions.onChange}
-      onStash={
+      stash={
         phone && !state.blocked && !answering
-          ? () => {
-              setSettingsOpen(false)
-              stash.press()
+          ? {
+              label: state.hasContent ? 'Stash the draft' : 'Open the stash',
+              onPress: () => {
+                setSettingsOpen(false)
+                stash.press()
+              },
             }
           : undefined
       }
-      stashes={state.hasContent}
       attachDisabled={state.blocked}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={phone ? workers.controls : undefined}
@@ -487,7 +489,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 }
                 triggerAppearance="chip"
                 popoverAlign="start"
-                className="min-w-0 max-w-[55%] shrink-0"
+                // Beside the stash there is less room: no fixed share then.
+                className={
+                  stash.rows.length > 0
+                    ? 'min-w-16'
+                    : 'min-w-0 max-w-[55%] shrink-0'
+                }
               />
               <div data-project-controls="" className="contents">
                 {workers.projectControls}

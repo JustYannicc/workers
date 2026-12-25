@@ -294,7 +294,7 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
   // the same keys keeps them while the focus is in it.
   {
     id: 'composer.stash',
-    title: 'Stash the prompt, or get one back',
+    title: 'Stash the prompt, or get one back (rich text composer)',
     group: 'Chat',
     scope: 'global',
     bindings: ['Mod+S'],

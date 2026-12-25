@@ -4744,6 +4744,9 @@ export function useConversations(
     [serverEnabled, patchConversation],
   )
 
+  /** New chats whose session is being made, or was. What is saved of them here
+      goes with that, so it is not safe here any more. */
+  const gettingSessionRef = useRef(new Set<string>())
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
       const conv = conversations.find((c) => c.id === id)
@@ -4773,6 +4776,7 @@ export function useConversations(
       const harness = getChatCapabilities().harnesses
         ? (conv.harness ?? getHarnessCatalog().default)
         : DEFAULT_HARNESS_ID
+      gettingSessionRef.current.add(id)
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -4821,6 +4825,7 @@ export function useConversations(
           hydrated: false,
         }))
       } catch (err) {
+        gettingSessionRef.current.delete(id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] session::ensure failed', err)
         }
@@ -4835,6 +4840,23 @@ export function useConversations(
     ],
   )
 
+  /** The stash lets go of a prompt only once all of it is saved here, and no
+      other save is on its way that could take it away again. */
+  const settleStashed = useCallback((id: string) => {
+    if (pendingDraftRef.current?.id === id) return
+    const saved = lastSavedDraftRef.current.get(id)
+    const files = draftAttachmentsRef.current.get(id) ?? []
+    settleStashedIn(
+      id,
+      () =>
+        saved?.text === (draftTextsRef.current.get(id) ?? '') &&
+        files.every(
+          ({ attachmentId }) =>
+            attachmentId && saved.attachmentIds?.includes(attachmentId),
+        ),
+    )
+  }, [])
+
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
@@ -4847,12 +4869,15 @@ export function useConversations(
     pendingDraftRef.current = null
     if (!pending) return
     const chain = draftSaveChainRef.current
-    // Not while another save is out: that one may be about to change it.
+    // Only while no save runs: what it leaves there is not what was saved last
+    // (sending empties the draft while its words are still on their way).
     if (
       !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    )
+    ) {
+      settleStashed(pending.id)
       return
+    }
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -4872,29 +4897,22 @@ export function useConversations(
           // A text-only save leaves the server's list as it was.
           attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
         })
-        const now = lastSavedDraftRef.current.get(pending.id)
-        const files = draftAttachmentsRef.current.get(pending.id) ?? []
-        const whole =
-          now?.text === (draftTextsRef.current.get(pending.id) ?? '') &&
-          files.every(
-            ({ attachmentId }) =>
-              attachmentId && now.attachmentIds?.includes(attachmentId),
-          )
-        // Only now does the stash let go of a prompt that is back here.
-        if (whole) settleStashedIn(pending.id)
       })
       .catch((err) => {
-        // Written or not, nobody knows: the next save is not needless.
+        // It may have landed all the same: nobody knows what is saved now, so
+        // the next save goes, whatever it carries.
         lastSavedDraftRef.current.delete(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
       })
       .finally(() => {
-        if (chain.get(pending.id) === tail) chain.delete(pending.id)
+        if (chain.get(pending.id) !== tail) return
+        chain.delete(pending.id)
+        settleStashed(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [settleStashed])
 
   /**
    * The draft's chips where the server says they stand, while its text is the
@@ -4966,10 +4984,17 @@ export function useConversations(
         saveDraftText(id, text)
         newChatDraftOwnerRef.current = id
         // The files of a new chat are kept nowhere until it is sent.
-        if (!draftAttachmentsRef.current.get(id)?.length) settleStashedIn(id)
+        if (
+          !gettingSessionRef.current.has(id) &&
+          !draftAttachmentsRef.current.get(id)?.length
+        )
+          settleStashedIn(id, () => loadDraftText(id) === (text || undefined))
       }
       if (!serverEnabled) return
-      if (!conv || conv.draft) return
+      if (!conv) return
+      // It has its session already when a save waits for it: this list learns
+      // so with the next render only.
+      if (conv.draft && pendingDraftRef.current?.id !== id) return
       queueDraftSave(id, { text })
     },
     [serverEnabled, queueDraftSave, placedByServer],

@@ -261,11 +261,7 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
       plugins: editor.state.plugins,
     }),
   )
-  editor.emit('transaction', {
-    editor,
-    transaction: editor.state.tr.setMeta(DRAFT_LOADED, true),
-    appendedTransactions: [],
-  })
+  tellDraftLoaded(editor)
   if (places.size === 0) return
   // The words a place was in are gone: it goes behind the new ones.
   const { from } = Selection.atEnd(doc)
@@ -275,6 +271,15 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
       new Map([...places.keys()].map((id) => [id, { from, to: from }])),
     ),
   )
+}
+
+/** Say of what is in the editor now that it was put there, not typed. */
+export function tellDraftLoaded(editor: Editor): void {
+  editor.emit('transaction', {
+    editor,
+    transaction: editor.state.tr.setMeta(DRAFT_LOADED, true),
+    appendedTransactions: [],
+  })
 }
 
 const DRAFT_LOADED = 'composerDraftLoaded'

@@ -119,10 +119,15 @@ export function keepUntilSaved(chatId: string, id: string): void {
 }
 
 /** The chat's draft is saved, words and files, or sent, or emptied. */
-export function settleStashedIn(chatId: string): void {
+export function settleStashedIn(
+  chatId: string,
+  /** Asked only when the stash still has something of this chat's. */
+  isSaved: () => boolean = () => true,
+): void {
   const ids = unsaved.get(chatId)
+  if (!ids || !isSaved()) return
   unsaved.delete(chatId)
-  for (const id of ids ?? []) void settleStashed(id).catch(() => undefined)
+  for (const id of ids) void settleStashed(id).catch(() => undefined)
 }
 
 /** Back where it was, for a deletion that is undone or a restore that failed. */

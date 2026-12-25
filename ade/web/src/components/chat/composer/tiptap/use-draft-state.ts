@@ -51,7 +51,7 @@ import type { ComposerHost, ComposerSubmitPayload, SentPrompt } from '../host'
 import { usePasteAsText } from '../use-paste-as-text'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
-import type { ChipPlacement, SentDraft } from './draft'
+import { type ChipPlacement, type SentDraft, tellDraftLoaded } from './draft'
 import { pastedText } from './paste'
 import { leftBehind, stepPrompt } from './prompt-history'
 
@@ -789,14 +789,12 @@ export function useDraftState(
         }),
       )
       const editor = editorRef.current
-      if (!editor?.editor()) return false
+      const inner = editor?.editor()
+      if (!editor || !inner) return false
       if (browsedRef.current !== null) {
         setNotice('First finish the message from the queue that is in the box.')
         return false
       }
-      const { sessionId = hostRef.current.chat.composerId } =
-        hostRef.current.chat
-      keepUntilSaved(sessionId, id)
       // In the list first: a chip the list doesn't know is not drawn.
       reportFiles([...filesRef.current, ...back.map(withoutOffset)], {
         reason: 'attach',
@@ -814,6 +812,13 @@ export function useDraftState(
           'end',
         )
       }
+      // A command at its end opens no menu, which would take the next Enter.
+      tellDraftLoaded(inner)
+      // Only now, and the words once more: what was saved while they went in
+      // was not all of them.
+      const { chat, draft } = hostRef.current
+      keepUntilSaved(chat.sessionId ?? chat.composerId, id)
+      draft.onTextChange(textRef.current, editor.places())
       editor.focus()
       return true
     },

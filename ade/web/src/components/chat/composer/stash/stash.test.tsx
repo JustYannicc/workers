@@ -244,6 +244,63 @@ it('lets go of a prompt once its chat has saved it', async () => {
   expect(await storedCount()).toBe(0)
 })
 
+it('does not let go of one that its chat could not save', async () => {
+  await render({ sessionId: 'c', initialText: 'pears and plums' })
+  await save()
+  await save()
+  await act(async () => store.settleStashedIn('c', () => false))
+  expect(await storedCount()).toBe(1)
+  await act(async () => store.settleStashedIn('c', () => true))
+  await settle()
+  expect(await storedCount()).toBe(0)
+})
+
+it('does not let go of one while its words are going in', async () => {
+  await render({ sessionId: 'c' })
+  await stashed('pears')
+  await type('plums')
+  // A new chat saves with every change, and has room for all but the prompt.
+  onTextChange.mockImplementation((text: string) =>
+    store.settleStashedIn('c', () => !text.includes('pears')),
+  )
+  await act(async () => badge()?.click())
+  await press('Enter')
+  onTextChange.mockReset()
+  expect(words()).toMatch(/^plums\n+pears$/)
+  expect(await storedCount()).toBe(1)
+})
+
+it('opens no menu for a prompt that is a command, and Enter sends it', async () => {
+  await render({ harness: 'claude-code', initialText: '/comp' })
+  await save()
+  await save()
+  expect(words()).toBe('/comp')
+  expect(document.querySelector('[data-composer-menu]')).toBeNull()
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(onSubmit.mock.lastCall?.[0]).toMatchObject({ text: '/comp' })
+})
+
+it('forgets the message it had brought back once that is stashed', async () => {
+  const sent = {
+    prompts: () => [
+      { id: '1', text: 'an older one', files: 0, quotes: 0 },
+      { id: '2', text: 'the last one', files: 0, quotes: 0 },
+    ],
+    waits: false,
+    loadingEarlier: false,
+    earlierFailed: false,
+  }
+  await render({ sent } as Partial<Props>)
+  await press('ArrowUp')
+  expect(words()).toBe('the last one')
+  await save()
+  await save()
+  expect(words()).toBe('the last one')
+  await press('ArrowUp')
+  expect(words()).toBe('the last one')
+})
+
 it('leaves the keys to whoever writes on', async () => {
   await render()
   await stashed('one', 'two')

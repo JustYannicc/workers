@@ -157,9 +157,8 @@ interface ChatSettingsSheetProps {
   /** Attaching follows the editor, not the turn options: a queued message
  can still take files mid-stream. Defaults to `disabled`. */
   attachDisabled?: boolean
-  /** Put the draft aside (`stashes`), or get one back. */
-  onStash?: () => void
-  stashes?: boolean
+  /** Put the draft aside, or get one back. */
+  stash?: { label: string; onPress: () => void }
   /**
    * A worker's per-session controls (the judge picker): on a phone they
    * live here, under the model, instead of on the one-row toolbar.
@@ -267,8 +266,7 @@ export function ChatSettingsSheet({
   onWorkingDirChange,
   onThinkingLevelChange,
   onPermissionModeChange,
-  onStash,
-  stashes,
+  stash,
   onAttachFiles,
   attachDisabled,
   controls,
@@ -365,12 +363,12 @@ export function ChatSettingsSheet({
           />
         </SettingsSection>
       ) : null}
-      {onStash ? (
+      {stash ? (
         <SettingsSection id="chat-settings-stash" label="Draft">
           <SheetMenuRow
-            label={stashes ? 'Stash the draft' : 'Open the stash'}
+            label={stash.label}
             icon={<Bookmark className="size-4.5" aria-hidden />}
-            onClick={onStash}
+            onClick={stash.onPress}
           />
         </SettingsSection>
       ) : null}
