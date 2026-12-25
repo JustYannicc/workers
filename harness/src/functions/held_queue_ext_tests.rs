@@ -331,3 +331,76 @@ async fn a_stop_leaves_what_the_agents_own_worker_queued() {
     assert_eq!(in_chat["entry_id"], "e_wake");
     assert!(in_chat["origin"].is_null(), "{in_chat}");
 }
+
+/// A chat of an agent that can start afresh, with a turn that runs.
+async fn clearable() -> Stack {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let described = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake",
+        "state": "ready", "capabilities": { "clear": true } });
+    let describe = |data: &mut Data| data.describe.insert("acp-fake".into(), described);
+    describe(&mut stack.data.lock().unwrap());
+    write(&stack, "running", "k0").await;
+    stack
+}
+
+// Prevents: `/clear` steered into another harness's running turn or refused there, and
+// the message behind it given to the old session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_clear_starts_the_fresh_session_before_the_next_message() {
+    let stack = clearable().await;
+    assert_eq!(
+        write(&stack, "/clear", "clear").await.queued,
+        Some(true),
+        "it waits"
+    );
+    write(&stack, "New topic", "k1").await;
+    assert!(stack.calls("acp-fake::harness::release").is_empty());
+
+    end(&stack).await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    let said = stack.appended("s1");
+    let place = |id: &str| said.iter().position(|entry| entry["entry_id"] == id);
+    assert!(place("e_idem_clear").unwrap() < place("e_idem_k1").unwrap());
+}
+
+// Prevents: the queue going on in the old session when the agent does not let go of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clear_the_agent_refuses_holds_the_queue() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    write(&stack, "New topic", "k1").await;
+    let busy = json!({ "status": "busy", "reason": "background" });
+    stack.data.lock().unwrap().release = busy;
+
+    end(&stack).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+
+    // Tried again with Resume, once it has let go.
+    stack.data.lock().unwrap().release = Value::Null;
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: a message written after a pause given to the old session, ahead of a `/clear`
+// that waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_behind_a_held_clear() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+
+    write(&stack, "New topic", "k1").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}

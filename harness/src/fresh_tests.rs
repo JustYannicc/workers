@@ -116,7 +116,6 @@ async fn an_agents_chat_goes_on_with_a_fresh_session() {
 async fn a_clear_that_would_lose_something_is_refused_and_draws_no_line() {
     let stack = agents_chat().await;
     let turn = start(&stack, "Hello").await;
-    assert_eq!(refusal(&stack).await, "turn_running");
     ends(&stack, &turn, json!({})).await;
 
     let busy = json!({ "status": "busy", "reason": "background" });

@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 mod held;
 #[path = "held_queue_tests.rs"]
 mod held_queue;
+#[path = "stands_alone_tests.rs"]
+mod stands_alone;
 
 #[derive(Default)]
 struct Data {
@@ -244,7 +246,7 @@ impl Data {
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     entries
-                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                        .push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
                 }
                 Ok(json!({"entry_id":id}))
             }

@@ -91,6 +91,36 @@ pub(crate) async fn hold_all(
     .await
 }
 
+/// Hold what stands alone in a chat of iii's own that was stopped at `asked_at`, whoever
+/// sent it, and all that waits behind it ([`crate::stands_alone`]): in the transcript it
+/// would mean nothing.
+pub(crate) async fn hold_alone(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = list_queued(&deps.iii, session_id, timeout).await?;
+    let alone = |row: &&QueuedMessage| row.alone.is_some() && came_before(deps, row, asked_at);
+    let Some(first) = rows.iter().find(alone) else {
+        return Ok(());
+    };
+    hold_those(deps, session_id, |row| {
+        is_from(row, first) && came_before(deps, row, asked_at)
+    })
+    .await
+}
+
+/// Hold `first` and all that waits behind it.
+pub(crate) async fn hold_from(deps: &Deps, first: &QueuedMessage) -> Result<(), HarnessError> {
+    hold_those(deps, &first.session_id, |row| is_from(row, first)).await
+}
+
+/// Whether `row` is `first` or stands behind it.
+fn is_from(row: &QueuedMessage, first: &QueuedMessage) -> bool {
+    (row.queued_at, &row.id) >= (first.queued_at, &first.id)
+}
+
 /// Nothing says when a notification came: it counts as before. So does a message with
 /// a stamp from before a restart that set the clock back.
 fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
@@ -455,7 +485,11 @@ pub async fn resume(
     Ok(ResumeQueuedResponse { resumed })
 }
 
-async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usize, HarnessError> {
+pub(crate) async fn resume_iii(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+) -> Result<usize, HarnessError> {
     drop_delivered(deps, session_id).await?;
     let turn = last_turn(deps, session_id).await?;
     let mut released = Vec::new();
@@ -513,6 +547,12 @@ async fn answer(
     {
         return Ok(released.len());
     }
+    if crate::stands_alone::is_next(deps, session_id).await? {
+        crate::turn_loop::alone::start_idle(deps, session_id).await?;
+        return Ok(released.len());
+    }
+    // One turn reads up to what stands alone; its end goes on with the rest.
+    let first = crate::stands_alone::readable(released.clone());
     // Promised before anything is written, as a turn that ends does: should
     // the harness die before the new turn is there, the orphan pass seeds it.
     let mut promise = TurnRecord {
@@ -527,13 +567,13 @@ async fn answer(
     // Before anything is written: without its prompt no turn can start.
     let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
     let written = match ready {
-        Ok(()) => write(deps, session_id, released).await,
+        Ok(()) => write(deps, session_id, &first).await,
         Err(error) => Err(error),
     };
     let to_answer = match &written {
         Ok(count) => *count > 0,
         // An append can land and only its answer be lost.
-        Err(_) => any_written(deps, session_id, released).await,
+        Err(_) => any_written(deps, session_id, &first).await,
     };
     if !to_answer {
         crate::state::put_turn(&deps.iii, &last, timeout).await?;

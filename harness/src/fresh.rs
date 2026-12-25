@@ -200,17 +200,24 @@ async fn tell_what_goes_on(
         .await
 }
 
+/// Refuses for an agent whose worker can't start one, so that nobody waits for it.
+pub(crate) fn can_let_go(session_id: &str, target: &ForeignTarget) -> Result<(), HarnessError> {
+    if target.clear {
+        return Ok(());
+    }
+    let name = target.name.as_str();
+    let message =
+        format!("{name} can't start a fresh session in this chat. Start a new chat instead.");
+    Err(refused(session_id, "not_clearable", message))
+}
+
 /// The agent's worker ends its session of the chat. A crash between this and
 /// the line leaves a chat without a line, and its next turn gets the earlier
 /// messages as text: nothing claims a fresh session that isn't one.
 async fn let_go(deps: &Deps, session_id: &str, target: &ForeignTarget) -> Result<(), HarnessError> {
+    can_let_go(session_id, target)?;
     let name = target.name.as_str();
     let refuse = |reason: &str, message: String| Err(refused(session_id, reason, message));
-    if !target.clear {
-        let message =
-            format!("{name} can't start a fresh session in this chat. Start a new chat instead.");
-        return refuse("not_clearable", message);
-    }
     let release = format!("{}{RELEASE_SUFFIX}", target.namespace);
     match call_release(deps, &release, session_id).await {
         Ok(Released::Released) => crate::functions::ext_turn::start_over(deps, session_id).await,

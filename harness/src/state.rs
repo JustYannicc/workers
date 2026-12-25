@@ -1108,7 +1108,7 @@ fn parse_names(v: &Value, field: &str) -> Vec<String> {
 
 /// One message parked while a step was streaming, waiting for the loop's
 /// drain to append it to the transcript (harness.md § Concurrency & steering).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueuedMessage {
     pub id: String,
     pub session_id: String,
@@ -1147,6 +1147,10 @@ pub struct QueuedMessage {
     /// `harness::resume_queued` or the person's next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// It starts a fresh session, so no turn reads past it
+    /// ([`crate::stands_alone`]). Absent on an ordinary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<crate::stands_alone::Alone>,
     pub queued_at: i64,
 }
 
@@ -1878,6 +1882,7 @@ mod tests {
     fn queued_messages_sort_by_arrival_then_id() {
         fn row(id: &str, at: i64) -> QueuedMessage {
             QueuedMessage {
+                alone: None,
                 id: id.into(),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text("hi"),

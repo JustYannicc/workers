@@ -2695,10 +2695,18 @@ Sub-agents and observers from before go on and report into the fresh session; a
 notice below the line says so once, in the chat and to the agent.
 
 In another harness (`capabilities.clear`) its worker first lets go of its agent
-session (`<namespace>::harness::release`), and never sees the command. Refused
-with `clear_refused { reason, session_id }`, with nothing written:
+session (`<namespace>::harness::release`), and never sees the command.
 
-- `turn_running`, `queued_messages`, `compacting`: something is still under way.
+While a turn runs or messages wait, the command takes its place in the queue
+(`queued: true`; `harness::status` verbose → `queued[].alone`). No turn reads
+past it: what stands before it runs in the old session, and when that turn has
+ended, the fresh session starts and what stands behind it follows. A held
+message before it holds it too, and so does a Stop. Refused when its turn comes,
+it is held with all behind it, and a notice in the chat says why.
+
+Refused with `clear_refused { reason, session_id }`, with nothing written:
+
+- `turn_running`, `queued_messages`, `compacting`: something began just then.
 - `has_files`: the command came with a file.
 - `open_card`: a question or a permission waits for the person.
 - `agent_busy`: the agent's worker still needs its session.
