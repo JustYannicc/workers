@@ -62,6 +62,7 @@ import {
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
+import { chatWindowSession } from '@/lib/chat-window-identity'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -2478,7 +2479,10 @@ export function useConversations(
     newChatDraftOwnerRef.current = null
     saveNewChatDraft('')
   }, [])
-  const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
+  // A chat's own window is on that chat, and leaves the main window's alone.
+  const [activeId, setActiveId] = useState<string | null>(
+    () => chatWindowSession() ?? loadActiveId(),
+  )
   const interimModelRef = useRef<ModelId | null>(null)
   // Every model this page has seen offered: one missing from a later read
   // belongs to a provider that is restarting, not one that is gone.
@@ -2538,7 +2542,8 @@ export function useConversations(
    * before a delete never brings that session back, whatever a directory
    * refresh did to its tombstone since. */
   const deletesRef = useRef({ count: 0, at: new Map<string, number>() })
-  const pendingSelectIdRef = useRef<string | null>(null)
+  // A chat's own window waits for its chat, whatever the list has first.
+  const pendingSelectIdRef = useRef<string | null>(chatWindowSession())
   const pendingCompletionBellRef = useRef(
     new Map<string, PendingCompletionBell>(),
   )
@@ -3794,7 +3799,7 @@ export function useConversations(
   }, [catalogSig, catalogReady, preferredModel, firstCatalogKey])
 
   useEffect(() => {
-    saveActiveId(activeId)
+    if (chatWindowSession() === null) saveActiveId(activeId)
   }, [activeId])
 
   /* The sidebar's conversations: every record but an archived

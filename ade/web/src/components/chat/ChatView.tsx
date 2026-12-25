@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   Info,
   PanelRight,
   PanelRightClose,
@@ -128,6 +129,8 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { becomeWindow } from '@/lib/chat-window-target'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -4752,6 +4755,19 @@ export function ChatView({
  neutral-900 edge on its bottom and sides. */
           className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
           onClose={onRequestClose}
+          menu={
+            conversation.id === chatWindowSession()
+              ? [
+                  {
+                    id: 'chat-window',
+                    label: 'Return to main window',
+                    icon: <AppWindow aria-hidden />,
+                    onSelect: () =>
+                      becomeWindow('#/', { kind: 'chat', id: conversation.id }),
+                  },
+                ]
+              : undefined
+          }
           actions={
             readOnly ? undefined : (
               <div className="flex items-center gap-1.5 font-sans text-sm">
