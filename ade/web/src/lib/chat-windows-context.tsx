@@ -73,8 +73,8 @@ export function ChatWindowsProvider({
         : latest.current.onShow?.(target)
     const stop = windows.start({
       show,
-      settleDraft: (id) => latest.current.store.settleDraft(id),
-      handOverDraft: (id) => latest.current.store.handOverDraft(id),
+      handOverDraft: (id, taken) =>
+        latest.current.store.handOverDraft(id, taken),
       passOnDraft: (id) => latest.current.store.passOnDraft(id),
       takeBackDraft: (id, unsaved) =>
         latest.current.store.takeBackDraft(id, unsaved),

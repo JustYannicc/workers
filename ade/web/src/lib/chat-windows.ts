@@ -30,6 +30,13 @@ import { hintChatWindow, hintedChatWindows } from '@/lib/chat-window-hint'
 import { chatWindowName } from '@/lib/chat-window-identity'
 import type { ChatWindowMessage } from '@/lib/chat-window-messages'
 import { type ChatWindowTarget, parseTarget } from '@/lib/chat-window-target'
+import {
+  ANSWER_MS,
+  GIVING_BACK_MS,
+  HINT_MS,
+  OPENING_CHECK_MS,
+  OPENING_MS,
+} from '@/lib/chat-window-times'
 import { errText } from '@/lib/errors'
 
 export const CHAT_WINDOW_BLOCKED =
@@ -54,15 +61,6 @@ export interface ChatWindowsEnv {
 }
 
 const UNSAVED_WORK = 'Save or discard the changes beside it first.'
-
-const ANSWER_MS = 2_000
-/** One that answered may still send a message and save its draft. */
-const GIVING_BACK_MS = 60_000
-/** A window hinted at that says nothing for so long is not there. */
-const HINT_MS = 1_000
-/** A window that has not shown its chat by then is given up. */
-const OPENING_MS = 30_000
-const OPENING_CHECK_MS = 500
 
 export class ChatWindows extends ChatPlaces {
   readonly own: string | null
@@ -397,10 +395,8 @@ export class ChatWindows extends ChatPlaces {
     this.hold(own, { place: 'moving' })
     try {
       if (host.hasUnsavedWork()) throw new Error(UNSAVED_WORK)
-      await host.settleDraft(own)
-      if (along()) return { ...(await host.passOnDraft(own)), along: true }
-      await host.handOverDraft(own)
-      return { changed: true, along: false }
+      const passed = await host.handOverDraft(own, along)
+      return { ...(passed ?? { changed: true }), along: along() }
     } catch (error) {
       this.stay(errText(error))
       return null

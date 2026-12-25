@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createDraftHandover, SEND_WAIT_MS } from '@/hooks/lib/draft-handover'
+import { createDraftHandover } from '@/hooks/lib/draft-handover'
 import {
   draftSaveIsRedundant,
   type SavedDraft,
@@ -8,6 +8,7 @@ import { createDraftAttachmentStore } from '@/lib/attachments/draft-attachments'
 import type { Conversation } from '@/types/chat'
 import { beginChatSend } from './chat-sends'
 import type { ChatWindowTarget } from './chat-window-target'
+import { GIVING_BACK_MS, SEND_WAIT_MS } from './chat-window-times'
 import { CHAT_WINDOW_BLOCKED, ChatWindows } from './chat-windows'
 
 const ID = 'team/a::1'
@@ -104,6 +105,8 @@ function page(
   let record = { id: ID, draftText: server } as Conversation
   const texts = new Map<string, string>()
   const lastSaved = new Map<string, SavedDraft>()
+  const uploads = new Map<string, Promise<void>>()
+  const saves = new Map<string, Promise<void>>()
   const drafts = createDraftHandover({
     shared: true,
     conversation: () => record,
@@ -113,8 +116,9 @@ function page(
     texts,
     attachments: createDraftAttachmentStore(),
     lastSaved,
-    uploads: new Map(),
-    saves: new Map(),
+    sent: new Map(),
+    uploads,
+    saves,
     flush: () => {},
     cancel: () => {},
     isSaved: draftSaveIsRedundant,
@@ -137,6 +141,8 @@ function page(
     shown,
     became,
     beside,
+    uploads,
+    saves,
     stop,
     window: browserWindow,
     draft: {
@@ -566,8 +572,71 @@ describe('words nobody may lose', () => {
   })
 })
 
+describe('a window that is slow to give the chat back', () => {
+  /** Resolves after `ms`, as an upload or a save does. */
+  const lasting = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+  it('has as long as everything it waits for', async () => {
+    const { main, own } = await pair()
+    own.type('last words')
+    const settled = beginChatSend(ID)
+    // Each of them just within what it may take.
+    own.uploads.set(ID, lasting(SEND_WAIT_MS * 2 - 2_000))
+    own.saves.set(ID, lasting(SEND_WAIT_MS * 3 - 4_000))
+    main.windows.bringBack(ID)
+    await settle(SEND_WAIT_MS - 1_000)
+    settled()
+    await settle(SEND_WAIT_MS * 2 - 4_000)
+    heldSave = lasting(9_000)
+    expect(main.windows.place(ID)).toBe('asked')
+    await settle(15_000)
+    expect(main.windows.place(ID)).toBe('here')
+    expect(main.draft.text).toBe('last words')
+  })
+
+  it('saves nothing once the main window went on without it', async () => {
+    const { main, own } = await pair()
+    own.type('from the slow window')
+    // Past the sends already, waiting for a save that runs.
+    own.saves.set(ID, lasting(5_000))
+    main.windows.bringBack(ID)
+    await settle(1_000)
+    new FakeChannel().postMessage({ type: 'taken', id: ID })
+    await settle()
+    main.type('from the main one')
+    main.saved()
+    await settle(4_100)
+    expect(server).toBe('from the main one')
+    await settle(1_000)
+    expect(main.draft.text).toContain('from the slow window')
+    expect(main.draft.text).toContain('from the main one')
+  })
+
+  it('reads again what a main window wrote and saved before it woke up', async () => {
+    server = 'old'
+    const tab = new FakeWindow('', ADDRESS)
+    const own = page(ID, tab)
+    // Its events wait, and the main window starts without an answer.
+    const channel = [...channels].at(-1) as FakeChannel
+    const { onmessage } = channel
+    const waiting: { data: unknown }[] = []
+    channel.onmessage = (event) => waiting.push(event)
+    const main = page(null)
+    await settle(1_010)
+    expect(main.windows.place(ID)).toBe('here')
+    main.type('new')
+    main.saved()
+    channel.onmessage = onmessage
+    for (const event of waiting) onmessage?.(event)
+    await settle()
+    expect(main.windows.place(ID)).toBe('away')
+    expect(own.draft.text).toBe('new')
+  })
+})
+
 describe('when something goes wrong on the way back', () => {
-  it('a window that crashed while giving back is gone after a minute', async () => {
+  it('a window that crashed while giving back is gone in the end', async () => {
     const { main, own } = await pair()
     server = 'saved'
     const settled = beginChatSend(ID)
@@ -575,9 +644,9 @@ describe('when something goes wrong on the way back', () => {
     await settle()
     own.stop()
     settled()
-    await settle(50_000)
+    await settle(GIVING_BACK_MS - 1_000)
     expect(main.windows.place(ID)).toBe('asked')
-    await settle(10_100)
+    await settle(1_100)
     expect(main.windows.place(ID)).toBe('here')
     expect(main.draft.text).toBe('saved')
   })

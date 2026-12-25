@@ -46,15 +46,22 @@ const file = {
 }
 
 /** One browser window's store. */
-async function openWindow(): Promise<{ api: ConversationsApi }> {
-  const view = {} as { api: ConversationsApi }
-  function Probe() {
-    view.api = useConversations(undefined, false, true)
+async function openWindow() {
+  const view = {} as {
+    api: ConversationsApi
+    /** session-manager is not there for the moment. */
+    away: () => Promise<void>
+  }
+  function Probe({ sessions }: { sessions: boolean }) {
+    view.api = useConversations(undefined, false, sessions)
     return null
   }
   const root = createRoot(document.createElement('div'))
   roots.push(root)
-  await act(async () => root.render(<Probe />))
+  const show = (sessions: boolean) =>
+    act(async () => root.render(<Probe sessions={sessions} />))
+  view.away = () => show(false)
+  await show(true)
   return view
 }
 
@@ -191,7 +198,7 @@ describe('a draft passed between windows', () => {
     await act(async () => own.api.setDraftText(ID, 'last words'))
     // Its save is still waiting: this is all that is left of it.
     const unsaved = own.api.unsavedDraft(ID)
-    expect(unsaved).toEqual({ text: 'last words', base: { text: '' } })
+    expect(unsaved).toEqual({ text: 'last words', bases: [{ text: '' }] })
     await act(async () => main.api.takeBackDraft(ID, unsaved ?? undefined))
     expect(main.api.getDraftText(ID)).toBe('last words')
     expect(meta.draft).toBe('last words')
@@ -274,7 +281,7 @@ describe('a draft that was only looked at', () => {
     await act(async () => main.api.setDraftText(ID, 'hello you'))
     expect(main.api.unsavedDraft(ID)).toMatchObject({
       text: 'hello you',
-      base: { text: 'hello', attachmentIds: ['f1'] },
+      bases: [{ text: 'hello', attachmentIds: ['f1'] }],
     })
   })
 })
@@ -291,7 +298,7 @@ describe('when two windows wrote something', () => {
     await act(async () =>
       main.api.takeBackDraft(ID, {
         text: 'saved by the window, and its last words',
-        base: { text: 'saved by the window' },
+        bases: [{ text: 'saved by the window' }],
       }),
     )
     const text = main.api.getDraftText(ID)
@@ -307,7 +314,7 @@ describe('when two windows wrote something', () => {
     await act(async () => main.api.setDraftText(ID, 'the same'))
     withDraft('the same words')
     await act(async () =>
-      main.api.takeBackDraft(ID, { text: 'the same', base: { text: '' } }),
+      main.api.takeBackDraft(ID, { text: 'the same', bases: [{ text: '' }] }),
     )
     expect(main.api.getDraftText(ID)).toBe('the same words')
   })
@@ -321,7 +328,7 @@ describe('when two windows wrote something', () => {
         files: [
           { id: 'f2', attachmentId: 'f2', name: 'f2', size: 1, type: 'x' },
         ],
-        base: { text: 'one two three', attachmentIds: ['f1', 'f2'] },
+        bases: [{ text: 'one two three', attachmentIds: ['f1', 'f2'] }],
       }),
     )
     expect(main.api.getDraftText(ID)).toBe('one')
@@ -347,6 +354,163 @@ describe('when two windows wrote something', () => {
     })
     expect(own.api.unsavedDraft(ID)).toBeNull()
   })
+})
+
+/** The next save of a draft is on its way until the test lets it land. */
+function slowSave() {
+  let answer = { land: () => {}, lose: () => {} }
+  const land = (text: string | null) => {
+    meta = { ...meta, draft: text ?? undefined } as SessionMeta
+  }
+  vi.mocked(setSessionDraft).mockImplementationOnce(
+    (_id, text) =>
+      new Promise((resolve, reject) => {
+        answer = {
+          land: () => {
+            land(text)
+            resolve({} as never)
+          },
+          lose: () => {
+            land(text)
+            reject(new Error('timed out'))
+          },
+        }
+      }),
+  )
+  return { land: () => answer.land(), lose: () => answer.lose() }
+}
+/** A hidden tab saves at once. */
+const saveNow = () =>
+  act(async () => {
+    const hidden = vi
+      .spyOn(document, 'visibilityState', 'get')
+      .mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockRestore()
+  })
+
+describe('a window closed while a save is running', () => {
+  it.each([
+    ['more typed since', '', 'A wor', 'A world'],
+    ['words deleted since', 'one', 'one two three', 'one two'],
+  ])(
+    'leaves its last words, once and as they were: %s',
+    async (_what, before, saving, last) => {
+      withDraft(before)
+      const own = await openWindow()
+      const main = await openWindow()
+      const save = slowSave()
+      await act(async () => own.api.setDraftText(ID, saving))
+      await saveNow()
+      await act(async () => own.api.setDraftText(ID, last))
+      const unsaved = own.api.unsavedDraft(ID) ?? undefined
+      // The running one lands before the main window reads the session.
+      await act(async () => save.land())
+      await act(async () => main.api.takeBackDraft(ID, unsaved))
+      expect(main.api.getDraftText(ID)).toBe(last)
+      expect(meta.draft).toBe(last)
+    },
+  )
+
+  it('counts a save whose answer got lost the same way', async () => {
+    withDraft('one')
+    const own = await openWindow()
+    const main = await openWindow()
+    const save = slowSave()
+    await act(async () => own.api.setDraftText(ID, 'one two three'))
+    await saveNow()
+    await act(async () => save.lose())
+    await act(async () => own.api.setDraftText(ID, 'one two'))
+    const unsaved = own.api.unsavedDraft(ID) ?? undefined
+    await act(async () => main.api.takeBackDraft(ID, unsaved))
+    expect(main.api.getDraftText(ID)).toBe('one two')
+  })
+})
+
+describe('a save of the hand-over whose answer got lost', () => {
+  it('counts as unknown: the draft is emptied by the next send', async () => {
+    const main = await openWindow()
+    // Sent before: what was saved last is an empty draft.
+    await act(async () => main.api.setDraftText(ID, 'first'))
+    await saveNow()
+    await act(async () => main.api.setDraftText(ID, ''))
+    await saveNow()
+    const save = slowSave()
+    let failed = ''
+    await act(async () => {
+      main.api.takeBackDraft(ID, { text: 'second' }).catch((e: Error) => {
+        failed = e.message
+      })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      save.lose()
+    })
+    expect(failed).toBe('')
+    expect(meta.draft).toBe('second')
+    expect(main.api.getDraftText(ID)).toBe('second')
+    await act(async () => main.api.setDraftText(ID, ''))
+    await saveNow()
+    expect(meta.draft).toBeUndefined()
+  })
+})
+
+it('loading the bytes of a file does not make a lost save a known one', async () => {
+  withDraft('', 'f1')
+  const main = await openWindow()
+  const save = slowSave()
+  await act(async () => main.api.setDraftText(ID, 'second'))
+  await saveNow()
+  await act(async () => save.lose())
+  await opened(main)
+  await act(async () => main.api.setDraftText(ID, ''))
+  await saveNow()
+  expect(meta.draft).toBeUndefined()
+})
+
+describe('passing a chat on to a window that may have read the draft before', () => {
+  const passOn = async (view: { api: ConversationsApi }) => {
+    let passed = {}
+    await act(async () => {
+      passed = await view.api.passOnDraft(ID)
+    })
+    return passed
+  }
+
+  it('says that words written here are in the session now', async () => {
+    const main = await openWindow()
+    await act(async () => main.api.setDraftText(ID, 'mine'))
+    await saveNow()
+    expect(main.api.unsavedDraft(ID)).toBeNull()
+    expect(await passOn(main)).toEqual({ changed: true })
+  })
+
+  it('and files without a word as well', async () => {
+    const main = await openWindow()
+    await act(async () => main.api.setDraftAttachments(ID, [chip()]))
+    await saveNow()
+    expect(meta).toMatchObject({
+      draft_attachments: [{ attachment_id: 'stored-chip-1' }],
+    })
+    expect(main.api.unsavedDraft(ID)).toBeNull()
+    expect(await passOn(main)).toEqual({ changed: true })
+  })
+})
+
+it('keeps the last words of a window while the sessions are away', async () => {
+  withDraft('hello', 'f1')
+  const main = await openWindow()
+  await main.away()
+  await act(async () =>
+    main.api.takeBackDraft(ID, {
+      text: 'hello and more',
+      files: [file, { ...file, id: 'f2', attachmentId: 'f2' }],
+      bases: [{ text: 'hello', attachmentIds: ['f1'] }],
+    }),
+  )
+  expect(main.api.getDraftText(ID)).toBe('hello and more')
+  const ids = main.api.getDraftAttachments(ID)?.map((a) => a.attachmentId)
+  expect(ids).toEqual(['f1', 'f2'])
+  // Whoever has the chat next gets them.
+  expect(main.api.unsavedDraft(ID)?.text).toBe('hello and more')
 })
 
 describe('when the server is slow or gone', () => {
@@ -456,7 +620,7 @@ describe('when the server is slow or gone', () => {
     })
     expect(passed).toHaveBeenCalledWith({
       changed: true,
-      unsaved: { text: 'first and second', base: { text: 'first' } },
+      unsaved: { text: 'first and second', bases: [{ text: 'first' }] },
     })
     // The window with the chat writes it: this one's timer is off.
     await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))

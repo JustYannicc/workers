@@ -16,6 +16,11 @@ import {
   hasUnstoredDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { chatSendsSettled } from '@/lib/chat-sends'
+import {
+  LIST_CHECK_MS,
+  LIST_WAIT_MS,
+  SEND_WAIT_MS,
+} from '@/lib/chat-window-times'
 import { getSession, setSessionDraft } from '@/lib/sessions/api'
 import type { Attachment, Conversation } from '@/types/chat'
 import type { PendingDraft, SavedDraft } from '../use-conversations'
@@ -30,28 +35,29 @@ export interface UnsavedDraft {
   text: string
   /** Absent while the files are as they were. */
   files?: StoredFile[]
-  /** What it was written over; absent when that can't be told. */
-  base?: SavedDraft
+  /**
+   * What the session may hold that this was written over: what was saved
+   * last, and any save since whose answer has not come.
+   */
+  bases?: SavedDraft[]
 }
 
 /** What a window had that the one with the chat has to know about. */
 export interface PassedOn {
-  /** The session's draft changed, or there are words to add to it. */
+  /** The session's draft may have changed, or there are words to add to it. */
   changed: boolean
   unsaved?: UnsavedDraft
 }
 
 export interface DraftHandover {
   /**
-   * Wait for what is still on its way out of the composer: messages being
-   * sent, files being stored. Throws when that takes too long.
+   * Save what is unsent in `id` and forget the copy here, once nothing is on
+   * its way out of the composer any more. Throws, and keeps the copy, when
+   * that takes too long or it could not be saved. `taken` is asked right
+   * before saving: another window has the chat by now, so nothing is saved
+   * over what it wrote and the words are the answer.
    */
-  settleDraft: (id: string) => Promise<void>
-  /**
-   * Save what is unsent in `id` and forget the copy here. Throws, and keeps
-   * the copy, when it could not be saved.
-   */
-  handOverDraft: (id: string) => Promise<void>
+  handOverDraft: (id: string, taken?: () => boolean) => Promise<PassedOn | null>
   /**
    * The same for a chat another window already has: nothing is saved here,
    * the words are the answer. Rejects only while something is still under way.
@@ -75,7 +81,10 @@ export interface DraftHandoverStore {
   patch: (id: string, patch: (c: Conversation) => Conversation) => void
   texts: Map<string, string>
   attachments: DraftAttachmentStore
+  /** What the session is known to hold; no entry when nobody knows. */
   lastSaved: Map<string, SavedDraft>
+  /** What it may hold instead: saves that were sent and not confirmed. */
+  sent: Map<string, SavedDraft[]>
   /** Uploads and saves still under way. */
   uploads: ReadonlyMap<string, Promise<void>>
   saves: ReadonlyMap<string, Promise<void>>
@@ -86,14 +95,11 @@ export interface DraftHandoverStore {
   isSaved: (saved: SavedDraft | undefined, draft: PendingDraft) => boolean
 }
 
-/** A window that just opened has its list of chats on the way. */
-const LIST_WAIT_MS = 5_000
-const LIST_CHECK_MS = 50
-/** The longest a message or a file may hold up a chat that moves. */
-export const SEND_WAIT_MS = 30_000
-
 const STILL_SENDING = 'A message is still being sent.'
 const STILL_STORING = 'A file is still being stored.'
+const STILL_SAVING = 'The draft is still being saved.'
+/** Unconfirmed saves remembered per chat, while the server is away for long. */
+const MAX_SENT = 10
 
 interface Draft {
   text: string
@@ -122,10 +128,11 @@ export function joinDrafts(
   mine: UnsavedDraft,
   first = false,
 ): Draft {
-  const { base } = mine
+  const bases = mine.bases ?? []
   const [ahead, after] = first ? [mine, there] : [there, mine]
   const text =
-    base?.text === there.text || holds(mine.text, there.text)
+    bases.some((base) => base.text === there.text) ||
+    holds(mine.text, there.text)
       ? mine.text
       : holds(there.text, mine.text)
         ? there.text
@@ -133,15 +140,45 @@ export function joinDrafts(
   if (!mine.files) return { text, files: there.files }
   const kept = new Set(idsOf(mine.files))
   // Known before and not in `mine` any more: taken out, or sent.
-  const gone = new Set(base?.attachmentIds?.filter((id) => !kept.has(id)))
+  const known = bases.flatMap((base) => base.attachmentIds ?? [])
+  const gone = new Set(known.filter((id) => !kept.has(id)))
   const others = there.files.filter(
     ({ attachmentId }) => !kept.has(attachmentId) && !gone.has(attachmentId),
   )
   return { text, files: [...others, ...mine.files] }
 }
 
+/**
+ * Save a draft and keep the books on it. While the call runs, and for good
+ * when it fails, the session may hold either version: a call that timed out
+ * can still land.
+ */
+export async function saveDraft(
+  { lastSaved, sent }: Pick<DraftHandoverStore, 'lastSaved' | 'sent'>,
+  id: string,
+  { text, attachmentIds }: SavedDraft,
+): Promise<void> {
+  const before = lastSaved.get(id)
+  const next: SavedDraft = {
+    text,
+    // A text-only save leaves the server's list as it was.
+    attachmentIds: attachmentIds ?? before?.attachmentIds,
+  }
+  const others = sent.get(id) ?? []
+  sent.set(id, [...others, next].slice(-MAX_SENT))
+  try {
+    await setSessionDraft(id, text || null, attachmentIds)
+  } catch (error) {
+    lastSaved.delete(id)
+    if (before) sent.set(id, [...others, before, next].slice(-MAX_SENT))
+    throw error
+  }
+  lastSaved.set(id, next)
+  sent.delete(id)
+}
+
 export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
-  const { texts, attachments, lastSaved } = store
+  const { texts, attachments, lastSaved, sent } = store
   /** Another window's words, until they are saved or shown here. */
   const inHand = new Map<string, UnsavedDraft>()
   const running = new Map<string, Promise<unknown>>()
@@ -178,8 +215,19 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
       })
     )
       return null
-    return { ...draft, base: saved ?? { text: seen } }
+    const bases = [saved ?? { text: seen }, ...(sent.get(id) ?? [])]
+    return {
+      ...draft,
+      bases: bases.map(({ text, attachmentIds }) => ({
+        text,
+        ...(attachmentIds ? { attachmentIds } : {}),
+      })),
+    }
   }
+
+  /** Written in here at all, saved or not; not when it was only looked at. */
+  const touched = (id: string) =>
+    texts.has(id) || (attachments.has(id) && !lastSaved.get(id)?.read)
 
   const unsavedDraft = (id: string): UnsavedDraft | null => {
     const carried = inHand.get(id)
@@ -187,18 +235,12 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
     if (!carried || !mine) return carried ?? mine
     return {
       ...joinDrafts({ text: carried.text, files: carried.files ?? [] }, mine),
-      base: carried.base,
+      bases: carried.bases,
     }
   }
 
-  const save = async (id: string, { text, files }: UnsavedDraft) => {
-    const attachmentIds = files && idsOf(files)
-    await setSessionDraft(id, text || null, attachmentIds)
-    lastSaved.set(id, {
-      text,
-      attachmentIds: attachmentIds ?? lastSaved.get(id)?.attachmentIds,
-    })
-  }
+  const save = (id: string, { text, files }: UnsavedDraft) =>
+    saveDraft(store, id, { text, attachmentIds: files && idsOf(files) })
 
   const show = (id: string, text: string, chips: Attachment[]) =>
     store.patch(id, (c) => ({
@@ -211,6 +253,16 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
     texts.delete(id)
     attachments.delete(id)
     lastSaved.delete(id)
+    sent.delete(id)
+  }
+
+  const inTime = async (work: Promise<void> | undefined, tooLate: string) => {
+    if (!work) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(tooLate)), SEND_WAIT_MS)
+    })
+    await Promise.race([work, late]).finally(() => clearTimeout(timer))
   }
 
   const settle = async (id: string) => {
@@ -218,52 +270,64 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
     await new Promise((resolve) => setTimeout(resolve, 0))
     if (!(await chatSendsSettled(id, SEND_WAIT_MS)))
       throw new Error(STILL_SENDING)
-    const uploads = store.uploads.get(id)
-    if (!uploads) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(STILL_STORING)), SEND_WAIT_MS)
-    })
-    await Promise.race([uploads, late]).finally(() => clearTimeout(timer))
+    await inTime(store.uploads.get(id), STILL_STORING)
   }
 
-  const settleDraft = async (id: string) => {
-    if (store.shared) await settle(id)
-  }
-
-  const handOverDraft = async (id: string) => {
-    if (store.conversation(id)?.draft) throw new Error('Send a message first.')
-    if (!store.shared) return
-    await inTurn(id, async () => {
+  /** Save the draft here, or pass it on if another window has the chat. */
+  const letGo = (id: string, taken: () => boolean) =>
+    inTurn(id, async (after): Promise<PassedOn | null> => {
       await settle(id)
-      store.flush()
-      await store.saves.get(id)
-      if (hasUnstoredDraftAttachments(attachments.get(id) ?? []))
-        throw new Error('A file in your message could not be stored.')
-      // A save that failed says so here: the one above only logs it.
-      const left = written(id)
-      if (left) await save(id, left)
-      forget(id)
-      show(id, '', [])
-    })
-  }
-
-  const passOnDraft = async (id: string): Promise<PassedOn> => {
-    if (!store.shared || store.conversation(id)?.draft)
-      return { changed: false }
-    return inTurn(id, async (after) => {
-      await settle(id)
-      store.cancel(id)
+      if (taken()) store.cancel(id)
+      else store.flush()
       const saving = store.saves.get(id)
-      await saving
+      await inTime(saving, STILL_SAVING)
+      if (!taken()) {
+        if (hasUnstoredDraftAttachments(attachments.get(id) ?? []))
+          throw new Error('A file in your message could not be stored.')
+        // A save that failed says so here: the one above only logs it.
+        const left = written(id)
+        if (left) await save(id, left)
+        forget(id)
+        show(id, '', [])
+        return null
+      }
       const unsaved = written(id) ?? undefined
+      // Saved words count too: the other window may have read the draft before.
+      const changed = after || Boolean(saving) || touched(id)
       // A file that could not be stored can't go along: it waits here.
       const left = (attachments.get(id) ?? []).filter((a) => !a.attachmentId)
       forget(id)
       if (left.length > 0) attachments.set(id, left)
       show(id, '', left)
-      return { changed: after || Boolean(saving) || Boolean(unsaved), unsaved }
+      return { changed, unsaved }
     })
+
+  const handOverDraft = async (id: string, taken = () => false) => {
+    if (store.conversation(id)?.draft) throw new Error('Send a message first.')
+    return store.shared ? letGo(id, taken) : null
+  }
+
+  const passOnDraft = async (id: string): Promise<PassedOn> => {
+    const nothing = { changed: false }
+    if (!store.shared || store.conversation(id)?.draft) return nothing
+    return (await letGo(id, () => true)) ?? nothing
+  }
+
+  /** The chips of `files`; those this window has already keep their bytes. */
+  const chipsOf = (files: StoredFile[], chips: readonly Attachment[]) => {
+    const known = new Map(chips.map((chip) => [chip.attachmentId, chip]))
+    return [
+      ...files.map((file): Attachment => known.get(file.attachmentId) ?? file),
+      ...chips.filter((chip) => !chip.attachmentId),
+    ]
+  }
+
+  /** In the composer and not saved: the next key pressed, or window, does that. */
+  const keep = (id: string, text: string, chips: Attachment[]) => {
+    texts.set(id, text)
+    attachments.delete(id)
+    attachments.set(id, chips)
+    show(id, text, chips)
   }
 
   const takeBack = async (id: string, unsaved?: UnsavedDraft) => {
@@ -273,6 +337,7 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
     const chips = attachments.get(id) ?? []
     let there: Draft = { text: '', files: [] }
     let failure: unknown
+    let changed = false
     try {
       const meta = await getSession(id)
       if (!meta) return
@@ -286,29 +351,20 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
     }
     let next = unsaved ? joinDrafts(there, unsaved, true) : there
     if (own) next = joinDrafts(next, own)
-    const attachmentIds = idsOf(next.files)
-    lastSaved.set(id, { text: there.text, attachmentIds: idsOf(there.files) })
-    const changed = !store.isSaved(lastSaved.get(id), {
-      id,
-      text: next.text,
-      attachmentIds,
-    })
-    if (changed && !failure)
+    if (failure) lastSaved.delete(id)
+    else {
+      const read = { text: there.text, attachmentIds: idsOf(there.files) }
+      lastSaved.set(id, { ...read, read: true })
+      const attachmentIds = idsOf(next.files)
+      changed = !store.isSaved(read, { id, text: next.text, attachmentIds })
+    }
+    if (changed)
       await save(id, next).catch((error) => {
         failure = error
       })
-    // The chips this window has already keep their bytes.
-    const known = new Map(chips.map((chip) => [chip.attachmentId, chip]))
-    const shown: Attachment[] = [
-      ...next.files.map((file) => known.get(file.attachmentId) ?? file),
-      ...chips.filter((chip) => !chip.attachmentId),
-    ]
-    if (failure) {
-      // The words are here at least; the next key pressed saves them.
-      texts.set(id, next.text)
-      attachments.delete(id)
-      attachments.set(id, shown)
-    } else {
+    const shown = chipsOf(next.files, chips)
+    if (failure) keep(id, next.text, shown)
+    else {
       texts.delete(id)
       attachments.delete(id)
       if (shown.some((chip) => chip.file)) attachments.set(id, shown)
@@ -323,7 +379,19 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
   }
 
   const takeBackDraft = async (id: string, unsaved?: UnsavedDraft) => {
-    if (!store.shared) return
+    if (!store.shared) {
+      if (!unsaved) return
+      // The sessions are away for the moment. The words wait in the composer.
+      const seen = store.conversation(id)
+      const chips = attachments.get(id) ?? seen?.draftAttachments ?? []
+      const here = {
+        text: texts.get(id) ?? seen?.draftText ?? '',
+        files: storedFiles(chips),
+      }
+      const next = joinDrafts(here, unsaved, true)
+      keep(id, next.text, chipsOf(next.files, chips))
+      return
+    }
     if (unsaved) inHand.set(id, unsaved)
     await inTurn(id, () => takeBack(id, unsaved)).finally(() => {
       if (inHand.get(id) === unsaved) inHand.delete(id)
@@ -331,7 +399,6 @@ export function createDraftHandover(store: DraftHandoverStore): DraftHandover {
   }
 
   return {
-    settleDraft,
     handOverDraft,
     passOnDraft,
     takeBackDraft,

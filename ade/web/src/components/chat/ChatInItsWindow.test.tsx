@@ -61,8 +61,7 @@ function chatWindows(own: string | null) {
 }
 const drafts = {
   openConversation: vi.fn(),
-  settleDraft: vi.fn(async () => {}),
-  handOverDraft: vi.fn(async () => {}),
+  handOverDraft: vi.fn(async () => null),
   passOnDraft: vi.fn(async () => ({ changed: false })),
   takeBackDraft: vi.fn(async () => {}),
   unsavedDraft: () => null,

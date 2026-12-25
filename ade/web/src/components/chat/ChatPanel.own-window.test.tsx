@@ -79,8 +79,7 @@ const chat: Conversation = {
 }
 const drafts = {
   openConversation: vi.fn(),
-  settleDraft: async () => {},
-  handOverDraft: async () => {},
+  handOverDraft: async () => null,
   passOnDraft: async () => ({ changed: false }),
   takeBackDraft: async () => {},
   unsavedDraft: () => null,
