@@ -10,8 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::{ProcTable, SocketListener, parse_proc_net_tcp};
-use crate::model::AddressFamily;
+use super::{AddressFamily, ProcTable, SocketListener, parse_proc_net_tcp};
 
 fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -49,27 +48,59 @@ pub fn open_files(pids: &[u32], keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     out
 }
 
-pub fn environ_var(pid: u32, key: &str) -> Option<String> {
+/// The whole environment `pid` was started with.
+pub fn environ(pid: u32) -> Option<Vec<String>> {
     let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    environ.split(|byte| *byte == 0).find_map(|entry| {
-        let value = entry.strip_prefix(key.as_bytes())?.strip_prefix(b"=")?;
-        Some(String::from_utf8_lossy(value).into_owned())
-    })
+    Some(
+        environ
+            .split(|byte| *byte == 0)
+            .map(|entry| String::from_utf8_lossy(entry).into_owned())
+            .collect(),
+    )
+}
+
+pub fn same_user(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|meta| meta.uid() == current_uid())
+}
+
+/// Field `index` after the name in `/proc/<pid>/stat`, `0` being the state.
+/// The name may hold spaces and parentheses, so the fields are counted after
+/// its closing one.
+fn stat_field(pid: u32, index: usize) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(index).map(str::to_string)
 }
 
 pub fn parent(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // `pid (comm) state ppid …`, as in `start_ticks`.
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
+    stat_field(pid, 1)?.parse().ok()
 }
 
+/// `starttime`, field 22 of the whole line.
 pub fn start_ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // `pid (comm) state ppid …`: comm may hold spaces and parentheses, so
-    // count fields after its closing parenthesis; starttime is field 22.
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(19)?.parse().ok()
+    stat_field(pid, 19)?.parse().ok()
+}
+
+/// Whether `pid` has a controlling terminal (`tty_nr`).
+pub fn has_terminal(pid: u32) -> bool {
+    stat_field(pid, 4).is_some_and(|tty| tty != "0")
+}
+
+/// The processes of group `group`, without the ended ones nobody has waited
+/// for yet.
+pub fn group_members(group: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|pid| {
+            super::process_group(*pid) == Some(group)
+                && stat_field(*pid, 0).is_some_and(|state| state != "Z" && state != "X")
+        })
+        .collect()
 }
 
 pub fn listeners(
@@ -162,11 +193,11 @@ mod tests {
         assert_eq!(found, vec![path]);
 
         assert_eq!(
-            environ_var(std::process::id(), "PATH"),
+            super::super::environ_var(std::process::id(), "PATH"),
             std::env::var("PATH").ok()
         );
         assert_eq!(
-            environ_var(std::process::id(), "TMUX_WORKER_NO_SUCH_VAR"),
+            super::super::environ_var(std::process::id(), "TMUX_WORKER_NO_SUCH_VAR"),
             None
         );
         assert!(start_ticks(std::process::id()).is_some_and(|ticks| ticks > 0));

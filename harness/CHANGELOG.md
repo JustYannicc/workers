@@ -4,6 +4,23 @@
 
 ### Added
 
+- **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
+  internal, names a chat's sub-agents, commands, observers, timers and the cards
+  that need a person, and says whether the agent goes on by itself afterwards
+  (`waiting`) or the thing only runs along (`running`, a dev server), so that
+  every client shows the same. A command goes by the agent's words or its
+  program's name, never by its command line.
+  `harness::waiting::stop { session_id, id }` ends one of them, and
+  `harness::on-waiting-changed` says when to read the list again.
+- **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
+  from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
+  Only the turn loop sets that, also for a call the person released;
+  `harness::function::call`, where the chat is the caller's word, does not.
+  `shell::servers::stop`, the person's, is refused to agents, as a call, a
+  binding's target and an observed function.
+- **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:
+  the harness puts the calling session on it, over one the model wrote, so a
+  server the command leaves running can be shown with its chat.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

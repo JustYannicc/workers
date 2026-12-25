@@ -64,7 +64,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
         if let Some(n) = notify {
-            n.notify_one();
+            n.kill.notify_one();
         }
         return Ok(KillResponse {
             job_id: req.job_id,
@@ -98,7 +98,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
 /// sessions own, through the same per-job paths as `shell::kill`.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
-    for job_id in jobs::running_owned_by(&req.session_ids).await {
+    for jobs::OwnedJob { job_id, .. } in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
         if let Ok(resp) = handle(KillRequest { job_id }).await
             && resp.killed
@@ -174,6 +174,7 @@ mod sandbox_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),
@@ -391,6 +392,7 @@ mod host_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),

@@ -142,6 +142,8 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 - **`env`** (object of string→string): per-call environment values. Deny-only, like the exec/fs command policy: a key may be set to **any** value **except** an exec-hijacking key — `PATH`, `IFS`, `HOME`, every `LD_*`/`DYLD_*` variant, and other loader/lookup-path and interpreter startup-file keys (`GCONV_PATH`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `NODE_OPTIONS`, …), which are rejected unconditionally. `env.allow` plays **no role** in this gate at all — that list's only job is which vars get *forwarded* from the worker's own environment when `env.inherit` is false (see [Configure](#configure)); it has nothing to do with what a per-call override may set. Supplying a dangerous key rejects the **whole call** with `S210` (the offending key is named); the env is never silently dropped. A per-call value overrides the value that would otherwise be forwarded for that key. So an agent can do `NODE_ENV=test` freely, but can never inject `PATH`, `HOME`, or `LD_PRELOAD`.
 - **`stdin`** (string): written to the program's standard input, which is then closed (EOF). Use it to feed `tee`, `patch`, `cat`, or any stdin filter instead of a shell heredoc. Omit it and stdin is `/dev/null`.
 
+One variable is the worker's own: `III_STARTED_FROM_SESSION`, the iii session id of the chat a command or a terminal was started from. Everything the command starts inherits it, so a server it leaves running can be shown with its chat. The harness names the session on an agent's `shell::exec` and `shell::exec_bg`; a project script's job names it in its id; a terminal has its `conversation_id`. Without a chat the variable is not there. A call whose `env` names it is refused (`S210`). It is for showing, never for a right.
+
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
 
 ### Harness session scope (`fs_scope`)
@@ -196,6 +198,10 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
 | `shell::kill` | Terminate a running background job by `job_id`. Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
 | `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job owned by the given `session_ids`; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. Jobs started outside a harness session have no owner and never match. |
+| `shell::list-session-jobs` | *(harness-internal — not agent-callable)* The running background jobs owned by the given `session_ids`: `{ jobs: [{ job_id, session_id, program, started_at_ms }] }`. `program` is a name, never the command line, which can hold a password. |
+| `shell::servers::list` | The programs that listen on a port and were started from a chat; `{ all: true }` adds the others. Read only. See [Running servers](#running-servers-shellservers). |
+| `shell::servers::stop` | *(the person's click, not agent-callable)* Stop one server by its `id`: `{ id, asked? }` → `{ state: "stopped" \| "gone" }`. See [Running servers](#running-servers-shellservers). |
+| `shell::servers::stop-own` | An agent's stop, for a server that was started in its own chat: `{ id }` → `{ state: "stopped" \| "gone" }`. See [Running servers](#running-servers-shellservers). |
 | `shell::config-status` | *(operator/automation only — not agent-callable)* Report the last hot-reload outcome: `last_outcome` (`applied`/`rejected`), `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or non-zero count means a stored config was refused and shell is enforcing an older policy than the central store. Takes no arguments. |
 | `shell::fs::ls` | List a directory's entries with structured metadata, sorted by name and paginated: `page` (1-based, default 1), `page_size` (default 500, max 2000); the response carries `total`, `page`, `page_size`, `has_more`. |
 | `shell::fs::stat` | Read one path's metadata (size, mode, symlink flag). |
@@ -275,6 +281,7 @@ names:
 |---|---|
 | `program` | Program to run instead of the login shell, resolved on PATH. A caller that can open a login shell can already run any program by typing it, so this is reach, not privilege — it is what lets a session BE one program, with no shell around it. |
 | `args` | argv for `program`; ignored without it. |
+| `conversation_id` | The chat the terminal is opened from, by its iii session id. A console page passes its own chat; an agent that calls from a shell (`iii call`, as Claude Code and Codex do) passes `$III_SESSION_ID`. A call the harness makes for a chat (its turn, an agent's observer) carries that chat by itself, and it wins ([`crates/calling-chat`](../crates/calling-chat/src/lib.rs)). Without either the terminal belongs to no chat. Not `session_id`, which is a terminal here. See [below](#terminals-of-a-chat-conversation_id). |
 | `env` | Extra environment for the session. Deny-only exactly like `shell::exec`'s per-call `env`: an exec-hijacking key (`PATH`, `LD_*`, `DYLD_*`, `BASH_ENV`, ...) refuses the whole call, and so does a key that is not a variable name (`[A-Za-z_][A-Za-z0-9_]*`) — a key like `PATH=/tmp/evil` would otherwise carry its own assignment past the `PATH` rule. |
 
 `cwd` resolves through the same jail as `shell::fs::*`, so what it can reach is
@@ -316,16 +323,112 @@ the way back, under two rules that keep it from being a way in:
   The browser id may differ — that is the point — but `iii::claude-ui::…`
   cannot adopt a session whose output went to `iii::pi-ui::…`.
 
-Credentials rotate on adoption, so whatever the previous owner still held
+An adoption whose answer got lost is answered again to the same caller for the
+same `request_id`. Credentials rotate on adoption, so whatever the previous owner still held
 stops working, and an in-flight retry of the old attach cannot resurrect it.
 `shell::pty::sessions` is how a page finds its orphan: every session reports
 `ui`, the console page it belongs to (a page, never a browser), whether or not
 anyone is attached.
 
 `shell::pty::sessions` lists live sessions with their program, cwd, status,
-last sequence number, replayable frames and bytes, and current output target.
+last sequence number, replayable frames and bytes, current output target, the
+chat they were opened from (`conversation_id`), when (`opened_at_ms`), and
+whether the program has ended (`exited`).
 No credentials: it exists to separate a terminal that shows nothing because
 no output arrived from one whose frames the browser dropped.
+
+### Terminals of a chat (`conversation_id`)
+
+A terminal remembers the chat it was opened from, and
+`shell::pty::sessions { conversation_id }` lists one chat's. Close the IDE
+pane and its terminals keep running. When the terminal dock of that chat opens
+again with no terminals of its own, in any pane or browser, those no pane shows
+come back with their output instead of a new shell starting; one whose program
+has ended comes back too, with its last output and its exit. One that is on
+screen in another pane or another browser stays there. Two windows of the same
+browser are the exception: they share what the pane remembers, so the second
+one takes the terminal over from the first. A terminal keeps its chat when the
+pane moves to another chat, and closing it by hand still ends it.
+
+Closing the window lets go of its terminals at once. When a browser crashes or
+drops off the network, the worker lets go a minute after the engine sees its
+connection end, if nothing serves that page's output by then. A machine that
+vanishes without closing its connection can take the network much longer to
+notice. This is for the IDE page's terminals: another worker's page, such as
+Claude Code's, may not attach again after a drop, so its terminals stay
+attached.
+
+The chat decides what is shown, never what is allowed: any caller can write
+any chat id, so `attach`, `adopt`, `write` and `close` do not look at it. A
+call to `shell::pty::sessions` that comes from a chat gets every row, but no
+other chat's `conversation_id`. A sub-agent's own id is kept as it is, not
+turned into the chat it works for: only the console page opens these terminals,
+and it names the chat on screen.
+
+The worker keeps at most 16 terminals, over all chats, ended ones included.
+When a new one finds no place, the oldest ended one that no pane shows gives up
+its own, unless a program it left behind still runs in the shell's process group
+or in the foreground one. A background job of an interactive shell has a group
+of its own: its terminal can be cleared, and the job runs on. With none to
+clear, the refusal says how many there are in this chat, in other chats and
+outside any chat.
+
+## Running servers (`shell::servers::*`)
+
+`shell::servers::list` says which programs on this machine listen on a port and
+which chat they were started from, so that a chat can show its dev servers.
+`shell::servers::on-changed` ([below](#observable-functions)) brings the same
+answer when it changes, but for no observer a server's `session_id` or `job_id`:
+an agent may observe too, and who may know the chats asks
+`shell::servers::list` when the event comes. `{ servers, supported, read_at_ms }`,
+sorted by port:
+
+| Field of a server | Meaning |
+|---|---|
+| `id` | Names this program and this port, to stop it. A later program with the same process number has another one. |
+| `port`, `host` | Where it listens. `host` is the widest of its addresses: `0.0.0.0` or `::` is the whole network. A program on IPv4 and IPv6 is one server, on two ports it is two, and two programs on one port are two. |
+| `url` | `http://localhost:<port>`, a guess. The worker sends no request to any port: a stray one has broken programs that were no web servers. |
+| `name` | The program, or the script behind an interpreter (`vite`, not `node`). Never an argument and never the command line, which can hold a password. |
+| `folder`, `started_at_ms` | Its working folder, and when it started. |
+| `session_id` | The chat it was started from; a sub-agent's own. Absent when it was started from none (only with `{ all: true }`), for other chats' when a call comes from a chat, and always in the event. |
+| `from` | `agent`, `terminal` or `script` (a project's script; `job_id` names it). |
+| `job_id` | The background job it runs in, for `shell::status`. Absent wherever the chat is withheld. |
+| `group` | Names its process group, to compare with another worker's list of commands that has the same key (`iii_processes::group_key`). Absent when the group's first process has ended. |
+| `can_stop`, `why_not` | `false` when a signal to its process group would also reach a part of iii, an agent or a terminal's shell, with the reason in words. |
+| `also_ends` | The ports of the other servers in its process group, which end with it, sorted. Counted are all that could be listed, whichever chat they belong to and also without `{ all: true }`. Left out when there are none. |
+| `ask_first` | It, or one that ends with it, was started from no chat: stop it only after a question to the person that names the program and its folder. |
+
+**Whose it is** it says itself: a command and a terminal of this worker have
+[`III_STARTED_FROM_SESSION`](#per-call-cwd-env-and-stdin-host-target), an ACP
+agent and Claude Code's shells `III_SESSION_ID`, and whatever they start
+inherits it, also when the command that started it has ended. Any program can
+write any chat into it, so it is for showing. Not listed, `all` or not: the
+engine, compose and workers, an agent's own process with its helper programs,
+the port a browser is driven through, and other users' programs.
+
+**Stopping** asks the server's process group to end (SIGTERM) and ends what
+still runs after 3 seconds. It reads everything again first, so an `id` of a
+program that has ended does nothing: `gone`, no error. Two servers that one
+command started in one group end together (`also_ends`). There are two functions, so that what
+a caller may do never depends on its arguments:
+
+- `shell::servers::stop` is the person's click and reaches every server that
+  can be stopped. The harness refuses it to agents, code-runner to scripts, and
+  the worker refuses a call that comes from a chat (`not_for_agents`). Without
+  `asked: true`, one with `ask_first` is refused with `ask_first`.
+- `shell::servers::stop-own` is an agent's and reaches what was started in its
+  own chat, anything else is `not_this_chat`, also when only one that ends with
+  it is another chat's or nobody's. The chat comes from the harness, in
+  the call's metadata, and only on the calls of its own turns: a call by
+  another harness's agent, a script or a shell is refused with `no_chat`. A
+  sub-agent's servers are not its parent's.
+
+Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
+stopped by a person ends as `killed` with `stopped_by: "person"` in its record
+and its event, so that its agent doesn't take it for a crash.
+
+Linux and macOS. Where ports can't be read, `supported` is `false` and the list
+is empty.
 
 ## Commit messages (`shell::scm::*`)
 
@@ -452,14 +555,15 @@ directory is overridden.
 
 ## Observable functions
 
-The worker hosts four event functions. Each is private (only this worker
+The worker hosts five event functions. Each is private (only this worker
 calls it) and its handler returns the event it is called with, so its
 observers observe the event. iii delivers each call to the observers that
 want it.
 
 | Function | Called when | Args | Event |
 |---|---|---|---|
-| `shell::on-job-finished` | A background job finishes, is killed, or fails. An observer with a `job_id` added after its job finished receives the retained completion once it is accepted, from a call only that observer receives. | `{ job_id? }` | `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms }` |
+| `shell::on-job-finished` | A background job finishes, is killed, or fails. An observer with a `job_id` added after its job finished receives the retained completion once it is accepted, from a call only that observer receives. | `{ job_id? }` | `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }` |
+| `shell::servers::on-changed` | The running servers changed. A new observer gets the answer as it is once it is accepted. While somebody observes, the machine is read every 3 seconds, once for all observers; else it is not read at all. A server leaves when it was missing twice, so that a restart doesn't show. Keep the highest `read_at_ms`: two answers can arrive the other way round. No server has its `session_id` or `job_id` here; ask `shell::servers::list` for them. | `{ all? }` | [`{ servers, supported, read_at_ms }`](#running-servers-shellservers) |
 | `shell::on-changed` | A file or directory under the observed directory changes. | `{ path, include_ignored? }` | `{ path, kind, root, dir, ignored }` |
 | `shell::on-git-changed` | The repository `args.path` sits in changes state: HEAD, the index, refs, another worktree, or the repository itself appearing or going (a path in no repository is watched for a `.git`). One call per ~200 ms batch. `.git` is what `shell::on-changed` leaves out. | `{ path }` | `{ path, worktree?, git_dir?, common_dir?, changes: ["head" \| "index" \| "refs" \| "worktrees" \| "repository"] }` |
 | `shell::turns::on-changed` | A session's change history (`shell::turns::list`) is stored again: a turn opened or closed, a change recorded. At most one call per session per ~200 ms. | none; filter on `input.session_id` | `{ session_id }` |

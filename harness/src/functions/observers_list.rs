@@ -227,6 +227,24 @@ pub async fn dispose(
     deps: &Deps,
     req: ObserversDisposeRequest,
 ) -> Result<ObserversDisposeResponse, HarnessError> {
+    remove(deps, req, false).await
+}
+
+/// [`dispose`] for a person who no longer wants the chat to wait: an agent that is not
+/// at work is not told, which would start it. With nothing left to wait for, its
+/// exchange ends as a stopped one.
+pub(crate) async fn dispose_quietly(
+    deps: &Deps,
+    req: ObserversDisposeRequest,
+) -> Result<ObserversDisposeResponse, HarnessError> {
+    remove(deps, req, true).await
+}
+
+async fn remove(
+    deps: &Deps,
+    req: ObserversDisposeRequest,
+    quietly: bool,
+) -> Result<ObserversDisposeResponse, HarnessError> {
     let session_id = required_session_id(req.session_id.as_deref())?;
     let store = deps.bindings().await;
     let Some(binding) = store.get(&req.observer_id).await? else {
@@ -243,9 +261,21 @@ pub async fn dispose(
         crate::bindings::dispose_observer(deps, &binding.id).await;
     }
     store.delete(&binding.id).await?;
+    // A turn that runs is told either way: it may be about to end on this observer.
+    let quietly = quietly
+        && super::waiting::running_since(deps, session_id)
+            .await
+            .is_none();
     // Removing an active observer from outside the owner's own turn strands
     // the parked owner silently — tell it, same as an expiry would.
-    if was_active_observer {
+    if quietly {
+        record_disposed(deps, &binding).await;
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let last = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+        if let Some(turn) = last {
+            crate::turn_loop::finish_stopped_exchange(deps, session_id, &turn.turn_id).await;
+        }
+    } else if was_active_observer {
         crate::bindings::expiry::report_observer_removed(deps, &binding, OBSERVERS_DISPOSE_ID)
             .await;
     } else {

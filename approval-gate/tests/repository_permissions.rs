@@ -330,10 +330,12 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "tenant::laptop::mesh-node::update",
         "laptop::shell::pty::open",
         "laptop::shell::pty::sessions",
+        "laptop::shell::servers::stop",
         "laptop::shell::scm::commit-message",
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::list-session-jobs",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -358,6 +360,7 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::list-session-jobs",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.
@@ -418,6 +421,26 @@ fn read_only_allows_cover_every_namespace() {
     }
     assert!(matches!(
         gate(&permissions, "laptop", "shell::pty::sessions"),
+        Decision::Deny { .. }
+    ));
+}
+
+/// An agent may look at the running servers, is asked for its own chat's, and
+/// never has the person's stop.
+#[test]
+fn running_servers_are_listed_freely_and_stopped_only_when_asked() {
+    let permissions = repository_permissions();
+    let decide = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(
+        decide("shell::servers::list"),
+        Decision::Allow { .. }
+    ));
+    assert!(matches!(
+        decide("shell::servers::stop-own"),
+        Decision::NeedsApproval
+    ));
+    assert!(matches!(
+        decide("shell::servers::stop"),
         Decision::Deny { .. }
     ));
 }

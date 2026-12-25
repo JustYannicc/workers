@@ -88,6 +88,11 @@ pub async fn handle(
     .map_err(|e| format!("{}: {}", e.code, e.message))?;
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
+    // The chat, for showing. The job's OWNER stays the harness's stamp alone:
+    // `harness::stop` ends what a session owns, and a script a person started
+    // is not the agent's.
+    overrides.started_from = crate::pty::chat::caller(req.session_id.as_deref())
+        .or_else(|| req.job_id.as_deref().and_then(jobs::script_chat));
 
     match req.target {
         Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,
@@ -144,6 +149,7 @@ pub(crate) async fn spawn_host_job(
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stopped_by: None,
     };
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
@@ -176,7 +182,7 @@ pub(crate) async fn spawn_host_job(
     // termination. The drain task below owns the un-reaped Child and is the ONLY
     // code that signals the process — so a kill request can never land on a pid
     // that wait() already reaped and the OS reused.
-    let kill_notify = jobs::register_kill_signal(&id);
+    let signals = jobs::register_kill_signal(&id);
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
         // when this task ends (any path — completion, early return, or panic),
@@ -220,13 +226,16 @@ pub(crate) async fn spawn_host_job(
         });
 
         // Race the child's exit against (a) the hard cap, (b) an external kill
-        // request (shell::kill / shutdown sweep, delivered via `kill_notify`) and
+        // request (shell::kill / shutdown sweep, delivered via `signals`) and
         // (c) the job staying stopped. On any trigger we kill the child's WHOLE
         // process group while we still own the un-reaped Child — so the pid/pgid
         // cannot have been reused and grandchildren die too — then loop back to
         // reap via wait(). The `if` guards make these arms fire at most once.
         let mut kill_reason: Option<String> = None;
         let mut killed_by_request = false;
+        // Asked to end (shell::servers::stop): SIGTERM now, and whoever asked
+        // sees to it that the group is gone in the end.
+        let mut asked_to_end = false;
         let exit_status = if let Some(mut ch) = child {
             let pid = ch.id();
             // cap_ms == 0 → unbounded: a future that never resolves, so the cap
@@ -253,7 +262,14 @@ pub(crate) async fn spawn_host_job(
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
-                    _ = kill_notify.notified(), if kill_reason.is_none() && !killed_by_request => {
+                    _ = signals.end.notified(), if kill_reason.is_none() && !killed_by_request && !asked_to_end => {
+                        asked_to_end = true;
+                        #[cfg(unix)]
+                        crate::exec::host::end_process_group(pid);
+                        #[cfg(not(unix))]
+                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                    }
+                    _ = signals.kill.notified(), if kill_reason.is_none() && !killed_by_request => {
                         killed_by_request = true;
                         #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
@@ -291,7 +307,7 @@ pub(crate) async fn spawn_host_job(
         // have already flipped status to Killed and stamped finished_at_ms. Never
         // downgrade a terminal status, and never clobber that kill-time timestamp.
         if h.record.status == JobStatus::Running {
-            h.record.status = if kill_reason.is_some() || killed_by_request {
+            h.record.status = if kill_reason.is_some() || killed_by_request || asked_to_end {
                 JobStatus::Killed
             } else {
                 match &exit_status {
@@ -299,6 +315,9 @@ pub(crate) async fn spawn_host_job(
                     _ => JobStatus::Failed,
                 }
             };
+        }
+        if asked_to_end && signals.by_person.load(std::sync::atomic::Ordering::Relaxed) {
+            h.record.stopped_by = Some(jobs::StoppedBy::Person);
         }
         h.record.exit_code = exit_status.and_then(|s| s.code());
         let record = &mut h.record;
@@ -354,6 +373,7 @@ pub(crate) async fn spawn_sandbox_job(
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stopped_by: None,
     };
     // For sandbox jobs, child is None — there is no local OS process.
     // The concurrency cap (max_concurrent_jobs) covers both backends

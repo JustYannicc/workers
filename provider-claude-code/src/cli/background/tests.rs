@@ -683,6 +683,16 @@ async fn stop_ends_a_real_shell_and_says_who_stopped_it() {
     let w = worker(dir.path());
     record_calls(&w);
     with_conversation(&w, "s1", running(Kind::Shell, "bstop1", Some(&path)));
+    // A server the command opened is told by its group.
+    w.bg_tick("s1").await;
+    let listed = w.bg_list(BackgroundListRequest {
+        session_id: "s1".into(),
+        all: false,
+    });
+    let key = iii_processes::group_key(pid as u32).unwrap();
+    assert_eq!(listed["items"][0]["groups"], json!([key]));
+    // From here on, only what the stop tells.
+    record_calls(&w);
     let stop = || BackgroundStopRequest {
         session_id: "s1".into(),
         id: "bstop1".into(),

@@ -133,6 +133,7 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  - '!shell::list-session-jobs'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -147,10 +148,19 @@ rules:
   - '!pi::ui-content'
   # Read-only terminal diagnostics (program, cwd, sequence, replay state — no
   # credentials), allowed ahead of the lifecycle deny below so an agent asked
-  # why a terminal shows nothing can answer without an operator.
+  # why a terminal shows nothing can answer without an operator. A call from a
+  # chat is told which terminals are that chat's, and no other chat's id.
   - shell::pty::sessions
   # Interactive PTY lifecycle is driven only by the console UI.
   - '!shell::pty::*'
+  # Which programs listen on a port, and whose they are: read only, no request
+  # to any port, and a chat's call learns no other chat's id.
+  - shell::servers::list
+  # The person's click: it ends any chat's server, and one iii didn't start.
+  # The harness refuses it to agents by itself; this line only says so. An
+  # agent has shell::servers::stop-own, which reaches the servers of its own
+  # chat alone and has no rule here, so each call of it asks.
+  - '!shell::servers::stop'
   # The explorer page's per-pane state (open tabs, folder, terminal layout):
   # developer-local files the console reads and writes on the person's behalf.
   - '!shell::ui-state::*'
@@ -996,10 +1006,12 @@ rules:
   - '!mesh::ui-content'
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
+  - '!*::shell::servers::stop'
   - '!*::shell::scm::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::list-session-jobs'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the

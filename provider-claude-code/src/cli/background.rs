@@ -229,6 +229,10 @@ struct Runtime {
     /// No process held the shell's file for writing since then.
     orphan_since: Option<u64>,
     writer_checked_ms: u64,
+    /// Names its process groups, as `shell::servers::list` does, so that a server the
+    /// command opened is found again. Empty until the processes were found.
+    groups: Vec<String>,
+    groups_asked_ms: u64,
     /// A monitor's events are read again after a restart up to this offset:
     /// no notices for them.
     rebuilding_to: Option<u64>,
@@ -398,6 +402,10 @@ impl Item {
         );
         put("last_line", self.last_line.clone().map(Value::from));
         put("stop_error", self.stop_error.clone().map(Value::from));
+        put(
+            "groups",
+            (!self.rt.groups.is_empty()).then(|| json!(self.rt.groups)),
+        );
         if self.kind == Kind::Monitor {
             put("event_count", Some(self.event_count.into()));
         } else {
@@ -1419,6 +1427,8 @@ struct Job {
     /// Whether the task's process is still there: a process that writes
     /// the shell's file, the monitor's own group.
     alive: Option<bgproc::Target>,
+    /// Whose process groups are to be named.
+    unnamed: Option<bgproc::Target>,
 }
 
 struct Chunk {
@@ -1435,6 +1445,7 @@ struct Done {
     found: Option<PathBuf>,
     chunk: Option<Chunk>,
     writer: Option<bool>,
+    groups: Option<Vec<String>>,
 }
 
 /// Opens a task's `.output` without following a link by that name and
@@ -1463,6 +1474,7 @@ fn work(job: Job) -> Done {
         found: None,
         chunk: None,
         writer: None,
+        groups: job.unnamed.as_ref().map(bgproc::group_keys),
     };
     done.writer = job.alive.as_ref().map(|target| match target {
         bgproc::Target::Shell { output } => bgproc::has_writer(output),
@@ -1560,7 +1572,14 @@ impl Item {
                     WRITER_CHECK_EVERY_MS
                 };
         let alive = due.then(|| self.target(claude_session).ok()).flatten();
-        if !read && alive.is_none() {
+        // Once found, they stay its own: a command is in the group it was started in.
+        let asked = self.rt.groups_asked_ms;
+        let unnamed = (self.state == State::Running
+            && self.rt.groups.is_empty()
+            && (asked == 0 || now.saturating_sub(asked) >= WRITER_CHECK_EVERY_MS))
+            .then(|| self.target(claude_session).ok())
+            .flatten();
+        if !read && alive.is_none() && unnamed.is_none() {
             return None;
         }
         Some(Job {
@@ -1580,6 +1599,7 @@ impl Item {
                 CHUNK
             },
             alive,
+            unnamed,
         })
     }
 
@@ -1626,6 +1646,10 @@ impl Item {
                 (false, None) => Some(now),
                 (false, since) => since,
             };
+        }
+        if let Some(groups) = done.groups {
+            self.rt.groups_asked_ms = now;
+            self.rt.groups = groups;
         }
         let Some(chunk) = done.chunk else {
             if done.read {
