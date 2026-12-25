@@ -42,6 +42,12 @@ export const defaultView = (kind: ItemKind): View => ({
   sort: kind === 'pull_request' ? 'ready' : 'updated',
 })
 
+const MINE: View['mine'][] = ['author', 'review', 'assignee', 'any', 'all']
+const STATES: StateFilter[] = ['open', 'closed', 'merged', 'all']
+
+const oneOf = <Value>(known: readonly Value[], value: unknown) =>
+  known.find((one) => one === value)
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -54,8 +60,8 @@ export function viewFrom(kind: ItemKind, kept: unknown): View {
   if (!isObject(kept)) return usual
   const { mine, state, source, places, filters, query, sort } = kept
   return {
-    mine: typeof mine === 'string' ? (mine as View['mine']) : usual.mine,
-    state: typeof state === 'string' ? (state as View['state']) : usual.state,
+    mine: oneOf(MINE, mine) ?? usual.mine,
+    state: oneOf(STATES, state) ?? usual.state,
     source:
       isObject(source) &&
       typeof source.worker === 'string' &&
@@ -67,7 +73,7 @@ export function viewFrom(kind: ItemKind, kept: unknown): View {
       : [],
     filters: isObject(filters) ? (filters as ItemFilters) : {},
     query: typeof query === 'string' ? query : '',
-    sort: typeof sort === 'string' ? (sort as ListSort) : usual.sort,
+    sort: oneOf(Object.keys(ASKED_AS) as ListSort[], sort) ?? usual.sort,
   }
 }
 

@@ -71,7 +71,15 @@ function Box() {
 let root: Root
 let queries: QueryClient
 let now: ItemAnswer
-async function show(latest: ItemAnswer) {
+let readings = 0
+/** Each is a new reading, unless it is said to be an old one. */
+async function show(answer: ItemAnswer, read_at?: string) {
+  readings += 1
+  const latest = {
+    ...answer,
+    read_at:
+      read_at ?? new Date(Date.UTC(2027, 0, 1, 0, 0, readings)).toISOString(),
+  }
   now = latest
   await settle(async () =>
     root.render(
@@ -201,20 +209,49 @@ it('keeps or drops a comment by what a late reading shows of it', async () => {
 it('knows after a reload that a comment may have gone out', async () => {
   // What a window leaves behind that is closed in the middle of it.
   await show(answerWith())
+  const before = beforeOf(answerWith())
   await settle(async () => {
-    setAnswer(KEY, COMMENT, 'Not needed')
+    setAnswer(KEY, COMMENT, 'Not needed any')
     addOpen(KEY, {
       id: 'left',
       at: Date.now(),
-      action: comment,
-      extra: { body: 'Not needed' },
-      before: beforeOf(answerWith()),
+      action: act('close'),
+      extra: { [NOTE]: 'Not needed' },
+      before,
+      // Changed in the dialog before it was sent.
+      from: { filled: { [NOTE]: 'Not needed any' } },
+      since: before.read_at,
     })
   })
   expect(shown()).toContain('may have been done')
-  await show(answerWith({ talk: [mine()] }))
-  expect(shown()).toContain('The comment is posted.')
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Not needed')
+  await show(answerWith({ talk: [mine()] }, closed))
+  expect(shown()).toContain('It is closed.')
   expect(readDrafts(KEY).answers[COMMENT]).toBeUndefined()
+})
+
+it('lets no older reading say what became of it', async () => {
+  const off = act('stop_auto_merge')
+  await show(answerWith({ can: [off] }))
+  const before = beforeOf(now)
+  await settle(async () =>
+    addOpen(KEY, {
+      id: 'lost',
+      at: Date.now(),
+      action: off,
+      extra: {},
+      before,
+      from: {},
+      since: before.read_at,
+      failure: LOST,
+      text: 'It may be off.',
+    }),
+  )
+  // As another window has it, from before auto-merge was on.
+  await show(answerWith(), '2026-12-01T00:00:00Z')
+  expect(shown()).toContain('It may be off.')
+  await show(answerWith())
+  expect(shown()).toBe('Auto-merge is off. The answer got lost on the way.')
 })
 
 const words = () => document.querySelector<HTMLTextAreaElement>('form textarea')
@@ -240,6 +277,18 @@ it('puts what was written in a dialog into its box when it is not there', async 
   await submit()
   expect(document.querySelector('[role=dialog]')).toBeNull()
   expect(shown()).toContain('What you wrote was not sent')
+  expect(readDrafts(KEY).answers[COMMENT]).toBe('Out of date')
+})
+
+it('keeps the words when the dialog is closed after a refusal', async () => {
+  calls.runAction.mockRejectedValueOnce({ code: 'forbidden', message: 'No.' })
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Not needed'))
+  await press('close with it')
+  await type('Out of date')
+  await submit()
+  await press('Close')
+  expect(document.querySelector('[role=dialog]')).toBeNull()
   expect(readDrafts(KEY).answers[COMMENT]).toBe('Out of date')
 })
 

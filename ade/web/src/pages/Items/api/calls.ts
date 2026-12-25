@@ -68,8 +68,13 @@ export function problemOf(error: unknown): Problem {
   return { code, message: words }
 }
 
-/** The last one: the worker went away in the middle of it. */
-const LOST = new Set(['unavailable', 'STREAM_CLOSED', 'invocation_stopped'])
+/** The last two are the engine's, when the worker went away in the middle. */
+const LOST = new Set([
+  'unavailable',
+  'STREAM_CLOSED',
+  'invocation_stopped',
+  'invocation_error',
+])
 
 /**
  * No answer came back, or the worker got none itself: a write may have been

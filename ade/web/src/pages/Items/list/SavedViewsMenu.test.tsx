@@ -109,7 +109,7 @@ it('changes the filters alone, and keeps the name another window gave', async ()
 })
 
 it('takes what it can use of a view with another form', async () => {
-  const view = { places: null, query: 'login', sort: 7 }
+  const view = { places: null, query: 'login', sort: 'by_luck' }
   server.views = [{ kind: 'issue', id: 'a', name: 'Odd', view }]
   await show(defaultView('issue'))
   await openMenu()

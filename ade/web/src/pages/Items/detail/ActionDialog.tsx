@@ -36,7 +36,7 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
  * counts for this commit and this base only.
  */
 export function ActionDialog({
-  question: { action, filled, still, about, onDone, settled },
+  question: { action, filled, still, about, onDone, comments, settled },
   onClose,
 }: {
   question: Question
@@ -82,7 +82,7 @@ export function ActionDialog({
 
   /** What was written here isn't there: it goes back into its box. */
   const leave = (words: Extra) => {
-    keepWords(drafts, { action, extra: words, about }, filled)
+    keepWords(drafts, { action, extra: words, about, from: { filled } })
     onClose()
   }
 
@@ -108,7 +108,10 @@ export function ActionDialog({
         )
       )
     }
-    const became = await run(action, send, about, onDone)
+    const became = await run(action, send, about, onDone, {
+      filled,
+      comments,
+    })
     setOutcome(became)
     const { note } = became
     // It is there already: sending it once more would say it twice.
@@ -127,7 +130,8 @@ export function ActionDialog({
       open
       onOpenChange={(open) => {
         if (open || busy) return
-        if (over) leave(values)
+        // After a press, what was written isn't given up with the question.
+        if (outcome) leave(values)
         else onClose()
       }}
     >
@@ -199,7 +203,7 @@ export function ActionDialog({
           <Button
             variant="secondary"
             disabled={!!busy}
-            onClick={() => (over ? leave(values) : onClose())}
+            onClick={() => (outcome ? leave(values) : onClose())}
           >
             {outcome ? 'Close' : 'Cancel'}
           </Button>

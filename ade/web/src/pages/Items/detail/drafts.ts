@@ -5,6 +5,7 @@ import {
   setAnswer,
   useDrafts,
 } from './files/review-drafts'
+import type { From } from './open-writes'
 import { saidWith } from './outcome'
 
 /** Comments, reviews and answers that were begun, one store with the code's. */
@@ -33,27 +34,27 @@ interface Sent {
   action: ItemAction
   extra: Record<string, unknown>
   about?: string
+  from?: From
 }
 
 const draftOf = ({ action: { action }, about }: Sent) =>
   about ?? (action === 'review' || action === 'approve' ? REVIEW : COMMENT)
+
+/** Without those on lines. */
+const ownWords = ({ action, extra }: Sent) =>
+  saidWith(action, extra).find(({ on }) => !on)?.body ?? ''
 
 /** Takes the words of a write out of the drafts, once they are there. */
 export function dropSent(key: string, sent: Sent): void {
   const name = draftOf(sent)
   changeDrafts(key, (drafts) => {
     let { answers, comments } = drafts
-    for (const { body, on } of saidWith(sent.action, sent.extra)) {
-      if (!on && answers[name]?.trim() === body) {
-        const { [name]: _, ...rest } = answers
-        answers = rest
-      }
-      const at = comments.findIndex(
-        (one) =>
-          one.body.trim() === body &&
-          JSON.stringify(one.on) === JSON.stringify(on),
-      )
-      if (on && at >= 0) comments = comments.filter((_, index) => index !== at)
+    // By their ids: one may have been moved to another line since.
+    comments = comments.filter(({ id }) => !sent.from?.comments?.includes(id))
+    const own = ownWords(sent)
+    if (own && answers[name]?.trim() === own) {
+      const { [name]: _, ...rest } = answers
+      answers = rest
     }
     return { ...drafts, answers, comments }
   })
@@ -61,17 +62,16 @@ export function dropSent(key: string, sent: Sent): void {
 
 /**
  * Puts words that were written in a dialog into their box, before the dialog
- * goes. `filled`: what it began with, which came from there.
+ * goes or once nobody waits for them. What it began with came from there.
  */
-export function keepWords(key: string, sent: Sent, filled: Sent['extra']) {
-  const own = (extra: Sent['extra']) =>
-    saidWith(sent.action, extra).find(({ on }) => !on)?.body ?? ''
-  const body = own(sent.extra)
+export function keepWords(key: string, sent: Sent): void {
+  const body = ownWords(sent)
+  const began = ownWords({ ...sent, extra: sent.from?.filled ?? {} })
   // Unchanged, it is still in its box, or has been sent from there.
-  if (!body || body === own(filled)) return
+  if (!body || body === began) return
   const name = draftOf(sent)
   const there = readDrafts(key).answers[name]?.trim() ?? ''
   if (there === body) return
-  const isOther = there && there !== own(filled)
+  const isOther = there && there !== began
   setAnswer(key, name, isOther ? `${there}\n\n${body}` : body)
 }

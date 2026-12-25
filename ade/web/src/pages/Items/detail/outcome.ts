@@ -25,8 +25,12 @@ export const NOTE = 'comment'
 
 /** What has to be known of an item from before a write to it. */
 export interface Before {
-  /** The entries that were there. */
+  read_at: string
+  /** The entries that were there, and when somebody last said something. */
   said: string[]
+  newest: string
+  /** Whether all of them were there. */
+  whole: boolean
   head?: string
   approved: boolean
 }
@@ -39,13 +43,27 @@ const said = (talk: readonly Talk[]) =>
 const isLines = (value: unknown): value is LineComment[] =>
   Array.isArray(value) && value.some((one) => one?.on && one.body)
 
-const isTalk = (one: Talk | TalkReply): one is Talk => 'kind' in one
+/** Whether everything said lately is there to be compared with. */
+const isWhole = ({ late, unread }: ItemAnswer) =>
+  !late && !unread.some((part) => part === 'threads' || part === 'comments')
 
-export const beforeOf = ({ talk, item, can }: ItemAnswer): Before => ({
-  said: said(talk).map(({ id }) => id),
-  head: item.branch?.head_sha,
-  approved: can.some(({ action }) => action === 'unapprove'),
-})
+/** Not a commit: its time is the clock of whoever made it. */
+const isSaid = (one: Talk | TalkReply) =>
+  !('kind' in one) || (one.kind !== 'commit' && one.kind !== 'event')
+
+export function beforeOf(answer: ItemAnswer): Before {
+  const entries = said(answer.talk)
+  return {
+    read_at: answer.read_at,
+    said: entries.map(({ id }) => id),
+    newest: entries
+      .filter(isSaid)
+      .reduce((last, { at }) => (at > last ? at : last), ''),
+    whole: isWhole(answer),
+    head: answer.item.branch?.head_sha,
+    approved: answer.can.some(({ action }) => action === 'unapprove'),
+  }
+}
 
 /** Everything a write says to others: its own words, and those on lines. */
 export function saidWith(
@@ -67,49 +85,59 @@ export function saidWith(
   ]
 }
 
-const isAt = (one: OnLines, other: OnLines | null | undefined) =>
-  other?.path === one.path &&
-  (other.new_line == null || one.new_line == null
-    ? other.old_line === one.old_line
-    : other.new_line === one.new_line)
-
-/** Whether everything said lately is there to be compared with. */
-const isWhole = ({ late, unread }: ItemAnswer) =>
-  !late && !unread.some((part) => part === 'threads' || part === 'comments')
+/** On the same line, or neither of them on any. */
+function isAt(one: OnLines | undefined, other: OnLines | null | undefined) {
+  if (!one || !other) return !one && !other
+  return (
+    other.path === one.path &&
+    (other.new_line == null || one.new_line == null
+      ? other.old_line === one.old_line
+      : other.new_line === one.new_line)
+  )
+}
 
 /**
  * Whether all of it is there since, said by this person; `null` when that
- * can't be told. Each new entry counts for one of the words only.
+ * can't be told. Each new entry counts for one of the words only, and only
+ * where it was said: an answer in its thread, a comment on its line.
  */
 function areNew(
   words: readonly { body: string; on?: OnLines }[],
   before: Before,
   after: ItemAnswer,
   me: string | null | undefined,
+  about: string | undefined,
 ): boolean | null {
   const known = new Set(before.said)
+  const thread = after.talk.find(({ id }) => id === about)
+  // It stands in a part that isn't here.
+  if (about && !thread) return null
+  const there: readonly (Talk | TalkReply)[] = thread
+    ? (thread.replies ?? [])
+    : after.talk
   const isMine = ({ who }: Talk | TalkReply) =>
     !me || !who || who.id.toLowerCase() === me.toLowerCase()
-  const fresh = said(after.talk).filter(
-    (one) => !known.has(one.id) && isMine(one),
+  // An older one may only have come back into the part that is here.
+  const left = there.filter(
+    (one) => !known.has(one.id) && one.at >= before.newest && isMine(one),
   )
-  const left = [...fresh]
   const all = words.every(({ body, on }) => {
     const at = left.findIndex(
       (one) =>
         one.body?.value.trim() === body &&
-        (!on || !isTalk(one) || isAt(on, one.on)),
+        (thread || isAt(on, 'on' in one ? one.on : null)),
     )
     if (at < 0) return false
     left.splice(at, 1)
     return true
   })
-  // Without a name anybody could have said it.
-  if (all) return me ? true : null
+  // Without a name anybody could have said it, and what couldn't be read
+  // before could have been there.
+  if (all) return me && before.whole ? true : null
   const canCompare = left.every(
     ({ body }) => !body || (body.markup === 'markdown' && !body.cut),
   )
-  return isWhole(after) && canCompare ? false : null
+  return isWhole(after) && !thread?.more && canCompare ? false : null
 }
 
 /** Whether the item shows it now; `null` when it can't be told from it. */
@@ -125,6 +153,7 @@ export function showsIt(
   const { action, input } = whole
   const { category } = after.item.state
   const entry = said(after.talk).find(({ id }) => id === about)
+  const isSame = (one: ItemAction) => one.action === action
   switch (action) {
     case 'close':
       return category === 'closed' || category === 'merged'
@@ -134,17 +163,19 @@ export function showsIt(
       return category === 'open'
     case 'draft':
       return category === 'draft'
-    case 'delete_branch':
     case 'stop_auto_merge':
     case 'leave_queue':
+      // Merged, it offers neither, and neither was done.
+      return category !== 'merged' && !after.can.some(isSame)
+    case 'delete_branch':
     case 'unapprove':
-      return !after.can.some((one) => one.action === action)
+      return !after.can.some(isSame)
     case 'update_branch':
       return after.item.branch?.head_sha !== before.head
     case 'comment':
     case 'review': {
       const words = saidWith(whole, extra)
-      return words.length > 0 ? areNew(words, before, after, me) : null
+      return words.length > 0 ? areNew(words, before, after, me, about) : null
     }
     case 'approve': {
       return beforeOf(after).approved && !before.approved ? true : null
@@ -234,12 +265,12 @@ export function outcomeOf({
       : null
   const words = isWords ? [] : saidWith(action, extra)
   if (after && shows !== null && words.length > 0) {
-    const posted = areNew(words, before, after, me)
+    const posted = areNew(words, before, after, me, about)
     // A service does the one before the other: the words may only be late.
-    if (shows && !posted && isLost)
+    if (shows && !posted && (isLost || problem.code === 'half_done'))
       return {
         became: 'unsure',
-        text: `${done} Your comment doesn't show here yet. Look again before you send it once more.`,
+        text: `${done} Your comment doesn't show here yet. Look again before you send it once more.${isLost ? '' : ` ${problem.message}`}`,
         problem,
         note: 'unknown',
       }
@@ -277,6 +308,16 @@ export function outcomeOf({
     return {
       became: 'refused',
       text: `Only a part of it was done: ${problem.message}`,
+      problem,
+    }
+  const isMerged = after?.item.state.category === 'merged'
+  if (
+    isMerged &&
+    (action.action === 'leave_queue' || action.action === 'stop_auto_merge')
+  )
+    return {
+      became: 'refused',
+      text: `“${label}” came too late: it is merged.`,
       problem,
     }
   if (isLost)

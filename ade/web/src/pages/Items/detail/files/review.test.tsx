@@ -286,9 +286,13 @@ it('takes a comment that arrived without an answer off the list', async () => {
   expect(readDrafts(KEY).comments).toHaveLength(1)
 
   // The same words on another line are somebody else's.
-  await show({ ...answer, talk: [arrived('Why?', 3)] })
+  const read = (minute: number) => ({
+    ...answer,
+    read_at: `2026-12-24T09:0${minute}:00Z`,
+  })
+  await show({ ...read(1), talk: [arrived('Why?', 3)] })
   expect(readDrafts(KEY).comments).toHaveLength(1)
-  await show({ ...answer, talk: [arrived('Why?', 2)] })
+  await show({ ...read(2), talk: [arrived('Why?', 2)] })
   expect(readDrafts(KEY).comments).toHaveLength(0)
   expect(place.textContent).not.toContain('not sent')
 })

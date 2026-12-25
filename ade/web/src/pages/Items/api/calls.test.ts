@@ -32,6 +32,8 @@ it('takes a refusal with a code it doesn’t know for a refusal', () => {
   // The worker went away in the middle of it.
   const stopped = { code: 'invocation_stopped', message: 'Invocation stopped' }
   expect(gotNoAnswer(stopped)).toBe(true)
+  const cut = { code: 'invocation_error', message: 'result channel closed' }
+  expect(gotNoAnswer(cut)).toBe(true)
   const gone = { code: 'function_not_found', message: 'No such function.' }
   expect(gotNoAnswer(gone)).toBe(false)
 })
