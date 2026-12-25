@@ -279,7 +279,7 @@ export function rowProject(
 
 /** Where a chat stands in the list. */
 export interface ConversationRowPlace {
-  group: Pick<ConversationGroup, 'archived'>
+  group: Pick<ConversationGroup, 'archived' | 'shelf'>
   underProject: boolean
   depth: number
   runningSubagentCount: number
@@ -298,7 +298,7 @@ export function conversationRowView(
         ? 'folder'
         : underProject
           ? 'folder-multiline'
-          : place.group.archived
+          : place.group.archived || place.group.shelf === 'snoozed'
             ? 'slim'
             : 'card',
     layout: context.layout,
@@ -329,6 +329,7 @@ export function conversationRowViews(context: ConversationRowContext) {
   ): ConversationRowView => {
     const at = [
       place.group.archived,
+      place.group.shelf,
       place.underProject,
       place.depth > 0,
       place.runningSubagentCount,
