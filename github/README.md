@@ -414,8 +414,9 @@ say counts as missing:
 - With `delete_branch`, no other open pull request comes from that branch or goes
   into it.
 
-It merges exactly the commit it looked at (`--match-head-commit`), whether the
-call named it or not. GitHub ties a merge to nothing but the commit, so while one
+Both functions need `head_sha`, the whole id of the commit that was read, and merge
+that one or nothing (`--match-head-commit`). Without it `github::pr::merge` answers
+`head_needed`, and the other one `no_commit`. GitHub ties a merge to nothing but the commit, so while one
 is looked at and merged, `github::pr::edit`, `github::issue::edit` and the `-any`
 of both wait, which can send it into another branch or change what it closes, and
 a merge waits for them. Who waits longer than
@@ -700,6 +701,12 @@ approval gate is in between.
   text closes. An edit in such a spelling, or a link with other words, is not seen:
   between the line of a `github::pr::merge-any` and its yes it can add an issue
   elsewhere.
+- A landing bot has to leave its label on until it has merged: a new title or text
+  asks only while that is on. After a yes to a merge with GitHub's own merge queue,
+  an edit in a spelling that is not seen can still add an issue elsewhere, until
+  the queue merges.
+- `auto` merges later. Who gets write access to the repository until then is not
+  noticed.
 - A run of gh that is stopped at its time limit may have sent its write already.
   It can still arrive at GitHub then, after the next edit or merge began.
 - The line does not show the content of a commit's files, nor on which lines the

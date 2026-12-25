@@ -10,12 +10,18 @@ const TIP: &str = "1111111111111111111111111111111111111111";
 const SINCE: &str = "5555555555555555555555555555555555555555";
 
 fn call(more: Value) -> Value {
+    let call = json!({ "number": 482, "method": "squash", "head_sha": HEAD });
+    on_shop(call, more)
+}
+
+/// Nobody says which commit it is about.
+fn blind(more: Value) -> Value {
     on_shop(json!({ "number": 482, "method": "squash" }), more)
 }
 
 /// As a person read it.
 fn read_as(more: Value) -> Value {
-    also(&call(json!({ "head_sha": HEAD, "base": "main" })), more)
+    also(&call(json!({ "base": "main" })), more)
 }
 
 /// A day with these lists, and nothing left open on #482, which is ana's.
@@ -86,13 +92,28 @@ async fn it_merges_what_it_looked_at_where_nobody_else_can_write() {
     ] {
         day.runs_it(&start, |_| {}, OPEN, &call).await;
         let ran = day.merged_with();
-        // Exactly that commit, whether the call named one or not.
+        // Exactly that commit.
         let at = ran.iter().position(|flag| flag == "--match-head-commit");
         assert_eq!(ran[at.expect("a commit") + 1], HEAD, "{ran:?}");
         assert!(ran.contains(&"acme/shop".to_string()), "{ran:?}");
         assert!(!ran.iter().any(|flag| flag.contains("admin")), "{ran:?}");
         assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
     }
+    // The commit has to be named, in both functions, and whole.
+    for (id, code) in [(OPEN, "head_needed"), (ANY, "no_commit")] {
+        let base = blind(json!({ "base": "main" }));
+        let said = day.stays_open(&start, |_| {}, id, &base).await;
+        assert!(
+            said.contains(code) && said.contains("card.pr.head_sha"),
+            "{said}"
+        );
+        let short = blind(json!({ "base": "main", "head_sha": &HEAD[..12] }));
+        day.stays_open(&start, |_| {}, id, &short).await;
+        let old = blind(json!({ "base": "main", "head_sha": NEXT }));
+        let said = day.stays_open(&start, |_| {}, id, &old).await;
+        assert!(said.contains("head_moved"), "{said}");
+    }
+    day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
     // It is in already: gh says so, as it did without the rules.
     let again = day.call(OPEN, call(json!({}))).await;
     assert_eq!(again["unchanged"], true, "{again}");
@@ -509,6 +530,15 @@ async fn what_is_special_about_a_merge_is_said_and_not_asked() {
     let said = day.call(describer, held).await;
     let words = said["summary"].as_str().unwrap();
     assert!(words.contains(", by its landing bot"), "{words}");
+    // Without the commit it is refused, whatever the person answers.
+    let said = day
+        .call(describer, json!({ "arguments": blind(json!({})) }))
+        .await;
+    let words = said["summary"].as_str().unwrap();
+    assert!(
+        words.contains("head_sha") && words.contains("whatever you answer"),
+        "{words}"
+    );
 }
 
 /// GitHub waits for what a branch requires. Else gh merges at once, while the
@@ -854,8 +884,8 @@ async fn a_person_merges_what_they_read() {
     day.runs_it(&start, |_| {}, ANY, &read_as(json!({ "head_sha": upper })))
         .await;
     for (call, code) in [
-        (call(json!({ "base": "main" })), "no_commit"),
-        (call(json!({ "head_sha": HEAD })), "no_base"),
+        (blind(json!({ "base": "main" })), "no_commit"),
+        (call(json!({})), "no_base"),
         (read_as(json!({ "head_sha": "9f2c1ab" })), "invalid_commit"),
         (read_as(json!({ "head_sha": BEFORE })), "head_moved"),
         (read_as(json!({ "base": "production" })), "base_moved"),
@@ -1146,7 +1176,7 @@ async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
     );
     day.change(|s| s["fails"] = json!("error connecting to api.github.com"));
     // Without a commit it is refused, whatever the person answers.
-    let bare = json!({ "arguments": call(json!({})) });
+    let bare = json!({ "arguments": blind(json!({ "base": "main" })) });
     let said = day.call(describer, bare).await;
     let said = said["summary"].as_str().unwrap();
     assert!(
@@ -1402,7 +1432,7 @@ async fn without_the_flag_a_merge_is_what_it_was() {
     day.item(482).await;
     day.change(|s| the(s, 482)["merge_state"] = json!("CLEAN"));
     let before = day.runs().len();
-    let done = day.call(OPEN, call(json!({}))).await;
+    let done = day.call(OPEN, blind(json!({}))).await;
     assert_eq!(done, json!({ "output": "" }));
     let ran = &day.runs()[before..];
     let wants = json!([["pr", "merge", "482", "-R", "acme/shop", "--squash"]]);

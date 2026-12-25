@@ -92,6 +92,12 @@ pub struct MergeResponse {
 
 /// Why neither of the two takes it, by what it says itself.
 fn refused(call: &MergeRequest, asked: bool) -> Option<(&'static str, &'static str)> {
+    if !asked && call.head_sha.is_none() {
+        return Some((
+            "head_needed",
+            "It needs head_sha, the whole id of the commit that was read: github::item gives it as card.pr.head_sha. Read that commit first: what is pushed after it is not merged.",
+        ));
+    }
     if asked && call.head_sha.is_none() {
         return Some((
             "no_commit",
@@ -291,9 +297,6 @@ async fn merge(
         };
         return Err(failure("ask_first", refusal(&first, &call, item)));
     }
-    if call.head_sha.is_none() {
-        call.head_sha = whole_commit("head_sha", item["headRefOid"].as_str())?;
-    }
     match bot {
         Some(bot) => landing::queue(cfg, &call, bot, &seen).await,
         None => carry_out(id, cfg, &call)
@@ -331,8 +334,8 @@ async fn describe(iii: &IIIClient, cfg: &Config, held: Held, which: Which) -> (S
         return refusal("Its head_sha is not the whole id of a commit.");
     };
     call.head_sha = head;
-    if refused(&call, which == Which::Any).is_some() {
-        return refusal("It does not say which commit, and into which branch.");
+    if let Some((_, why)) = refused(&call, which == Which::Any) {
+        return refusal(why);
     }
     if line(&call, &Heard::default(), None, which).is_none() {
         return refusal(TOO_LONG);
@@ -398,7 +401,7 @@ async fn hear(
 
 fn open_desc() -> String {
     format!(
-        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository, and merges the commit it looked at. What it deploys and whether it changes .github decides nothing: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
+        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository, and merges the commit that head_sha names, which it needs. What it deploys and whether it changes .github decides nothing: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
     )
 }
 
