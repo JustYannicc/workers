@@ -618,6 +618,43 @@ describe.each([
     expect(editor?.textContent).not.toContain('Quote from a reply')
   })
 
+  it.each([
+    [
+      'a page',
+      { kind: 'page', url: 'https://example.com/7', title: '#7' },
+      'https://example.com/7',
+    ],
+    [
+      'a diff',
+      {
+        kind: 'diff',
+        path: 'src/pears.ts',
+        from: { line: 4, side: 'after' },
+        to: { line: 4, side: 'after' },
+        diff: '-const pears = 1\n+const pears = 2',
+      },
+      '+const pears = 2',
+    ],
+  ])(
+    'from %s is read in full before it goes, with all it takes along',
+    async (_name, source, along) => {
+      const text = `${'A long description. '.repeat(100)}The end.`
+      await render({
+        initialAttachments: [
+          citeAttachment({ version: 1, text, source } as Cite, 'p'),
+        ],
+      })
+      const chip = [...document.querySelectorAll('button')].find((one) =>
+        one.getAttribute('aria-label')?.includes('Show all of it'),
+      )
+      await act(async () => chip?.click())
+      await wait()
+      const whole = document.querySelector('[aria-label="The whole quote"]')
+      expect(whole?.querySelector('[data-cite-text]')?.textContent).toBe(text)
+      expect(whole?.textContent).toContain(along)
+    },
+  )
+
   it('gets another comment later', async () => {
     await render({
       initialText: 'why is  slow',

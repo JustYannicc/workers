@@ -19,6 +19,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import {
   type Cite,
   citeAttachment,
+  isKnownSource,
   MAX_COMMENT_CHARS,
   withComment,
 } from '@/lib/cites/cite'
@@ -90,6 +91,68 @@ function CommentButton(props: ComponentProps<typeof Pressable>) {
       {...props}
       className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
     />
+  )
+}
+
+/** The rest of what a quote that isn't from the chat takes along. */
+function sourceText({ source }: Cite): string {
+  if (!isKnownSource(source)) return JSON.stringify(source)
+  switch (source.kind) {
+    case 'page':
+      return source.url
+    case 'code':
+      return `${source.path}, lines ${source.from_line} to ${source.to_line}`
+    case 'diff':
+      return source.path
+    case 'terminal':
+      return `${source.name}, lines ${source.from_line} to ${source.to_line}`
+    case 'reply':
+      return ''
+  }
+}
+
+/** All of it, before it goes: the agent gets the text around a diff too. */
+function WholeQuote({ cite }: { cite: Cite }) {
+  const { source } = cite
+  const around =
+    isKnownSource(source) && source.kind === 'diff' ? source.diff : ''
+  return (
+    <div className="flex max-h-[50dvh] flex-col gap-2 overflow-y-auto text-sm">
+      {/* Not a link: a quote can come from anywhere. */}
+      <p className="text-ink-faint wrap-anywhere">{sourceText(cite)}</p>
+      <div
+        dir="auto"
+        data-cite-text=""
+        className="whitespace-pre-wrap wrap-anywhere"
+      >
+        {cite.text}
+      </div>
+      {around !== '' && around !== cite.text ? (
+        <pre className="border-t border-edge pt-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
+          {around}
+        </pre>
+      ) : null}
+    </div>
+  )
+}
+
+/** The quote's own part of the chip. */
+function FaceButton({
+  label,
+  ...props
+}: ComponentProps<typeof Pressable> & { label: string }) {
+  return (
+    <Pressable
+      {...props}
+      className="flex h-full min-w-0 items-center rounded-none text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset"
+    >
+      <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
+        <MessageSquareQuote size={16} aria-hidden className="text-ink-faint" />
+      </span>
+      <span className="min-w-0 max-w-[16em] truncate px-2.5" dir="auto">
+        {label}
+      </span>
+    </Pressable>
   )
 }
 
@@ -170,24 +233,32 @@ export function CiteChip({
         className,
       )}
     >
-      <Pressable
-        onClick={() => openSource?.(cite)}
-        disabled={!openSource || cite.source.kind !== 'reply'}
-        aria-label={`${attachment.name}: ${label}. Show where it is from`}
-        title={cite.text.slice(0, 600)}
-        className="flex h-full min-w-0 items-center rounded-none text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset"
-      >
-        <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
-          <MessageSquareQuote
-            size={16}
-            aria-hidden
-            className="text-ink-faint"
+      {cite.source.kind === 'reply' ? (
+        <FaceButton
+          label={label}
+          onClick={() => openSource?.(cite)}
+          disabled={!openSource}
+          aria-label={`${attachment.name}: ${label}. Show where it is from`}
+          title={cite.text.slice(0, 600)}
+        />
+      ) : (
+        // Nowhere in this chat to go to: what goes along is read here.
+        <Popover>
+          <PopoverTrigger
+            aria-label={`${attachment.name}: ${label}. Show all of it`}
+            render={<FaceButton label={label} />}
           />
-        </span>
-        <span className="min-w-0 max-w-[16em] truncate px-2.5" dir="auto">
-          {label}
-        </span>
-      </Pressable>
+          <PopoverContent
+            aria-label="The whole quote"
+            className="w-120 max-w-[calc(100vw-1rem)]"
+            side="top"
+            align="start"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <WholeQuote cite={cite} />
+          </PopoverContent>
+        </Popover>
+      )}
       {draft ? (
         <Popover
           open={open}
