@@ -53,7 +53,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use iii_sdk::{IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -445,6 +445,13 @@ pub struct OnFunctionsChangeResponse {
     pub ok: bool,
 }
 
+/// The change alone, without the function list it hands out: the handler reads
+/// the registry itself, and that list is megabytes on a large engine, sent
+/// with every change.
+fn functions_changed_source() -> Source {
+    Source::function(ON_FUNCTIONS_CHANGED_FN).capture([])
+}
+
 /// Register the internal change handler and observe
 /// `engine::on-functions-changed` with it. The seeded snapshot serves until
 /// the first change, and worker announces refresh it as well. The handler is
@@ -472,12 +479,8 @@ pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeo
     );
 
     let iii = iii.clone();
-    let _observer = crate::observers::keep(move || {
-        iii.observe(
-            Source::function(ON_FUNCTIONS_CHANGED_FN).capture([Capture::Output]),
-            FUNCTIONS_FN_ID,
-        )
-    });
+    let _observer =
+        crate::observers::keep(move || iii.observe(functions_changed_source(), FUNCTIONS_FN_ID));
     tracing::info!(
         source = ON_FUNCTIONS_CHANGED_FN,
         function_id = FUNCTIONS_FN_ID,
@@ -488,6 +491,26 @@ pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_change_arrives_without_the_function_list() {
+        assert_eq!(
+            functions_changed_source(),
+            Source::function("engine::on-functions-changed").capture([])
+        );
+        // What an observer that captures nothing receives: top-level fields only.
+        let event = json!({
+            "observer_id": "o1",
+            "activation_id": "a1",
+            "function_id": "engine::on-functions-changed",
+            "namespace": "default",
+            "invocation_id": "i1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0,
+        });
+        assert!(serde_json::from_value::<OnFunctionsChangeEvent>(event).is_ok());
+    }
 
     fn desc_in(ns: &str, id: &str, parameters: Option<Value>) -> FunctionDescriptor {
         FunctionDescriptor {
