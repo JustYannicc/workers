@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use super::check;
-use super::fetch::{Fetch, Seen};
+use super::fetch::Fetch;
 use super::page::{Program, without_query};
 use super::seal::Seal;
 use super::unpack::{Form, GivenUp, Limits, remove, unpack};
@@ -160,6 +160,7 @@ fn file(at: PathBuf) -> Result<(mpsc::Sender<Vec<u8>>, Written), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::registry::fetch::Seen;
 
     use std::collections::BTreeMap;
     use std::sync::Mutex;

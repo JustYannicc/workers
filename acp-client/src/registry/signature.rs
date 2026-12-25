@@ -39,7 +39,7 @@ pub(super) async fn signature(program: &Path) -> Result<Signature, String> {
         return Ok(Signature::Nobody);
     }
     let (_, said) = ask(&["--display", "--verbose=2"], program).await?;
-    let name = signer(&said).ok_or("The program's signature names nobody.")?;
+    let name = who_signed(&said).ok_or("The program's signature names nobody.")?;
     Ok(Signature::By(name))
 }
 
@@ -73,7 +73,7 @@ async fn ask(args: &[&str], program: &Path) -> Result<(bool, String), String> {
 
 /// The name in the certificate that signed, the first of the chain:
 /// `Authority=Developer ID Application: Example Inc. (ABCDE12345)`.
-fn signer(said: &str) -> Option<String> {
+fn who_signed(said: &str) -> Option<String> {
     let line = said.lines().find_map(|l| l.strip_prefix("Authority="))?;
     let name = line.split_once(": ").map_or(line, |(_, name)| name);
     Some(check::shown(name, 160)).filter(|name| !name.is_empty())
@@ -86,13 +86,19 @@ mod tests {
     #[test]
     fn the_first_of_the_chain_is_who_signed() {
         let said = "Executable=/made/up\nIdentifier=agent\nAuthority=Developer ID Application: Example Inc. (ABCDE12345)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\n";
-        assert_eq!(signer(said).as_deref(), Some("Example Inc. (ABCDE12345)"));
+        assert_eq!(
+            who_signed(said).as_deref(),
+            Some("Example Inc. (ABCDE12345)")
+        );
         let apples_own = "Authority=macOS Software Signing\nAuthority=Apple Root CA\n";
         assert_eq!(
-            signer(apples_own).as_deref(),
+            who_signed(apples_own).as_deref(),
             Some("macOS Software Signing")
         );
-        assert_eq!(signer("Signature=adhoc\nTeamIdentifier=not set\n"), None);
+        assert_eq!(
+            who_signed("Signature=adhoc\nTeamIdentifier=not set\n"),
+            None
+        );
     }
 
     #[cfg(target_os = "macos")]
