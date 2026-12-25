@@ -1291,6 +1291,7 @@ export function Composer({
         { discrete: true },
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
+      pendingInBackgroundRef.current = false
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just

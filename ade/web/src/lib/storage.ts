@@ -181,6 +181,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
 }
 
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
+const NEW_CHAT_DRAFT_OWNER_KEY = 'iii-chat-new-draft-owner'
 
 /** What was typed in the new chat: a local draft with no session yet, so
     nothing on the server holds it. Kept here to outlive the browser; once
@@ -193,10 +194,24 @@ export function loadNewChatDraft(): string {
   }
 }
 
-export function saveNewChatDraft(text: string): void {
+/** The chat it was typed in. */
+export function loadNewChatDraftOwner(): string {
   try {
-    if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
-    else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
+    return localStorage.getItem(NEW_CHAT_DRAFT_OWNER_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveNewChatDraft(text: string, chatId = ''): void {
+  try {
+    if (text) {
+      localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
+      localStorage.setItem(NEW_CHAT_DRAFT_OWNER_KEY, chatId)
+    } else {
+      localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
+      localStorage.removeItem(NEW_CHAT_DRAFT_OWNER_KEY)
+    }
   } catch {
     /* best-effort */
   }

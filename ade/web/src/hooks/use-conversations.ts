@@ -60,9 +60,13 @@ import {
   NO_PROJECT,
   projectOf,
 } from '@/lib/backend/projects'
+import {
+  dismissBackgroundNotice,
+  noticeInterrupted,
+} from '@/lib/background-notices'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
-import { isChatStarting } from '@/lib/chat-start'
+import { isChatStarting, stopChatStart } from '@/lib/chat-start'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -83,7 +87,14 @@ import {
   getHarnessCatalog,
   sessionHarnessId,
 } from '@/lib/harnesses'
-import { heldFiles, heldMessages, releaseMessage } from '@/lib/held-message'
+import {
+  heldFiles,
+  heldMessages,
+  holdFiles,
+  isMessageHeld,
+  releaseMessage,
+  returnMessage,
+} from '@/lib/held-message'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
@@ -137,6 +148,7 @@ import {
   loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
+  loadNewChatDraftOwner,
   loadNewChatNoProject,
   saveActiveId,
   saveDraftText,
@@ -361,11 +373,13 @@ export function unsentDraft(
   activeId: string | null,
 ): Conversation | undefined {
   // A notice (a send that failed) does not make it sent. One that starts right
-  // now is on its way out: what is typed next belongs to another chat.
+  // now is on its way out: what is typed next belongs to another chat. One
+  // that could not start is in the list, with its message.
   const unsent = (c: Conversation) =>
     c.draft === true &&
     c.messages.every((message) => message.role === 'system') &&
-    !isChatStarting(c.id)
+    !isChatStarting(c.id) &&
+    !isMessageHeld(c.id)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)
@@ -1921,6 +1935,8 @@ export interface ConversationsApi {
   /** Put an unsent chat into the list, not selected; one that is there only
       takes its title. */
   addDraft: (draft: Conversation) => void
+  /** As of now: false for one that was just deleted. */
+  hasConversation: (id: string) => boolean
   select: (id: string) => void
   /** Keep one session hydrated and subscribed while a chat panel is mounted. */
   watchConversation: (id: string) => () => void
@@ -2536,16 +2552,23 @@ export function useConversations(
       undefined,
       loadLastSpeed() ?? DEFAULT_SPEED,
     )
-    // A reload stopped their first message on the way: back in the composer,
-    // the oldest first. New chat hands out the others, one after the other.
-    const held = heldMessages().map(({ chatId, text, choices }, at) => ({
-      ...draft,
-      ...choices,
-      id: chatId,
-      draftText: at === 0 ? [text, typed].filter(Boolean).join('\n\n') : text,
-    }))
-    if (held.length > 0) return held
-    return [typed ? { ...draft, draftText: typed } : draft]
+    // Chats whose first message a reload stopped on the way, or that could
+    // not start: each with its own words, and what was typed there since.
+    const held = heldMessages().map(({ chatId, text, choices, returned }) => {
+      const since = loadDraftText(chatId)
+      return {
+        ...draft,
+        ...choices,
+        id: chatId,
+        draftText: returned
+          ? (since ?? text)
+          : [text, since].filter(Boolean).join('\n\n'),
+      }
+    })
+    const owner = loadNewChatDraftOwner()
+    const another = typed && !held.some((chat) => chat.id === owner)
+    if (held.length > 0 && !another) return held
+    return [typed ? { ...draft, draftText: typed } : draft, ...held]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
@@ -4004,6 +4027,11 @@ export function useConversations(
     setConversations(add)
   }, [])
 
+  const hasConversation = useCallback(
+    (id: string) => conversationsRef.current.some((c) => c.id === id),
+    [],
+  )
+
   const select = useCallback((id: string) => {
     pendingSelectIdRef.current = id
     setActiveId(id)
@@ -4318,8 +4346,14 @@ export function useConversations(
       )
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
-      setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
+      const kept = (c: Conversation) => !deletedIds.has(c.id)
+      // At once: a chat that is just starting asks before it sends.
+      conversationsRef.current = conversationsRef.current.filter(kept)
+      setConversations((list) => list.filter(kept))
       for (const deletedId of deletedIds) {
+        stopChatStart(deletedId)
+        releaseMessage(deletedId)
+        dismissBackgroundNotice(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)
         pendingCompletionBellRef.current.delete(deletedId)
@@ -4798,7 +4832,8 @@ export function useConversations(
       // As it is now: a worktree takes a while, and a name or a level picked
       // meanwhile counts.
       const draft = conversationsRef.current.find((c) => c.id === id)
-      if (!serverEnabled || !draft) return
+      if (!serverEnabled) return
+      if (!draft) throw new Error('this chat was deleted')
       // Stored with the session, so a reload finds the chat where it works.
       const conv = draft.draft ? { ...draft, ...start } : draft
       const metaUpdate = preSendMetaUpdate(conv)
@@ -4973,6 +5008,13 @@ export function useConversations(
   )
 
   queueDraftSaveRef.current = queueDraftSave
+  /** A message that is held in its unsent chat, and that the person has
+      deleted there. On its way out, the composer is empty as well. */
+  const forgetEmptied = useCallback((id: string) => {
+    if (isChatStarting(id) || draftTextsRef.current.get(id)) return
+    if (draftAttachmentsRef.current.get(id)?.length) return
+    releaseMessage(id)
+  }, [])
   const setDraftText = useCallback(
     (id: string, text: string) => {
       draftTextsRef.current.set(id, text)
@@ -4980,15 +5022,16 @@ export function useConversations(
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
       if (conv?.draft) {
-        saveNewChatDraft(text)
+        saveNewChatDraft(text, id)
         saveDraftText(id, text)
         newChatDraftOwnerRef.current = id
+        if (!text) forgetEmptied(id)
       }
       if (!serverEnabled) return
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, queueDraftSave, forgetEmptied],
   )
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -5084,7 +5127,12 @@ export function useConversations(
       if (!serverEnabled) return
       // Local drafts have no session to store into; their chips wait in the
       // ref map and are uploaded by the first send, as before.
-      if (!conv || conv.draft) return
+      if (!conv) return
+      if (conv.draft) {
+        if (isMessageHeld(id) && !isChatStarting(id)) holdFiles(id, next)
+        if (next.length === 0) forgetEmptied(id)
+        return
+      }
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
@@ -5094,22 +5142,35 @@ export function useConversations(
       }
       queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+      forgetEmptied,
+    ],
   )
 
-  // The files of the messages a reload stopped, once, behind their text. The
-  // first message moves into the new chat's slot; the others stay held until
-  // they are sent, because that slot has room for one.
+  // The files of the messages a reload stopped, once, behind their text. All
+  // stay held until they are sent; the first is kept past the browser as well,
+  // unless a new chat has that slot.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
-    heldMessages().forEach(({ chatId, text }, at) => {
-      if (at === 0)
-        saveNewChatDraft(conversationsRef.current[0]?.draftText ?? text)
+    const shown = loadActiveId() ?? conversationsRef.current[0]?.id
+    for (const { chatId, text, returned } of heldMessages()) {
+      const now =
+        conversationsRef.current.find((c) => c.id === chatId)?.draftText ?? text
+      if (!loadNewChatDraft()) saveNewChatDraft(now, chatId)
+      saveDraftText(chatId, now)
+      returnMessage(chatId)
       void heldFiles(chatId).then((found) => {
         if (found.length > 0) setDraftAttachments(chatId, found)
-        if (at === 0) releaseMessage(chatId)
       })
-    })
+      // Not again on every reload.
+      if (!returned && chatId !== shown) noticeInterrupted(chatId, text)
+    }
+    for (const { chatId, text } of heldMessages(true))
+      if (chatId !== shown) noticeInterrupted(chatId, text)
   }, [])
 
   const getDraftAttachments = useCallback(
@@ -5152,6 +5213,7 @@ export function useConversations(
     createNew,
     restoreDraft,
     addDraft,
+    hasConversation,
     select,
     watchConversation,
     rename,

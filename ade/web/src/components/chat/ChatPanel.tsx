@@ -807,7 +807,11 @@ export function ChatPanel({
         ) : null}
 
         {showChat && !pinned ? (
-          <BackgroundNotices onOpen={handleSelect} />
+          <BackgroundNotices
+            conversations={conversations}
+            openId={displayedConversation?.id}
+            onOpen={handleSelect}
+          />
         ) : null}
         {showChat && displayedConversation ? (
           <ChatView

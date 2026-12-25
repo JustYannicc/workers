@@ -12,6 +12,17 @@ const mocks = vi.hoisted(() => ({
   getApprovalSettings: vi.fn(),
   setApprovalMode: vi.fn(async () => ({})),
   addAlwaysAllow: vi.fn(async () => ({})),
+  activateWorkingDir: vi.fn(),
+  onConnection: vi.fn(),
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    addConnectionStateListener: mocks.onConnection,
+  }),
+}))
+vi.mock('@/lib/working-dir', async (original) => ({
+  ...(await original<typeof import('@/lib/working-dir')>()),
+  activateWorkingDir: mocks.activateWorkingDir,
 }))
 vi.mock('@/lib/backend/approval-gate-config', async (original) => ({
   ...(await original<typeof import('@/lib/backend/approval-gate-config')>()),
@@ -41,10 +52,14 @@ vi.mock('@/lib/attachments/store', async (original) => ({
   uploadAttachments: mocks.uploadAttachments,
 }))
 
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { emptyConversation } from '@/hooks/use-conversations'
 import type { Attachment, Conversation, ModelOption } from '@/types/chat'
+import { predictedUserEntryId } from './backend/harness-send'
+import type { ChatProject } from './backend/projects'
 import { isChatStarting, stopChatStart } from './chat-start'
-import { heldMessages } from './held-message'
+import { composerRefills } from './composer-refills'
+import { heldMessages, releaseMessage } from './held-message'
 import {
   type BackgroundDeps,
   draftLike,
@@ -80,6 +95,8 @@ let send: ReturnType<typeof vi.fn<BackgroundDeps['send']>>
 let ensureSession: ReturnType<
   typeof vi.fn<BackgroundDeps['chats']['ensureSession']>
 >
+const appendMessage = vi.fn()
+const settleUnsentMessage = vi.fn()
 let deps: BackgroundDeps
 
 beforeEach(() => {
@@ -92,6 +109,14 @@ beforeEach(() => {
     mode_set_at: 0,
   })
   mocks.setApprovalMode.mockResolvedValue({})
+  mocks.activateWorkingDir.mockImplementation(async (path: string) => ({
+    status: 'valid',
+    path,
+  }))
+  mocks.onConnection.mockImplementation((listener: (s: string) => void) => {
+    listener('connected')
+    return () => {}
+  })
   mocks.startNewChat.mockResolvedValue(place(1))
   mocks.startChatsTogether.mockImplementation(async (_chat, count: number) =>
     Array.from({ length: count }, (_, at) => place(at + 1)),
@@ -113,6 +138,9 @@ beforeEach(() => {
       addDraft: (draft) => {
         if (!list.some((c) => c.id === draft.id)) list.push(draft)
       },
+      hasConversation: (id) => list.some((c) => c.id === id),
+      appendMessage,
+      settleUnsentMessage,
       ensureSession,
       getDraftText: (id) => texts.get(id),
       setDraftText: (id, text) => void texts.set(id, text),
@@ -228,9 +256,104 @@ describe('one chat', () => {
     texts.set(draft.id, 'typed meanwhile')
     const [start] = await startInBackground(message, [draft], deps)
     expect(start).toMatchObject({ state: 'draft', reason })
-    expect(texts.get(draft.id)).toBe('typed meanwhile\n\nfix the build')
+    // As any message that was not sent: ahead of what was typed since.
+    expect(texts.get(draft.id)).toBe('fix the build\n\ntyped meanwhile')
     expect(files.get(draft.id)).toEqual([file])
     expect(isChatStarting(draft.id)).toBe(false)
+  })
+
+  it('is taken in by the composer of a view that is open', async () => {
+    mocks.startNewChat.mockRejectedValue(new Error('disk full'))
+    const draft = chat()
+    let shown: unknown[] = []
+    const refill = () => {
+      shown = [texts.get(draft.id), files.get(draft.id)]
+    }
+    composerRefills.set(draft.id, new Set([refill]))
+    await startInBackground(message, [draft], deps)
+    composerRefills.delete(draft.id)
+    expect(shown).toEqual(['fix the build', [file]])
+  })
+
+  it('stays held only while no session keeps the chat', async () => {
+    const [refused, unmade] = [chat(), chat()]
+    send.mockRejectedValue(new Error('refused'))
+    await startInBackground(message, [refused], deps)
+    expect(heldMessages()).toEqual([])
+    ensureSession.mockRejectedValue(new Error('no harness'))
+    await startInBackground(message, [unmade], deps)
+    expect(heldMessages()).toMatchObject([
+      { chatId: unmade.id, returned: true },
+    ])
+    releaseMessage(unmade.id)
+  })
+
+  it('shows its message, which also asks for a title, before it goes out', async () => {
+    const draft = chat()
+    await startInBackground(message, [draft], deps)
+    const key = send.mock.calls[0][2]?.messageId ?? ''
+    expect(appendMessage).toHaveBeenCalledWith(
+      draft.id,
+      expect.objectContaining({
+        id: predictedUserEntryId(key),
+        role: 'user',
+        content: 'fix the build',
+      }),
+    )
+    expect(appendMessage.mock.invocationCallOrder[0]).toBeLessThan(
+      send.mock.invocationCallOrder[0],
+    )
+  })
+
+  it.each([
+    ['arrived all the same', true, 'started', undefined],
+    ['did not arrive', false, 'draft', 'gone'],
+    ['may have arrived', undefined, 'draft', 'gone. It may have arrived'],
+  ])('a send without an answer that %s', async (_, arrived, state, reason) => {
+    send.mockRejectedValue(new Error('gone'))
+    deps.hasMessage = vi.fn(async () => arrived)
+    const [start] = await startInBackground(message, [chat()], deps)
+    expect(start.state).toBe(state)
+    expect(start.reason ?? '').toContain(reason ?? '')
+    expect(texts.size).toBe(state === 'draft' ? 1 : 0)
+  })
+
+  it('repeats only once the connection is back', async () => {
+    let tell = (_: string) => {}
+    mocks.onConnection.mockImplementation((listener: (s: string) => void) => {
+      tell = listener
+      return () => {}
+    })
+    send.mockRejectedValueOnce(new Error('offline'))
+    const run = startInBackground(message, [chat()], deps)
+    await vi.waitFor(() => expect(mocks.onConnection).toHaveBeenCalled())
+    expect(send).toHaveBeenCalledTimes(1)
+    tell('connected')
+    expect((await run)[0].state).toBe('started')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('never runs in another folder when its own is gone', async () => {
+    mocks.startNewChat.mockResolvedValue(null)
+    mocks.activateWorkingDir.mockResolvedValue({
+      status: 'recovered',
+      path: '/w/default',
+    })
+    const [start] = await startInBackground(message, [chat()], deps)
+    expect(start.reason).toContain('/w/acme')
+    expect(ensureSession).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing for a chat that is deleted while it starts', async () => {
+    mocks.setUpWorktree.mockReturnValue(new Promise(() => {}))
+    const draft = chat()
+    const run = startInBackground(message, [draft], deps)
+    await vi.waitFor(() => expect(mocks.setUpWorktree).toHaveBeenCalled())
+    list = []
+    stopChatStart(draft.id)
+    expect((await run)[0].state).toBe('deleted')
+    expect(send).not.toHaveBeenCalled()
+    expect(texts.size).toBe(0)
     expect(heldMessages()).toEqual([])
   })
 
@@ -444,12 +567,22 @@ describe('the next new chat', () => {
     expect(next.titleManual).toBeFalsy()
   })
 
-  it("doesn't follow the chat into its worktree", () => {
-    const next = draftLike(
-      chat({ workingDir: '/w/acme.chat-1', projectId: 'p', keepFolder: true }),
-    )
-    expect(next.workingDir).toBeNull()
-    expect(next.projectId).toBeUndefined()
-    expect(next.keepFolder).toBeUndefined()
+  it("goes to the project's own folder, not into the chat's worktree", () => {
+    const from = chat({
+      workingDir: '/w/acme.chat-1',
+      projectId: 'p',
+      keepFolder: true,
+    })
+    // The list of projects isn't read, or the project is gone.
+    expect(draftLike(from)).toMatchObject({ workingDir: null })
+    seedChatProjectsForTests([
+      { id: 'p', name: 'Acme', folders: ['/w/acme'] } as ChatProject,
+    ])
+    expect(draftLike(from)).toMatchObject({
+      workingDir: '/w/acme',
+      projectId: 'p',
+    })
+    expect(draftLike(from).keepFolder).toBeUndefined()
+    seedChatProjectsForTests(null)
   })
 })

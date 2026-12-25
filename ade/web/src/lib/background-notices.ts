@@ -39,6 +39,11 @@ export function noticeBackgroundStart(notice: BackgroundNotice): void {
   )
 }
 
+/** A reload stopped its first message, which is its draft now. */
+export function noticeInterrupted(chatId: string, title: string): void {
+  noticeBackgroundStart({ chatId, title, reason: 'the page was reloaded' })
+}
+
 export function backgroundNotices(): readonly BackgroundNotice[] {
   return notices
 }

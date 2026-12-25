@@ -15,11 +15,16 @@ import {
 } from '@/components/chat/model-picker/lib/turn-options'
 import { effectiveSpeed, speedOptionsFor } from '@/components/chat/speed'
 import {
+  draftWithPulledBack,
+  filesWithPulledBack,
+} from '@/components/chat/stop-queued'
+import {
   agentIdForSend,
   DEFAULT_SYSTEM_PROMPT_STATE,
   selectionForSend,
   skillSelectionForSend,
 } from '@/components/chat/system-prompt-selection'
+import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   type ConversationsApi,
   deriveTitle,
@@ -38,6 +43,7 @@ import {
   type PermissionMode,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
+import { predictedUserEntryId } from '@/lib/backend/harness-send'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend/types'
 import {
   beginChatStart,
@@ -47,12 +53,20 @@ import {
   startChatsTogether,
   startNewChat,
 } from '@/lib/chat-start'
+import { refillComposers } from '@/lib/composer-refills'
 import { errText } from '@/lib/errors'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
-import { holdMessage, holdOn, releaseMessage } from '@/lib/held-message'
+import {
+  holdMessage,
+  holdOn,
+  releaseMessage,
+  returnMessage,
+} from '@/lib/held-message'
+import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId } from '@/lib/session-id'
 import { setUpWorktree } from '@/lib/setup-script'
 import { expandSlashInvocations } from '@/lib/slash-commands'
+import { activateWorkingDir } from '@/lib/working-dir'
 import {
   type Conversation,
   DEFAULT_SPEED,
@@ -60,10 +74,14 @@ import {
   type ModelOption,
 } from '@/types/chat'
 
+/** How long a repeat waits for the connection to come back. */
+const RECONNECT_MS = 30_000
+
 export interface BackgroundStart {
   chatId: string
-  /** `draft`: it did not start; the words and files are its draft. */
-  state: 'started' | 'draft'
+  /** `draft`: it did not start; the words and files are its draft.
+      `deleted`: somebody deleted it meanwhile, and nothing was sent. */
+  state: 'started' | 'draft' | 'deleted'
   reason?: string
   /** What the person should know although it started (a file not read). */
   notices: string[]
@@ -74,6 +92,9 @@ export interface BackgroundDeps {
     ConversationsApi,
     | 'addDraft'
     | 'ensureSession'
+    | 'hasConversation'
+    | 'appendMessage'
+    | 'settleUnsentMessage'
     | 'getDraftText'
     | 'setDraftText'
     | 'getDraftAttachments'
@@ -81,6 +102,8 @@ export interface BackgroundDeps {
   >
   /** `harness::send` without following the answer. */
   send: NonNullable<ChatBackend['queueMessage']>
+  /** Whether a message whose send failed has arrived all the same. */
+  hasMessage?: ChatBackend['hasMessage']
   /** The chat's model; undefined when nothing offers it any more. */
   modelOf: (
     chat: Conversation,
@@ -98,7 +121,7 @@ export interface BackgroundDeps {
 /**
  * An unsent chat with the choices of `chat` and nothing that was written in
  * it. It is not in the list yet. A worktree is one chat's, so a chat that
- * works in one hands on neither that folder nor its project.
+ * works in one hands on its project's own folder.
  */
 export function draftLike(
   chat: Conversation,
@@ -121,7 +144,7 @@ export function draftLike(
     // What workers' composer controls keep. A started chat's has its history.
     ...(chat.draft ? { sessionMetadata: chat.sessionMetadata } : {}),
     ...(chat.keepFolder
-      ? {}
+      ? projectPlace(chat.projectId)
       : {
           workingDir: chat.workingDir,
           projectId: chat.projectId,
@@ -129,6 +152,15 @@ export function draftLike(
         }),
     ...own,
   }
+}
+
+/** Nothing for a project that is gone, or not read yet. */
+function projectPlace(
+  projectId: string | undefined,
+): Pick<Conversation, 'workingDir' | 'projectId'> {
+  const folder = getChatProjectsState().projects.find((p) => p.id === projectId)
+    ?.folders[0]
+  return folder ? { workingDir: folder, projectId } : {}
 }
 
 /**
@@ -164,6 +196,8 @@ async function startOne(
   const begun = beginChatStart(id)
   // Its first message is on the way already; this one must not replace it.
   if (!begun) {
+    // The composer empties the draft right after its send.
+    await Promise.resolve()
     giveBack(message, id, deps)
     return {
       chatId: id,
@@ -184,7 +218,9 @@ async function startOne(
   const settle = () => {
     if (!waits) return
     waits = false
-    releaseMessage(id)
+    // Without a session nothing else brings the chat and its message back.
+    if (hasSession || !deps.chats.hasConversation(id)) releaseMessage(id)
+    else returnMessage(id)
     begun.end()
   }
 
@@ -197,6 +233,7 @@ async function startOne(
     const start = place ?? (await orStop(startNewChat(draft)))
     if (start?.notice) notices.push(start.notice)
     const folder = start?.folder ?? draft.workingDir ?? null
+    if (folder && !start?.worktree) await orStop(checkFolder(folder))
     await orStop(
       deps.chats.ensureSession(
         id,
@@ -215,28 +252,66 @@ async function startOne(
     holdOn(id)
     if (start?.worktree) await orStop(setUpWorktree(id, start.worktree))
 
+    const messageId = newMessageId()
     const options: ChatStreamOptions = {
       ...choicesForSend(draft, model, deps.keepsOptions(draft)),
       ...(await orStop(readMessage(message, id, folder, model, notices))),
       ...(harness ? { harness } : {}),
       sessionId: id,
-      messageId: newMessageId(),
+      messageId,
       workingDir: folder,
       approvalGateAvailable: deps.permissionMode !== null,
     }
     if (deps.permissionMode) await orStop(permit(id, deps.permissionMode))
+    // As in an open chat: it shows at once, and asks for the chat's title.
+    const row = predictedUserEntryId(messageId)
+    deps.chats.appendMessage(id, {
+      id: row,
+      role: 'user',
+      content: message.text,
+      ...(message.attachments.length > 0
+        ? { attachments: message.attachments }
+        : {}),
+      createdAt: Date.now(),
+    })
     // From here on Stop is the harness's, as in any chat.
     settle()
-    await sendOnce(message, model.id, options, deps.send)
+    try {
+      await sendOnce(message, model.id, options, deps.send)
+    } catch (err) {
+      const arrived = await deps.hasMessage?.(id, row)
+      if (!arrived) {
+        const unsure = Boolean(deps.hasMessage) && arrived === undefined
+        deps.chats.settleUnsentMessage(id, row, { keepRow: unsure })
+        throw unsure
+          ? new Error(
+              `${errText(err)}. It may have arrived: look before you send it again`,
+            )
+          : err
+      }
+    }
     return { chatId: id, state: 'started', notices }
   } catch (err) {
+    if (!deps.chats.hasConversation(id))
+      return { chatId: id, state: 'deleted', notices }
     // Made for this chat, and nothing has run in it: its next try gets it.
     if (place && !hasSession) keepChatStart(draft, place)
+    settle()
     giveBack(message, id, deps)
     return { chatId: id, state: 'draft', reason: errText(err), notices }
   } finally {
     settle()
   }
+}
+
+/** A chat that starts never moves to another folder without a word. */
+async function checkFolder(folder: string): Promise<void> {
+  const found = await activateWorkingDir(folder)
+  if (
+    found.status === 'recovered' ||
+    (found.status === 'unavailable' && found.missing)
+  )
+    throw new Error(`its folder no longer exists (${folder})`)
 }
 
 /** Never another model without a word: the person picked this one. */
@@ -348,7 +423,8 @@ async function readMessage(
 }
 
 /** An answer can get lost although the message arrived. The repeat has the
-    same key, so the harness takes the message once. */
+    same key, so the harness takes the message once. It waits for the
+    connection: what lost the answer would lose the repeat as well. */
 async function sendOnce(
   message: ComposerSubmitPayload,
   model: string,
@@ -359,24 +435,37 @@ async function sendOnce(
   try {
     await send(words, model, options)
   } catch {
+    await connected()
     await send(words, model, options)
   }
 }
 
-/** Below what was typed in the chat meanwhile. */
+async function connected(): Promise<void> {
+  const client = await getIiiClient()
+  let off = () => {}
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, RECONNECT_MS)
+    off = client.addConnectionStateListener((state) => {
+      if (state !== 'connected') return
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+  off()
+}
+
+/** Ahead of what was typed in the chat meanwhile, as any message that was not
+    sent, and in the composer of a view that is open. */
 function giveBack(
   message: ComposerSubmitPayload,
   id: string,
   { chats }: BackgroundDeps,
 ): void {
-  const typed = chats.getDraftText(id)
-  chats.setDraftText(
-    id,
-    [typed, message.text].filter((text) => text?.trim()).join('\n\n'),
-  )
-  if (message.attachments.length === 0) return
-  chats.setDraftAttachments(id, [
-    ...(chats.getDraftAttachments(id) ?? []),
-    ...message.attachments,
-  ])
+  const back = [{ id: 'not-sent', ...message }]
+  const files = filesWithPulledBack(chats.getDraftAttachments(id), back)
+  const text = draftWithPulledBack(chats.getDraftText(id), back)
+  // The files first: a held message without words or files is let go.
+  if (files.length > 0) chats.setDraftAttachments(id, files)
+  chats.setDraftText(id, text)
+  refillComposers(id)
 }

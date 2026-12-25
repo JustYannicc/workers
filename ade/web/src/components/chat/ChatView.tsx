@@ -147,6 +147,7 @@ import {
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { composerRefills, refillComposers } from '@/lib/composer-refills'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -566,22 +567,6 @@ const unsureCopies = new Map<
   string,
   QueuedRow & { attachments: Attachment[] }
 >()
-
-/**
- * Remount the composers of each chat's open views, also for a draft that a
- * view that is gone put back.
- */
-const composerRefills = new Map<string, Set<() => void>>()
-
-/**
- * At once: a key pressed before the composer is replaced would save the old
- * one's text over what was just put back.
- */
-function refillComposers(conversationId: string): void {
-  flushSync(() => {
-    for (const refill of composerRefills.get(conversationId) ?? []) refill()
-  })
-}
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -2852,6 +2837,7 @@ export function ChatView({
     sendingQuoteRef.current = null
     quote?.sent()
   }, [])
+  const leftBehindRef = useRef(false)
   const restoreDraft = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
@@ -2869,6 +2855,13 @@ export function ChatView({
       }
       putBack(conversation.id, [copy])
       refillComposers(conversation.id)
+      // Sent with "Start in background": the person is in the next chat.
+      if (leftBehindRef.current)
+        noticeBackgroundStart({
+          chatId: conversation.id,
+          title: copy.text,
+          reason: 'the message is back in its composer',
+        })
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
@@ -3035,7 +3028,9 @@ export function ChatView({
               }),
               begun.stopped,
             ])
-            if (made !== 'stopped') start = made
+            // Stopped without a Stop here: the chat was deleted.
+            if (made === 'stopped') return void stopped()
+            start = made
           } catch (err) {
             restoreDraft(payload)
             onAppendMessage(
@@ -3085,14 +3080,15 @@ export function ChatView({
           if (start?.notice)
             onAppendMessage(conversationId, makeSystemNotice(start.notice))
           holdOn(conversationId)
-          if (start?.worktree)
-            await Promise.race([
+          const ended =
+            start?.worktree &&
+            (await Promise.race([
               setUpWorktree(conversationId, start.worktree),
               begun.stopped,
-            ])
+            ]))
           // Stop came while the session was being created or set up. The
           // script goes on: it has its own Stop.
-          if (stopped() || movedOn()) return
+          if (stopped() || movedOn() || ended === 'stopped') return
         }
       } finally {
         if (begun) {
@@ -4013,10 +4009,19 @@ export function ChatView({
         harnessSendRef.current.compact && parseCompactCommand(payload.text)
       const send = backend.queueMessage
       // The box is empty by now, so whatever can't start in the background is
-      // sent as always: a chat that has started, a command.
-      if (!from.draft || command || !conversationsCtx || !send) {
-        void handleSubmit(payload)
-        if (!command) onOpenNextChat?.(from)
+      // sent as always: a chat that has started, a command. Without a model,
+      // or before the list of them is read, that waits or says so here.
+      const unread =
+        !chatCaps.harnessModels && (catalogLoading || modelOptions.length === 0)
+      const stays =
+        command || (from.draft && (!(effectiveModel ?? from.model) || unread))
+      if (!from.draft || stays || !conversationsCtx || !send) {
+        const leaves = !stays && onOpenNextChat !== undefined
+        leftBehindRef.current = leaves
+        void handleSubmit(payload).finally(() => {
+          leftBehindRef.current = false
+        })
+        if (leaves) onOpenNextChat(from)
         return
       }
       const chat = { ...from, model: effectiveModel ?? from.model }
@@ -4025,6 +4030,7 @@ export function ChatView({
       void startInBackground(payload, [chat], {
         chats: conversationsCtx,
         send,
+        hasMessage: backend.hasMessage,
         // A list that isn't read yet doesn't make the model gone.
         modelOf: ({ model }) =>
           modelOptions.find((option) => option.id === model) ??
@@ -4035,6 +4041,7 @@ export function ChatView({
         keepsOptions: () => agentKeepsOptions,
         permissionMode,
       }).then(([start]) => {
+        if (start.state === 'deleted') return
         for (const text of start.notices)
           onAppendMessage(chat.id, makeSystemNotice(text, 'warn'))
         if (start.reason !== undefined)
@@ -4057,6 +4064,7 @@ export function ChatView({
       backend,
       effectiveModel,
       modelOptions,
+      catalogLoading,
       chatCaps.harnessModels,
       harnessId,
       agentKeepsOptions,

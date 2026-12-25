@@ -28,6 +28,8 @@ const CHOICES = [
   'keepFolder',
   'noProject',
   'projectId',
+  'modelOptions',
+  'sessionMetadata',
 ] as const satisfies readonly (keyof Conversation)[]
 const STORE = 'files'
 
@@ -35,6 +37,38 @@ export interface HeldMessage {
   chatId: string
   text: string
   choices: Partial<Pick<Conversation, (typeof CHOICES)[number]>>
+  /** It is the chat's draft again, which has changed since, maybe. */
+  returned?: true
+}
+
+/* Which chats have a message held, whether or not the browser stores it. */
+
+let held: Set<string> | null = null
+const listeners = new Set<() => void>()
+
+function heldChats(): Set<string> {
+  if (held) return held
+  held = new Set()
+  try {
+    for (const key of Object.keys(sessionStorage))
+      if (key.startsWith(KEY)) held.add(key.slice(KEY.length))
+  } catch {
+    // nothing was held then
+  }
+  return held
+}
+
+export function isMessageHeld(chatId: string): boolean {
+  return heldChats().has(chatId)
+}
+
+export function onHeldMessages(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+function changed(): void {
+  for (const listener of listeners) listener()
 }
 
 export function holdMessage(
@@ -42,6 +76,8 @@ export function holdMessage(
   text: string,
   attachments: readonly Attachment[],
 ): void {
+  heldChats().add(chat.id)
+  changed()
   const choices = Object.fromEntries(CHOICES.map((key) => [key, chat[key]]))
   try {
     sessionStorage.setItem(
@@ -51,20 +87,42 @@ export function holdMessage(
   } catch {
     return
   }
-  if (attachments.length > 0)
-    void files('readwrite', (store) =>
-      store.put([...attachments], chat.id),
-    ).catch(() => undefined)
+  if (attachments.length > 0) holdFiles(chat.id, attachments)
+}
+
+/** The files of a message that is its chat's draft again, as they are now. */
+export function holdFiles(
+  chatId: string,
+  attachments: readonly Attachment[],
+): void {
+  void files('readwrite', (store) => store.put([...attachments], chatId)).catch(
+    () => undefined,
+  )
+}
+
+/**
+ * The chat did not start and has no session: the message is its draft again.
+ * It stays held, because nothing else brings such a chat back.
+ */
+export function returnMessage(chatId: string): void {
+  mark(chatId, { returned: true })
 }
 
 /** The chat has its session now, which only waits for the setup script. */
 export function holdOn(chatId: string): void {
+  mark(chatId, { started: true })
+}
+
+function mark(
+  chatId: string,
+  as: { started: true } | { returned: true },
+): void {
   try {
-    const held = sessionStorage.getItem(KEY + chatId)
-    if (held)
+    const stored = sessionStorage.getItem(KEY + chatId)
+    if (stored)
       sessionStorage.setItem(
         KEY + chatId,
-        JSON.stringify({ ...JSON.parse(held), started: true }),
+        JSON.stringify({ ...JSON.parse(stored), ...as }),
       )
   } catch {
     // Without it only a reload in the middle of the wait loses the message.
@@ -94,8 +152,9 @@ export async function takeHeldMessage(
 
 /** The message is sent, or back in the composer. */
 export function releaseMessage(chatId: string): void {
+  if (!heldChats().delete(chatId)) return
+  changed()
   try {
-    if (sessionStorage.getItem(KEY + chatId) === null) return
     sessionStorage.removeItem(KEY + chatId)
   } catch {
     // nothing was held then
@@ -105,9 +164,12 @@ export function releaseMessage(chatId: string): void {
   )
 }
 
-/** What a reload interrupted before it had a session, oldest first; empty in
-    the ordinary case. */
-export function heldMessages(): HeldMessage[] {
+/**
+ * What has not been sent, oldest first; empty in the ordinary case. Those of
+ * chats without a session, or with `started` those that have one, where only
+ * a reload leaves a message behind (`takeHeldMessage`).
+ */
+export function heldMessages(started = false): HeldMessage[] {
   try {
     return Object.keys(sessionStorage)
       .filter((key) => key.startsWith(KEY))
@@ -115,9 +177,17 @@ export function heldMessages(): HeldMessage[] {
         ...JSON.parse(sessionStorage.getItem(key) ?? '{}'),
         chatId: key.slice(KEY.length),
       }))
-      .filter((held) => typeof held.text === 'string' && !held.started)
+      .filter(
+        (held) =>
+          typeof held.text === 'string' && Boolean(held.started) === started,
+      )
       .sort((a, b) => a.at - b.at)
-      .map(({ chatId, text, choices }) => ({ chatId, text, choices }))
+      .map(({ chatId, text, choices, returned }) => ({
+        chatId,
+        text,
+        choices,
+        ...(returned ? { returned } : {}),
+      }))
   } catch {
     return []
   }

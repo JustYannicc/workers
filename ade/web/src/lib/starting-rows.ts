@@ -1,10 +1,11 @@
 /**
- * Chats that are starting, as the sidebar lists them. One without a session
- * is a local draft, which the list leaves out: started in the background, it
- * would be nowhere to be seen until its worktree is made.
+ * Chats that are starting, or could not, as the sidebar lists them. One
+ * without a session is a local draft, which the list leaves out: started in
+ * the background, it would be nowhere to be seen with its message.
  */
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
 import { isChatStarting } from '@/lib/chat-start'
+import { isMessageHeld } from '@/lib/held-message'
 import { scriptRunsOf } from '@/lib/script-runs'
 import type { Conversation } from '@/types/chat'
 
@@ -18,17 +19,22 @@ function waitsForPerson(chatId: string): boolean {
 /** Changes when a row of `listedRows` would. */
 export function startingKey(conversations: readonly Conversation[]): string {
   return conversations
-    .filter((c) => isChatStarting(c.id))
-    .map((c) => `${c.id}${waitsForPerson(c.id) ? '?' : ''}`)
+    .filter((c) => isChatStarting(c.id) || (c.draft && isMessageHeld(c.id)))
+    .map((c) =>
+      isChatStarting(c.id)
+        ? `${c.id}${waitsForPerson(c.id) ? '?' : ''}`
+        : `${c.id}!`,
+    )
     .join(' ')
 }
 
-/** Every chat but the unsent ones; a starting one works, or waits for a yes. */
+/** Every chat but the unsent ones that hold no message; a starting one works,
+    or waits for a yes. */
 export function listedRows(
   conversations: readonly Conversation[],
 ): Conversation[] {
   return conversations.flatMap((c) => {
-    if (!isChatStarting(c.id)) return c.draft ? [] : [c]
+    if (!isChatStarting(c.id)) return c.draft && !isMessageHeld(c.id) ? [] : [c]
     return waitsForPerson(c.id)
       ? [{ ...c, status: 'idle', statusReason: AWAITING_ANSWER_REASON }]
       : [{ ...c, status: 'working' }]

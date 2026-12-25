@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { emptyConversation } from '@/hooks/use-conversations'
+import {
+  dismissBackgroundNotice,
+  noticeBackgroundStart,
+} from '@/lib/background-notices'
+import { beginChatStart } from '@/lib/chat-start'
+import { seedScriptRunsForTests } from '@/lib/script-runs'
+import { BackgroundNotices } from './BackgroundNotices'
+
+let root: Root
+const onOpen = vi.fn()
+const chat = { ...emptyConversation('a::one', 'high'), title: 'Fix it' }
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.clearAllMocks()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.innerHTML = ''
+  seedScriptRunsForTests([])
+  dismissBackgroundNotice(chat.id)
+})
+
+const render = (openId?: string) =>
+  act(async () =>
+    root.render(
+      <TooltipProvider>
+        <BackgroundNotices
+          conversations={[chat]}
+          openId={openId}
+          onOpen={onOpen}
+        />
+      </TooltipProvider>,
+    ),
+  )
+const words = () => document.body.textContent
+const press = (name: string) =>
+  act(async () =>
+    [...document.querySelectorAll('button')]
+      .find((b) => (b.getAttribute('aria-label') ?? b.textContent) === name)
+      ?.click(),
+  )
+
+it('says that a chat waits for a yes to its script, until it has one', async () => {
+  const begun = beginChatStart(chat.id)
+  await render()
+  expect(words()).toBe('')
+  await act(async () =>
+    seedScriptRunsForTests([
+      {
+        jobId: 'j',
+        chatId: chat.id,
+        scriptId: 's',
+        name: 'Install',
+        state: 'asking',
+        startedAtMs: 1,
+        holds: true,
+      },
+    ]),
+  )
+  // The rows are read again when a start changes.
+  await render()
+  expect(words()).toContain('Waits for you')
+  await press('Open')
+  expect(onOpen).toHaveBeenCalledWith(chat.id)
+  // Not over the chat itself, which asks.
+  await render(chat.id)
+  expect(words()).toBe('')
+  await render()
+  await act(async () => begun?.end())
+  expect(words()).toBe('')
+})
+
+it('keeps a reason until it is dismissed', async () => {
+  await render()
+  await act(async () =>
+    noticeBackgroundStart({
+      chatId: chat.id,
+      title: 'Fix it',
+      reason: 'disk full',
+    }),
+  )
+  expect(words()).toContain('Not started: disk full')
+  await press('Dismiss notice')
+  expect(words()).toBe('')
+})

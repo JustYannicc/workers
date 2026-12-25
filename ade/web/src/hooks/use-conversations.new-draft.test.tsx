@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
-import { heldMessages, holdMessage } from '@/lib/held-message'
+import { heldMessages, holdMessage, releaseMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   ensureSession,
@@ -17,6 +17,7 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { listedRows } from '@/lib/starting-rows'
 import type { Conversation } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
@@ -64,6 +65,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
+  for (const { chatId } of heldMessages()) releaseMessage(chatId)
   sessionStorage.clear()
   vi.mocked(getIiiClient).mockResolvedValue({
     addConnectionStateListener: (listener: (state: string) => void) => {
@@ -256,10 +258,58 @@ describe('the new chat across a browser restart', () => {
       workingDir: '/w/acme',
       harness: 'alpha',
     })
-    await act(async () => {})
-    expect(heldMessages()).toEqual([])
+    // Still held: a second reload brings it back once, not twice.
     await boot()
-    expect(api.getDraftText(newChat().id)).toBe('Go')
+    expect(api.getDraftText('c-held')).toBe('Go')
+    await act(async () => api.setDraftText('c-held', 'Go on'))
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Go on')
+    // Another tab, or the browser opened again.
+    sessionStorage.clear()
+    await act(async () => releaseMessage('c-held'))
+    await boot()
+    expect(api.getDraftText(newChat().id)).toBe('Go on')
+  })
+
+  it("keeps the next chat's words apart from a message that was starting", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'typed in the next one'))
+    hold('c-held', 'Go')
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Go')
+    expect(api.conversations.map((c) => api.getDraftText(c.id)).sort()).toEqual(
+      ['Go', 'typed in the next one'],
+    )
+  })
+
+  it('lists a message that is held, and hands out another new chat', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    expect(listedRows(api.conversations).map((c) => c.id)).toEqual(['c-held'])
+    let other = ''
+    await act(async () => {
+      other = api.createNew()
+    })
+    expect(other).not.toBe('c-held')
+    // Its words deleted, there is nothing left to come back to.
+    await act(async () => api.setDraftText('c-held', ''))
+    expect(listedRows(api.conversations)).toEqual([])
+    expect(heldMessages()).toEqual([])
+  })
+
+  it('stops a chat that is deleted while it starts', async () => {
+    await boot()
+    const { id } = newChat()
+    const begun = beginChatStart(id)
+    hold(id, 'Go')
+    await act(async () => api.remove(id))
+    await expect(begun?.stopped).resolves.toBe('stopped')
+    begun?.end()
+    expect(api.hasConversation(id)).toBe(false)
+    expect(heldMessages()).toEqual([])
+    await expect(api.ensureSession(id, 'Go')).rejects.toThrow('deleted')
+    expect(vi.mocked(ensureSession)).not.toHaveBeenCalled()
   })
 
   it('brings back the messages of two chats that were starting', async () => {
@@ -269,8 +319,10 @@ describe('the new chat across a browser restart', () => {
     await act(async () => {})
     expect(api.getDraftText('c-one')).toBe('First')
     expect(api.getDraftText('c-two')).toBe('Second')
-    // The new chat's slot has room for one: the other one stays held.
-    expect(heldMessages().map((held) => held.chatId)).toEqual(['c-two'])
+    expect(heldMessages().map((held) => held.chatId)).toEqual([
+      'c-one',
+      'c-two',
+    ])
   })
 
   it("opens a chat in another chat's folder and project, set in one go", async () => {
