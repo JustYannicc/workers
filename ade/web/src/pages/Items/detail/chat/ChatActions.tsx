@@ -56,7 +56,6 @@ function useCanWatch(
       return skills.some(({ id }) => id.split('/').at(-1) === 'babysit')
     },
     staleTime: 60_000,
-    retry: false,
   })
   return data === true
 }
