@@ -1831,7 +1831,10 @@ export function Composer({
             : undefined
         }
         onStartInBackground={
-          background && newChat && (hasText || attachments.length > 0)
+          background &&
+          newChat &&
+          !sendLocked &&
+          (hasText || attachments.length > 0)
             ? () => {
                 setMobileSettingsOpen(false)
                 background.submit()

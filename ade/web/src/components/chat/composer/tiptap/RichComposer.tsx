@@ -446,7 +446,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               : undefined
           }
           onStartInBackground={
-            background?.newChat && state.hasContent
+            background?.newChat && !sendLocked && state.hasContent
               ? () => {
                   setSettingsOpen(false)
                   background.submit()
