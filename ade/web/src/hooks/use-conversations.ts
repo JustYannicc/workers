@@ -4437,6 +4437,7 @@ export function useConversations(
       editMeta(id, (c) => {
         const next: Conversation = {
           ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          workingDirPrefilled: undefined,
           keepFolder: opts?.keep || undefined,
         }
         // A folder picked for a "No project" draft ends its no-project state.
@@ -4458,7 +4459,7 @@ export function useConversations(
     (id: string, dir: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir }
+          ? { ...c, workingDir: dir, workingDirPrefilled: true }
           : c,
       )
     },

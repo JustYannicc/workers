@@ -4336,7 +4336,7 @@ export function ChatView({
       if (readOnly || isChatStarting(conversation.id)) return
       const id = conversation.id
       const prev = conversation.workingDir ?? null
-      // A folder picked for a new chat is the default for the next one.
+      // The next new chat has this folder marked, not "No project".
       if (conversation.draft) saveNewChatNoProject(false)
       workingDirRef.current = next
       // A worktree picked for a new chat is where it works, not where one more
@@ -4394,8 +4394,8 @@ export function ChatView({
   })
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
-  // and so does the next new chat until a folder is picked again. A chat
-  // that has started keeps its folder controls as they are.
+  // and the next new chat that asks has it marked. A chat that has started
+  // keeps its folder controls as they are.
   const chooseNoProject = conversationsCtx?.chooseNoProject
   const workingDirNoProject = useMemo(
     () =>
