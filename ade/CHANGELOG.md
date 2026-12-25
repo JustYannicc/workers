@@ -36,6 +36,12 @@
   the command and answers with words for the composer, which you send yourself, or a line in the
   chat. When iii, the chat's agent or another worker has the same name, it is written
   `/worker:name`. How to add one: the skill `ade/commands`.
+- **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
+  your next message starts one; its X keeps the current session. Then "New session" stands in the
+  chat: everything above it stays on screen, and the agent sees none of it. Files and skills you
+  attach go with that next message, and a handover to a new chat tells only what is below the line.
+  It needs a harness worker with `capabilities.clear`; with an older one the menu says so, and a
+  typed `/clear` is never passed on to the agent.
 - **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
   while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
   `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one

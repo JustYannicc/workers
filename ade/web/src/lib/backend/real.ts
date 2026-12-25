@@ -108,6 +108,11 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
 }
 
 export function toHarnessSendError(err: unknown): Error {
+  // The harness wrote this refusal for the person.
+  const refusal = parseProjectError(err)
+  if (refusal?.code === 'clear_refused' && refusal.message) {
+    return new Error(refusal.message)
+  }
   return err instanceof Error ? err : new Error(errText(err))
 }
 
@@ -295,6 +300,7 @@ async function buildSendRequest(
     provider,
     idempotency_key: messageId,
     ...(opts?.harness ? { harness: opts.harness } : {}),
+    ...(opts?.freshSession ? { fresh_session: true } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,
@@ -330,6 +336,7 @@ export function buildLockedSendRequest(
       opts?.attachedFiles ?? [],
     ),
     idempotency_key: messageId,
+    ...(opts?.freshSession ? { fresh_session: true } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       metadata: { session_id: sessionId, message_id: messageId },
@@ -352,7 +359,9 @@ async function realQueueMessage(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   const req = await buildSendRequest(prompt, model, sessionId, messageId, opts)
-  await sendTurn(client, req)
+  await sendTurn(client, req).catch((err) => {
+    throw toHarnessSendError(err)
+  })
 }
 
 /**

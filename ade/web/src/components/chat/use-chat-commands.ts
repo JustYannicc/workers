@@ -40,6 +40,10 @@ interface ChatCommandsHost {
   /** Why the model can't be changed now. */
   modelFixed: string | null
   openModelPicker: () => void
+  /** Why no fresh session can start now. */
+  clearFixed: string | null
+  /** The next message starts a fresh session. */
+  armFreshSession: () => void
   /** False when this chat is not on screen any more. */
   showSideChat: (id: string) => boolean
   /** Puts a message into the draft of a chat, and answers its text there. */
@@ -52,9 +56,10 @@ interface ChatCommandsHost {
 }
 
 /**
- * The `/` commands this page carries out itself: `/model` opens the picker, and
- * `/side` (or `/btw`) asks in a new side chat while this one goes on. A command
- * that a worker brings runs there, for the person, and only fills the composer.
+ * The `/` commands this page carries out itself: `/model` opens the picker,
+ * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
+ * `/clear` has the next message start a fresh session. A command that a worker
+ * brings runs there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
@@ -62,7 +67,7 @@ export function useChatCommands(host: ChatCommandsHost): {
   run: (typed: Typed) => Promise<boolean> | null
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
-  const { openModelPicker } = host
+  const { openModelPicker, clearFixed, armFreshSession } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
@@ -96,6 +101,13 @@ export function useChatCommands(host: ChatCommandsHost): {
         disabled: notYet ?? sideFixed,
         text: true,
       },
+      {
+        command: '/clear',
+        description: 'Start a fresh session; earlier messages stay visible',
+        disabled: notYet ?? clearFixed ?? undefined,
+        alone: true,
+        run: armFreshSession,
+      },
     ]
   }, [
     enabled,
@@ -105,6 +117,8 @@ export function useChatCommands(host: ChatCommandsHost): {
     hasReply,
     modelFixed,
     openModelPicker,
+    clearFixed,
+    armFreshSession,
   ])
 
   const carryOut = async (own: OwnCommand, typed: Typed) => {
