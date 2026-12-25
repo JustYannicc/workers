@@ -29,7 +29,8 @@ pub struct Card {
     pub request: Value,
     /// `(label, optionId)`, in the card's order.
     pub labels: Vec<(String, String)>,
-    /// The options that refuse (`reject_once`, `reject_always`).
+    /// The request's options that refuse (`reject_once`, `reject_always`),
+    /// also those the card has no room for.
     pub refusals: Vec<String>,
 }
 
@@ -118,14 +119,13 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         (None, Some(call)) => call.to_string(),
         (None, None) => format!("{name} asks for permission"),
     };
-    let refusals = options
-        .iter()
-        .zip(&ids)
-        .filter(|(option, _)| {
+    let all = params["options"].as_array().into_iter().flatten();
+    let refusals = all
+        .filter(|option| {
             let kind = option["kind"].as_str();
             kind.is_some_and(|kind| kind.starts_with("reject"))
         })
-        .map(|(_, id)| id.to_string())
+        .filter_map(|option| option["optionId"].as_str().map(str::to_string))
         .collect();
     // A name cut to fit the label is shown whole under it.
     let options: Vec<Value> = labels
@@ -380,6 +380,29 @@ mod tests {
         let ids: Vec<&str> = card.labels.iter().map(|(_, id)| id.as_str()).collect();
         assert_eq!(ids, ["a1", "aa", "r1", "ra"]);
         assert_eq!(labels(&card), ["Allow", "Always", "Reject", "Never"]);
+    }
+
+    /// Prevents: a dismissed card that counts as a yes, because the no it
+    /// sends is one the card had no room for.
+    #[test]
+    fn a_no_the_card_has_no_room_for_is_still_a_no() {
+        let params = params(vec![
+            option("a1", "Allow", "allow_once"),
+            option("aa", "Always", "allow_always"),
+            option("x", "Other", "other"),
+            option("ra", "Never", "reject_always"),
+            option("r1", "Reject", "reject_once"),
+        ]);
+        let reject = reject_option(&params);
+        let card = card(&params, "Fake").unwrap();
+        assert!(!labels(&card).contains(&"Reject"));
+        let outcome = |item: Value, dismissed: bool| {
+            outcome_for(&card, reject.as_deref(), &answered(item, dismissed))
+        };
+        let dismissed = outcome(json!({}), true);
+        assert_eq!(dismissed, selected("r1"));
+        assert!(card.is_no(&dismissed));
+        assert!(!card.is_no(&outcome(json!({"choice": "Allow"}), false)));
     }
 
     #[test]

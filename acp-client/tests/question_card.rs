@@ -278,6 +278,44 @@ async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
     }
 }
 
+// Prevents: a turn that worked on after a no and ended for another reason, blamed on
+// that no.
+#[tokio::test]
+async fn a_no_no_longer_counts_once_the_turn_went_on() {
+    let fields: Value = (0..5)
+        .map(|n| {
+            (
+                format!("f{n}"),
+                json!({"type": "integer", "title": n.to_string()}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let too_long = json!({"method": "elicitation/create", "params": {"mode": "form",
+        "message": "All of it?", "requestedSchema": {"type": "object", "properties": fields}}});
+    let mut second = permission(allow_reject());
+    second["toolCall"]["toolCallId"] = json!("t2");
+    for (then, is_card) in [(second, true), (too_long, false)] {
+        let step = json!({"permission": [permission(allow_reject()), then], "then": "end",
+            "stop_reason": "cancelled"});
+        let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+        let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+        assert_eq!(answer(&s, no).await, json!({"delivered": true}));
+        if is_card {
+            let question = opened(&s, 2).await;
+            let yes = json!({"question_id": question});
+            assert_eq!(answer(&s, yes).await, json!({"delivered": true}));
+        }
+
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "cancelled");
+        assert_eq!(completed["stopped_by"], "agent", "a card: {is_card}");
+    }
+}
+
 // Prevents: a card that nobody saw counting as the person's no.
 #[tokio::test]
 async fn an_agent_that_stops_after_a_card_that_did_not_open_stopped_by_itself() {
