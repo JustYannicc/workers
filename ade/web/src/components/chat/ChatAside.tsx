@@ -228,6 +228,8 @@ interface ChatAsideProps {
   }) => void
   /** The pane or drawer came into sight or left it (the header's button). */
   onVisibleChange?: (visible: boolean) => void
+  /** Whether the Context panel itself is in sight, not a side chat instead. */
+  onContextShown?: (shown: boolean) => void
   /**
    * The engine has side chats (`harness::side-chat::open`): several per
    * conversation, listed in the Context pane, opened in a side-chat view
@@ -267,6 +269,7 @@ export function ChatAside({
   itemCount = 0,
   onShowInConversation,
   onVisibleChange,
+  onContextShown,
   engineSideChats = false,
   onSideChatsChanged,
 }: ChatAsideProps) {
@@ -299,6 +302,8 @@ export function ChatAside({
   const visible = phone ? sheetOpen : expanded
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
+  const onContextShownRef = useRef(onContextShown)
+  onContextShownRef.current = onContextShown
 
   // "Show in conversation" from the phone drawer: the drawer closes first
   // and the transcript lands once it has gone (§1.3.6), so the row's 1.2 s
@@ -960,6 +965,12 @@ export function ChatAside({
     </IconButton>
   ) : null
 
+  // The Context pane itself, not a side chat in its place.
+  const contextShown =
+    visible && (engine ? phone || !sideOpen : tab === 'context')
+  useEffect(() => {
+    onContextShownRef.current?.(contextShown)
+  }, [contextShown])
   const contextPanel = (
     <ChatContextPanel
       sideChats={
@@ -1007,7 +1018,7 @@ export function ChatAside({
         })
       }
       landBlocked={landBlocked}
-      active={visible}
+      active={contextShown}
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}
@@ -1032,10 +1043,8 @@ export function ChatAside({
       }
     />
   )
-  const content =
-    tab === 'context' ? (
-      contextPanel
-    ) : (
+  const ownSideChat =
+    tab === 'context' ? null : (
       <div className="flex min-h-0 flex-1 flex-col">
         {actionError ? (
           <StatusPanel
@@ -1154,6 +1163,12 @@ export function ChatAside({
         />
       </div>
     )
+  const content = (
+    <>
+      <KeptPanel shown={ownSideChat === null}>{contextPanel}</KeptPanel>
+      {ownSideChat}
+    </>
+  )
 
   // ── the engine side chats' views (chat-projects §2.3.2) ──
   // The pane widens to 460 while a side chat is open, when the chat keeps
@@ -1478,7 +1493,14 @@ export function ChatAside({
         }
       >
         <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
-          {engine ? (sideView ?? listView) : content}
+          {engine ? (
+            <>
+              <KeptPanel shown={sideView === null}>{listView}</KeptPanel>
+              {sideView}
+            </>
+          ) : (
+            content
+          )}
         </div>
       </PageSidebar>
       {sideExtras}
@@ -1774,6 +1796,24 @@ function PhonePanel({
         </PortalScope>
       </SheetPortal>
     </Sheet>
+  )
+}
+
+/**
+ * The Context panel under a side chat: out of sight, but mounted, because a
+ * worker's control in it that is making a worktree still moves the chat there.
+ */
+function KeptPanel({
+  shown,
+  children,
+}: {
+  shown: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className={shown ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+      {children}
+    </div>
   )
 }
 

@@ -395,6 +395,7 @@ export function ChatContextPanel({
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
   const keepFolderRow = useKeepFolderRow()
+  const projectFolded = useFoldedGroups().has('project')
   const folderRowRef = useRef<HTMLDivElement>(null)
   // The menu gives the focus to the picker it opened, not back to its row.
   const pickingFolder = useRef(false)
@@ -1138,12 +1139,15 @@ export function ChatContextPanel({
             </span>
           ) : null
         }
+        // A worker's control that is making a worktree still moves the chat
+        // there after this is folded.
+        keepMounted={Boolean(folder?.controls)}
       >
         {folder ? (
           <ProjectFolderPicker
             folder={folder}
             anchor={folderRowRef}
-            ask={active ? folderAsk : null}
+            ask={active && !projectFolded ? folderAsk : null}
             onTaken={() => onFolderAsk?.(null)}
           />
         ) : null}
@@ -2497,14 +2501,8 @@ const SectionMover = createContext<
 >(null)
 
 /**
- * A section card whose header folds it. Folded, the header keeps a one-line
- * brief of what is inside, so a failing check or a running agent stays in
- * sight. Its handle moves it among the others. Which sections are folded,
- * and where they go, is remembered in this browser, for every chat.
- */
-/**
- * The folder picker of the Project section, at the folder's row. It lives in
- * the section, so an ask made while that was folded or out of sight waits.
+ * The folder picker of the Project section, at the folder's row. An ask made
+ * while the section is folded or out of sight waits (`ask` is null then).
  */
 function ProjectFolderPicker({
   folder,
@@ -2537,6 +2535,12 @@ function ProjectFolderPicker({
   )
 }
 
+/**
+ * A section card whose header folds it. Folded, the header keeps a one-line
+ * brief of what is inside, so a failing check or a running agent stays in
+ * sight. Its handle moves it among the others. Which sections are folded,
+ * and where they go, is remembered in this browser, for every chat.
+ */
 function Section({
   id,
   label,

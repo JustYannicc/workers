@@ -205,6 +205,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { folder } = files
   const folderShown = folder.shown || folder.pending
   const tray = folderShown && folder.row
+  // Gone from sight it stays mounted: a worker's control that is making a
+  // worktree when the first message goes still moves the chat, or says why not.
+  const hadTray = useRef(false)
+  if (tray) hadTray.current = true
+  const mountsTray = tray || (hadTray.current && folderShown)
   const folderPicker: FolderPickerProps = {
     value: folder.value,
     onChange: folder.onChange,
@@ -351,9 +356,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     />
   )
 
-  // Where the row above or the Context pane has the folder, a desktop doesn't
-  // list it again.
-  const listsFolder = folder.shown && (phone || !(tray || folder.inPane))
+  // Where the row above or an open Context pane has the folder, a desktop
+  // doesn't list it again.
+  const listsFolder = folder.shown && (phone || (folder.button && !tray))
   // Behind the phone's "+", or the desktop's "Chat options".
   const settings = (
     <ChatSettingsSheet
@@ -458,19 +463,27 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {tray || stash.rows.length > 0 ? (
+      {mountsTray || stash.rows.length > 0 ? (
         <div
           ref={trayRef}
-          className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint"
+          className={
+            tray || stash.rows.length > 0
+              ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
+              : 'hidden'
+          }
         >
-          {tray ? (
-            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+          {mountsTray ? (
+            <div
+              className={
+                tray ? 'flex min-w-0 flex-1 items-center gap-0.5' : 'hidden'
+              }
+            >
               <DirectoryPicker
                 {...folderPicker}
                 color={folder.color}
                 disabled={locked || folder.pending}
                 openRequest={
-                  request?.part === 'folder' ? request.seq : undefined
+                  tray && request?.part === 'folder' ? request.seq : undefined
                 }
                 triggerAppearance="chip"
                 popoverAlign="start"
@@ -479,7 +492,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               <div data-project-controls="" className="contents">
                 {workers.projectControls}
               </div>
-              {folder.error ? (
+              {tray && folder.error ? (
                 <span
                   role="status"
                   title={folder.error}

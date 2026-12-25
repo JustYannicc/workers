@@ -782,6 +782,9 @@ export function ChatView({
   // The pane in sight (the column or the phone drawer), for the header's
   // button and the context items' refresh rules (chat-projects §1.2.4).
   const [asideVisible, setAsideVisible] = useState(false)
+  // The pane is closed or shows a side chat. Only once it has said so: no
+  // folder button that shows and goes again.
+  const [contextHidden, setContextHidden] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its model
@@ -1220,6 +1223,8 @@ export function ChatView({
     message: string
     moved?: boolean
   } | null>(null)
+  const folderProblemRef = useRef(folderProblem)
+  folderProblemRef.current = folderProblem
   const folderError =
     folderProblem && folderProblem.dir === conversationWorkingDir
       ? folderProblem.message
@@ -3425,6 +3430,7 @@ export function ChatView({
 
       let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
+        const saidBefore = folderProblemRef.current
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
@@ -3440,7 +3446,11 @@ export function ChatView({
           return
         }
         workingDirForSend = reconciled
-        setFolderProblem((current) => (current?.moved ? null : current))
+        // Said before this message, so it was seen. A folder found gone only
+        // now says so until the next one.
+        setFolderProblem((current) =>
+          current?.moved && current === saidBefore ? null : current,
+        )
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -5080,7 +5090,7 @@ export function ChatView({
     conversationsCtx?.conversationLoadErrors?.[conversation.id],
   )
   // Above the composer while the chat is new, afterwards in the Context
-  // pane; behind a button here where that has no Project section.
+  // pane; behind a button here where that is closed or has no Project section.
   const keepFolderRow = useKeepFolderRow()
   const folderRow = shouldShowFolderRow({
     chat: conversation,
@@ -5099,6 +5109,11 @@ export function ChatView({
   const folderInPane =
     (asideEnabled || (asideAvailable && sending)) &&
     !hiddenSections.has('project')
+  // In sight nowhere else. Not while the chat loads: it would come and go.
+  const folderButton =
+    !sessionHydrating &&
+    !checkingImportedTurn &&
+    (!folderInPane || (asideEnabled && contextHidden))
   // Profiles and kits hold only on iii (D2): a harness without them has no
   // profile picker.
   const offersAgent =
@@ -5113,7 +5128,7 @@ export function ChatView({
     (phoneViewport ||
       offersAgent ||
       offersMemory ||
-      (offersFolder && !folderRow && !folderInPane))
+      (offersFolder && !folderRow && folderButton))
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
@@ -5795,6 +5810,7 @@ export function ChatView({
         error: folderError,
         row: folderRow,
         inPane: folderInPane,
+        button: folderButton,
         request: folderRequest,
         onChange: handleWorkingDirChange,
       },
@@ -6604,6 +6620,7 @@ export function ChatView({
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
               onVisibleChange={setAsideVisible}
+              onContextShown={(shown) => setContextHidden(!shown)}
               onJumpToMessage={(id) => {
                 // A source outside the loaded history would leave the jump
                 // pending until some later page happened to load it.

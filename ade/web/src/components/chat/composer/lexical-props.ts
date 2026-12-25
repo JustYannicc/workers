@@ -82,6 +82,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     workingDirError: files.folder.error,
     folderRow: files.folder.row,
     folderInPane: files.folder.inPane,
+    folderButton: files.folder.button,
     folderRequest: files.folder.request,
 
     onSubmit: send.submit,
