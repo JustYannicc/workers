@@ -20,6 +20,7 @@ use super::overview::{MILESTONE, Milestone, can_triage, can_write, milestone};
 use super::who::{self, answered_within};
 use crate::config::Config;
 use crate::items::rows::{FIELDS, PARTS};
+use crate::items::seen::{self, Since};
 use crate::repo;
 
 pub const ITEM_ID: &str = "github::item";
@@ -784,6 +785,10 @@ pub(crate) struct Whole {
     pub node: Value,
 }
 
+/// However often a watch says that nothing happened, a thread that somebody
+/// resolved is not among what it sees.
+const BY_ITSELF: Duration = Duration::from_secs(10 * 60);
+
 /// The parts of the node that are in the answer, and can be long.
 const TEXTS: [&str; 4] = ["body", "talk", "comments", "reviewThreads"];
 /// Of these the node keeps how many there are.
@@ -822,15 +827,32 @@ pub(crate) async fn whole(
     // GitHub takes a name in any letter case.
     let of = json!([repo.lower().full(), number, before]);
     let account = who::account(cfg, host).await?;
+    let mut within = if fresh { Some(FRESH_EVERY) } else { keeps_up };
     if let Some(after) = keeps_up.filter(|_| !fresh)
         && let Some((old, age)) = KEPT.last(&who::question(&account, &of)).await
-        && (after..OPEN).contains(&age)
-        && let Err(e) = limit::spare(cfg, host, &account.key)
-        && let Some(late) = old.instead_of(&e)
     {
-        return Ok(late);
+        // A watch has looked at it since, on gh's own host.
+        let looked = match host {
+            None => seen::since(&repo.full(), number, &old.value.node, old.read_at),
+            Some(_) => Since::Unknown,
+        };
+        let moved = match looked {
+            Since::Same(read_at) if age < BY_ITSELF => return Ok(Got { read_at, ..old }),
+            Since::Same(_) | Since::Unknown => false,
+            Since::Moved => true,
+        };
+        // Whoever opens one that nobody had open gets a new answer.
+        if (moved || age >= after)
+            && age < OPEN
+            && let Err(e) = limit::spare(cfg, host, &account.key)
+            && let Some(late) = old.instead_of(&e)
+        {
+            return Ok(late);
+        }
+        if moved {
+            within = Some(FRESH_EVERY);
+        }
     }
-    let within = if fresh { Some(FRESH_EVERY) } else { keeps_up };
     answered_within(&KEPT, cfg, host, &of, within, || async {
         let answer = asked(|ask| {
             let vars = json!({

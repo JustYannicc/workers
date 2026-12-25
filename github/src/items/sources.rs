@@ -5,13 +5,27 @@ use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::format::{Kind, Problem};
-use super::me::{hosts, me};
-use super::search::FILTERS;
+use super::format::{Kind, Problem, ProblemCode};
+use super::me::{Host, hosts, me};
+use super::problems::invalid;
+use super::search::ListRequest;
 use crate::config::Config;
+use crate::reads::gh::Repo;
 
 pub const SOURCES_ID: &str = "github::items::sources";
 pub const SOURCES_DESC: &str = "Read-only. The GitHub accounts whose pull requests and issues github::items::list can list, one for each host, with the filters and orders it takes. One that cannot be read is there with its `problem`, such as not_signed_in with where to sign in.";
+
+/// The names of [`Filters`](super::search::Filters).
+const FILTERS: [&str; 8] = [
+    "author",
+    "assignee",
+    "reviewer",
+    "labels",
+    "not_labels",
+    "draft",
+    "review",
+    "checks",
+];
 
 /// Takes nothing.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -74,4 +88,55 @@ pub(crate) async fn sources(cfg: &Config) -> Result<SourcesResponse, Error> {
         });
     }
     Ok(SourcesResponse { sources })
+}
+
+/// Which sources are asked, each with its repositories.
+pub(super) async fn chosen(
+    cfg: &Config,
+    r: &ListRequest,
+    problems: &mut Vec<Problem>,
+) -> Result<Vec<(Host, Vec<Repo>)>, Error> {
+    let mut all = hosts(cfg).await.0;
+    if let Some(ids) = &r.sources {
+        let known: Vec<String> = all.iter().map(Host::source).collect();
+        if let Some(other) = ids.iter().find(|id| !known.contains(id)) {
+            return Err(invalid(format!(
+                "There is no source {other}: github::items::sources names them."
+            )));
+        }
+        all.retain(|host| ids.contains(&host.source()));
+    }
+    let alone = all.len() == 1;
+    let mut sources: Vec<(Host, Vec<Repo>)> =
+        all.into_iter().map(|host| (host, Vec::new())).collect();
+    let places: Vec<Repo> = r.places.iter().flatten().map(Into::into).collect();
+    if places.is_empty() {
+        return Ok(sources);
+    }
+    for place in places {
+        let its = sources.iter_mut().find(|(host, _)| match &place.host {
+            Some(name) => host.is_called(name),
+            None => alone || host.told.is_none(),
+        });
+        match its {
+            Some((_, repos)) if repos.iter().any(|r| r.lower() == place.lower()) => {}
+            Some((_, repos)) => repos.push(place),
+            None => {
+                let place = place.full();
+                let said = format!("{place} is on none of the hosts that were asked.");
+                problems.push(Problem {
+                    place: Some(place),
+                    ..Problem::plain(ProblemCode::Invalid, said)
+                });
+            }
+        }
+    }
+    sources.retain(|(_, repos)| !repos.is_empty());
+    // The same question however a page puts them.
+    sources.iter_mut().for_each(|(_, repos)| in_order(repos));
+    Ok(sources)
+}
+
+fn in_order(repos: &mut [Repo]) {
+    repos.sort_by_cached_key(|repo| repo.full().to_ascii_lowercase());
 }

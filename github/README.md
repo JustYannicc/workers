@@ -434,6 +434,7 @@ refuses fine-grained tokens and those of a GitHub App. `notifications` in
 |---|---|---|---|
 | `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
 | `github::on-notification` | none; filter on `input.repo`, `input.type`, `input.number`, `input.reason` | Custom: to each observer whose filters match, until its target has answered. See [above](#what-concerns-the-signed-in-account) | `{ event_id, thread_id, repo, type, number, reason, updated_at, items, omitted_items }` |
+| `github::items::on-change` | `{ places?: [{ host, scope }], kinds? }` | iii delivers each call to every observer whose args match, fire-and-forget. See [above](#lists-for-a-page) | `{ event_id, at, items, places, by }` |
 | `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event, or a compact event or digest per the observer's notification policy, each with `items` |
 | `github::issue::on-event` | `{ notifications?, watch_id?, repo?, number? }` | As `github::pr::on-event` | `{ event_id, watch_id, repo, number, items, omitted_items?, final_event, stopped_because? }`, whatever the policy |
 
@@ -800,6 +801,35 @@ a review, a locked conversation, a review of one's own that was never sent. `can
 is empty in an archived repository. `edit` names no `body` when the text was too
 long to be read whole, since the function replaces all of it.
 
+**When to read again.** Observe `github::items::on-change`, with the
+repositories and kinds that the page shows, or without `places` for what
+concerns the account:
+
+```typescript
+iii.observe(
+  {
+    function_id: 'github::items::on-change',
+    args: { places: [{ host: 'github.com', scope: 'acme/shop' }], kinds: ['pull_request'] },
+  },
+  'shop-page::refresh',
+)
+```
+
+It names the items by their `id`. A write through this worker calls it at once.
+What happens on GitHub itself it notices within two minutes where it shares the
+question of an open list, and else within four. It shares the one of a list that
+names the same repositories, or none, and nothing else: no filter, `mine`,
+state, search, order or `limit`. Name the `kinds`: without them both are looked
+at. It looks only while something observes it. It sees what is open and what
+stops being open; a comment on something closed is told only sometimes. When more
+than 50 changed between two looks, the oldest of those are not told. When a chat
+watches an item whose checks run, what they do is told every two minutes at most,
+for all watched items together. A repository that was renamed is in `places` by
+both names. Whoever reads again after an event gets nothing from before it.
+
+It is not a watch and takes no news from a chat that has one; a page must not
+observe `github::pr::on-event` or `github::on-notification` in its place.
+
 **What it costs.** GitHub counts [what a query
 asks](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api),
 5,000 points an hour for one login. A first page of 50 takes 5 points. Asked
@@ -809,8 +839,14 @@ again every ten minutes. `refresh_after_ms` says when asking makes sense: every
 two minutes, longer as the points go. All windows that ask for the same list
 share one answer, also while checks run. An item is 1 point, and
 `github::items::read` asks for one at most once a minute however many have it
-open, unless `fresh` is set or something was written. `github::item` shares that
-read, and asks again after five seconds.
+open, unless `fresh` is set, something was written, or a change was seen.
+`github::item` shares that read, and asks again after five seconds. While a chat
+watches the item, the looks of the watch tell whether it changed, and an open
+page reads it itself only every ten minutes, or as soon as it did. With more than
+100 checks it goes on reading every minute: a look compares the first 100. A list
+with other filters, or another `mine`, state, search, order or `limit`, is a
+question of its own. With more than 50 open, `on-change` takes 1 point more every
+four minutes, for what was closed.
 
 **At the limit.** The last tenth of the points is left to what a person does. A
 list then answers what it last knew, with `late` saying since when and, in
@@ -822,7 +858,10 @@ up to date stops. An item that was read in the last quarter of an hour counts as
 open.
 
 **When a host is silent.** No list waits for a server that it is not over. One
-over several hosts answers when the slowest has, or has failed.
+over several hosts answers when the slowest has, or has failed. `on-change` tells
+what happened on the others at once. But it looks again, and hears of a new
+observer, only when all hosts of a round are done: with a silent one that is
+about 30 seconds later, up to a minute.
 
 ## Native UI
 

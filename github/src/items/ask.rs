@@ -17,7 +17,7 @@ use super::search::{ListRequest, Place, Search};
 use crate::config::Config;
 use crate::reads::facts::{some, text, with_fragments};
 use crate::reads::gh::{self, Rate, graphql};
-use crate::reads::kept::{Got, Kept};
+use crate::reads::kept::{Got, Kept, Order};
 use crate::reads::limit;
 use crate::reads::who::{self, answered};
 
@@ -32,11 +32,19 @@ pub(super) struct Index {
     pub stands: Duration,
 }
 
+impl Index {
+    /// How long this answer still stands.
+    pub fn left(&self, got: &Got<Self>) -> Duration {
+        let age = (Utc::now() - got.read_at).to_std().unwrap_or_default();
+        self.stands.saturating_sub(age)
+    }
+}
+
 static KEPT: LazyLock<Kept<Index>> = LazyLock::new(Kept::new);
 
-/// Something was written to GitHub.
-pub(super) fn forget() {
-    KEPT.forget();
+/// Lists that were asked for before this are read again.
+pub(super) fn forget(before: Order) {
+    KEPT.forget_before(before);
 }
 
 /// What one source is asked.

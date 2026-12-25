@@ -16,13 +16,14 @@ use serde_json::Value;
 use tokio::task::JoinSet;
 
 use super::ask::{Ask, Index};
-use super::format::{Item, Late, Problem, ProblemCode};
-use super::me::{Host, Me, hosts};
+use super::format::{Item, Late, Problem};
+use super::me::Me;
 use super::merge::{MOST, Picked, Run, pick};
 use super::parts::{Parts, parts};
-use super::problems::{Asked, invalid, moment};
+use super::problems::{Asked, moment};
 use super::rows::row;
 use super::search::{Cursor, ListRequest, Place, Search};
+use super::sources::chosen;
 use crate::config::Config;
 use crate::reads::gh::{self, Rate, failure};
 use crate::reads::kept::Got;
@@ -64,51 +65,6 @@ struct Answer {
     read: Result<(Arc<Me>, Got<Index>), Error>,
 }
 
-/// Which sources are asked, each with its repositories.
-async fn sources(
-    cfg: &Config,
-    r: &ListRequest,
-    problems: &mut Vec<Problem>,
-) -> Result<Vec<(Host, Vec<gh::Repo>)>, Error> {
-    let mut all = hosts(cfg).await.0;
-    if let Some(chosen) = &r.sources {
-        let known: Vec<String> = all.iter().map(Host::source).collect();
-        if let Some(other) = chosen.iter().find(|id| !known.contains(id)) {
-            return Err(invalid(format!(
-                "There is no source {other}: github::items::sources names them."
-            )));
-        }
-        all.retain(|host| chosen.contains(&host.source()));
-    }
-    let alone = all.len() == 1;
-    let mut sources: Vec<(Host, Vec<gh::Repo>)> =
-        all.into_iter().map(|host| (host, Vec::new())).collect();
-    let places: Vec<gh::Repo> = r.places.iter().flatten().map(Into::into).collect();
-    if places.is_empty() {
-        return Ok(sources);
-    }
-    for place in places {
-        let its = sources.iter_mut().find(|(host, _)| match &place.host {
-            Some(name) => host.is_called(name),
-            None => alone || host.told.is_none(),
-        });
-        match its {
-            Some((_, repos)) if repos.iter().any(|r| r.lower() == place.lower()) => {}
-            Some((_, repos)) => repos.push(place),
-            None => {
-                let place = place.full();
-                let said = format!("{place} is on none of the hosts that were asked.");
-                problems.push(Problem {
-                    place: Some(place),
-                    ..Problem::plain(ProblemCode::Invalid, said)
-                });
-            }
-        }
-    }
-    sources.retain(|(_, repos)| !repos.is_empty());
-    Ok(sources)
-}
-
 pub(crate) async fn list(cfg: &Arc<Config>, r: &ListRequest) -> Result<ListResponse, Error> {
     let unsupported = r.unsupported();
     if !unsupported.is_empty() {
@@ -120,7 +76,7 @@ pub(crate) async fn list(cfg: &Arc<Config>, r: &ListRequest) -> Result<ListRespo
         });
     }
     let mut problems = Vec::new();
-    let sources = sources(cfg, r, &mut problems).await?;
+    let sources = chosen(cfg, r, &mut problems).await?;
     let mut searches: Vec<(String, Vec<Search>)> = Vec::new();
     for (host, repos) in &sources {
         searches.push((host.source(), r.searches(repos)?));
@@ -253,8 +209,7 @@ async fn assemble(
                 soon(&mut wait, limit::pause(cfg, host));
             }
             (None, None) => {
-                let age = (Utc::now() - got.read_at).to_std().unwrap_or_default();
-                soon(&mut wait, got.value.stands.saturating_sub(age));
+                soon(&mut wait, got.value.left(got));
             }
         }
         // Checks that run may have been read for another list, a moment before.

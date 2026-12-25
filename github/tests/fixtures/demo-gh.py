@@ -1284,7 +1284,8 @@ def main():
                 merge_in(state, graph, i, now)
         state['calls'] = (state['calls'] + [argv])[-200:]
         try:
-            down = state.get('fails')
+            only = state.get('fails_on')
+            down = state.get('fails') or (only and only in stdin and 'gh: HTTP 500')
             if down and 'rate_limit' not in argv:
                 said = re.match(r'gh: (.*) \(HTTP (\d+)\)', down)
                 if said and argv[0] == 'api':

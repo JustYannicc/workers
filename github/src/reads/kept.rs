@@ -97,7 +97,13 @@ impl<T> Kept<T> {
     /// Every next question asks GitHub again. The answers stay for when it
     /// does not answer.
     pub fn forget(&self) {
-        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Order::next());
+        self.forget_before(Order::next());
+    }
+
+    /// The same for what was asked for before this.
+    pub fn forget_before(&self, order: Order) {
+        let mut since = self.since.lock().unwrap_or_else(|e| e.into_inner());
+        *since = Some(since.map_or(order, |since| since.max(order)));
     }
 
     /// The answer to `question` and how old it is, if it may still stand in and

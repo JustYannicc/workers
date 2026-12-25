@@ -215,7 +215,7 @@ fn register_text<Req>(
                         .await
                         .map_err(Error::from)?;
                     // Even a failed one may have written something.
-                    crate::reads::forget();
+                    crate::items::wrote(&args, &out.stdout);
                     let out = expect_ok(id, out, OK)?;
                     Ok::<_, Error>(TextResponse::of(&out))
                 })
@@ -330,7 +330,7 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                         let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
                             .await
                             .map_err(Error::from)?;
-                        crate::reads::forget();
+                        crate::items::wrote(&args, &out.stdout);
                         let out = expect_ok(pr::MERGE_ID, out, OK)?;
                         Ok::<_, Error>(TextResponse::of(&out))
                     },
@@ -377,7 +377,7 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                         } else {
                             writes::review(&cfg, &req).await.map(TextResponse::printed)
                         };
-                        crate::reads::forget();
+                        crate::items::wrote(&args, "");
                         output
                     },
                 )
@@ -452,11 +452,12 @@ fn register_write<Req, Resp, F, Fut>(
             let emitter = emitter.clone();
             async move {
                 let (args_summary, repo) = about(&req);
+                let place = repo.clone();
                 events::run_and_emit(&emitter, id, args_summary, Some(repo), true, async move {
                     let cfg = cell.read().await.clone();
                     let done = write(cfg, req).await;
                     // Even a failed one may have written something.
-                    crate::reads::forget();
+                    crate::items::wrote_in(&place);
                     done
                 })
                 .await

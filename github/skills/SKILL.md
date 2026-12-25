@@ -203,6 +203,10 @@ iii.observe(
 5. Observe again at the end of each turn: what happened meanwhile was held and
    comes then. It can include what you did yourself during the turn.
 
+To keep a list or a page current, observe `github::items::on-change` with the
+`places` and `kinds` it shows, and read again what its `items` name. It is no
+way to wait for an answer or for a check: use a watch.
+
 ## Actionable PR notifications (`agent_actionable`)
 
 The default `webhooks.notifications.profile` in `config.yaml` delivers only what

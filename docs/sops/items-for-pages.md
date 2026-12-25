@@ -115,6 +115,13 @@ function.
 - Look at the service only while something observes it, with one question for
   all places, and no more often than every two minutes.
 - It carries ids. A page waits a moment for more of them, and reads once.
+- An observer that comes or goes costs no other one a change, although they
+  share one question. Neither does a server that is silent for a while.
+- Whoever is told reads again, and must not get what was kept from before.
+- Checks begin and end all the time. When nothing else of an item changed, tell
+  them together, every two minutes at most.
+- A place that was renamed is in `places` by both names, so that whoever knows
+  the old one hears of it.
 - It is not a [watch](events-and-watches.md). A page must never observe a
   watch's `on-event`: it would take the news from the chat that waits for them.
 

@@ -17,7 +17,7 @@ use crate::reads::who::digest;
 use crate::repo::{Repo, is_name};
 
 /// Repositories in one search.
-const PLACES: usize = 100;
+pub(super) const PLACES: usize = 100;
 /// GitHub refuses more than 256 characters beside the qualifiers.
 const SEARCH_CHARS: usize = 200;
 
@@ -113,18 +113,6 @@ pub enum ChecksFilter {
     Running,
 }
 
-/// The names of [`Filters`], for `github::items::sources`.
-pub(super) const FILTERS: [&str; 8] = [
-    "author",
-    "assignee",
-    "reviewer",
-    "labels",
-    "not_labels",
-    "draft",
-    "review",
-    "checks",
-];
-
 /// One search, and whether what it finds waits for this account's review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Search {
@@ -150,6 +138,24 @@ fn person(id: &str) -> Result<&str, Error> {
 }
 
 impl ListRequest {
+    /// What is open of a kind, as a list asks for it that names nothing else.
+    pub(super) fn plain(kind: Kind) -> Self {
+        Self {
+            kind,
+            sources: None,
+            places: None,
+            mine: None,
+            state: None,
+            filters: None,
+            search: None,
+            view: None,
+            sort: None,
+            cursor: None,
+            limit: None,
+            fresh: None,
+        }
+    }
+
     pub(super) fn limit(&self) -> usize {
         self.limit.unwrap_or(50).clamp(1, 100)
     }

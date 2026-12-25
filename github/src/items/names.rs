@@ -41,7 +41,24 @@ fn parts(name: &str) -> Option<(&str, &str)> {
     (is_name(parts.0) && is_name(parts.1)).then_some(parts)
 }
 
+/// A repository by its name of now, and by those it was asked for by before:
+/// whoever observes one of them means it.
+pub(super) fn all(host: &str, name: &str) -> Vec<String> {
+    known().all(host, name)
+}
+
 impl Names {
+    fn all(&self, host: &str, name: &str) -> Vec<String> {
+        let asked = (host.to_ascii_lowercase(), name.to_ascii_lowercase());
+        let now = self.0.get(&asked).map_or(name, String::as_str);
+        let before = self.0.iter().filter(|((at, _), called)| {
+            at.eq_ignore_ascii_case(host) && called.eq_ignore_ascii_case(now)
+        });
+        let mut before: Vec<String> = before.map(|((_, asked), _)| asked.clone()).collect();
+        before.sort();
+        std::iter::once(now.to_string()).chain(before).collect()
+    }
+
     fn now(&self, host: &str, repos: &[Repo]) -> Vec<Repo> {
         let mut there = HashSet::new();
         let all = repos.iter().map(|repo| {
@@ -104,6 +121,10 @@ mod tests {
         // Asked for by both names it is one.
         assert_eq!(names(&[of("jest"), of("jest-now")]), ["jest-now"]);
         assert_eq!(now("elsewhere.test", &repos)[0].name, "Jest");
+        let both = ["acme/jest-now", "acme/jest"];
+        assert_eq!(all("names.test", "acme/jest-now"), both);
+        assert_eq!(all("names.test", "acme/Jest"), both);
+        assert_eq!(all("names.test", "acme/docs"), ["acme/docs"]);
         // Somebody made a new one of the old name.
         assert!(learn("names.test", &repos, &same));
         assert_eq!(names(&repos), ["Jest", "docs", "gone"]);

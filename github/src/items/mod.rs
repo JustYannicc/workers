@@ -12,11 +12,18 @@ mod ask;
 pub mod can;
 #[cfg(all(test, unix))]
 mod can_tests;
+mod change;
 pub mod format;
 pub mod list;
+mod looks;
+#[cfg(all(test, unix))]
+mod looks_again_tests;
 mod me;
 mod merge;
 mod names;
+pub mod on_change;
+#[cfg(all(test, unix))]
+mod on_change_tests;
 mod parts;
 mod problems;
 pub mod read;
@@ -24,6 +31,7 @@ pub mod read;
 mod read_tests;
 pub(crate) mod rows;
 pub mod search;
+pub(crate) mod seen;
 pub mod sources;
 pub mod talk;
 #[cfg(all(test, unix))]
@@ -35,13 +43,20 @@ use crate::configuration::ConfigCell;
 use crate::functions::{FunctionSpec, spec};
 use crate::reads::kept::Order;
 use crate::reads::register;
+pub(crate) use change::{wrote, wrote_in};
 use format::Kind;
 
 /// Something was written to GitHub: every list is read again, with the checks
 /// that can have moved.
 pub(crate) fn forget() {
-    ask::forget();
-    parts::forget(Order::next());
+    forget_before(Order::next());
+}
+
+/// Somebody is told of a change that is known since then. Whoever reads again
+/// must not get an answer from before it.
+fn forget_before(order: Order) {
+    ask::forget(order);
+    parts::forget(order);
 }
 
 /// Register the functions. Keep in lockstep with [`catalog`].
