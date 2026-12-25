@@ -4,6 +4,9 @@
 
 ### Added
 
+- **A background task that is lost says so in the Chat.** One line with its
+  description, never its command, when nobody saw how it ended: after a crash of
+  Claude Code, say. Before, it only left the list.
 - **A background command names its process groups.** An item of
   `claude-code::background::list` has `groups`, the same names
   `shell::servers::list` gives, so that a dev server Claude Code started is
