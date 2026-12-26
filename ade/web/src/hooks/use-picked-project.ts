@@ -96,6 +96,9 @@ export function usePickedProject({
   // After the answer, so picking never waits for the disk.
   const check = async (chatId: string, place: NewChatPlace) => {
     const [first] = place.folders
+    // Still being cloned: the folder comes with the last step.
+    if (now.current.projects.some((p) => p.id === place.projectId && p.clone))
+      return
     for (const dir of place.folders) {
       const result = await validateWorkspaceDir(dir)
       // This pane is closed, so it no longer knows where the chat is.

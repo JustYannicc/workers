@@ -173,6 +173,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { projectOfChat } from '@/lib/project-clones'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -338,6 +339,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { useProjectCloneBanner } from './useProjectCloneBanner'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
@@ -1065,8 +1067,21 @@ export function ChatView({
     draft: conversation.draft,
     hydrated: conversation.hydrated,
   })
+  const cloningProject = realBackend
+    ? projectOfChat(conversation, chatProjects.projects)
+    : null
+  const { projectCloneBanner, projectCloneSendBlockReason } =
+    useProjectCloneBanner(cloningProject)
+  // Its folder isn't there yet: nothing is sent, and nothing takes its place.
+  const awaitsClone = projectCloneSendBlockReason !== null
+  // Until they are read, nobody knows whether the chat's is being cloned.
+  const projectsPending = chatProjects.available && !chatProjects.loaded
   const executionBlocked =
-    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+    readOnly ||
+    harnessBlocked ||
+    sessionHydrating ||
+    workingDirResolving ||
+    awaitsClone
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -2469,12 +2484,14 @@ export function ChatView({
   // default project. A send still reconciles, like any chat.
   useEffect(() => {
     if (!workingDirEnabled || conversation.draft || streamingIndicator) return
-    if (conversation.parentId) return
+    if (conversation.parentId || awaitsClone || projectsPending) return
     const dir = conversation.workingDir
     if (!dir) return
     void reconcileWorkingDir(dir)
   }, [
     workingDirEnabled,
+    awaitsClone,
+    projectsPending,
     conversation.draft,
     conversation.parentId,
     conversation.workingDir,
@@ -5276,6 +5293,7 @@ export function ChatView({
                   This chat only reads. Open a new chat to change things.
                 </p>
               )}
+              {projectCloneBanner}
               {side?.metaLine ? (
                 <p
                   data-side-chat-meta=""
