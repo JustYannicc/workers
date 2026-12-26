@@ -34,6 +34,8 @@ the mentions in a message, and `said/look.rs` asks Slack for the names.
 - `refused` in its answer is why the worker refuses the call whatever a person says. For
   a line that is too long it is there only when the look came to its end in time and
   nothing is missing (`Facts::is_all_of`).
+- Only a line for the approval gate is kept (`Lines::counts`), by the engine's word for
+  the caller.
 - What a line said is kept in memory under a digest of the function and the arguments
   as they were given, with their fields in order, for a day and at most 2,000 lines;
   the text of a message only as a digest.

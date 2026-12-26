@@ -16,7 +16,8 @@ use slack::WorkerConfig;
 use slack::deps::Deps;
 use slack::functions::files::{UPLOAD_ID, UploadReq, upload};
 use slack::said::handed::{Ask, Files};
-use slack::said::{Call, Description, Held, describe};
+use slack::said::{Call, Description, Held};
+use support::gate::describe;
 use support::standin::{self, Response, StandIn, deps};
 
 const ID: &str = "0b9f7f0e-3f0c-4a55-9d3e-1c1d2f3a4b5c";
