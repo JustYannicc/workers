@@ -88,7 +88,15 @@
       "Skipped": {
         "properties": {
           "selection": {
-            "$ref": "#/definitions/Selection"
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Selection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` for one that cannot be read."
           },
           "source": {
             "$ref": "#/definitions/Source"
@@ -98,7 +106,6 @@
           }
         },
         "required": [
-          "selection",
           "source",
           "why"
         ],
@@ -139,6 +146,13 @@
             "description": "The chat runs in another harness.",
             "enum": [
               "other_harness"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The project's setting is not one this harness can read.",
+            "enum": [
+              "unreadable"
             ],
             "type": "string"
           }

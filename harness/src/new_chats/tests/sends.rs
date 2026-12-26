@@ -188,6 +188,45 @@ async fn a_projects_default_that_cannot_run_gives_way() {
     assert_eq!(why, [Why::OtherHarness, Why::OtherHarness]);
 }
 
+// Prevents: a project's new chats that quietly start on the global default, as
+// this harness cannot read the project's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projects_default_that_cannot_be_read_is_not_passed_over() {
+    let global = json!({ "default": picked("acp-fake", "fake::m", json!([])) });
+    let (stack, _dir) = stack(global).await;
+    project(&stack, "/own", picked("acp-fake", "fake::m", json!([]))).await;
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    file["projects"][0]["new_chats"] = json!({ "mode": "later" });
+    std::fs::write(&path, file.to_string()).unwrap();
+
+    let ask = NewChatModelRequest {
+        root: Some("/own".into()),
+        ..Default::default()
+    };
+    let answer = read(&stack.deps, ask).await.unwrap();
+    assert_eq!((answer.selection, answer.source), (None, None));
+    let unread = Skipped {
+        selection: None,
+        source: Source::Project,
+        why: Why::Unreadable,
+    };
+    assert_eq!(answer.skipped, [unread]);
+
+    let options = json!({ "metadata": { "fs_scope": { "root": "/own" } } });
+    let mut send = request(json!({ "message": "hi", "options": options }));
+    let sent = fill(&stack.deps, &mut send, Sender::Person).await;
+    let error = sent.unwrap_err().to_string();
+    assert!(error.contains("default_model_unavailable"), "{error}");
+    assert!(error.contains("cannot be read"), "{error}");
+    let mut elsewhere = request(json!({ "message": "hi" }));
+    fill(&stack.deps, &mut elsewhere, Sender::Person)
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.model.as_deref(), Some("m"));
+}
+
 // Prevents: a send whose restrictions another harness does not keep moving
 // there, and a default that is gone failing without its name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

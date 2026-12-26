@@ -36,7 +36,8 @@ pub const READ_DESC: &str = "Internal control-plane: the model a new chat starts
      a send names no model: the project's default, else the global one, without the options the model \
      does not have. `source` is project or global. `person_only` names its options that a chat \
      started by a schedule or an agent does not get. `skipped` lists the defaults passed over, \
-     each with why: no_model, signed_out, no_harness, or other_harness when `harness` named another.";
+     each with why: no_model, signed_out, no_harness, other_harness when `harness` named another, or \
+     unreadable (its `selection` is null, and the global default is not used instead).";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -57,11 +58,14 @@ pub enum Why {
     NoHarness,
     /// The chat runs in another harness.
     OtherHarness,
+    /// The project's setting is not one this harness can read.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Skipped {
-    pub selection: Selection,
+    /// `null` for one that cannot be read.
+    pub selection: Option<Selection>,
     pub source: Source,
     pub why: Why,
 }
@@ -141,16 +145,30 @@ async fn runs(deps: &Deps, selection: &Selection) -> Result<Fitted, Why> {
 }
 
 /// The first default that can run: the project's, else the global one, with
-/// [`Fitted::modes`]. `only` passes over those on another harness.
+/// [`Fitted::modes`]. `only` passes over those on another harness. A project's
+/// that cannot be read is not passed over: nobody knows what was picked there.
 async fn choose(
     deps: &Deps,
     project: Option<&Project>,
     global: &NewChats,
     only: Option<&str>,
 ) -> (NewChatModelResponse, Option<Vec<String>>) {
-    let own = project
-        .and_then(own_default)
-        .map(|own| (own, Source::Project));
+    let own = match project.and_then(own_default).transpose() {
+        Ok(own) => own.map(|own| (own, Source::Project)),
+        Err(error) => {
+            tracing::warn!(%error, "a project's default model could not be read");
+            let unread = Skipped {
+                selection: None,
+                source: Source::Project,
+                why: Why::Unreadable,
+            };
+            let answer = NewChatModelResponse {
+                skipped: vec![unread],
+                ..Default::default()
+            };
+            return (answer, None);
+        }
+    };
     let global = global.default.clone().map(|own| (own, Source::Global));
     let mut skipped = Vec::new();
     for (selection, source) in own.into_iter().chain(global) {
@@ -170,7 +188,7 @@ async fn choose(
                 return (answer, fitted.modes);
             }
             Err(why) => skipped.push(Skipped {
-                selection,
+                selection: Some(selection),
                 source,
                 why,
             }),
@@ -270,14 +288,18 @@ fn cannot_run(skipped: &Skipped) -> HarnessError {
         Why::NoModel => "it is not listed now",
         Why::SignedOut => "it needs a sign-in or a key",
         Why::NoHarness | Why::OtherHarness => "its harness is not on this engine",
+        Why::Unreadable => "the project's setting cannot be read",
     };
+    let selection = skipped.selection.as_ref();
+    let model = selection.map(|own| own.model.as_str());
+    let named = model.map(|model| format!(", {model},")).unwrap_or_default();
     HarnessError::rejected(
         "default_model_unavailable",
         format!(
-            "The default model for new chats, {}, cannot run: {why}. Pick another in Settings, or name a model.",
-            skipped.selection.model
+            "The default model for new chats{named} cannot run: {why}. Pick another in Settings, or name a model."
         ),
-        json!({ "model": skipped.selection.model, "harness": skipped.selection.harness, "why": skipped.why }),
+        json!({ "model": model, "harness": selection.map(|own| &own.harness),
+            "source": skipped.source, "why": skipped.why }),
     )
 }
 

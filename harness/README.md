@@ -1517,8 +1517,9 @@ as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 Its `new_chats` is `{ mode: "inherit" }` (the default: the Chat settings'
 `new_chats`) or `{ mode: "set", default: { harness, model, options } }`, the
 model its new chats start with; any other value is `bad_setting` with the
-`field` (`new_chats.mode`, `new_chats.default`), and one this harness cannot
-read counts as `inherit`.
+`field` (`new_chats.mode`, `new_chats.default`). One this harness cannot read is
+kept as written until an update sets it, and does not count as `inherit`: a send
+that needs it fails with `default_model_unavailable`.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1659,7 +1660,9 @@ modes, and none is added when the send names options itself.
 what that rule says now: `{ selection, source, person_only, skipped }`,
 `source` being `project`, `global` or `null`, `person_only` the ids of the
 options that only a person's chats get, and `skipped` each default passed over
-with `why`: `no_model`, `signed_out`, `no_harness` or `other_harness`.
+with `why`: `no_model`, `signed_out`, `no_harness`, `other_harness`, or
+`unreadable` for a project's own that this harness cannot read. That one has
+`selection: null`, and the global default is not used in its place.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

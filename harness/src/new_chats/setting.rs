@@ -151,9 +151,11 @@ pub fn validate_project_setting(value: &Value) -> Result<Value, HarnessError> {
     }
 }
 
-/// The project's own default. A value this harness cannot read inherits.
-pub(crate) fn own_default(project: &Project) -> Option<Selection> {
-    let setting = &project.new_chats;
-    let set = setting["mode"] == "set";
-    set.then(|| validate(&setting["default"]).ok()).flatten()
+/// The project's own default, `None` when it inherits. `Err` for a value this
+/// harness cannot read.
+pub(crate) fn own_default(project: &Project) -> Option<Result<Selection, HarnessError>> {
+    match validate_project_setting(&project.new_chats) {
+        Ok(setting) => setting.get("default").map(validate),
+        Err(error) => Some(Err(error)),
+    }
 }
