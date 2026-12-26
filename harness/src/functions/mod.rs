@@ -67,7 +67,9 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
      is running is partial. Children are leaves unless options.orchestrator is true. To run \
      the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
      `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
-     person approves each such spawn, and its permission questions go to the person, never to you.";
+     person approves each such spawn, and its permission questions go to the person, never to you. To give \
+     the child a git worktree and branch of its own, pass `options.isolation: \"worktree\"`; it starts from the \
+     commit you have checked out, without your uncommitted changes.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -641,6 +643,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         projects::ASSIGN_DESC,
         |d, r| async move { projects::assign(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::confirmed_scripts::CONFIRM_ID,
+        crate::confirmed_scripts::CONFIRM_DESC,
+        |d, r| async move { projects::confirm_scripts(&d, r).await },
+    );
     // D26 shim for apps released before chat projects.
     register_internal(
         iii,
@@ -858,6 +867,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::subscriptions::ON_SESSION_DELETED_DESC,
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
+    crate::done_script::register(iii, deps);
 
     tracing::info!("all harness::* functions registered");
 }
@@ -975,6 +985,7 @@ mod tests {
             "harness::projects::update",
             "harness::projects::delete",
             "harness::projects::assign",
+            "harness::projects::confirm-scripts",
             "harness::projects::upsert",
             "harness::folders::list",
             "harness::folders::upsert",
@@ -1067,7 +1078,9 @@ mod tests {
              is running is partial. Children are leaves unless options.orchestrator is true. To run \
              the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
              `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
-             person approves each such spawn, and its permission questions go to the person, never to you."
+             person approves each such spawn, and its permission questions go to the person, never to you. To give \
+             the child a git worktree and branch of its own, pass `options.isolation: \"worktree\"`; it starts from the \
+             commit you have checked out, without your uncommitted changes."
         );
     }
 }

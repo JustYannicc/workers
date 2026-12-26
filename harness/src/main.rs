@@ -192,6 +192,7 @@ async fn main() -> Result<()> {
         configuration::observe_sweep(&iii, &cfg),
         configuration::observe_session_deleted(&iii),
     ));
+    let _done_script = harness::done_script::observe(&iii);
 
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
@@ -257,6 +258,11 @@ async fn main() -> Result<()> {
     {
         let deps = deps.clone();
         tokio::spawn(async move { harness::file_ledger::migrate(&deps).await });
+    }
+    // Done scripts that waited for an agent to stop when the harness went.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::done_script::resume(&deps).await });
     }
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes
