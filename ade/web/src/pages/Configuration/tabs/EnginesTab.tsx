@@ -26,19 +26,29 @@ import {
 } from '@/lib/engine-checks'
 import { bootEngineId } from '@/lib/engine-storage'
 import { reloadEngine, switchEngine } from '@/lib/engine-switch'
+import { engineWay } from '@/lib/engine-way'
 import {
   changeEngine,
   connectedEngine,
   type EngineChange,
   type EngineChoice,
+  engineChoice,
   NOT_SAVED,
 } from '@/lib/engines'
+import type { MapEngine } from '@/lib/engines-map'
 import {
   SettingsList,
   SettingsPageBody,
   SettingsSection,
 } from '../components/primitives'
-import { EngineRow, type RowState, rowState } from './EngineRow'
+import {
+  EngineRow,
+  hasFailed,
+  mapState,
+  type RowState,
+  rowState,
+} from './EngineRow'
+import { EnginesMap } from './EnginesMap'
 
 /**
  * Check the engines this tab isn't on when the page opens, when the person
@@ -84,6 +94,7 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
   const [removing, setRemoving] = useState<EngineChoice | null>(null)
   const [refused, setRefused] = useState(false)
   const [announced, setAnnounced] = useState('')
+  const [selected, setSelected] = useState<string | null>(null)
 
   useChecks(
     useMemo(
@@ -106,6 +117,12 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
     )
   }
 
+  /** An edited engine as this tab still uses it. */
+  const connectedAs = (choice: EngineChoice): EngineChoice => {
+    const used = connectedEngine()
+    return used && outdated(choice) ? engineChoice(used) : choice
+  }
+
   const stateOf = (choice: EngineChoice): RowState => {
     if (choice.id !== currentId) return rowState(choice, statusOf(choice))
     if (outdated(choice)) {
@@ -122,9 +139,8 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
   }
 
   const checkNow = async (choice: EngineChoice) => {
-    const within = () =>
-      document.querySelector(`[data-engine="${CSS.escape(choice.id)}"]`)
-    const focused = within()?.contains(document.activeElement)
+    // Its row in the list or the one under the map: whichever has the keyboard.
+    const from = document.activeElement?.closest('[data-engine]')
     setAnnounced(`Checking ${choice.name}`)
     await checkEngines([choice], { again: 'now' })
     setAnnounced(
@@ -132,12 +148,66 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
     )
     // "Try again" goes with the problem: keep the keyboard in the row.
     requestAnimationFrame(() => {
-      const row = within()
-      if (!focused || !row || row.contains(document.activeElement)) return
       if (document.activeElement !== document.body) return
-      row.querySelector<HTMLElement>('[data-engine-more]')?.focus()
+      from?.querySelector<HTMLElement>('[data-engine-more]')?.focus()
     })
   }
+
+  const details = useRef<HTMLUListElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const select = (id: string | null) => {
+    setSelected(id)
+    const name = choices.find((c) => c.id === id)?.name
+    setAnnounced(name ? `Details of ${name} are under the map` : '')
+  }
+  // They open under the map, which can end below the window.
+  useEffect(() => {
+    if (selected) details.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [selected])
+
+  const row = (choice: EngineChoice) => (
+    <EngineRow
+      key={choice.id}
+      choice={choice}
+      current={choice.id === currentId}
+      state={stateOf(choice)}
+      onReload={outdated(choice) ? () => reloadEngine(choice.name) : undefined}
+      onOpen={() => {
+        // The switch shows over the workspace, and ends there.
+        onClose?.()
+        void switchEngine(choice)
+      }}
+      onCheck={() => void checkNow(choice)}
+      onChange={(next) => change(choice, next)}
+      onRename={() => setRenaming(choice)}
+      onEdit={(field) => {
+        if (choice.saved) setEditing({ engine: choice.saved, field })
+      }}
+      onRemove={() => setRemoving(choice)}
+    />
+  )
+
+  const states = new Map(choices.map((c) => [c.id, stateOf(c).text]))
+  const engines = choices.map(
+    (choice): MapEngine => ({
+      id: choice.id,
+      label: choice.name,
+      icon: choice.icon,
+      way: engineWay(connectedAs(choice)),
+      current: choice.id === currentId,
+      off: choice.saved?.off === true,
+      failed: choice.id !== currentId && hasFailed(statusOf(choice)),
+      state:
+        choice.id !== currentId
+          ? mapState(statusOf(choice))
+          : connection.state === 'connected'
+            ? 'in-use'
+            : connection.state === 'failed'
+              ? 'failed'
+              : 'checking',
+    }),
+  )
+  const shown = choices.find((c) => c.id === selected)
 
   return (
     <SettingsPageBody>
@@ -162,31 +232,39 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
             is no longer in the list. Open another engine to leave it.
           </p>
         )}
-        <SettingsList aria-label="Engines">
-          {choices.map((choice) => (
-            <EngineRow
-              key={choice.id}
-              choice={choice}
-              current={choice.id === currentId}
-              state={stateOf(choice)}
-              onReload={
-                outdated(choice) ? () => reloadEngine(choice.name) : undefined
-              }
-              onOpen={() => {
-                // The switch shows over the workspace, and ends there.
-                onClose?.()
-                void switchEngine(choice)
+        {/* Below this width the map's text would have to shrink: the list alone. */}
+        {choices.length > 1 ? (
+          <div className="hidden @[30rem]:block">
+            <EnginesMap
+              engines={engines}
+              states={states}
+              selected={shown?.id ?? null}
+              onSelect={select}
+              onShowList={(id) => {
+                const at = list.current?.querySelector(
+                  `[data-engine="${CSS.escape(id)}"]`,
+                )
+                at?.scrollIntoView({ block: 'center' })
+                at?.querySelector<HTMLElement>('[data-engine-more]')?.focus({
+                  preventScroll: true,
+                })
               }}
-              onCheck={() => void checkNow(choice)}
-              onChange={(next) => change(choice, next)}
-              onRename={() => setRenaming(choice)}
-              onEdit={(field) => {
-                if (choice.saved) setEditing({ engine: choice.saved, field })
-              }}
-              onRemove={() => setRemoving(choice)}
-            />
-          ))}
-        </SettingsList>
+            >
+              {shown ? (
+                <ul
+                  ref={details}
+                  aria-label="Details"
+                  className="border-t border-border px-3"
+                >
+                  {row(shown)}
+                </ul>
+              ) : null}
+            </EnginesMap>
+          </div>
+        ) : null}
+        <div ref={list}>
+          <SettingsList aria-label="Engines">{choices.map(row)}</SettingsList>
+        </div>
         {choices.length === 1 ? (
           <Empty>
             <EmptyHeader>
