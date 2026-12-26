@@ -537,7 +537,10 @@ describe('ConversationRow gestures', () => {
     act(() =>
       root?.render(
         windows ? (
-          <ChatWindowsProvider windows={windows} store={{} as never}>
+          <ChatWindowsProvider
+            windows={windows}
+            store={{ connectDrafts: () => () => {}, leaveDrafts() {} } as never}
+          >
             {row}
           </ChatWindowsProvider>
         ) : (

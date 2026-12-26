@@ -110,8 +110,10 @@ export function useChatPlace(id: string | undefined): ChatPlace {
 /** What to know about a chat that is not here. */
 export function useChatPlaceNote(id: string): string | null {
   const windows = useChatWindows()
-  return useSyncExternalStore(windows?.subscribe ?? nothing, () =>
-    windows ? windows.note(id) : null,
+  return useSyncExternalStore(
+    windows?.subscribe ?? nothing,
+    () => (windows ? windows.note(id) : null),
+    () => null,
   )
 }
 
@@ -121,6 +123,7 @@ export function useChatWasCalled(id: string): boolean {
   return useSyncExternalStore(
     windows?.subscribe ?? nothing,
     () => windows?.wasCalled(id) ?? false,
+    () => false,
   )
 }
 

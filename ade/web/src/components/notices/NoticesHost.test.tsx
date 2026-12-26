@@ -143,6 +143,13 @@ beforeEach(() => {
   mocks.once.mockResolvedValue(true)
   place.mockReturnValue('here')
   windows.own = null
+  // Clicked in already, so the old bell can be heard.
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      state = 'running'
+    },
+  )
   commits = 0
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   setChatCapabilitiesForTests({ notices: true })
@@ -156,6 +163,7 @@ afterEach(async () => {
   setChatCapabilitiesForTests(null)
   updateNoticeSettings({ mode: 'sound', onlyNeedsYou: false, showNames: false })
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
