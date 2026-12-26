@@ -21,6 +21,10 @@ export const GENERAL_ANCHOR = {
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
+  worktrees: 'settings-general-worktrees',
+  worktreesFromRemote: 'settings-general-worktrees-from-remote',
+  worktreesTidy: 'settings-general-worktrees-tidy',
+  worktreesList: 'settings-general-worktrees-list',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -203,6 +207,27 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Chat › worktrees, where the harness reports `worktrees` in its chat settings. */
+const WORKTREE_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'worktrees',
+    label: 'New chats in their own worktree',
+    trail: ['Chat'],
+    description: 'A chat in a git repository gets its own folder and branch.',
+    keywords: [
+      'git',
+      'branch',
+      'checkout',
+      'folder',
+      'remote',
+      'fetch',
+      'clean up',
+      'unused',
+    ],
+    anchor: A.worktrees,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -351,6 +376,7 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
+    worktrees?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -362,6 +388,7 @@ export function generalSearchFields(
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
+    ...(chat.worktrees ? WORKTREE_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,
