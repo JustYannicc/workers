@@ -257,7 +257,8 @@ guest, a bot, deactivated or of another organisation.
 
 Whom a text tells stands before it. `@channel`, `@here` and `@everyone` always do,
 people and user groups as many as fit, and how many more. A long text is cut where
-it can be seen, with its length and the words "open the whole call". Everything that
+it can be seen, with its length and the words "open the whole call", and never inside
+the host of an address, with or without its `https://`. Everything that
 is not this worker's own is in quotes, and characters that nobody sees, or that turn
 the direction, stand by their number, such as `\u{202e}`. A name that Slack doesn't
 give in time is said to be missing, and the id stands in its place.
