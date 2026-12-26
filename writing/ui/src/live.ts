@@ -11,6 +11,24 @@ export interface Kind {
   worker: string | null
   running: boolean
   defaults: { instructions: string; template: string | null; max_chars: number | null } | null
+  /** Why its worker's description of it doesn't count. */
+  refused?: string
+}
+
+/** What `writing::kinds` answers. */
+interface KindsAnswer {
+  kinds: Kind[]
+  refused: { id: string | null; problem: string }[]
+  automatic_model: string | null
+  complete: boolean
+}
+
+/** A kind that isn't there because its description is wrong says so. */
+function withReasons({ kinds, refused }: KindsAnswer): Kind[] {
+  return kinds.map((kind) => {
+    const problem = kind.running ? undefined : refused.find(({ id }) => id === kind.id)?.problem
+    return problem ? { ...kind, refused: problem } : kind
+  })
 }
 
 export interface Project {
@@ -68,7 +86,7 @@ interface ModelRow {
 
 export async function find(iii: Engine): Promise<Found> {
   const [kinds, models, projects] = await Promise.allSettled([
-    iii.call<{ kinds: Kind[]; automatic_model: string | null; complete: boolean }>('writing::kinds', {}, TIMEOUT),
+    iii.call<KindsAnswer>('writing::kinds', {}, TIMEOUT),
     iii.call<{ models: ModelRow[] }>('router::models::list', {}, TIMEOUT),
     iii.call<{ version?: number; projects: Project[] }>('harness::projects::list', { version: 2 }, TIMEOUT),
   ])
@@ -81,7 +99,7 @@ export async function find(iii: Engine): Promise<Found> {
     kinds:
       kinds.status === 'fulfilled' && !kinds.value.complete
         ? { list: [], error: 'The engine did not list the kinds of text.' }
-        : answer(kinds, (value) => value.kinds),
+        : answer(kinds, withReasons),
     automaticModel: kinds.status === 'fulfilled' ? kinds.value.automatic_model : null,
     models: answer(models, (value) =>
       value.models.map((model) => ({

@@ -4,6 +4,12 @@ import type { Kind } from './live'
 import { CHAT, isChanged, kindPath, kindText, putInstructions, sameAs, TITLE, textWhenEmpty } from './rules'
 import { errorAt, type Path, putNumber, textAt } from './value'
 
+function noteOf(kind: Kind) {
+  if (kind.running) return `Comes from ${kind.worker}`
+  const why = kind.refused ? `Its worker describes it wrongly: ${kind.refused}.` : 'Its worker is stopped.'
+  return `${why} Your settings are kept.`
+}
+
 /** One kind of text, in general (`base` is empty) or in one project. */
 export function KindCard({ kind, base, linked, ...draft }: Draft & { kind: Kind; base: Path; linked?: string }) {
   const { value } = draft
@@ -13,7 +19,7 @@ export function KindCard({ kind, base, linked, ...draft }: Draft & { kind: Kind;
   return (
     <Fold
       title={kind.label}
-      note={kind.running ? `Comes from ${kind.worker}` : 'Its worker is stopped. Your settings are kept.'}
+      note={noteOf(kind)}
       changed={isChanged(value, base, kind.id)}
       wrong={errorAt(draft.errors, path) !== undefined}
       link={old ? { field: old, asked: linked === old } : undefined}

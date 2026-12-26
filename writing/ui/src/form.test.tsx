@@ -102,6 +102,7 @@ const ANSWERS: Record<string, unknown> = {
   'writing::kinds': {
     automatic_model: 'openai::gpt-6-luna',
     complete: true,
+    refused: [],
     kinds: [
       {
         id: 'commit',
@@ -192,6 +193,13 @@ it('says that a kind is stopped and keeps its settings', async () => {
   const { page, saved } = await show({ kinds: { email: { max_chars: 900 } } })
   expect(page.textContent).toContain('emailIts worker is stopped')
   expect(saved()).toEqual({ kinds: { email: { max_chars: 900 } } })
+})
+
+it('says why the description of a kind does not count', async () => {
+  const refused = [{ id: 'email', problem: 'unknown field `max_char`' }]
+  const kinds = { ...(ANSWERS['writing::kinds'] as object), refused }
+  const { page } = await show({}, { ...ANSWERS, 'writing::kinds': kinds })
+  expect(page.textContent).toContain('describes it wrongly: unknown field `max_char`. Your settings are kept.')
 })
 
 it('keeps a project open while its only setting is emptied, and saves nothing for it', async () => {

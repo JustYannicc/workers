@@ -14,7 +14,7 @@ function engine(answers: Record<string, unknown>) {
 it('reads models as the worker names them', async () => {
   const found = await find(
     engine({
-      'writing::kinds': { kinds: [], automatic_model: 'openai::gpt-6-luna', complete: true },
+      'writing::kinds': { kinds: [], refused: [], automatic_model: 'openai::gpt-6-luna', complete: true },
       'router::models::list': { models: [{ id: 'gpt-6-luna', provider: 'openai', display_name: 'GPT-6 Luna' }] },
     }),
   )
@@ -36,8 +36,23 @@ it('says what could not be read', async () => {
   const found = await find(engine({}))
   expect(found.kinds.error).toContain('not found')
   expect(found.models.error).toContain('not found')
-  const old = { kinds: [{ id: 'commit', running: false }], automatic_model: 'a::b', complete: false }
+  const old = { kinds: [{ id: 'commit', running: false }], refused: [], automatic_model: 'a::b', complete: false }
   const silent = await find(engine({ 'writing::kinds': old }))
   expect(silent.kinds).toMatchObject({ list: [], error: expect.stringContaining('did not list') })
   expect(silent.automaticModel).toBe('a::b')
+})
+
+it('says of a kind that is not there whether its description is wrong', async () => {
+  const kinds = [
+    { id: 'commit', running: true },
+    { id: 'email', running: false },
+    { id: 'note', running: false },
+  ]
+  const refused = [
+    { id: 'commit', problem: 'ide::draft already brings this kind' },
+    { id: 'email', problem: 'unknown field `max_char`' },
+    { id: null, problem: 'missing field `id`' },
+  ]
+  const found = await find(engine({ 'writing::kinds': { kinds, refused, automatic_model: null, complete: true } }))
+  expect(found.kinds.list.map((kind) => kind.refused)).toEqual([undefined, 'unknown field `max_char`', undefined])
 })

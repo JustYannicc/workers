@@ -23,15 +23,16 @@ writing/invalid_request, the call is wrong. Can take up to 100 seconds.";
 pub const DRAFT_ID: &str = "writing::draft";
 const DRAFT_DESC: &str = "Write a draft of a short text, such as a commit message or an email, \
 from its material with the small writing model, in the person's style. kind is an id from \
-writing::kinds; any other word needs instructions that say what to write. With previous and change, make a \
-draft shorter or write it again. Sends and stores nothing. The error codes are those of \
-writing::title, and writing/unknown_kind when no running worker brings the kind. Can take up to 105 seconds.";
+writing::kinds; any other word needs instructions that say what to write. With previous and \
+change, make a draft shorter or write it again. Sends and stores nothing. The error codes are \
+those of writing::title, and writing/unknown_kind when no running worker brings the kind, or its \
+writing_kind is invalid. Can take up to 105 seconds.";
 
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \
 workers, and those that only have saved settings (running: false). Also names the model that \
-writes while none is chosen. complete: false means that the engine didn't answer and the list may \
-be old.";
+writes while none is chosen. refused names the writing_kind declarations that don't count, and \
+why. complete: false means that the engine didn't answer and the list may be old.";
 
 pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
     let registry = Arc::new(Registry::default());

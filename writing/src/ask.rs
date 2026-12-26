@@ -1,7 +1,6 @@
 //! One text from the first model that can write it.
 use std::time::Duration;
 
-use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -53,14 +52,16 @@ pub async fn write(
 ) -> Result<Written, WritingError> {
     let deadline = Instant::now() + TOTAL;
     let mut failures: Vec<String> = Vec::new();
-    let (providers, models) = match lists(router).await {
-        Ok(lists) => lists,
-        // A chosen model can still answer without the lists.
-        Err(error) => {
-            failures.push(error);
-            (Vec::new(), Vec::new())
-        }
+    let (providers, models) = lists(router).await;
+    // One failed list leaves the other as it is, and a chosen model needs neither.
+    let mut or_none = |answer: Listing| {
+        answer.unwrap_or_else(|why| {
+            tracing::warn!(%why, "going on without this list");
+            failures.push(why);
+            Vec::new()
+        })
     };
+    let (providers, models) = (or_none(providers), or_none(models));
     let mut usage = Usage::default();
     for candidate in candidates(rules.model.as_deref(), fallback_models, &providers, &models)
         .into_iter()
@@ -82,6 +83,10 @@ pub async fn write(
                 tracing::warn!(model = %candidate, %why, "this model can't write now");
                 failures.push(format!("{candidate}: {why}"));
             }
+            Err(Failed::Running(why)) => {
+                failures.push(format!("{candidate}: {why}"));
+                break;
+            }
         }
     }
     Err(WritingError::NoModel(if failures.is_empty() {
@@ -95,7 +100,8 @@ pub async fn write(
 /// The model asked first while none is chosen, as `provider::model`. `None`
 /// when no provider can write, or when the router doesn't answer.
 pub async fn automatic_model(router: &impl Router, fallback_models: &[String]) -> Option<String> {
-    let (providers, models) = lists(router).await.ok()?;
+    let (providers, models) = lists(router).await;
+    let (providers, models) = (providers.unwrap_or_default(), models.unwrap_or_default());
     candidates(None, fallback_models, &providers, &models)
         .first()
         .map(ToString::to_string)
@@ -104,6 +110,8 @@ pub async fn automatic_model(router: &impl Router, fallback_models: &[String]) -
 enum Failed {
     /// The model gave no whole answer: the next one may.
     Call(String),
+    /// It may still be writing: nobody else is asked, or both are paid for.
+    Running(String),
     /// It answered, twice, without a usable text.
     Answer(String),
 }
@@ -123,9 +131,7 @@ async fn ask_one(
         if timeout_ms < LEAST_TIME_MS {
             return Err(Failed::Call("no time left".into()));
         }
-        let answer = complete(router, payload.clone(), timeout_ms)
-            .await
-            .map_err(|error| Failed::Call(reason(&error)))?;
+        let answer = complete(router, payload.clone(), timeout_ms).await?;
         usage.add(&answer);
         let message = &answer["message"];
         let stop = message["stop_reason"].as_str().unwrap_or("none");
@@ -157,19 +163,24 @@ async fn complete(
     router: &impl Router,
     mut payload: Value,
     timeout_ms: u64,
-) -> Result<Value, Error> {
+) -> Result<Value, Failed> {
     let request_id = format!("writing-{}", Uuid::new_v4());
     payload["request_id"] = json!(request_id);
-    let answer = router.call(COMPLETE_ID, payload, timeout_ms).await;
-    if let Err(error) = &answer
-        && error.code() == Some("TIMEOUT")
-    {
+    let error = match router.call(COMPLETE_ID, payload, timeout_ms).await {
+        Ok(answer) => return Ok(answer),
+        Err(error) => error,
+    };
+    if error.code() == Some("TIMEOUT") {
         let ended = json!({ "request_id": request_id });
         if let Err(error) = router.call(ABORT_ID, ended, ABORT_TIMEOUT_MS).await {
-            tracing::warn!(why = %reason(&error), "can't end a completion that took too long");
+            let why = reason(&error);
+            tracing::warn!(%why, "can't end a completion that took too long");
+            return Err(Failed::Running(format!(
+                "took too long and couldn't be ended ({why})"
+            )));
         }
     }
-    answer
+    Err(Failed::Call(reason(&error)))
 }
 
 fn answer_text(message: &Value) -> String {
@@ -202,17 +213,18 @@ fn completion(ask: &Ask, thinking: Thinking, candidate: &Candidate, now_ms: i64)
     payload
 }
 
+type Listing = Result<Vec<Value>, String>;
+
 /// The router's providers and its models.
-async fn lists(router: &impl Router) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let (providers, models) = tokio::join!(
+async fn lists(router: &impl Router) -> (Listing, Listing) {
+    tokio::join!(
         list(router, PROVIDERS_ID, "providers"),
         list(router, MODELS_ID, "models"),
-    );
-    Ok((providers?, models?))
+    )
 }
 
 /// One of the router's lists.
-async fn list(router: &impl Router, id: &str, key: &str) -> Result<Vec<Value>, String> {
+async fn list(router: &impl Router, id: &str, key: &str) -> Listing {
     let mut answer = router
         .call(id, json!({}), LIST_TIMEOUT_MS)
         .await
