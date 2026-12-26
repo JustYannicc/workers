@@ -505,10 +505,11 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         Ok(Some(turn)) => {
             turn.turn_id == entry.turn_id
                 && !turn.status.is_terminal()
-                && turn
-                    .calls
-                    .get(&call_id)
-                    .is_some_and(|call| call.state == CallState::Pending)
+                && turn.calls.get(&call_id).is_some_and(|call| {
+                    // Held by another by now, such as approval-gate: its
+                    // question is not the one this card asked.
+                    call.state == CallState::Pending && call.held_by.as_deref() == Some(HOLDER)
+                })
         }
         Ok(None) => false,
         Err(error) => {
@@ -544,7 +545,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
     let deps = deps.clone();
     tokio::spawn(async move {
         let session_id = resolve.session_id.clone();
-        if let Err(error) = crate::deferred::resolve(&deps, resolve).await {
+        if let Err(error) = crate::deferred::resolve_held_by(&deps, resolve, HOLDER).await {
             tracing::error!(session_id, %error, "a call the person decided on could not go on");
         }
     });

@@ -35,7 +35,10 @@ fn target(side_chats: bool) -> ForeignTarget {
 /// The fake's conversation, run by Claude Code: no iii turn, and the default
 /// model and one of Claude Code's in the router.
 async fn claude_code(side_chats: bool) -> Fake {
-    let fake = Fake::with_conversation().await;
+    run_by_claude_code(Fake::with_conversation().await, side_chats).await
+}
+
+async fn run_by_claude_code(fake: Fake, side_chats: bool) -> Fake {
     {
         let mut data = fake.data.lock().unwrap();
         data.sessions.get_mut(MAIN).unwrap()["harness"] = json!("claude-code");
@@ -425,8 +428,17 @@ async fn what_the_conversation_refuses_by_now_does_not_run_after_a_yes() {
         if gone {
             super::delete(&fake.deps, &sid).await.unwrap();
         }
-        let card = cards(&fake).await.remove(0);
-        choose_on(&fake, &card, "Allow once").await;
+        if holder == HOLDER {
+            let card = cards(&fake).await.remove(0);
+            choose_on(&fake, &card, "Allow once").await;
+        } else {
+            // approval-gate releases what it holds itself.
+            let released = serde_json::from_value(json!({ "session_id": sid,
+                "turn_id": turn.turn_id, "function_call_id": "fc_1", "action": "execute" }));
+            crate::deferred::resolve(&fake.deps, released.unwrap())
+                .await
+                .unwrap();
+        }
         let told = || {
             let data = fake.data.lock().unwrap();
             data.entries[&sid].iter().any(|e| {
@@ -443,6 +455,92 @@ async fn what_the_conversation_refuses_by_now_does_not_run_after_a_yes() {
         eventually(told).await;
         assert!(fake.calls_to("shell::exec").is_empty(), "{holder} {gone}");
     }
+}
+
+/// A side chat's call that waits for its card, where approval-gate runs too.
+async fn waiting_beside_a_gate() -> (Fake, String, ask_store::Entry) {
+    let fake = run_by_claude_code(Fake::with_a_gate().await, true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let args = json!({ "command": "npm test", "fs_scope": { "root": FOLDER } });
+    judged(&fake, &turn, "shell::exec", args.clone()).await;
+    park(&fake, &mut turn, "shell::exec", args).await;
+    let card = cards(&fake).await.remove(0);
+    (fake, sid, card)
+}
+
+/// The person says yes, and the write that closes the card fails.
+async fn yes_and_the_card_stays(fake: &Fake, card: &ask_store::Entry) {
+    fake.data.lock().unwrap().close_fails = true;
+    let yes = json!({ "session_id": card.session_id, "question_id": card.question_id,
+        "answers": [{ "header": "Permission", "choice": "Allow once" }],
+        "by": { "channel": "chat" } });
+    let yes = ask_store::answer(&fake.deps, serde_json::from_value(yes).unwrap()).await;
+    assert!(yes.is_err(), "{yes:?}");
+}
+
+/// Until the card is closed: its answer was handed over a second time.
+async fn closed(fake: &Fake) {
+    for _ in 0..500 {
+        if cards(fake).await[0].state == AskState::Answered {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the card stays open");
+}
+
+async fn gate_holds(fake: &Fake, sid: &str) -> bool {
+    let call = fake.turn(sid).await.unwrap().calls["fc_1"].clone();
+    call.state == CallState::Pending
+        && call.held_by.as_deref() == Some(crate::hooks::APPROVAL_GATE_ID)
+}
+
+fn nothing_ran(fake: &Fake) {
+    let ran = fake.calls_to("shell::exec");
+    assert!(ran.is_empty(), "it ran, and nobody answered approval-gate");
+}
+
+async fn until_the_gate_holds(fake: &Fake, sid: &str) {
+    for _ in 0..500 {
+        if gate_holds(fake, sid).await {
+            return;
+        }
+        nothing_ran(fake);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("approval-gate never held it");
+}
+
+async fn still_waits_for_the_gate(fake: &Fake, sid: &str) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    nothing_ran(fake);
+    assert!(gate_holds(fake, sid).await);
+}
+
+// The two below prevent: a card whose answer is handed over a second time
+// releasing the call that approval-gate holds since the first time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_tried_again_does_not_release_what_the_gate_holds() {
+    let (fake, sid, card) = waiting_beside_a_gate().await;
+    yes_and_the_card_stays(&fake, &card).await;
+    until_the_gate_holds(&fake, &sid).await;
+    closed(&fake).await;
+    still_waits_for_the_gate(&fake, &sid).await;
+}
+
+/// The second yes is on its way before approval-gate holds the call: a long
+/// call of the same reply keeps the session's lock meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_yes_behind_a_slow_first_one_does_not_release_what_the_gate_holds() {
+    let (fake, sid, card) = waiting_beside_a_gate().await;
+    let busy = fake.deps.locks.guard(&sid).await;
+    yes_and_the_card_stays(&fake, &card).await;
+    closed(&fake).await;
+    assert!(!gate_holds(&fake, &sid).await);
+    drop(busy);
+    until_the_gate_holds(&fake, &sid).await;
+    still_waits_for_the_gate(&fake, &sid).await;
 }
 
 // Prevents: a side chat deleted while a step runs, whose next call runs as

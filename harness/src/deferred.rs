@@ -32,6 +32,26 @@ pub async fn resolve(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
+    // Boxed: inline, it would grow the caller's stack frame by all of it.
+    Box::pin(settle(deps, req, None)).await
+}
+
+/// [`resolve`] from `holder`, which speaks only for a call it holds itself:
+/// one that another holds by the time this has the session's lock is left to
+/// them.
+pub(crate) async fn resolve_held_by(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+    holder: &str,
+) -> Result<FunctionResolveResponse, HarnessError> {
+    Box::pin(settle(deps, req, Some(holder))).await
+}
+
+async fn settle(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+    holder: Option<&str>,
+) -> Result<FunctionResolveResponse, HarnessError> {
     let _guard = deps.locks.guard(&req.session_id).await;
     let cfg = deps.cfg().await;
     let session = deps.session().await;
@@ -55,6 +75,9 @@ pub async fn resolve(
     };
     if checkpoint.state != CallState::Pending {
         // Already delivered / unknown — duplicate resolves are no-ops.
+        return Ok(not_resolved());
+    }
+    if holder.is_some() && checkpoint.held_by.as_deref() != holder {
         return Ok(not_resolved());
     }
 

@@ -26,6 +26,8 @@ pub(super) struct Data {
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
     pub(super) allowed: BTreeMap<String, Value>,
+    /// The next write that closes an answered card fails.
+    pub(super) close_fails: bool,
 }
 
 impl Data {
@@ -78,6 +80,9 @@ impl Data {
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
             "harness::state::compare-and-set" => {
+                if p["value"]["state"] == "answered" && std::mem::take(&mut self.close_fails) {
+                    return Err(("UNAVAILABLE".into(), "store busy".into()));
+                }
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
                 if swapped {
@@ -259,6 +264,7 @@ impl Data {
                 }
             }
             READ => read_as_the_ide(p)?,
+            crate::hooks::APPROVAL_GATE_ID => json!({ "decision": "hold" }),
             _ => Value::Null,
         })
     }
@@ -364,6 +370,11 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
 
 impl Fake {
     pub(super) async fn new() -> Self {
+        Self::start(false).await
+    }
+
+    /// `gate`: approval-gate runs, and holds every call it is asked about.
+    async fn start(gate: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -393,7 +404,14 @@ impl Fake {
                     // Events somebody observes, called through this engine so
                     // that it sees them.
                     let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
-                    let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
+                    let gated = gate && request["id"] == "harness::hook::on-pre-call";
+                    let target = if gated {
+                        crate::hooks::APPROVAL_GATE_ID
+                    } else {
+                        "test::app"
+                    };
+                    let seen = seen || gated;
+                    let observers = seen.then(|| json!({ "id": "o_1", "target": target }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
                         "namespace": "default", "revision": revision,
@@ -460,7 +478,16 @@ impl Fake {
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
     pub(super) async fn with_conversation() -> Self {
-        let fake = Self::new().await;
+        Self::new().await.converse().await
+    }
+
+    /// [`Self::with_conversation`] where approval-gate runs.
+    pub(super) async fn with_a_gate() -> Self {
+        Self::start(true).await.converse().await
+    }
+
+    async fn converse(self) -> Self {
+        let fake = self;
         {
             let mut data = fake.data.lock().unwrap();
             data.sessions.insert(
