@@ -173,6 +173,38 @@ async fn an_answer_that_is_not_as_agreed_is_told_once_an_hour_for_each_chat_and_
     );
 }
 
+#[test]
+fn what_is_wrong_is_told_without_what_the_worker_said() {
+    let secret = "https://user:token@ci.example.com/runs/7";
+    let asked = open(1);
+    let with = |field: &str| {
+        let mut said = says(&asked, "Fix", "open");
+        said[field] = json!(secret);
+        said
+    };
+    let response = json!({ "items": [
+        secret,
+        says(&asked, "Fix", secret),
+        with("state"),
+        { "id": secret, "title": "Fix" },
+        with("checks"),
+        with("stack"),
+    ] });
+    let mut faults = Vec::new();
+    let answers = refresh::taken(&response, &[json!({ "id": asked.id })], &mut faults);
+    assert_eq!(faults.len(), 4, "{faults:?}");
+    for answer in &answers {
+        answer.on(&asked, &mut faults);
+    }
+    assert_eq!(faults.len(), 6, "{faults:?}");
+    assert!(faults[1].contains(&asked.id) && faults[1].contains("`merged`"));
+    assert!(faults[4].contains("`checks`") && faults[5].contains("`stack`"));
+    assert!(
+        !faults.iter().any(|fault| fault.contains("token")),
+        "{faults:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_answer_without_items_takes_nothing_away_and_is_told() {
     let fixture = chat(vec![open(1)], vec![(GITHUB, Reply::Answer(json!({})))]).await;
