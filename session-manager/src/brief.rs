@@ -11,7 +11,7 @@
 //! brief: its reader wants to see why.
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::{AgentMessage, SessionEntry};
@@ -27,7 +27,7 @@ const ITEMS: usize = 20;
 const MAX_DEPTH: usize = 8;
 
 /// A result with its long parts cut. Never a result that was this small.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResultBrief {
     /// JSON bytes of the whole `content` and `details`.
     pub bytes: usize,
@@ -40,25 +40,32 @@ pub struct ResultBrief {
     pub details: Value,
 }
 
-/// The brief of the tool result `entry` holds, when it is one of `functions`,
-/// did not fail, is long, and gets much shorter that way.
+/// The brief of the tool result `entry` holds, when it is one of `functions`
+/// and [`of_message`] has one.
 pub(crate) fn of(entry: &SessionEntry, functions: &[String]) -> Option<ResultBrief> {
     let SessionEntry::Message { message, .. } = entry else {
         return None;
     };
+    match &**message {
+        AgentMessage::FunctionResult { function_id, .. } if functions.contains(function_id) => {
+            of_message(message)
+        }
+        _ => None,
+    }
+}
+
+/// The brief of `message`, when it is a tool result that did not fail, is
+/// long, and gets much shorter that way.
+pub(crate) fn of_message(message: &AgentMessage) -> Option<ResultBrief> {
     let AgentMessage::FunctionResult {
-        function_id,
         content,
         details,
         is_error: false,
         ..
-    } = &**message
+    } = message
     else {
         return None;
     };
-    if !functions.contains(function_id) {
-        return None;
-    }
     let details = details.to_value().ok()?;
     let content = content
         .iter()
