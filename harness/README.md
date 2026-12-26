@@ -1321,8 +1321,8 @@ nothing of stacks; `stack: null` takes it away. The harness asks in the backgrou
 were linked, after a turn of the chat's tree ended, and when
 `harness::context-items` is called and the chat was last read about two minutes
 ago or earlier. Merged and closed items are read again after an hour. No timer
-reads a chat nobody uses. What is not as agreed is not taken, and the harness's
-log says which item and field and why.
+reads a chat nobody uses. What is not as agreed is not taken. The harness's log
+says so once an hour for each chat and worker, with how many and why the first.
 [linked-items-read.json](tests/golden/linked-items-read.json) has a request and
 the cases of an answer, each with what the harness makes of it: the harness's own
 tests run them, and a worker's can. What changed is stored with one quiet write for each
