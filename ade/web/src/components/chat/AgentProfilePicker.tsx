@@ -537,8 +537,8 @@ export function AgentProfilePicker({
   const isDefault = activeId
     ? activeId === DEFAULT_AGENT_ID
     : systemPrompt.choice === 'default'
-  const nothingToChoose =
-    selectionLocked || (catalog !== null && !error && agents.length < 2)
+  // Until the list is read there is nothing either: no button that comes and goes.
+  const nothingToChoose = selectionLocked || agents.length < 2
   const buttonShown = !inMenu || open || !isDefault || !nothingToChoose
   const menuPage = inMenu?.page ?? null
   const onName = inMenu?.onName

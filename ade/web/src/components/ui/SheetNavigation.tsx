@@ -60,6 +60,8 @@ interface SheetPageProps {
   dialogSemantics?: boolean
   onBack?: () => void
   backLabel?: string
+  /** False where the page has something better to start with. */
+  focusBack?: boolean
   children: ReactNode
   className?: string
   contentClassName?: string
@@ -74,6 +76,7 @@ export function SheetPage({
   dialogSemantics = true,
   onBack,
   backLabel = 'Back',
+  focusBack = true,
   children,
   className,
   contentClassName,
@@ -83,12 +86,12 @@ export function SheetPage({
   const hasBack = onBack !== undefined
 
   useEffect(() => {
-    if (!hasBack) return
+    if (!hasBack || !focusBack) return
     const frame = window.requestAnimationFrame(() => {
       backButtonRef.current?.focus()
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [hasBack])
+  }, [hasBack, focusBack])
 
   return (
     <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)}>

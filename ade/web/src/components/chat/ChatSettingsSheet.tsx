@@ -101,6 +101,8 @@ interface ChatSettingsSheetProps {
    * own "Chat options" button. The list and its pages are the same.
    */
   presentation?: 'sheet' | 'menu'
+  /** The menu's button is gone with its last entry; what it holds may stay. */
+  hidden?: boolean
   /** Opened for one choice, it closes once that is made. */
   openAt?: ChatSettingsStart
   onOpenChange: (open: boolean) => void
@@ -231,6 +233,7 @@ function directoryName(path: string | null | undefined): string {
 export function ChatSettingsSheet({
   open,
   presentation = 'sheet',
+  hidden = false,
   openAt = 'settings',
   onOpenChange,
   model,
@@ -305,6 +308,8 @@ export function ChatSettingsSheet({
   // A choice that is gone meanwhile leaves the list, not an empty page.
   const gone =
     (navigation.page === 'agent' && !agent) ||
+    (MODEL_PAGES.has(navigation.page) && !showModel) ||
+    (navigation.page.endsWith('permissions') && !showPermissionMode) ||
     (navigation.page === 'memory' && !showMemoryBank) ||
     (navigation.page === 'directory' && !showWorkingDir)
   const page = gone ? 'settings' : navigation.page
@@ -312,20 +317,25 @@ export function ChatSettingsSheet({
   // The row stays and its control waits until the menu has closed: a closing
   // menu takes back the focus that a vanished row or an opening control took.
   const chosenControl = useRef<string | null>(null)
+  const branchDone = useRef(false)
+  /** What the caret goes to, where it was opened for one choice. */
+  const target =
+    openAt === 'directory' && page === 'directory'
+      ? 'input'
+      : openAt === 'branch' && page === 'settings'
+        ? '[data-project-controls] button'
+        : null
   useEffect(() => {
-    const target =
-      openAt === 'directory' && page === 'directory'
-        ? 'input'
-        : openAt === 'branch' && page === 'settings'
-          ? '[data-project-controls] button'
-          : null
-    if (!open || !target) return
+    if (!open) branchDone.current = false
+    // Back in the list from another choice, the branch isn't asked for again.
+    if (!open || !target || branchDone.current) return
     // After the palette has given the focus back.
-    const frame = requestAnimationFrame(() =>
-      contentRef.current?.querySelector<HTMLElement>(target)?.focus(),
-    )
+    const frame = requestAnimationFrame(() => {
+      branchDone.current = openAt === 'branch'
+      contentRef.current?.querySelector<HTMLElement>(target)?.focus()
+    })
     return () => cancelAnimationFrame(frame)
-  }, [open, openAt, page])
+  }, [open, openAt, target])
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
@@ -357,15 +367,16 @@ export function ChatSettingsSheet({
       onOpenChange(false)
     })
   }
-  // Opened for one choice alone: done with it.
+  // Opened for this choice alone: done with it.
   const leave = () => {
-    if (openAt === 'settings') navigation.back()
-    else handleOpenChange(false)
+    if (page === openAt) handleOpenChange(false)
+    else navigation.back()
   }
+  const listsFolder = Boolean(showWorkingDir && onWorkingDirChange)
   // Once a worker's control was here it stays, whatever page is shown and also
   // after this closes: one that is making a worktree still moves the chat.
   const hadControls = useRef(false)
-  if (open && showWorkingDir && projectControls) hadControls.current = true
+  if (open && listsFolder && projectControls) hadControls.current = true
   const keeps = hadControls.current && Boolean(projectControls)
   const menu = presentation === 'menu'
   const ModeIcon = permissionModeLoading
@@ -518,12 +529,12 @@ export function ChatSettingsSheet({
         </SettingsSection>
       ) : null}
 
-      {(showWorkingDir || keeps) && onWorkingDirChange ? (
+      {listsFolder || keeps ? (
         <SettingsSection
           id="chat-settings-environment"
           label="Environment"
           // The folder is in sight elsewhere, and a control still at work here.
-          className={showWorkingDir ? undefined : 'hidden'}
+          className={listsFolder ? undefined : 'hidden'}
         >
           <SheetMenuRow
             label="Working directory"
@@ -688,8 +699,8 @@ export function ChatSettingsSheet({
             onCancel={navigation.back}
             onConfirm={() => {
               onPermissionModeChange('full')
-              if (openAt === 'settings') navigation.reset()
-              else handleOpenChange(false)
+              if (openAt === 'permissions') handleOpenChange(false)
+              else navigation.reset()
             }}
           />
         </SheetPage>
@@ -756,6 +767,8 @@ export function ChatSettingsSheet({
           }
           onBack={navigation.back}
           backLabel={backLabel}
+          // Opened for this alone, it starts in its search field.
+          focusBack={openAt !== 'directory'}
           contentClassName="overflow-hidden"
         >
           <DirectoryPicker
@@ -778,7 +791,8 @@ export function ChatSettingsSheet({
   if (menu) {
     return (
       <ChatOptionsMenu
-        open={open}
+        open={open && !hidden}
+        hidden={hidden}
         onOpenChange={handleOpenChange}
         onClosed={() => {
           const id = chosenControl.current
@@ -786,9 +800,7 @@ export function ChatSettingsSheet({
           if (id !== null) onQuietControl?.(id)
         }}
         atList={page === 'settings'}
-        // From the start where it lists the folder: mounted on opening, its own
-        // first focus would take the caret from the choice it was opened for.
-        keepMounted={keeps || (showWorkingDir && !!projectControls)}
+        keepMounted={keeps}
         className={
           page === 'directory' ? 'h-[min(24rem,var(--available-height))]' : ''
         }

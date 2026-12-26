@@ -45,6 +45,7 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
 /** The desktop composer's "Chat options": its button, and what it opens. */
 export function ChatOptionsMenu({
   open,
+  hidden,
   onOpenChange,
   onClosed,
   atList,
@@ -53,6 +54,8 @@ export function ChatOptionsMenu({
   children,
 }: {
   open: boolean
+  /** Without its button, only what it keeps mounted. */
+  hidden: boolean
   onOpenChange: (open: boolean) => void
   /** Its closing animation is over: it no longer holds the focus. */
   onClosed?: () => void
@@ -90,7 +93,7 @@ export function ChatOptionsMenu({
                 <Button
                   variant="quiet"
                   size="icon"
-                  className="shrink-0"
+                  className={hidden ? 'hidden' : 'shrink-0'}
                   data-chat-options-trigger=""
                   aria-label="Chat options"
                 />

@@ -420,16 +420,16 @@ describe('once the row is gone, with a Context pane', () => {
     )
 
   // Prevents: a started chat that shows its folder nowhere.
-  it('has the folder in the composer while the pane is closed', async () => {
+  it('has the folder button while the pane is closed', async () => {
     closePane()
     await open(oldChat)
+    // The new composer lists the two in its options, which name the folder.
     if (button()) {
       expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
       // It may give way in a narrow composer: the pane has the folder.
       expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
     }
     await openPopup()
-    expect(folderEntry() ?? button()).toBeTruthy()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
   })
 
@@ -445,8 +445,8 @@ describe('once the row is gone, with a Context pane', () => {
     await settle()
     // Under the side chat, out of sight.
     expect(pane()?.querySelector('.hidden [data-branch]')).not.toBeNull()
-    expect(mocks.gone).not.toHaveBeenCalled()
     // The folder isn't in sight there.
+    expect(mocks.gone).not.toHaveBeenCalled()
     await openPopup()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
   })
@@ -454,13 +454,16 @@ describe('once the row is gone, with a Context pane', () => {
   it("nor one behind the composer's button, once the pane opens", async () => {
     closePane()
     await open(oldChat)
-    const inComposer = button() !== null
     await openPopup()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
     await run('folder')
     await settle()
     expect(closed()).toBe(false)
-    if (inComposer) expect(button()?.className).toContain('hidden')
+    // Out of sight, wherever this composer had it.
+    const kept = [...host.ownerDocument.querySelectorAll('[data-branch]')]
+    expect(kept.filter((each) => !each.closest('[hidden], .hidden'))).toEqual([
+      pane()?.querySelector('[data-branch]'),
+    ])
     expect(mocks.gone).not.toHaveBeenCalled()
   })
 
@@ -563,8 +566,9 @@ it('a chat without a Context pane has the folder button', async () => {
   await open({ ...newChat, draft: false })
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
-  // The only way to it, so it stays at any width.
-  expect(button()?.hasAttribute('data-folder-in-pane') ?? false).toBe(false)
+  // The classic composer's only way to it, so it stays at any width.
+  if (button())
+    expect(button()?.hasAttribute('data-folder-in-pane')).toBe(false)
   await openPopup()
   expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
 })
@@ -581,6 +585,21 @@ describe('once the row is gone, with the Project section hidden', () => {
     await act(async () => folderNamed('other')?.click())
     await settle()
     expect(picked).toEqual(['/work/other'])
+  })
+
+  // Prevents: a second list, opened by the row that is out of sight.
+  it('the palette opens one list after the row has gone', async () => {
+    await open(newChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    await send('On you go')
+    expect(row()).toBeNull()
+    await run('folder')
+    expect(
+      document.querySelectorAll('button[title="/work/other"]'),
+    ).toHaveLength(1)
+    expect(popup()?.contains(folderNamed('other'))).toBe(true)
   })
 
   it('the palette opens them by name', async () => {

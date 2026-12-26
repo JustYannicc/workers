@@ -362,13 +362,24 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   // Where the row above or an open Context pane has the folder, a desktop
   // doesn't list it again.
   const listsFolder = folder.shown && (phone || (folder.button && !tray))
+  // The same for the menu, once it was open on the folder: it can be the last
+  // entry, and go when the pane opens.
+  const hadControls = useRef(false)
+  if (settingsOpen && listsFolder && workers.projectControls)
+    hadControls.current = true
+  const mountsMenu =
+    menuShown || (hadControls.current && Boolean(workers.projectControls))
   // Behind the phone's "+", or the desktop's "Chat options".
   const settings = (
     <ChatSettingsSheet
       presentation={phone ? 'sheet' : 'menu'}
+      hidden={!phone && !menuShown}
       open={settingsOpen}
       openAt={settingsPage}
-      onOpenChange={setSettingsOpen}
+      // Its own button opens the list, wherever the palette led to before.
+      onOpenChange={(open) =>
+        open ? openSettings('settings') : setSettingsOpen(false)
+      }
       model={models.selected}
       modelOptions={models.options}
       harness={chat.harness}
@@ -411,12 +422,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 : "What's off can't be changed until the harness runs."
               : undefined
       }
-      showModel={phone}
-      modelDisabled={
-        models.locked ||
-        models.fixed !== undefined ||
-        (!capabilities.model && !models.harnesses)
-      }
+      // Its page changes the harness too, where the chat can choose one.
+      showModel={phone && (capabilities.model || Boolean(models.harnesses))}
+      modelDisabled={models.locked || models.fixed !== undefined}
       onModelChange={models.onSelect}
       onMemoryBankChange={memory.onChange}
       onWorkingDirChange={folder.onChange}
@@ -627,7 +635,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {!phone && menuShown ? settings : null}
+                {!phone && mountsMenu ? settings : null}
                 {modelPicker}
                 {!phone && workers.controls ? (
                   <QuietControlsContext.Provider value={quiet}>
@@ -639,7 +647,19 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   <Fold name="memory">
                     <BankPicker
                       value={memory.bank}
-                      onChange={memory.onChange}
+                      onChange={(bank) => {
+                        memory.onChange(bank)
+                        // This button goes with its bank: on to the options,
+                        // which list the memory too.
+                        if (bank === null)
+                          requestAnimationFrame(() =>
+                            shellRef.current
+                              ?.querySelector<HTMLElement>(
+                                '[data-chat-options-trigger]',
+                              )
+                              ?.focus(),
+                          )
+                      }}
                       disabled={locked}
                     />
                   </Fold>

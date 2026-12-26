@@ -5,8 +5,9 @@
 ### Changed
 
 - **The new message box shows only what still has to be decided.** One button, "Chat options", lists
-  the chat's agent and memory with their values, and the folder and branch where the chat has no
-  Context pane. It leads into each and back, and is there only while it has something to list. A
+  the chat's agent and memory with their values, and the folder and branch while the Context pane
+  is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
+  while it has something to list. A
   button of its own is left for the memory while a bank is set, and for the agent while a new chat
   has more than one to choose from or the chat runs another than the default. What can't be changed
   while the agent works is off there and says why. A worker's control that says it is at its default,
