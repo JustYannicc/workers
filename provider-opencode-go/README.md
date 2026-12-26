@@ -54,8 +54,10 @@ configuration entry (`providers.opencode_go.api_key`, default endpoint
   structured-output capability. Ids the table does not know keep conservative
   defaults (128K context, no thinking, tools on). Same pattern as
   provider-openai.
-- **Reasoning:** `thinking_level` maps to the upstream `reasoning_effort`
-  when the model's curated effort list accepts the level (e.g. `grok-4.5`
+- **Reasoning:** a level the model's row lists is sent as it is with
+  `provider_options.opencode_go.reasoning_effort`. `thinking_level` maps to the
+  upstream `reasoning_effort`, to the nearest level the row lists; where it
+  lists none, when the model's curated list accepts the level (e.g. `grok-4.5`
   accepts `low`/`medium`/`high`, `deepseek-v4-flash` accepts `high`/`max`);
   models that reason without published effort levels, and unknown ids, stream
   without the field. When the upstream emits `reasoning_content` deltas they

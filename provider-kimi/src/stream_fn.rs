@@ -138,7 +138,7 @@ async fn run_stream_call(
         }
     };
     let nearest = || effort::nearest(input.thinking_level?, row);
-    let reasoning_effort = exact.or_else(nearest);
+    let reasoning_effort = exact.filter(|_| effort::lists(row)).or_else(nearest);
 
     // Moonshot supports only json_object mode, not strict json_schema. A
     // requested schema is mapped to json_object (request.rs) and reported here.

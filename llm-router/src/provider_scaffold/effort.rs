@@ -15,6 +15,11 @@ fn listed(row: Option<&Model>) -> Option<Vec<&str>> {
     (!levels.is_empty()).then_some(levels)
 }
 
+/// Whether `row` lists a level at all, off aside.
+pub fn lists(row: Option<&Model>) -> bool {
+    listed(row).is_some()
+}
+
 /// The provider's own word for off, where `row` lists it: left out, the model
 /// would reason at its default.
 fn off(row: Option<&Model>) -> Option<String> {
@@ -37,8 +42,9 @@ pub fn takes(word: &str, row: Option<&Model>) -> bool {
 
 /// The exact level of `provider_options.<provider>.reasoning_effort`. `None`
 /// leaves it to `level`, the shared word: none was named, it is off and the row
-/// has no word for that, or the model lacks it and the shared word says how near
-/// to come. `Err` for one the model lacks with nothing else to go by: it must
+/// has no word for that, the row says that the model has no levels (one that goes
+/// on from another model gets here), or the model lacks it and the shared word
+/// says how near to come. `Err` for one the model lacks with nothing else to go by: it must
 /// not run, and bill, at another level.
 pub fn exact(
     level: Option<ThinkingLevel>,
@@ -62,7 +68,8 @@ pub fn exact(
     let Some(listed) = listed(row) else {
         // Nobody says which ones there are: as asked, unless a shared word
         // leaves it to what the worker knows.
-        return Ok(level.is_none().then_some(named));
+        let unsaid = row.is_none_or(|row| row.reasoning_efforts.is_none());
+        return Ok((unsaid && level.is_none()).then_some(named));
     };
     if listed.contains(&named.as_str()) {
         return Ok(Some(named));
@@ -147,6 +154,19 @@ mod tests {
         let warp = json!({ "reasoning_effort": "warp" });
         let sent = exact(None, Some(&warp), None);
         assert_eq!(sent, Ok(Some("warp".to_string())));
+    }
+
+    // Prevents: `max` going on from the model before to one without levels,
+    // whose provider refuses the whole request over it.
+    #[test]
+    fn a_model_that_says_it_has_no_levels_is_sent_none() {
+        let max = json!({ "reasoning_effort": "max" });
+        for efforts in [&[][..], &["none"]] {
+            let row = row(efforts);
+            assert_eq!(exact(None, Some(&max), Some(&row)), Ok(None));
+            assert!(!lists(Some(&row)));
+        }
+        assert!(lists(Some(&row(&["low"]))) && !lists(None));
     }
 
     #[test]
