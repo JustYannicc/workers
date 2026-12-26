@@ -323,7 +323,7 @@ describe('a pick that goes wrong', () => {
     }
     await pickWeb([{ ...web, clone }, api])
     await deleteWeb()
-    expect(notice()).toContain('Its folder was never made')
+    expect(notice()).toContain('Its folder may not be there')
     expect(notice()).not.toContain('keeps the folder')
   })
 

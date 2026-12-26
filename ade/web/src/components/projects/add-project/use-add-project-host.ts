@@ -129,11 +129,13 @@ export function useAddProjectHost({
       captureProjectOpen: () => {
         const { activeId } = now.current
         // Without a chat it is for, a new one starts, and that is the unsent
-        // one there is already.
-        const forChat =
+        // one there is already. By the time of the answer it can be another.
+        const chatToTake = () =>
           chatId ??
-          unsentDraft(now.current.conversations, activeId ?? null)?.id ??
+          unsentDraft(now.current.conversations, now.current.activeId ?? null)
+            ?.id ??
           null
+        const forChat = chatToTake()
         const request = Symbol()
         latestProjectOpen.set(forChat, request)
         const chat = {
@@ -149,6 +151,7 @@ export function useAddProjectHost({
           now.current.activeId === activeId &&
           latestProjectOpen.get(forChat) === request &&
           !chat.moved &&
+          chatToTake() === forChat &&
           (forChat === null ||
             unsentChat(now.current.conversations, forChat) !== undefined)
       },

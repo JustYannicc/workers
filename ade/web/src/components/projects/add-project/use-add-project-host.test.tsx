@@ -124,6 +124,23 @@ describe('a late answer', () => {
     },
   )
 
+  it('leaves an unsent chat alone that came while it waited', async () => {
+    chatId = undefined
+    const [sent, api] = [chat('sent'), draft({ workingDir: '/w/api' })]
+    await show([sent])
+    const isCurrent = given.host.captureProjectOpen()
+    expect(isCurrent()).toBe(true)
+    await show([api, sent], api)
+    await show([api, sent], sent)
+    expect(isCurrent()).toBe(false)
+
+    // Another one in front of the one it was for.
+    await show([draft(), sent], sent)
+    const again = given.host.captureProjectOpen()
+    await show([chat('second', { draft: true }), draft(), sent], sent)
+    expect(again()).toBe(false)
+  })
+
   it('counts the same chat for every way in', async () => {
     chatId = undefined
     await show([draft()])

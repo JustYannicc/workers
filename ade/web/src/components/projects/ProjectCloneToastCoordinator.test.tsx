@@ -233,6 +233,21 @@ describe('a clone', () => {
     expect(banner().dataset.blocked).toBe('')
   })
 
+  it('stays closed when the first word of it didn’t know its start', async () => {
+    const unknown = clone({ state: 'unknown', revision: 0 })
+    list = { revision: 1, projects: [web({ clone: unknown })] }
+    await show()
+    expect(mocks.add).toHaveBeenCalledTimes(1)
+    const [{ onClose }] = mocks.add.mock.lastCall ?? []
+    await act(async () => onClose())
+    await tell({ clone: clone({ revision: 3, started_at: 2 }) })
+    expect(mocks.add).toHaveBeenCalledTimes(1)
+    expect(mocks.update).not.toHaveBeenCalled()
+    // Another attempt is something new.
+    await tell({ clone: clone({ revision: 4, started_at: 99 }) })
+    expect(mocks.add).toHaveBeenCalledTimes(2)
+  })
+
   it('stays closed when nobody knows how far it is', async () => {
     await show()
     const [{ onClose }] = mocks.add.mock.lastCall ?? []
