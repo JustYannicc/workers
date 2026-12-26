@@ -5,7 +5,7 @@ runs only on an answer that the approval gate signed, to exactly this call, afte
 person was shown all of it, once. What an approval policy says of it does not
 matter then.
 
-**Linked by path, never published:**
+**Linked by path in this repository, never published:**
 
 ```toml
 # <worker>/Cargo.toml
@@ -77,6 +77,58 @@ Register `answer::<F>` as the function and `describe::<F>` as its describer, and
 Both structs want `#[serde(deny_unknown_fields)]`, and each struct inside them. A
 test with `loose_parts::<F>()` finds one that has it not, and a part that can be
 anything.
+
+## From another repository
+
+A worker elsewhere takes it by commit, with all 40 characters and the same one in
+both places:
+
+```toml
+[dependencies]
+iii-person-approval = { git = "https://github.com/JustYannicc/workers", rev = "<commit>" }
+iii-sdk = "=0.27.0"
+schemars = "0.8"
+
+[dev-dependencies]
+iii-person-approval = { git = "https://github.com/JustYannicc/workers", rev = "<commit>", features = ["testing"] }
+```
+
+`iii-sdk` and `schemars` have to be the versions that this crate has: with another
+one, its `IIIClient` is another type.
+
+**It registers two functions,** here `shop::order` and `shop::order::describe`:
+
+```rust
+let mut metadata = json!({ "title": "Order" });
+mark_as(&mut metadata, Mark::Sends, "shop::order::describe");
+let order = RegisterFunction::new_async(handler).metadata(metadata);
+iii.register_function("shop::order", order);
+```
+
+The describer gets `{ "arguments": … }`, the call that waits, and answers
+`{ "summary": "…" }`: one line of at most 256 characters with all that a person has
+to know. It changes nothing and answers at once. A function that is an `Asks` has it
+in `describe::<F>`. The gate holds a call only if its settings say so: whoever runs
+it puts `shop::order` into `always_ask`. A call that isn't held has no yes, and is
+refused.
+
+**The key comes from whoever runs the gate.** They give each worker the public half,
+as said above. The private half stays with the gate; no worker needs it.
+
+**Before it acts,** in this order and in the handler itself:
+
+1. Refuse what can't be done, whatever a person says. That uses up no yes.
+2. `take_yes(&iii, "shop::order", &whole).await?`. The id is the one the function is
+   registered under. From here on the yes is gone, whatever comes after.
+3. Read again what the person was told and what may be otherwise by now. Stop where
+   it is.
+4. Act once, on what `whole.call()` holds. Hand the `Yes` over by value to what
+   sends the request: `async fn send(yes: Yes<'_>, order: &Request)`. Then nothing
+   gets there without one, and a second request with the same yes doesn't compile.
+   Nor does a yes that is kept for longer than its call.
+
+Where nobody knows afterwards whether it was done, say that, and don't try again.
+`answer::<F>` does the first three for an `Asks`, and hands its `act` the rest.
 
 ## Tests
 
