@@ -3,6 +3,8 @@
 //! it passes for something else: words that are not the worker's own stand in
 //! quotes, and what nobody sees is written by its number.
 
+use super::links::{Link, has_spaces, is_dot, links};
+
 /// As much as an approval gate shows of a line.
 pub const LINE: usize = 256;
 /// The least of a text that has to fit: nobody says yes to words of which they
@@ -10,7 +12,10 @@ pub const LINE: usize = 256;
 const LEAST: usize = 12;
 /// The room for the words about a text's length, and some more. A text that is cut
 /// can be longer by so much than the whole one.
-const LENGTH: usize = 60;
+const LENGTH: usize = 72;
+/// The most characters of a host that is named behind a cut text. A longer one is
+/// counted.
+const HOST: usize = 100;
 /// A text gives up this much before a name gives way to a count.
 const READABLE: usize = 60;
 /// As many names as are tried; the others are counted.
@@ -23,9 +28,14 @@ pub enum Part {
     Own(String),
     /// Words the person knows by their start, in at most so many characters.
     Start(String, usize),
-    /// A text whose length matters: a cut one says how long it is, and `open` that
-    /// the call holds all of it.
-    Text { words: String, open: bool },
+    /// A text whose length matters: a cut one says how long it is, which links follow,
+    /// and `open` that the call holds all of it.
+    Text {
+        words: String,
+        open: bool,
+        long: usize,
+        links: Vec<Link>,
+    },
     /// Who is told, after `, telling `: `always` whole or not at all, of `names` as
     /// many as fit, and how many others there are, `more` among them.
     Telling {
@@ -49,16 +59,23 @@ impl Line {
         self
     }
 
-    pub fn text(mut self, words: impl Into<String>) -> Self {
-        let words = words.into();
-        self.0.push(Part::Text { words, open: true });
-        self
+    pub fn text(self, words: impl Into<String>) -> Self {
+        self.text_of(words.into(), true)
     }
 
     /// A text that stands in Slack and not in the call.
-    pub fn text_there(mut self, words: impl Into<String>) -> Self {
-        let words = words.into();
-        self.0.push(Part::Text { words, open: false });
+    pub fn text_there(self, words: impl Into<String>) -> Self {
+        self.text_of(words.into(), false)
+    }
+
+    fn text_of(mut self, words: String, open: bool) -> Self {
+        let (long, links) = (words.chars().count(), links(&words));
+        self.0.push(Part::Text {
+            words,
+            open,
+            long,
+            links,
+        });
         self
     }
 
@@ -79,23 +96,36 @@ impl Line {
     /// The line with the most in it that fits. None when what may not be cut has
     /// no room.
     pub fn fit(&self) -> Option<String> {
-        let names = self.most_names();
         for least in [READABLE, LEAST] {
-            for names in (0..=names).rev() {
-                // A short text may have room whole and none when it is cut.
-                let first = (least..=least + LENGTH)
-                    .find_map(|most| Some((most, self.written(most, names)?)));
-                let Some((most, line)) = first else {
-                    continue;
-                };
-                // A text can't grow by more than what is left, and the words about
-                // its length, which go once it is whole.
-                let left = LINE - line.chars().count();
-                let mut longest = (most..=LINE.min(most + left + LENGTH)).rev();
-                return longest.find_map(|most| self.written(most, names));
+            for names in (0..=self.most_names()).rev() {
+                // Where the links lead gives way before a name does.
+                for hosts in [true, false] {
+                    if hosts && !self.names_hosts() {
+                        continue;
+                    }
+                    let more = if hosts { LENGTH + HOST } else { LENGTH };
+                    // A short text may have room whole and none when it is cut.
+                    let first = (least..=least + more)
+                        .find_map(|most| Some((most, self.written(most, names, hosts)?)));
+                    let Some((most, line)) = first else {
+                        continue;
+                    };
+                    // A text can't grow by more than what is left, and the words about
+                    // its length, which go once it is whole.
+                    let left = LINE - line.chars().count();
+                    let mut longest = (most..=LINE.min(most + left + more)).rev();
+                    return longest.find_map(|most| self.written(most, names, hosts));
+                }
             }
         }
         None
+    }
+
+    /// Whether a text of it has a link whose host may be named.
+    fn names_hosts(&self) -> bool {
+        self.0
+            .iter()
+            .any(|part| matches!(part, Part::Text { links, .. } if !links.is_empty()))
     }
 
     /// As many names as it may show.
@@ -110,7 +140,7 @@ impl Line {
     /// How many characters it is too long at its shortest.
     pub fn over(&self) -> usize {
         let long = |most, names| -> usize {
-            let pieces = self.pieces(most, names);
+            let pieces = self.pieces(most, names, false);
             pieces.map(|next| next.chars().count()).sum()
         };
         // How many names stand in it changes nothing about the texts.
@@ -120,10 +150,10 @@ impl Line {
         least.unwrap_or(0).saturating_sub(LINE)
     }
 
-    fn written(&self, most: usize, names: usize) -> Option<String> {
+    fn written(&self, most: usize, names: usize, hosts: bool) -> Option<String> {
         let mut line = String::new();
         let mut long = 0;
-        for next in self.pieces(most, names) {
+        for next in self.pieces(most, names, hosts) {
             long += next.chars().count();
             if long > LINE {
                 return None;
@@ -133,11 +163,20 @@ impl Line {
         Some(line)
     }
 
-    fn pieces(&self, most: usize, shown: usize) -> impl Iterator<Item = String> {
+    fn pieces(&self, most: usize, shown: usize, hosts: bool) -> impl Iterator<Item = String> {
         self.0.iter().map(move |part| match part {
             Part::Own(words) => words.clone(),
             Part::Start(words, cap) => started(words, most.min(*cap)).0,
-            Part::Text { words, open } => sized(words, most, *open),
+            Part::Text {
+                words,
+                open,
+                long,
+                links,
+            } => {
+                let (shown, end) = cut(words, most, links);
+                let about = end.map(|end| behind(*long, end, links, *open, hosts));
+                shown + &about.unwrap_or_default()
+            }
             Part::Telling {
                 always,
                 names,
@@ -178,6 +217,13 @@ pub fn whole(words: &str) -> String {
 /// is cut between letters, and never inside the host of a link: the start of a
 /// host can read as another one.
 pub fn started(words: &str, most: usize) -> (String, bool) {
+    let (start, end) = cut(words, most, &[]);
+    (start, end.is_some())
+}
+
+/// The same, and where it was cut. It is cut before any of `links`, and not inside it:
+/// only one with nothing before it is cut behind its host.
+fn cut(words: &str, most: usize, links: &[Link]) -> (String, Option<usize>) {
     let mut pieces: Vec<(usize, String)> = Vec::new();
     let mut long = 2;
     let mut before = None;
@@ -195,7 +241,7 @@ pub fn started(words: &str, most: usize) -> (String, bool) {
     }
     let Some(mut end) = end else {
         let all: String = pieces.into_iter().map(|(_, piece)| piece).collect();
-        return (format!("\"{all}\""), false);
+        return (format!("\"{all}\""), None);
     };
     // Room for the mark, and nothing that belongs to the letter before the cut.
     let length = |pieces: &[(usize, String)]| -> usize {
@@ -208,10 +254,38 @@ pub fn started(words: &str, most: usize) -> (String, bool) {
         }
     }
     if let Some(link) = split_link(words, end).or_else(|| split_host(words, end)) {
-        pieces.retain(|(at, _)| *at < link);
+        end = link;
     }
+    let inside = links
+        .iter()
+        .find(|link| link.begins <= end && end < link.ends);
+    if let Some(link) = inside {
+        // What only opened it goes too.
+        let opens = |c: char| c.is_whitespace() || "([{<|".contains(c);
+        let before = words[..link.begins].trim_end_matches(opens);
+        if !before.is_empty() {
+            end = before.len();
+        }
+    }
+    pieces.retain(|(at, _)| *at < end);
     let start: String = pieces.into_iter().map(|(_, piece)| piece).collect();
-    (format!("\"{start}…\""), true)
+    (format!("\"{start}…\""), Some(end))
+}
+
+/// What is said of a text that was cut at `end`: how long it is, and which links nobody
+/// sees. With `hosts` a single one is named by where it leads.
+fn behind(long: usize, end: usize, links: &[Link], open: bool, hosts: bool) -> String {
+    let hidden: Vec<_> = links.iter().filter(|link| link.begins >= end).collect();
+    let follow = match hidden[..] {
+        [] => String::new(),
+        [link] if hosts && link.host.chars().count() <= HOST => {
+            format!(", a link to {} follows", whole(&link.host))
+        }
+        [_] => ", a link follows".into(),
+        _ => format!(", {} links follow", grouped(hidden.len())),
+    };
+    let open = if open { ": open the whole call" } else { "" };
+    format!(" ({} characters{follow}{open})", grouped(long))
 }
 
 /// Where the link begins that a cut at `end` would split before the end of its
@@ -230,14 +304,11 @@ fn split_link(words: &str, end: usize) -> Option<usize> {
 }
 
 /// The same for an address without its `https://`, which Slack makes a link of too:
-/// anything with a dot between its words, and more than a number at its end. Longer
-/// than a host can be, it is none.
+/// anything with a dot between its words and more than a number at its end, or four
+/// numbers. Longer than a host can be, it is none.
 fn split_host(words: &str, end: usize) -> Option<usize> {
     const LONGEST: usize = 254;
-    // The other three part a host too.
-    let is_dot = |c: char| ".\u{3002}\u{ff0e}\u{ff61}".contains(c);
-    // Not the writing that has no spaces between its words: a whole text is no host.
-    let has_spaces = |c: char| c < '\u{e00}' || ('\u{1e00}'..'\u{2000}').contains(&c);
+    // Not the writing without spaces: a whole text is no host.
     let in_host =
         |c: char| (c.is_alphanumeric() && has_spaces(c)) || is_dot(c) || "-_@".contains(c);
     let begins = words[..end].trim_end_matches(in_host).len();
@@ -246,21 +317,13 @@ fn split_host(words: &str, end: usize) -> Option<usize> {
     let host = near.take_while(|(_, c)| in_host(*c));
     let (long, ends) = host.fold((0, 0), |(long, _), (at, c)| (long + 1, at + c.len_utf8()));
     let host = rest[..ends].trim_end_matches(is_dot);
-    let mut parts = host.rsplit(is_dot).filter(|part| !part.is_empty());
-    let is_name = |part: &str| part.contains(|c: char| !c.is_ascii_digit());
-    let is_host = long <= LONGEST && parts.next().is_some_and(is_name) && parts.next().is_some();
-    (is_host && begins < end && end < begins + host.len()).then_some(begins)
-}
-
-/// A text, and how long it is when it is cut.
-fn sized(words: &str, most: usize, open: bool) -> String {
-    let (shown, is_cut) = started(words, most);
-    let long = grouped(words.chars().count());
-    match (is_cut, open) {
-        (false, _) => shown,
-        (true, true) => format!("{shown} ({long} characters: open the whole call)"),
-        (true, false) => format!("{shown} ({long} characters)"),
-    }
+    let parts: Vec<_> = host.split(is_dot).filter(|part| !part.is_empty()).collect();
+    let is_number = |part: &&str| part.bytes().all(|c| c.is_ascii_digit());
+    let is_host = match parts.last() {
+        Some(last) if is_number(last) => parts.len() == 4 && parts.iter().all(is_number),
+        _ => parts.len() > 1,
+    };
+    (is_host && long <= LONGEST && begins < end && end < begins + host.len()).then_some(begins)
 }
 
 /// `3200` as `3,200`.
@@ -349,8 +412,8 @@ mod tests {
         assert_eq!(started("abcdefgh", 10), ("\"abcdefgh\"".into(), false));
         assert_eq!(started("abcdefghi", 10), ("\"abcdefg…\"".into(), true));
         assert_eq!(
-            sized(&"é".repeat(1204), 10, true),
-            "\"ééééééé…\" (1,204 characters: open the whole call)"
+            behind(1204, 7, &[], true, true),
+            " (1,204 characters: open the whole call)"
         );
         // Never between a letter and what belongs to it.
         assert_eq!(started("abcdefe\u{301}xyz", 10).0, "\"abcdef…\"");
@@ -389,6 +452,28 @@ mod tests {
                 }
             }
         }
+        for around in [
+            "*HOST:8443/x*",
+            "_HOST_",
+            "`HOST`",
+            "//HOST/x",
+            "请看HOST，谢谢",
+        ] {
+            let text = around.replace("HOST", "login.example.com.attacker.example");
+            for most in 5..60 {
+                let (line, _) = started(&text, most);
+                let whole = line.contains("login.example.com.attacker.example");
+                assert!(!line.contains('l') || whole, "{line}");
+            }
+        }
+        let text = "See 192.168.10.100 now";
+        for most in 5..22 {
+            let (line, _) = started(text, most);
+            assert!(
+                !line.contains('1') || line.contains("192.168.10.100"),
+                "{line}"
+            );
+        }
         // Other words are cut as before, with a dot at their end or none.
         assert_eq!(started("It is done. Goodbye", 17).0, "\"It is done. Go…\"");
         assert_eq!(started("It is done.", 12).0, "\"It is don…\"");
@@ -399,6 +484,65 @@ mod tests {
         assert_eq!(started(&text, 12).0.chars().count(), 12);
         let text = "a.".repeat(200);
         assert_eq!(started(&text, 12).0, "\"a.a.a.a.a…\"");
+    }
+
+    /// `room` is what a line has for a text and the words about it.
+    fn text_in(room: usize, text: &str) -> Option<String> {
+        let line = Line::default().own("h".repeat(LINE - room)).text(text);
+        let line = line.fit()?;
+        assert!(line.chars().count() <= LINE, "{line}");
+        Some(line.trim_start_matches('h').to_string())
+    }
+
+    #[test]
+    fn a_link_that_nobody_sees_is_named_by_where_it_leads() {
+        let words = "word ".repeat(60);
+        let link = "<https://attacker.example/x|login.example.com>";
+        let line = text_in(LINE, &format!("{words}{link}")).unwrap();
+        let said = r#"(346 characters, a link to "attacker.example" follows: open the whole call)"#;
+        assert!(line.ends_with(said), "{line}");
+        assert!(!line.contains("login"), "{line}");
+        // Without room for the host it is counted, and so are several.
+        let line = text_in(75, &format!("{words}{link}")).unwrap();
+        assert!(
+            line.ends_with("(346 characters, a link follows: open the whole call)"),
+            "{line}"
+        );
+        let line = text_in(LINE, &format!("{words}{link} {link} b.example")).unwrap();
+        assert!(line.contains(" characters, 3 links follow: open"), "{line}");
+        let long = format!("{words}https://{}.example", "a".repeat(120));
+        let line = text_in(LINE, &long).unwrap();
+        assert!(line.contains(", a link follows: open"), "{line}");
+        // A text that stands in Slack is not in the call.
+        let there = Line::default().text_there(format!("{words}{link}"));
+        let line = there.fit().unwrap();
+        assert!(
+            line.ends_with(r#", a link to "attacker.example" follows)"#),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_link_stands_whole_or_behind_the_cut() {
+        let link = "https://example.com/a/path/that/is/long";
+        let text = format!("Read this ({link}) and then {}", "word ".repeat(60));
+        for room in 60..=LINE {
+            let Some(line) = text_in(room, &text) else {
+                continue;
+            };
+            let (shown, about) = line.split_once("…\"").unwrap();
+            let is_named = about.contains("a link");
+            assert_ne!(shown.contains(link), is_named, "{room}: {line}");
+            assert!(
+                shown.contains(link) || !shown.contains("http"),
+                "{room}: {line}"
+            );
+            assert!(!shown.ends_with('('), "{room}: {line}");
+        }
+        // With nothing before it, where it leads is what a person has to see.
+        let line = text_in(100, &format!("{link}/{}", "a".repeat(300))).unwrap();
+        assert!(line.starts_with("\"https://example.com/"), "{line}");
+        assert!(!line.contains("follows"), "{line}");
     }
 
     #[test]
