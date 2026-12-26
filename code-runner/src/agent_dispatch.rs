@@ -101,6 +101,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // Goes on in any chat, also one the person stopped.
         || function_id == "harness::resume"
         || function_id == "harness::resume::get"
+        // Hold the person's queue, and send what is held there.
+        || function_id == "harness::stop_and_hold"
+        || function_id == "harness::resume_queued"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         || [
