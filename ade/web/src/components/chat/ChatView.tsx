@@ -1076,6 +1076,8 @@ export function ChatView({
   const awaitsClone = projectCloneSendBlockReason !== null
   // Until they are read, nobody knows whether the chat's is being cloned.
   const projectsPending = chatProjects.available && !chatProjects.loaded
+  const projectsRef = useRef(chatProjects.projects)
+  projectsRef.current = chatProjects.projects
   const executionBlocked =
     readOnly || harnessBlocked || sessionHydrating || workingDirResolving
   // Only sending waits for the clone: the model and the rest can be chosen.
@@ -2391,8 +2393,14 @@ export function ChatView({
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
+    // Until they are read, nobody knows whether the folder is being cloned.
+    if (projectsPending) return
     let cancelled = false
-    void fetchNewChatWorkingDir().then((dir) => {
+    void fetchNewChatWorkingDir((folder) =>
+      projectsRef.current.some(
+        ({ clone, folders }) => clone !== undefined && folders.includes(folder),
+      ),
+    ).then((dir) => {
       if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
     })
     return () => {
@@ -2402,6 +2410,7 @@ export function ChatView({
     workingDirEnabled,
     harnessReady,
     harnessFolders,
+    projectsPending,
     prefillWorkingDir,
     conversation.draft,
     conversation.workingDir,
@@ -2812,18 +2821,27 @@ export function ChatView({
 
       // The folder picked for a new chat is gone, or not ours to open: its
       // first message does not run in another one behind the person's back.
-      const pickedDir =
+      let workingDirForSend = conversation.workingDir ?? null
+      const picked =
         workingDirEnabled &&
         conversation.draft &&
-        !conversation.workingDirPrefilled &&
-        conversation.workingDir
-      const pickedCheck = pickedDir && (await validateWorkspaceDir(pickedDir))
-      if (pickedCheck && !pickedCheck.ok && isInvalidWorkspace(pickedCheck)) {
+        !conversation.workingDirPrefilled
+      while (picked && workingDirForSend) {
+        const check = await validateWorkspaceDir(workingDirForSend)
+        // One picked while this one was looked at is the one that counts.
+        if (
+          conversationIdRef.current === conversationId &&
+          workingDirRef.current !== workingDirForSend
+        ) {
+          workingDirForSend = workingDirRef.current
+          continue
+        }
+        if (check.ok || !isInvalidWorkspace(check)) break
         restoreDraft(payload)
         onAppendMessage(
           conversationId,
           makeSystemNotice(
-            `the folder of this chat can't be opened (${pickedDir}). Pick a folder in the composer and send again.`,
+            `the folder of this chat can't be opened (${workingDirForSend}). Pick a folder in the composer and send again.`,
             'warn',
           ),
         )
@@ -2850,7 +2868,6 @@ export function ChatView({
         }
       }
 
-      let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {

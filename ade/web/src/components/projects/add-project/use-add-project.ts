@@ -11,7 +11,7 @@
  * iii: the harness makes the project, its answer can be another project that is
  * there already, and nothing is published to a host.
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { stackedToast, toastManager } from '@/components/ui/Toast'
 import { projectErrorMessage } from '@/lib/backend/project-clones'
 import { tildePath } from '@/lib/backend/projects'
@@ -45,8 +45,11 @@ import {
   useAddProjectViews,
 } from './use-add-project-views'
 
+/** The failure that is told in the corner, over a part of the page. */
+let told: string | undefined
+
 function reportError(title: string, description: string): void {
-  toastManager.add(stackedToast({ type: 'error', title, description }))
+  told = toastManager.add(stackedToast({ type: 'error', title, description }))
 }
 
 export function useAddProject(host: AddProjectHost) {
@@ -70,6 +73,12 @@ export function useAddProject(host: AddProjectHost) {
     captureView,
     currentHost,
   } = views
+  // Something else was typed, or another step came: it is about neither.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: they only say when.
+  useEffect(() => {
+    if (told !== undefined) toastManager.close(told)
+    told = undefined
+  }, [query, step])
   const [olderFilesLater, setOlderFilesLater] = useState(false)
   // State lags a render behind, so a repeated Enter could start a second one.
   const submitting = useRef(false)

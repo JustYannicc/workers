@@ -43,6 +43,7 @@ export class SerializedConfigWriter {
   private readonly pending: PendingConfigWrite[] = []
   private tail: Promise<boolean> = Promise.resolve(true)
   private optimistic: SerializedValue | undefined
+  private known: SerializedValue | null = null
   private issuedRevision = 0
   private settledRevision = 0
 
@@ -82,7 +83,14 @@ export class SerializedConfigWriter {
     if (crossedLocalWrite || this.pending.length > 0) {
       return this.optimistic ?? this.options.readCached() ?? remote
     }
+    this.known = remote
     return remote
+  }
+
+  /** The document as it was last read or stored, without any change that is
+   *  not stored; `null` before that. */
+  lastKnown(): SerializedValue | null {
+    return this.known
   }
 
   /** Makes tests (and future explicit flush callers) wait for the queue. */
@@ -128,9 +136,11 @@ export class SerializedConfigWriter {
   private async write(transform: ConfigTransform): Promise<SerializedValue> {
     for (let attempt = 1; ; attempt++) {
       const current = (await this.options.readRemote()) ?? {}
+      this.known = current
       const committed = transform(current)
       try {
         await this.options.writeRemote(committed, current)
+        this.known = committed
         return committed
       } catch (error) {
         if (attempt >= MAX_WRITE_ATTEMPTS || !this.options.retryOn?.(error)) {
