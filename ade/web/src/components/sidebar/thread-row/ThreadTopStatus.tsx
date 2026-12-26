@@ -16,6 +16,7 @@ import {
   ShieldAlert,
 } from '@iii-workers/icons'
 import { useClockValue } from '@/hooks/use-clock-value'
+import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import {
@@ -52,6 +53,11 @@ function WorkingDuration({ startedAt }: { startedAt: string }) {
   const startedMs = Date.parse(startedAt)
   if (Number.isNaN(startedMs)) return null
   return <WorkingDurationLabel startedMs={startedMs} />
+}
+
+/** "Waits until 23:00", drawn again only when the words change. */
+function CarriesOnLabel({ untilMs }: { untilMs: number }) {
+  return useClockValue((now) => limitWaitRowWords(untilMs, { now }).short)
 }
 
 /** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
@@ -144,6 +150,7 @@ export function ThreadTopStatusLabel({
   thread: Pick<SidebarThreadSummary, 'latestRun' | 'runtime'>
 }) {
   const Icon = TOP_STATUS_ICONS[topStatus.icon]
+  const carriesOnAt = thread.runtime?.carriesOnAt
   const durationStart =
     status === 'preparing' || status === 'working'
       ? (thread.runtime?.activityStartedAt ?? null)
@@ -159,7 +166,11 @@ export function ThreadTopStatusLabel({
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0" />
-      {topStatus.label}
+      {carriesOnAt ? (
+        <CarriesOnLabel untilMs={Date.parse(carriesOnAt)} />
+      ) : (
+        topStatus.label
+      )}
       {durationStart !== null ? (
         <span aria-hidden className="thread-row__duration">
           <WorkingDuration startedAt={durationStart} />

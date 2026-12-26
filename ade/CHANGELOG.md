@@ -54,6 +54,12 @@
 
 ### Added
 
+- **A chat at its usage limit says when it carries on.** Where it goes on by itself once the limit is
+  back, its row says "Waits until 23:00" in grey instead of "Limited", and resting on the row says it in
+  full. It counts as a chat at work for the Working section, and a snooze holds, since nobody is needed.
+  Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
+  "Carry on after a usage limit" in Settings › Chat turns that on or off. Needs a harness with
+  `harness::limits::list`; with an older one the row says "Limited", or "Failed", as before.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by

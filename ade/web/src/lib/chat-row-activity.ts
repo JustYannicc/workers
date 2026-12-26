@@ -33,6 +33,8 @@ export type RowActivity =
   | 'observer'
   /** The last turn ended on a used-up usage limit: it can go on later. */
   | 'limited'
+  /** At its usage limit, and it goes on by itself: nobody is needed. */
+  | 'limit-wait'
   /** The last turn failed. */
   | 'error'
   /** Done: finished while the reader was elsewhere, not opened since. */
@@ -78,6 +80,7 @@ export function rowActivity(
     | 'statusFailure'
     | 'waitingOn'
     | 'needsYou'
+    | 'carriesOn'
     | 'parentId'
   >,
   options: { depth?: number; finishedUnseen?: boolean } = {},
@@ -91,7 +94,10 @@ export function rowActivity(
       (needsYou === 'question' && activity === 'pending')
     return holds ? 'question' : activity
   }
-  if (status === 'error') return isLimited(conversation) ? 'limited' : 'error'
+  if (status === 'error') {
+    if (conversation.carriesOn) return needsYou ? 'question' : 'limit-wait'
+    return isLimited(conversation) ? 'limited' : 'error'
+  }
   if (needsYou || isAwaitingAnswer(conversation)) return 'question'
   if (isWaitingOnObserver(conversation)) return 'observer'
   if (status === 'done' && statusReason === 'stopped') return 'stopped'
@@ -116,6 +122,7 @@ const STANCE_OF_ACTIVITY: Readonly<
   pending: 'works',
   compacting: 'works',
   stopping: 'works',
+  'limit-wait': 'works',
   approval: 'asks',
   question: 'asks',
   limited: 'failed',
@@ -164,6 +171,8 @@ export function rowActivityLabel(
       return conversation.statusReason
         ? `Limited: ${conversation.statusReason}`
         : 'Limited: the usage limit is reached'
+    case 'limit-wait':
+      return 'Usage limit reached. Carries on by itself'
     case 'error':
       return conversation.statusReason
         ? `Failed: ${conversation.statusReason}`

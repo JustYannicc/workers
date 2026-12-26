@@ -38,8 +38,10 @@ import type {
   SessionMeta,
   StatusChangedEvent,
 } from '@/lib/sessions/types'
+import { statusFailureOf } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
 import { groupMarks, useChatGrouping } from './use-chat-grouping'
+import { useChatSettings } from './use-chat-settings'
 import { usePlacedSessions } from './use-placed-sessions'
 
 type Burst = ReturnType<typeof createBurst>
@@ -140,6 +142,7 @@ export function useChatPlacement({
         .then(listNeedsYou)
         .catch(() => {})
   }, [possible, listReads])
+  const { carryOn } = useChatSettings(available)
   const version = useSyncExternalStore(snoozes.subscribe, snoozes.getSnapshot)
   usePlacedSessions({
     enabled: available,
@@ -222,10 +225,22 @@ export function useChatPlacement({
   )
   /** Whether the chat sleeps on although its turn ended: nobody is told. */
   const sleepsThrough = useCallback(
-    ({ session_id, status, status_reason }: StatusChangedEvent) =>
+    ({
+      session_id,
+      status,
+      status_reason,
+      status_failure,
+    }: StatusChangedEvent) =>
       snoozeHolds(now(session_id), Date.now()) &&
-      !endWakes({ status, statusReason: status_reason }),
-    [now],
+      !endWakes(
+        {
+          status,
+          statusReason: status_reason,
+          statusFailure: statusFailureOf(status_failure),
+        },
+        carryOn === true,
+      ),
+    [now, carryOn],
   )
   return { snoozing, grouping, placed, sleepsThrough }
 }
