@@ -40,6 +40,8 @@ interface ChatCommandsHost {
   hasReply: boolean
   /** Why the model can't be changed now. */
   modelFixed: string | null
+  /** For good: the chat's agent chooses it, and no page can. */
+  modelIsTheAgents: boolean
   openModelPicker: () => void
   /** Why no fresh session can start now. */
   clearFixed: string | null
@@ -76,6 +78,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     host.harness && host.harness !== DEFAULT_HARNESS_ID,
   )
   const { openModelPicker, clearFixed, armFreshSession } = host
+  const { modelIsTheAgents } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
@@ -96,6 +99,7 @@ export function useChatCommands(host: ChatCommandsHost): {
         description: 'Choose the model of this chat',
         anywhere: true,
         disabled: modelFixed ?? undefined,
+        yields: modelIsTheAgents,
         run: openModelPicker,
       },
       {
@@ -129,6 +133,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     sideChats,
     hasReply,
     modelFixed,
+    modelIsTheAgents,
     openModelPicker,
     clearFixed,
     armFreshSession,

@@ -2608,14 +2608,16 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // The claimed words that are a message even when they read like a command.
+  const messageRef = useRef<string | null>(null)
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      // Edited, the words are the person's again and can be a command.
+      messageRef.current = null
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
   )
-  // The claimed words that are a message even when they read like a command.
-  const messageRef = useRef<string | null>(null)
   const claimComposerSend = useCallback(() => {
     const message = draftSendIsMessage(conversation.id)
     const text = claimDraftSend(conversation.id)
@@ -2770,6 +2772,7 @@ export function ChatView({
             : modelSwitch.pending || harnessSwitch.pending
               ? 'This chat is changing its model or harness right now.'
               : null,
+    modelIsTheAgents: !side && !harnessControls.model,
     openModelPicker: handleOpenModelPicker,
     clearFixed:
       cannotClear ??
