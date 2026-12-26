@@ -89,7 +89,7 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
-import type { ComposerSubmitPayload } from './composer/host'
+import type { ComposerSubmitPayload, SeveralModels } from './composer/host'
 import {
   suggestionPlaceholder,
   UseSuggestion,
@@ -421,6 +421,8 @@ interface ComposerProps {
   modelLockedReason?: string | null
   /** See `ComposerModelsHost.switching`. */
   modelSwitching?: boolean
+  /** See `ComposerModelsHost.several`. */
+  severalModels?: SeveralModels
   /**
    * The controls the conversation's harness takes (D10): without `model`
    * there is no model picker (unless another harness can be picked in it), without `effort` no effort slider, without
@@ -612,6 +614,7 @@ export function Composer({
   harnessChoice,
   modelLockedReason,
   modelSwitching,
+  severalModels,
   harnessControls = ALL_HARNESS_CAPABILITIES,
   harness,
   modelProviders,
@@ -1438,6 +1441,7 @@ export function Composer({
       harnesses={harnessChoice}
       lockedReason={modelLockedReason}
       switching={modelSwitching}
+      several={severalModels}
       loading={catalogLoading}
       providers={modelProviders}
       openRequest={modelPickerOpenRequest}

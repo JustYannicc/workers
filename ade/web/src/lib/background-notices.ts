@@ -13,6 +13,9 @@ export interface BackgroundNotice {
   reason?: string
   /** It may have gone out after all. */
   unsure?: boolean
+  /** One message to several models: how many chats, and how many started so
+      far; absent `started` while their worktrees are being made. */
+  several?: { of: number; started?: number }
 }
 
 let notices: readonly BackgroundNotice[] = []
@@ -35,6 +38,7 @@ export function noticeBackgroundStart(notice: BackgroundNotice): void {
   dismissBackgroundNotice(notice.chatId)
   show([...notices, notice])
   if (notice.reason !== undefined) return
+  if (notice.several && notice.several.started === undefined) return
   timers.set(
     notice.chatId,
     setTimeout(() => dismissBackgroundNotice(notice.chatId), STARTED_MS),

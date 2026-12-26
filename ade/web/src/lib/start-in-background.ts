@@ -125,6 +125,8 @@ export interface BackgroundDeps {
   /** The mode the person sees; `stored` while it is still being read, which
       keeps the chat's own, else the engine's default. Null without a gate. */
   permissionMode: PermissionMode | 'stored' | null
+  /** Every chat has its place and holds the message itself from here on. */
+  onPlaced?: () => void
 }
 
 /**
@@ -185,9 +187,11 @@ export async function startInBackground(
 ): Promise<BackgroundStart[]> {
   const places =
     drafts.length > 1 ? await startChatsTogether(drafts[0], drafts.length) : []
-  return Promise.all(
-    drafts.map((draft, at) => startOne(message, draft, places[at], deps)),
+  const starts = drafts.map((draft, at) =>
+    startOne(message, draft, places[at], deps),
   )
+  deps.onPlaced?.()
+  return Promise.all(starts)
 }
 
 async function startOne(
@@ -489,10 +493,10 @@ async function connected(): Promise<void> {
 
 /** Ahead of what was typed in the chat meanwhile, as any message that was not
     sent, and in the composer of a view that is open. */
-function giveBack(
+export function giveBack(
   message: ComposerSubmitPayload,
   id: string,
-  { chats }: BackgroundDeps,
+  { chats }: Pick<BackgroundDeps, 'chats'>,
 ): void {
   const back = [{ id: 'not-sent', ...message }]
   const files = filesWithPulledBack(chats.getDraftAttachments(id), back)

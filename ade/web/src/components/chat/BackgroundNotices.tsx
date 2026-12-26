@@ -14,7 +14,7 @@ import type { Conversation } from '@/types/chat'
 interface Shown {
   chatId: string
   title: string
-  state: 'started' | 'waits' | 'draft'
+  state: 'starting' | 'started' | 'waits' | 'draft'
   text: string
   dismiss?: () => void
 }
@@ -49,21 +49,29 @@ export function BackgroundNotices({
       text: 'Waits for you: may its setup script run?',
       dismiss: () => setDismissed((ids) => [...ids, id]),
     })),
-    ...useBackgroundNotices().map(({ chatId, title, reason, unsure }) =>
-      reason === undefined
-        ? {
-            chatId,
-            title,
-            state: 'started' as const,
-            text: 'Started in background',
-          }
-        : {
-            chatId,
-            title,
-            state: 'draft' as const,
-            text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
-            dismiss: () => dismissBackgroundNotice(chatId),
-          },
+    ...useBackgroundNotices().map(
+      ({ chatId, title, reason, unsure, several }) =>
+        reason === undefined
+          ? {
+              chatId,
+              title,
+              state:
+                several && several.started === undefined
+                  ? ('starting' as const)
+                  : ('started' as const),
+              text: !several
+                ? 'Started in background'
+                : several.started === undefined
+                  ? `Starting ${several.of} chats…`
+                  : `${several.started} of ${several.of} started in background`,
+            }
+          : {
+              chatId,
+              title,
+              state: 'draft' as const,
+              text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
+              dismiss: () => dismissBackgroundNotice(chatId),
+            },
     ),
   ]
   return (
@@ -80,16 +88,18 @@ export function BackgroundNotices({
           <span className="line-clamp-4 min-w-0 wrap-anywhere" title={title}>
             {text}
           </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              dismissBackgroundNotice(chatId)
-              onOpen(chatId)
-            }}
-          >
-            Open
-          </Button>
+          {state === 'starting' ? null : (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                dismissBackgroundNotice(chatId)
+                onOpen(chatId)
+              }}
+            >
+              Open
+            </Button>
+          )}
           {dismiss ? (
             <IconButton
               label="Dismiss notice"

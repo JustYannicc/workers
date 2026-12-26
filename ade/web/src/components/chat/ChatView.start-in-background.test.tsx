@@ -11,7 +11,7 @@ import {
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { startInBackground } from '@/lib/start-in-background'
 import type { Conversation } from '@/types/chat'
-import type { ComposerSubmitPayload } from './composer/host'
+import type { ComposerSubmitPayload, SeveralModels } from './composer/host'
 
 const mocks = vi.hoisted(() => ({
   models: [{ id: 'openai::one', label: 'one' }],
@@ -30,7 +30,9 @@ const mocks = vi.hoisted(() => ({
   arrived: vi.fn(async () => false),
   next: vi.fn(),
   composer: null as null | {
+    onSubmit?: (payload: ComposerSubmitPayload) => void
     onSubmitInBackground?: (payload: ComposerSubmitPayload) => void
+    severalModels?: SeveralModels
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -38,7 +40,8 @@ vi.mock('@/lib/iii-client', () => ({
     call: async () => Promise.reject(new Error('no engine in tests')),
   }),
 }))
-vi.mock('@/lib/start-in-background', () => ({
+vi.mock('@/lib/start-in-background', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   startInBackground: mocks.start,
 }))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
@@ -238,4 +241,43 @@ it('says that a message of a chat left behind came back', async () => {
       { chatId: 'c-new', reason: 'the message is back in its composer' },
     ]),
   )
+})
+
+it('asks every chosen model with Enter, and stays where it is', async () => {
+  const pick = (harness: string, model: string) => ({
+    harness,
+    model,
+    thinkingLevel: 'default',
+  })
+  await act(async () =>
+    mocks.composer?.severalModels?.onChange([
+      pick('iii', 'openai::one'),
+      pick('acp-made', 'acp-made::two'),
+    ]),
+  )
+  expect(mocks.composer?.severalModels?.choices).toHaveLength(2)
+  mocks.start.mockResolvedValue([
+    { chatId: 'c-1', state: 'started', notices: ['a file was not read'] },
+    { chatId: 'c-2', state: 'draft', reason: 'signed out', notices: [] },
+  ])
+  await act(async () => mocks.composer?.onSubmit?.(go))
+  const [message, chats] = mocks.start.mock.calls[0]
+  expect(message).toEqual(go)
+  expect(
+    chats.map(({ harness, model, workingDir }) => [harness, model, workingDir]),
+  ).toEqual([
+    ['iii', 'openai::one', '/w/acme'],
+    ['acp-made', 'acp-made::two', '/w/acme'],
+  ])
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.next).not.toHaveBeenCalled()
+  expect(mocks.append.mock.calls.map(([id]) => id)).toEqual(['c-1', 'c-2'])
+  // The next question goes to the chat's own model again.
+  expect(mocks.composer?.severalModels?.choices).toBeNull()
+})
+
+it('offers several models only before the first message', async () => {
+  expect(mocks.composer?.severalModels).toBeDefined()
+  await show({ ...draft, draft: false })
+  expect(mocks.composer?.severalModels).toBeUndefined()
 })
