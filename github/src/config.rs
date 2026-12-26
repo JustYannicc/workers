@@ -11,7 +11,7 @@
 //! environment, and the expanded value is what the configuration entry holds.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -48,11 +48,12 @@ pub struct Config {
     pub max_output_bytes: usize,
 }
 
-/// Repositories as `owner/name`, or `owner/*` for all of an owner's. While one
-/// of `ask` and `refuse` is missing, or an entry of `ask` is not known at GitHub, a
-/// person is asked everywhere; while one of `refuse` is not, nothing is opened,
-/// edited or merged. An empty list is `[]`, and no default sets one. Read anew for
-/// every call.
+/// Repositories as `owner/name`, or `owner/*` for all of an owner's. `ask` is for where
+/// nothing is written without a person, and `ask_merge` for where a merge deploys and
+/// everything before it is harmless. While one of `ask` and `refuse` is missing, or an
+/// entry of `ask` is not known at GitHub, a person is asked everywhere; while one of
+/// `refuse` is not, nothing is opened, edited or merged. An empty list is `[]`, and no
+/// default sets one. Read anew for every call.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct RepositoryRules {
@@ -63,12 +64,35 @@ pub struct RepositoryRules {
     /// Where no pull request and no issue is opened, edited or merged at all, such as
     /// projects that take no work by AI. For any other write it counts like `ask`.
     pub refuse: Option<Vec<String>>,
+    /// Where a person is asked before a merge, and before nothing else:
+    /// `github::pr::merge` refuses there, and `github::pr::merge-any` does it. It can be
+    /// left out. While it can't be read, or an entry is not known at GitHub, a person is
+    /// asked about every merge, wherever it is.
+    #[serde(deserialize_with = "whatever_is_listed")]
+    pub ask_merge: Option<Vec<String>>,
     /// Where a bot lands what is merged: `github::pr::merge` puts it into the
     /// bot's queue there.
     pub queue: Option<Vec<Landing>>,
     /// What a merge deploys there that GitHub does not show. It is said before a
     /// merge and with its answer, and decides nothing.
     pub deploys: Option<Vec<Deploy>>,
+}
+
+/// A list, where what is none stays as an entry that nobody can read: whoever goes by
+/// the list asks then, and all other settings go on.
+fn whatever_is_listed<'de, D>(given: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let entry = |one: Value| match one {
+        Value::String(name) => name,
+        other => other.to_string(),
+    };
+    Ok(match Value::deserialize(given)? {
+        Value::Null => None,
+        Value::Array(all) => Some(all.into_iter().map(entry).collect()),
+        other => Some(vec![other.to_string()]),
+    })
 }
 
 /// What a merge into a repository sets off.
@@ -190,7 +214,7 @@ impl Config {
 }
 
 /// For whoever still has the list of an earlier version.
-const OLD_MERGE: &str = "repository_rules.merge is not read any more and can go: github::pr::merge runs in every repository that nobody but the signed-in account can write to. To be asked about one, put it on repository_rules.ask.";
+const OLD_MERGE: &str = "repository_rules.merge is not read any more and can go: github::pr::merge runs in every repository that nobody but the signed-in account can write to. To be asked about one, put it on repository_rules.ask_merge, or on ask to be asked about every write there.";
 
 /// Expand `${NAME}` occurrences against the process environment. An unset
 /// variable expands to empty (with a warning); a `${` without a closing `}`

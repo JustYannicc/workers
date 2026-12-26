@@ -441,6 +441,101 @@ async fn a_merge_asks_where_its_branch_goes_by_the_lists() {
     assert!(said.contains("which is on repository_rules.ask"), "{said}");
 }
 
+/// A repository where a merge deploys, and everything before it is harmless.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_for_merging_alone_asks_about_a_merge() {
+    for (listed, says) in [
+        (json!(["acme/shop"]), "it is on repository_rules.ask_merge"),
+        (json!(["ACME/*"]), "it is on repository_rules.ask_merge"),
+        (
+            json!(["acme/docs", "acme/old-shop"]),
+            "acme/shop at GitHub now",
+        ),
+        (json!(["acme/gone"]), "no acme/gone"),
+        (json!(["shop"]), "is neither owner/name nor owner/*"),
+        (json!("acme/shop"), "is neither owner/name nor owner/*"),
+        (
+            json!({ "acme/shop": true }),
+            "is neither owner/name nor owner/*",
+        ),
+    ] {
+        let mut rules = with_a_bot();
+        rules["ask_merge"] = listed.clone();
+        let (day, start) = a_day(rules).await;
+        let said = day.stays_open(&start, |_| {}, OPEN, &call(json!({}))).await;
+        assert!(
+            said.contains("ask_first") && said.contains(says),
+            "{listed}: {said}"
+        );
+        // The bot was told nothing.
+        let now = read(&day.state());
+        assert_eq!(kept(&now), kept(&start), "{listed}");
+        let held = json!({ "arguments": read_as(json!({})), "within_ms": 4_000 });
+        let line = day.call("github::pr::merge-any::describe", held).await;
+        let line = line["summary"].as_str().unwrap();
+        assert!(line.contains("It asks since"), "{listed}: {line}");
+        day.runs_it(&start, |_| {}, ANY, &read_as(json!({}))).await;
+    }
+    // Others only, none, and left out.
+    for listed in [json!(["acme/docs", "mira/*"]), json!([]), Value::Null] {
+        let rules = json!({ "ask": [], "refuse": [], "ask_merge": listed });
+        let (day, start) = a_day(rules).await;
+        day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
+        // Nor does it count where a branch goes.
+        let fork = |s: &mut Value| {
+            s["workflows"] = Value::Null;
+            the(s, 482)["checks"] = json!([]);
+            s["upstream"] = json!([null]);
+        };
+        day.runs_it(&start, fork, OPEN, &call(json!({}))).await;
+    }
+}
+
+/// Each other write runs as without it, also while nobody can read it.
+async fn others_run(part: usize) {
+    let listed = [
+        json!(["acme/shop"]),
+        json!("acme/shop"),
+        json!(["acme/gone", "mira/shop"]),
+    ];
+    let ask_merge = listed.into_iter().nth(part).unwrap();
+    let rules = json!({ "ask": [], "refuse": [], "ask_merge": ask_merge });
+    let (day, start) = a_day_with(rules).await;
+    for row in &TABLE {
+        let mut start = start.clone();
+        if row.id == "github::pr::disable-auto-merge" {
+            the(&mut start, 482)["auto"] = json!("SQUASH");
+        }
+        let call = call_of(row, &mut start.clone());
+        day.runs_it(&start, is_mine, row.id, &call).await;
+        if row.id == "github::commit::create" {
+            let fork = |s: &mut Value| {
+                is_mine(s);
+                s["upstream"] = json!([null]);
+            };
+            day.runs_it(&start, fork, row.id, &call).await;
+        }
+    }
+    let before = opened(&read(&day.state()));
+    day.call("github::pr::create", pull("acme/shop")).await;
+    assert_eq!(opened(&read(&day.state())), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_for_merging_alone_asks_about_nothing_else_0() {
+    others_run(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_for_merging_alone_asks_about_nothing_else_1() {
+    others_run(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_for_merging_alone_asks_about_nothing_else_2() {
+    others_run(2).await;
+}
+
 /// One request tells what a renamed file was called.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_renamed_file_makes_nobody_ask() {

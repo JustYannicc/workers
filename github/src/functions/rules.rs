@@ -13,7 +13,8 @@
 //! | GitHub does not say which one it is | refuses, `ask_first` | refuses, `github_error` |
 //! | an entry of `refuse` may be it | refuses, `rules_unreadable` | the same |
 //!
-//! The other writes go by the same two lists: see [`Lists`].
+//! The other writes go by the same two lists: see [`Lists`]. `ask_merge` is for a merge
+//! alone: see [`stand`].
 //!
 //! GitHub says which repository a name means, and its ids are compared:
 //! capitals and a name from before a move change nothing. A list that is
@@ -480,13 +481,34 @@ pub(crate) enum Standing {
 }
 
 /// The entries of the lists that a merge goes by, in the order they are asked.
-fn of_merging(rules: &RepositoryRules) -> [Vec<Entry>; 3] {
+fn of_merging(rules: &RepositoryRules) -> [Vec<Entry>; 4] {
     let bots = rules.queue.iter().flatten();
     [
         entries(&rules.refuse),
         entries(&rules.ask),
         bots.map(|bot| Entry::from(&bot.repository)).collect(),
+        entries(&rules.ask_merge),
     ]
+}
+
+/// Why `ask_merge` has a person asked: none where it has no say. A mistake in it asks
+/// everywhere. `first`: the place of its first entry in the question.
+fn asks_to_merge(data: &Value, first: usize, listed: &[Entry]) -> Option<String> {
+    let mut all = (first..).zip(listed);
+    let lost = all.clone().find(|(n, entry)| !is_known(data, *n, entry));
+    if let Some((n, entry)) = lost {
+        return Some(wrong(entry, &data[format!("r{n}")], "ask_merge"));
+    }
+    let there = &data["r0"];
+    let is_it = |(n, entry): (usize, &Entry)| {
+        let here = match entry {
+            Entry::Owner(_) => &there["owner"]["id"],
+            _ => &there["id"],
+        };
+        data[format!("r{n}")]["id"] == *here
+    };
+    all.any(is_it)
+        .then(|| "it is on repository_rules.ask_merge".into())
 }
 
 /// What is wrong with an entry of `queue`, which takes one repository each: an
@@ -509,7 +531,7 @@ fn stand(
     rules: &RepositoryRules,
     is_elsewhere: bool,
 ) -> Result<Standing, Place> {
-    let [refuse, ask, queue] = of_merging(rules);
+    let [refuse, ask, queue, ask_merge] = of_merging(rules);
     let complete = rules.refuse.is_some() && rules.ask.is_some();
     let mut place = judge(data, written, &refuse, &ask, complete);
     if is_elsewhere {
@@ -522,6 +544,9 @@ fn stand(
     }
     let id = |n: usize| data[format!("r{n}")]["id"].as_str();
     let first = 1 + refuse.len() + ask.len();
+    if let Some(why) = asks_to_merge(data, first + queue.len(), &ask_merge) {
+        return Ok(Standing::Asks(why));
+    }
     let bots = (first..).zip(&queue);
     if let Some(why) = bots
         .clone()
@@ -954,6 +979,7 @@ mod tests {
             ask: Some(vec!["b/b".into()]),
             refuse: Some(vec!["a/a".into()]),
             queue: Some(vec![bot("c/c"), bot("d/d")]),
+            ask_merge: None,
             deploys: None,
         };
         change(&mut data, &mut rules);
@@ -1031,6 +1057,64 @@ mod tests {
         assert_eq!(none, Ok(Standing::Merges("R".into())));
     }
 
+    /// `r5` is a repository of the list for merging alone, and `r6` an owner.
+    #[test]
+    fn a_list_for_merging_alone_asks_about_a_merge() {
+        let stood = |change: &dyn Fn(&mut Value)| {
+            stood(|data, rules| {
+                rules.ask_merge = Some(vec!["e/e".into(), "f/*".into()]);
+                data["r5"] = json!({ "id": "R5", "nameWithOwner": "E/e" });
+                data["r6"] = json!({ "id": "O6", "login": "f" });
+                change(data);
+            })
+        };
+        let why = |got: Result<Standing, Place>| match got {
+            Ok(Standing::Asks(why)) => why,
+            got => panic!("{got:?}"),
+        };
+        let on_it = "it is on repository_rules.ask_merge";
+        assert_eq!(stood(&|_| {}), Ok(Standing::Merges("R".into())));
+        assert_eq!(why(stood(&|d| d["r5"]["id"] = json!("R"))), on_it);
+        assert_eq!(why(stood(&|d| d["r6"]["id"] = json!("O"))), on_it);
+        // An owner's id is no repository's.
+        let other = stood(&|d| d["r5"]["id"] = json!("O"));
+        assert_eq!(other, Ok(Standing::Merges("R".into())));
+        // Before the bot, and after the other two.
+        for (n, wants) in [("r3", on_it), ("r2", "it is on repository_rules.ask")] {
+            let both = stood(&|d| {
+                d[n]["id"] = json!("R");
+                d["r5"]["id"] = json!("R");
+            });
+            assert_eq!(why(both), wants);
+        }
+        let refused = stood(&|d| {
+            d["r1"]["id"] = json!("R");
+            d["r5"]["id"] = json!("R");
+        });
+        assert_eq!(refused, Err(Place::Closed("acme/shop".into())));
+        // A mistake in it asks everywhere, and says which.
+        for (n, now, words) in [
+            (
+                "r5",
+                Value::Null,
+                "e/e, which is in repository_rules.ask_merge",
+            ),
+            (
+                "r6",
+                Value::Null,
+                "f/*, which is in repository_rules.ask_merge",
+            ),
+            (
+                "r5",
+                json!({ "id": "R5", "nameWithOwner": "e/now" }),
+                "e/e in repository_rules.ask_merge is e/now",
+            ),
+        ] {
+            let got = why(stood(&|d| d[n] = now.clone()));
+            assert!(got.contains(words), "{got}");
+        }
+    }
+
     /// It may be the one of the call, and a yes would merge there.
     #[test]
     fn nothing_is_merged_while_an_entry_of_refuse_says_nothing() {
@@ -1052,6 +1136,7 @@ mod tests {
             ask: Some(Vec::new()),
             refuse: Some(vec![entry.into()]),
             queue: None,
+            ask_merge: None,
             deploys: None,
         };
         let data =

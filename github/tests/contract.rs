@@ -121,6 +121,33 @@ fn no_default_sets_a_list_of_the_repository_rules() {
     assert!(!include_str!("../iii.worker.yaml").contains("repository_rules"));
 }
 
+/// It can be left out. What is no list has merging ask, and stops nothing else.
+#[test]
+fn a_list_for_merging_alone_is_read_whatever_is_in_it() {
+    let read = |listed: serde_json::Value| {
+        let rules = json!({ "ask": [], "refuse": [], "ask_merge": listed });
+        let config = Config::from_json(&json!({ "repository_rules": rules })).unwrap();
+        assert_eq!(config.repository_rules.ask, Some(Vec::new()));
+        config.repository_rules.ask_merge
+    };
+    assert_eq!(read(json!(null)), None);
+    assert_eq!(read(json!([])), Some(Vec::new()));
+    assert_eq!(read(json!(["acme/shop"])), Some(vec!["acme/shop".into()]));
+    // None of these is the name of a repository any more.
+    for (odd, entry) in [
+        (json!("acme/shop"), r#""acme/shop""#),
+        (json!({ "acme/shop": true }), r#"{"acme/shop":true}"#),
+        (json!([7]), "7"),
+        (json!([["acme/shop"]]), r#"["acme/shop"]"#),
+        (json!(false), "false"),
+    ] {
+        assert_eq!(read(odd), Some(vec![entry.into()]));
+    }
+    let without = json!({ "repository_rules": { "ask": [], "refuse": [] } });
+    let rules = Config::from_json(&without).unwrap().repository_rules;
+    assert!(rules.ask_merge.is_none());
+}
+
 /// `allowed_hosts` is in force from the start, not from its first change.
 #[test]
 fn the_worker_starts_with_the_hosts_of_its_configuration() {

@@ -241,6 +241,7 @@ allowed_hosts: []            # other hosts a call may name; empty = "owner/name"
 repository_rules:            # with --repository-rules only, see below
   ask: []                    # where a person is asked before anything is written
   refuse: []                 # where no pull request and no issue is opened, edited or merged at all
+  ask_merge: []              # where a person is asked before a merge, and before nothing else
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -317,7 +318,9 @@ An entry is `owner/name`, or `owner/*` for everything of an owner. Both lists ho
 for merging and for the other writes below too. Put a repository on `ask` where
 nothing should be written without you: where a pull request, or a commit to the
 branch of one, starts jobs on machines of your own, where a run that is cancelled
-leaves a deployment half done, or where the rules for your agents are kept.
+leaves a deployment half done, or where the rules for your agents are kept. Where a
+merge deploys, and everything before it is harmless, `ask_merge` is enough: see
+[Merging](#merging).
 `refuse` is for projects that take no work by AI: asking there would only invite a
 yes by mistake.
 
@@ -355,12 +358,14 @@ open. Whether a chat may call it is up to the approval policy, for example by th
 chat's level: nobody else is touched there. Everything else it refuses, says what
 is missing (what is open on the pull request first, then the place), and names
 `github::pr::merge-any`, the one to ask about every time. The lists of
-`repository_rules` hold here too, and one more of them is for a bot:
+`repository_rules` hold here too. One more of them is for merging alone, and one for a
+bot:
 
 ```yaml
 repository_rules:
   ask: ["acme/engine"]
   refuse: []
+  ask_merge: ["acme/site"]
   queue:
     - repository: acme/shop
       label: land
@@ -380,6 +385,14 @@ looked for: only who owns the repository can let one in.
 one that these rules are kept in. An entry that GitHub knows by another name, or a
 missing `ask` or `refuse`, mean that a person is asked everywhere. While an entry
 of `refuse` says nothing, neither function merges anything (`rules_unreadable`).
+
+**`ask_merge`** has those where a person is asked before a merge, and before nothing
+else: pull requests, commits, labels and comments go on there by the other rules. It
+is enough where a merge deploys, and everything before it is harmless. Its entries are
+like those of `ask`, and it counts before `queue`. It can be left out, and says nothing
+then. When GitHub knows an entry by another name or shows none, or the list can't be
+read, every merge asks, wherever it is, and still nothing else.
+
 The list `merge` of earlier versions is not read any more: while it is there, the
 worker says so once in its log.
 
