@@ -356,7 +356,7 @@ async fn ask_after_cancel(top: Value) {
 #[cfg(unix)]
 #[tokio::test]
 async fn kiro_gets_the_cancel_once_it_began() {
-    let step = json!({"delay_ms": 600, "updates": [msg("begun")], "then": "stall"});
+    let step = json!({"delay_ms": 1500, "updates": [msg("begun")], "then": "stall"});
     let (_dir, entry) = as_program("kiro-cli");
     let run = RunTimings {
         cancel_hold: Duration::from_secs(60),
@@ -368,9 +368,37 @@ async fn kiro_gets_the_cancel_once_it_began() {
     prompted(&s).await;
     // The stop itself is answered at once.
     assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    // Long enough for one sent at once to be in the agent's log.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(logged(&s, "session/cancel").is_empty());
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert_eq!(logged(&s, "session/cancel").len(), 1);
+}
+
+/// It answered while the cancel was held: nothing is left to cancel.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kiro_that_ended_by_itself_gets_no_cancel() {
+    let gate = tempfile::tempdir().unwrap();
+    let gate = gate.path().join("go");
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_secs(60),
+        cancel_grace: Duration::from_secs(20),
+        ..fast_run()
+    };
+    let script = json!({
+        "answers": {"session/prompt": {"result": {"stopReason": "end_turn"}}},
+        "wait_for": {"session/prompt": gate},
+    });
+    let s = boot(script, entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    cancel(&s, "s1", "t1").await;
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(logged(&s, "session/cancel").is_empty());
 }
 
 #[cfg(unix)]
@@ -378,7 +406,7 @@ async fn kiro_gets_the_cancel_once_it_began() {
 async fn a_kiro_that_says_nothing_gets_the_cancel_after_the_hold() {
     let (_dir, entry) = as_program("kiro-cli");
     let run = RunTimings {
-        cancel_hold: Duration::from_millis(500),
+        cancel_hold: Duration::from_millis(1500),
         cancel_grace: Duration::from_secs(20),
         ..fast_run()
     };
@@ -386,6 +414,7 @@ async fn a_kiro_that_says_nothing_gets_the_cancel_after_the_hold() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     prompted(&s).await;
     cancel(&s, "s1", "t1").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(logged(&s, "session/cancel").is_empty());
     // The stalled prompt answers the cancel only.
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");

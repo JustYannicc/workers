@@ -1045,11 +1045,23 @@ impl Turn {
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
         let model = self.req.model.clone();
-        let late = Habits::of(&self.entry).models_come_late
-            && option(&live.values, OptionKind::Model).is_none();
+        let habits = Habits::of(&self.entry);
+        let mut switched = false;
+        if habits.modes.mode_is_other {
+            // Before the model: switching the agent sets that agent's own.
+            let before = live.values.mode().and_then(|mode| mode.current);
+            self.apply_options(live, true).await?;
+            switched = live.values.mode().and_then(|mode| mode.current) != before;
+        }
+        let listed = option(&live.values, OptionKind::Model);
+        let confirmed = habits.models_come_late
+            && listed.is_none_or(|listed| {
+                let offers = |model: &String| listed.values.iter().any(|(v, _)| v == model);
+                (model.as_ref()).is_some_and(offers) && (switched || listed.current != model)
+            });
         match model {
-            Some(model) if late => {
-                if !self.set_late_model(live, &model).await? {
+            Some(model) if confirmed => {
+                if !self.set_confirmed_model(live, &model).await? {
                     // The prompt reads the stop itself.
                     return Ok(());
                 }
@@ -1069,7 +1081,7 @@ impl Turn {
             None => self.own_effort(live).await,
         };
         self.apply_value(live, OptionKind::Effort, effort).await?;
-        self.apply_options(live).await?;
+        self.apply_options(live, false).await?;
         if let Some(picks) = &list {
             let (name, key) = (&self.entry.name, &self.entry.key);
             let record = self.manager.chat_record(&self.req.session_id, key);
@@ -1234,8 +1246,9 @@ impl Turn {
     /// its own. A picked or reset option the
     /// session does not list is taken from the agent's shared list; a permission one a
     /// person picked that the agent no longer offers, or does not take,
-    /// fails the turn, any other is skipped.
-    async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
+    /// fails the turn, any other is skipped. With `mode_only` the agent's
+    /// `mode` alone is set, and the rest waits for the next call.
+    async fn apply_options(&mut self, live: &mut Live, mode_only: bool) -> Result<(), Failure> {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
         // Here, not when the turn is taken: the harness waits only so long for that.
         self.manager.settle_options(&session_id).await;
@@ -1261,7 +1274,8 @@ impl Turn {
         let start = start.and_then(|start| modes.value(listed.first(), start));
         let start = start.or_else(|| modes.value(listed.first(), &modes.current(&shared)?));
         // Read only for an agent whose mode it can set.
-        let follows = listed.into_iter().find(|o| modes.fit(o)).filter(|_| theirs);
+        let follows = listed.into_iter().find(|o| modes.fit(o));
+        let follows = follows.filter(|_| theirs && !mode_only);
         let chat = match follows {
             Some(_) => self.manager.deciding_mode(&session_id).await,
             None => None,
@@ -1287,6 +1301,7 @@ impl Turn {
                 ids.push(id);
             }
         }
+        ids.retain(|id| !mode_only || Some(id) == mode.as_ref());
         // The mode last: an option set after it could make the agent leave it.
         ids.sort_by_key(|id| (Some(id) == ruled.as_ref(), Some(id) == mode.as_ref()));
         let name = self.entry.name.clone();
@@ -1474,6 +1489,9 @@ impl Turn {
                 self.save().await;
             }
         }
+        if mode_only {
+            return Ok(());
+        }
         // Also when the answer to a set left a picked option with one value, or none.
         for id in record
             .picks
@@ -1516,25 +1534,24 @@ impl Turn {
         Ok(())
     }
 
-    /// Sets the model of a session that lists none yet, and waits until the
-    /// agent lists it as the current one. False when the turn was stopped
-    /// meanwhile.
-    async fn set_late_model(&self, live: &mut Live, model: &str) -> Result<bool, Failure> {
+    /// Sets the model of an agent that says only later which one it is in, and
+    /// waits until it lists this one as the current one. One it had listed
+    /// before is taken at its word when nothing comes. False when the turn was
+    /// stopped meanwhile.
+    async fn set_confirmed_model(&self, live: &mut Live, model: &str) -> Result<bool, Failure> {
         let limit = self.timings().rpc;
         let method = "session/set_config_option";
+        let known = live.values.model();
+        let id = known.as_ref().map_or("model", |known| known.id.as_str());
+        // What it reported before says nothing about this one.
+        live.values.forget_option(id);
         let (rpc, session) = (&live.process.rpc, &live.acp_session_id);
-        let params = wire::set_config_option(rpc.wire(), session, "model", Some("select"), model);
+        let params = wire::set_config_option(rpc.wire(), session, id, Some("select"), model);
         let (fence, answer) = rpc.send_fenced(method, params);
         let answer = timeout(limit, answer).await;
         let answer = answer.map_err(|_| too_late(method, limit))??;
         self.read_until(live, true, Some(fence)).await;
-        // The answer can still leave the models out, also after an update
-        // that listed them: only one that has them counts.
-        let mut answered = live.values.clone();
-        answered.absorb_config_answer(&answer);
-        if answered.model().is_some() {
-            live.values = answered;
-        }
+        live.values.absorb_set_answer(&answer, true);
         let mut limit = pin!(sleep(self.timings().model_listed));
         loop {
             let now = live.values.model().and_then(|listed| listed.current);
@@ -1548,6 +1565,10 @@ impl Turn {
                 () = &mut limit => None,
             };
             let Some(message) = message else {
+                if now.is_none() && known.is_some() {
+                    live.values.set_current(OptionKind::Model, model);
+                    return Ok(true);
+                }
                 let name = &self.entry.name;
                 return Err(Failure::Other(match now {
                     Some(now) => {
@@ -1580,12 +1601,13 @@ impl Turn {
             live.values.forget_option(id);
         }
         self.read_until(live, true, Some(fence)).await;
-        let listed = live.values.absorb_config_answer(&answer);
+        let keep_model = Habits::of(&self.entry).models_come_late;
+        let listed = live.values.absorb_set_answer(&answer, keep_model);
         if listed {
             self.manager
                 .update_cache(&self.entry.key, self.sign_ins, |c| {
                     c.keeping_currents(|c| {
-                        c.absorb_config_answer(&answer);
+                        c.absorb_set_answer(&answer, keep_model);
                     });
                 })
                 .await;
@@ -1940,8 +1962,9 @@ impl Turn {
                 }
             }
         };
-        // The turn ended while it was held: the agent still hears of the stop.
-        if cancel_at.is_some() {
+        // The turn ended while it was held: the agent still hears of the
+        // stop, unless it answered and has nothing left to cancel.
+        if cancel_at.is_some() && !matches!(ended, Ended::Answer(_)) {
             cancel();
         }
         // The update being prepared came before anything still queued. A
@@ -2071,7 +2094,10 @@ impl Turn {
             }
             return Ok(StopReason::Aborted);
         }
-        let answer = answer?;
+        let answer = answer.map_err(|error| {
+            let sentence = Habits::of(&self.entry).missing_model(&error);
+            sentence.map_or_else(|| error.into(), Failure::Other)
+        })?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))

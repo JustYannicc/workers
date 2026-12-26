@@ -1,5 +1,6 @@
 //! Where a known agent does something else than ACP, or than what it says.
-//! An agent with no row here gets nothing of this.
+//! An agent with no row here gets nothing of this, but for a switch like
+//! Kiro's Autopilot, which is told by itself ([`Modes::of`]).
 
 use std::path::Path;
 
@@ -8,16 +9,20 @@ use serde_json::Value;
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
-use crate::rpc::Inbound;
+use crate::rpc::{Inbound, RpcError};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Habits {
     /// The options written once per opened session, also where the agent
     /// already reports the value.
     writes: &'static [OptionKind],
-    /// A new session lists its models only a moment later, and a model set
-    /// before that is in force once the agent lists it as the current one.
+    /// A new session lists its models only a moment later, and the answer to
+    /// a set can leave them out. A model that was set is in force once the
+    /// agent lists it as the current one.
     pub(crate) models_come_late: bool,
+    /// A prompt in a model it can't use fails with the code others use for a
+    /// missing sign-in, and a sentence meant for the person.
+    names_missing_model: bool,
     /// It drops a `session/cancel` that comes before it began the prompt, and
     /// runs the turn to its end.
     pub(crate) drops_early_cancel: bool,
@@ -37,8 +42,9 @@ pub(crate) struct Modes {
     steps: &'static [&'static str],
     /// The step a chat on Auto gives.
     auto: usize,
-    /// The agent's `mode` says nothing about what it asks.
-    mode_is_other: bool,
+    /// The agent's `mode` says nothing about what it asks: it is a list of
+    /// agents, and switching to one sets that agent's own model.
+    pub(crate) mode_is_other: bool,
 }
 
 /// `workspace-write` asks the person before it leaves the workspace, `agent`
@@ -50,7 +56,8 @@ const CODEX: Modes = Modes {
     mode_is_other: false,
 };
 
-/// Kiro's switch, on in every new session: with it on, Kiro asks for nothing.
+/// Kiro's switch, on in every new session: with it on, Kiro changes files
+/// without asking.
 /// Any agent that has one follows the chat with it, since Kiro behind a
 /// wrapper can't be told by its program. Only of Kiro is it known that its
 /// `mode` is something else.
@@ -65,6 +72,7 @@ const AUTOPILOT: Modes = Modes {
 const NONE: Habits = Habits {
     writes: &[],
     models_come_late: false,
+    names_missing_model: false,
     drops_early_cancel: false,
     ends_with_a_stop: false,
     modes: CODEX,
@@ -77,11 +85,10 @@ const ANTIGRAVITY: Habits = Habits {
     ..NONE
 };
 
-/// Until a client writes the mode, the one saved in fx's own settings
-/// counts, whatever it reports. That is fx 0.0.13, which has `code`. Later
-/// ones have `auto`, report the truth, and save each mode a client writes as
-/// the person's own for every new session, their terminal's included: those
-/// get only what the person picks.
+/// fx before 0.0.14, told by its `code`, needs its mode written in each
+/// session. Later ones have `auto`, and save each mode a client writes as the
+/// person's own for every new session, their terminal's included: those get
+/// only what the person picks.
 const FX: Habits = Habits {
     writes: &[OptionKind::Mode],
     // `code` has fx review its own calls.
@@ -95,6 +102,7 @@ const FX: Habits = Habits {
 /// Kiro's `mode` is its list of agents.
 const KIRO: Habits = Habits {
     models_come_late: true,
+    names_missing_model: true,
     drops_early_cancel: true,
     modes: Modes {
         mode_is_other: true,
@@ -123,6 +131,15 @@ impl Habits {
 
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {
         self.writes.contains(&kind)
+    }
+
+    /// The agent's own sentence about a model it can't use.
+    pub(crate) fn missing_model(&self, error: &RpcError) -> Option<String> {
+        let RpcError::Remote { message, .. } = error else {
+            return None;
+        };
+        let says_so = message.starts_with("The model ") && message.contains("not available");
+        (self.names_missing_model && says_so).then(|| message.clone())
     }
 }
 

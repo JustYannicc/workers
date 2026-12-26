@@ -522,6 +522,18 @@ impl AgentCache {
         }
     }
 
+    /// As [`Self::absorb_config_answer`]. With `keep_model`, an answer that
+    /// leaves the models out doesn't take away the ones known.
+    pub fn absorb_set_answer(&mut self, answer: &Value, keep_model: bool) -> bool {
+        let index = self.option_index("model").filter(|_| keep_model);
+        let known = index.map(|index| self.config_options[index].clone());
+        let listed = self.absorb_config_answer(answer);
+        if listed && self.option_index("model").is_none() {
+            self.config_options.extend(known);
+        }
+        listed
+    }
+
     pub fn model(&self) -> Option<SelectOption> {
         self.config_option("model").or_else(|| {
             let raw = self.legacy_models.as_ref()?;

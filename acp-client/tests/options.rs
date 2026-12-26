@@ -2040,7 +2040,7 @@ fn fx(modes: &[&str]) -> Value {
 #[cfg(unix)]
 const FX: [&str; 2] = ["ask", "code"];
 
-/// fx follows its own settings, not the mode it reports, until a mode is written.
+/// fx before 0.0.14 needs its mode written, also the one it reports.
 #[cfg(unix)]
 #[tokio::test]
 async fn fx_gets_the_mode_it_reports_written_once_per_opened_session() {
@@ -2381,6 +2381,119 @@ async fn a_stop_while_kiros_model_is_awaited_counts_at_once() {
         .unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert!(logged(&s, "session/prompt").is_empty());
+}
+
+/// Kiro's options but its models: the agent and the Autopilot it is at.
+#[cfg(unix)]
+fn kiro_at(agent: &str, autopilot: &str) -> Vec<Value> {
+    vec![
+        select("mode", agent, &["kiro_default", "planner"]),
+        select("autopilot", autopilot, &["on", "off"]),
+    ]
+}
+
+/// Kiro in the model `now`, whose answer to each set is `answer`, with no
+/// models in it. `after` comes behind that answer.
+#[cfg(unix)]
+fn kiro_in(now: &str, answer: &[Value], after: &[Value]) -> Value {
+    let mut listed = kiro_at("kiro_default", "on");
+    listed.push(select("model", now, &["fast", "smart"]));
+    json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": listed}},
+            "session/set_config_option": {"result": {"configOptions": answer}}},
+        "after": {"session/set_config_option": after},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+/// An agent of Kiro's brings its own model, so the picked one comes after it.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_agent_is_set_before_the_picked_model() {
+    for by_entry in [true, false] {
+        let (_dir, mut entry) = as_program("kiro-cli");
+        if by_entry {
+            entry["mode"] = json!("planner");
+        }
+        let script = kiro_in("smart", &kiro_at("planner", "on"), &[]);
+        let s = boot(script, entry, fast_run()).await;
+        if !by_entry {
+            set(&s, "s1", "mode", json!("planner")).await.unwrap();
+        }
+        let done = run_on(&s, "t1", "smart").await;
+        assert_eq!(done["status"], "completed", "{done}");
+        // Also where it reported that model already. It says nothing more of
+        // it, so it is taken at its word.
+        let agent = ("mode".to_string(), json!("planner"));
+        let model = ("model".to_string(), json!("smart"));
+        assert_eq!(sent(&s), [agent, model], "{by_entry}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_model_of_kiros_is_confirmed_too() {
+    let at = kiro_at("kiro_default", "on");
+    let mut still = at.clone();
+    still.push(select("model", "fast", &["fast", "smart"]));
+    let update = json!({"sessionUpdate": "config_option_update", "configOptions": still});
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(kiro_in("fast", &at, &[update]), entry, fast_run()).await;
+    let failed = run_on(&s, "t1", "smart").await;
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the model \"smart\": it reports \"fast\"."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+/// The answer to the write of Autopilot leaves the models out: they stay known.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_models_stay_known_beside_autopilot() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = kiro_in("smart", &kiro_at("kiro_default", "off"), &[]);
+    let s = following(script, entry, "manual").await;
+    for (turn, model) in [("t1", "smart"), ("t2", "fast")] {
+        let done = run_on(&s, turn, model).await;
+        assert_eq!(done["status"], "completed", "{turn}: {done}");
+    }
+    let autopilot = ("autopilot".to_string(), json!("off"));
+    assert_eq!(sent(&s), [autopilot, ("model".to_string(), json!("fast"))]);
+    let refused = run_on(&s, "t3", "other").await;
+    assert_eq!(
+        refused["reason"],
+        "Fake has no model \"other\". It offers: fast, smart."
+    );
+}
+
+/// Its code is the one other agents use for a missing sign-in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_kiro_cannot_use_is_told_in_its_own_words() {
+    let sentence = "The model 'x' is not available. Please select a different model and try again.";
+    for (program, message, own) in [
+        ("kiro-cli", sentence, true),
+        ("kiro-cli", "Authentication required", false),
+        ("other", sentence, false),
+    ] {
+        let (_dir, entry) = as_program(program);
+        let error = json!({"error": {"code": -32000, "message": message}});
+        let s = boot(
+            json!({"answers": {"session/prompt": error}}),
+            entry,
+            fast_run(),
+        )
+        .await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let failed = s.completed("s1", "t1").await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(
+            failed["reason"] == json!(message),
+            own,
+            "{program}: {failed}"
+        );
+    }
 }
 
 /// Any other agent without models runs on its own, as before.
