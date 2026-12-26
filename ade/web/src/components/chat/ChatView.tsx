@@ -4967,12 +4967,14 @@ export function ChatView({
       />
     ) : null
 
-  const permissionModePanel = approvalSettings.modeNotice ? (
-    <PermissionModeNotice
-      notice={approvalSettings.modeNotice}
-      onDismiss={approvalSettings.dismissModeNotice}
-    />
-  ) : null
+  // It speaks of the mode that shows, so not while none does.
+  const permissionModePanel =
+    approvalSettings.loaded && approvalSettings.modeNotice ? (
+      <PermissionModeNotice
+        notice={approvalSettings.modeNotice}
+        onDismiss={approvalSettings.dismissModeNotice}
+      />
+    ) : null
 
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.

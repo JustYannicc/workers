@@ -20,8 +20,12 @@ const RETRY_MS = [1_000, 2_000, 5_000, 10_000]
 const WATCH_EVERY_MS = 10_000
 const WATCH_FOR_MS = 5 * 60_000
 
-/** Until when, by session: a chat closed and opened again is still watched. */
-const watchedUntil = new Map<string, number>()
+/** Until when, by session: a chat closed and opened again is still watched.
+    `asked` is the mode that may still come, until something is known of it. */
+const watched = new Map<
+  string,
+  { until: number; asked: PermissionMode | null }
+>()
 
 const retryAfter = (tries: number) =>
   RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]
@@ -38,6 +42,7 @@ interface UseApprovalSettingsResult {
   settings: ApprovalSettings
   /** False until the gate has said which mode holds: show none then. */
   loaded: boolean
+  /** Speaks of the mode that shows: only for show while `loaded`. */
   modeNotice: ModeNotice | null
   dismissModeNotice(): void
   /** Why this console may not change the mode; null when it may. */
@@ -118,8 +123,11 @@ export function useApprovalSettings(
     [readOnce],
   )
 
+  // Not when the gate was away for a moment: what was said still counts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each session has its own
+  useEffect(() => setModeNotice(null), [sessionId])
+
   useEffect(() => {
-    setModeNotice(null)
     setLockedReason(null)
     setLoaded(false)
     readRef.current = false
@@ -167,6 +175,13 @@ export function useApprovalSettings(
         } else {
           setSettings(fetched)
         }
+        const mayCome = watched.get(sessionId)
+        if (
+          mayCome?.asked &&
+          mayCome.asked !== fetched.mode &&
+          Date.now() < mayCome.until
+        )
+          setModeNotice({ kind: 'unanswered', asked: mayCome.asked })
         readRef.current = true
         setLoaded(true)
       } catch (err) {
@@ -190,7 +205,8 @@ export function useApprovalSettings(
     let stopped = false
     let answered = true
     const goesOn = () =>
-      !stopped && (!answered || Date.now() < (watchedUntil.get(sessionId) ?? 0))
+      !stopped &&
+      (!answered || Date.now() < (watched.get(sessionId)?.until ?? 0))
     void (async () => {
       if (!goesOn()) return
       while (goesOn()) {
@@ -208,11 +224,13 @@ export function useApprovalSettings(
           continue
         }
         const { mode } = read.settings
+        const mayCome = watched.get(sessionId)
+        if (mayCome?.asked === mode) mayCome.asked = null
         if (mode !== shownRef.current) setModeNotice({ kind: 'late', mode })
         show(read)
       }
       if (stopped) return
-      watchedUntil.delete(sessionId)
+      watched.delete(sessionId)
       setModeNotice((n) => (n?.kind === 'unanswered' ? null : n))
     })()
     return () => {
@@ -235,8 +253,16 @@ export function useApprovalSettings(
         activeRef.current === sessionId && picksRef.current === pick
       // Noted before it is asked for: a chat opened again meanwhile doesn't
       // hear the answer, and watches. An answer heard here ends that.
-      const before = watchedUntil.get(sessionId) ?? 0
-      watchedUntil.set(sessionId, Date.now() + WATCH_FOR_MS)
+      const before = watched.get(sessionId)
+      const mine: { until: number; asked: PermissionMode | null } = {
+        until: Date.now() + WATCH_FOR_MS,
+        asked: mode,
+      }
+      watched.set(sessionId, mine)
+      const putBack = () => {
+        if (before) watched.set(sessionId, before)
+        else watched.delete(sessionId)
+      }
       pendingRef.current += 1
       setModeNotice(null)
       // Optimistic — flip the UI now so the click feels responsive even
@@ -244,12 +270,14 @@ export function useApprovalSettings(
       setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       try {
         const next = await setApprovalMode(sessionId, mode)
+        mine.asked = null
         if (!isLast()) {
           // Stored after a later pick, it may be the one that holds.
           setWatches((n) => n + 1)
           return
         }
-        watchedUntil.set(sessionId, before)
+        putBack()
+        setModeNotice(null)
         setSettings(next)
         // An earlier pick that failed may still be waiting for its read.
         setLoaded(true)
@@ -257,20 +285,27 @@ export function useApprovalSettings(
         console.error('[approval-settings] set_mode failed', err)
         const lost = isUnanswered(err)
         if (lost) setWatches((n) => n + 1)
+        else mine.asked = null
         if (!isLast()) return
-        if (!lost) watchedUntil.set(sessionId, before)
+        if (!lost) {
+          putBack()
+          setModeNotice({ kind: 'refused', reason: errText(err) })
+        }
         // Which mode holds is the gate's to say, not what was shown before.
         setLoaded(false)
         const held = await readUntilAnswered(isLast)
         if (!held) return
         show(held)
-        if (held.settings.mode === mode) return
-        if (lost) {
-          // From now: the answer, or this read, can have taken long.
-          watchedUntil.set(sessionId, Date.now() + WATCH_FOR_MS)
-          setWatches((n) => n + 1)
-          setModeNotice({ kind: 'unanswered', asked: mode })
-        } else setModeNotice({ kind: 'refused', reason: errText(err) })
+        if (held.settings.mode === mode) {
+          mine.asked = null
+          setModeNotice(null)
+        }
+        if (!mine.asked) return
+        // From now: the answer, or this read, can have taken long.
+        mine.until = Date.now() + WATCH_FOR_MS
+        watched.set(sessionId, mine)
+        setWatches((n) => n + 1)
+        setModeNotice({ kind: 'unanswered', asked: mode })
       } finally {
         pendingRef.current -= 1
       }
