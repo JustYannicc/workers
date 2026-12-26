@@ -153,9 +153,10 @@ function Host({
   )
 }
 
-const settle = () =>
+/** All that was due within `ms`, by the test's clock and not the machine's. */
+const settle = (ms = 400) =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(ms)
   })
 
 async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
@@ -201,6 +202,7 @@ async function run(id: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('reduced-motion')
@@ -257,6 +259,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -423,7 +426,7 @@ describe('once the row is gone, with a Context pane', () => {
     if (button()) {
       expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
       // It may give way in a narrow composer: the pane has the folder.
-      expect(button()?.hasAttribute('data-in-pane')).toBe(true)
+      expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
     }
     await openPopup()
     expect(folderEntry() ?? button()).toBeTruthy()
@@ -451,14 +454,13 @@ describe('once the row is gone, with a Context pane', () => {
   it("nor one behind the composer's button, once the pane opens", async () => {
     closePane()
     await open(oldChat)
-    // The new composer has no such button: "Chat options" are its own matter.
-    if (!button()) return
-    await act(async () => button()?.click())
-    await settle()
+    const inComposer = button() !== null
+    await openPopup()
+    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
     await run('folder')
     await settle()
     expect(closed()).toBe(false)
-    expect(button()?.className).toContain('hidden')
+    if (inComposer) expect(button()?.className).toContain('hidden')
     expect(mocks.gone).not.toHaveBeenCalled()
   })
 
@@ -532,6 +534,27 @@ describe('once the row is gone, with a Context pane', () => {
     const drawer = document.querySelector('[data-side-panel-phone]')
     expect(drawer?.contains(document.activeElement)).toBe(true)
     expect(document.activeElement?.hasAttribute('data-branch')).toBe(true)
+    // Closed, it keeps a control that is making a worktree.
+    await act(async () =>
+      drawer
+        ?.querySelector<HTMLElement>('[aria-label="Close the context pane"]')
+        ?.click(),
+    )
+    await settle()
+    expect(drawer?.closest('[hidden]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
+    // A browser takes the focus from what is hidden, and gives it none.
+    // jsdom does neither.
+    await act(async () => (document.activeElement as HTMLElement).blur())
+    const focused: boolean[] = []
+    drawer
+      ?.querySelector('[data-branch]')
+      ?.addEventListener('focus', (event) =>
+        focused.push((event.target as Element).closest('[hidden]') === null),
+      )
+    await run('branch')
+    await settle()
+    expect(focused).toEqual([true])
   })
 })
 
@@ -541,7 +564,7 @@ it('a chat without a Context pane has the folder button', async () => {
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
   // The only way to it, so it stays at any width.
-  expect(button()?.hasAttribute('data-in-pane') ?? false).toBe(false)
+  expect(button()?.hasAttribute('data-folder-in-pane') ?? false).toBe(false)
   await openPopup()
   expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
 })
@@ -597,6 +620,22 @@ describe('once the row is gone, with the Project section hidden', () => {
     const sheet = document.querySelector('[role="dialog"]')
     expect(sheet?.textContent).toContain('Working directory')
     expect(sheet?.querySelector('[data-branch]')).not.toBeNull()
+    // Another page of it, or closed: a control that is making a worktree stays.
+    const press = async (what: string) => {
+      await act(async () =>
+        [...(sheet?.querySelectorAll('button') ?? [])]
+          .find((each) => each.textContent?.includes(what))
+          ?.click(),
+      )
+      await settle()
+    }
+    await press('Working directory')
+    expect(
+      sheet?.querySelector('[aria-label="Back to chat settings"]'),
+    ).not.toBeNull()
+    await press('Close')
+    expect(sheet?.closest('[hidden]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
   })
 })
 
