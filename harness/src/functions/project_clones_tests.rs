@@ -143,8 +143,7 @@ impl Ide {
         let now = self.tick();
         let id = format!("clone-{now}");
         let mut clone = json!({
-            "id": id, "url": ACME, "login_removed": p["url"].as_str().unwrap().contains(":hunter2@"),
-            "path": path,
+            "id": id, "url": ACME, "login_removed": false, "path": path,
             "older_files_later": p["older_files_later"], "state": "running", "revision": 1,
             "stage": "receiving", "percent": 7, "heard_at": now, "started_at": now,
         });
@@ -806,6 +805,33 @@ async fn no_turn_starts_before_the_repository_is_there() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_projects_a_turn_starts_only_where_files_are() {
+    let fake = Fake::new().await;
+    let project = fake.clone("k1").await;
+    let file = fake.deps.cfg().await.projects_file_path.clone();
+    std::fs::write(&file, b"{ not json").unwrap();
+    let at = |name: &str| fake.dir.path().join(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(at("full/src")).unwrap();
+    std::fs::create_dir_all(at("empty")).unwrap();
+    for member in [None, Some(project.id.as_str())] {
+        for root in [at("empty"), at("gone"), at("gone/src")] {
+            let refused = refuse_turn(&fake.deps, member, Some(&root)).await;
+            let refused = refused.unwrap_err();
+            assert_eq!(code(&refused), "projects_unreadable", "{root}");
+            let message = refused.to_string();
+            assert!(
+                message.contains(&root) && message.contains(&file),
+                "{message}"
+            );
+        }
+        for root in [Some(at("full")), None] {
+            let root = root.as_deref();
+            refuse_turn(&fake.deps, member, root).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_from_nothing() {
     let fake = Fake::new().await;
     fake.ide().commit_failure = json!({ "reason": "no_identity", "message": "Git knows no name." });
@@ -1006,6 +1032,7 @@ async fn a_login_in_the_address_is_nowhere_but_that_there_was_one() {
     let first = fake.ask(json!({ "url": url, "key": "k1" })).await.unwrap();
     assert_eq!(first.name, "web");
     assert_eq!(first.clone["login_removed"], true);
+    assert_eq!(first.repository["login_removed"], true);
     let half = fake.moves_on(json!({ "percent": 50 }));
     fake.hears(half).await;
     let stopped = fake.stop(&first.id).await.unwrap();
@@ -1037,8 +1064,10 @@ async fn a_login_in_the_address_is_nowhere_but_that_there_was_one() {
         events,
         listed,
         fake.stored(),
+        fake.calls(ide::CLONE_FN),
     ])
     .to_string();
+    assert_eq!(fake.calls(ide::CLONE_FN)[0]["url"], ACME);
     for word in ["hunter2", "octocat"] {
         assert!(!everything.contains(word), "{word} in {everything}");
     }
@@ -1077,12 +1106,14 @@ async fn the_project_of_the_target_folder_comes_first() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_address_with_half_a_login_goes_nowhere() {
+async fn what_can_be_a_login_goes_nowhere() {
     let fake = Fake::new().await;
     for url in [
         "https://octocat:123/hunter2@github.com/acme/web",
         "ssh://octocat:123/hunter2@github.com/acme/web",
         "octocat:hunter2@github.com/acme/web",
+        "octocat:hunter2",
+        "http://github.com/acme/web?token=hunter2",
     ] {
         let refused = fake
             .ask(json!({ "url": url, "key": "k" }))

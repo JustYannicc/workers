@@ -10,6 +10,7 @@
 mod watch;
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -153,13 +154,16 @@ impl Clones {
 
     /// How a clone stands, for people and clients.
     fn status(&self, unfinished: &Unfinished) -> CloneStatus {
-        self.last(&unfinished.clone_id).unwrap_or_else(|| {
+        let mut status = self.last(&unfinished.clone_id).unwrap_or_else(|| {
             unfinished.status(
                 "unknown",
                 "ide_unavailable",
                 "The `ide` worker does not answer, so nobody knows how far it is.",
             )
-        })
+        });
+        // The worker gets the address without its login.
+        status.login_removed |= unfinished.repository.login_removed;
+        status
     }
 
     /// `project` as clients get it, from what is known.
@@ -384,24 +388,44 @@ async fn waited_for(
     deps: &Deps,
     project_id: Option<&str>,
     root: Option<&str>,
-) -> Option<(String, Unfinished)> {
+) -> Result<Option<(String, Unfinished)>, HarnessError> {
     let file_path = deps.cfg().await.projects_file_path.clone();
-    let document = match deps.projects.list(&file_path).await {
-        Ok(document) => document,
-        Err(error) => {
-            tracing::warn!(%error, "projects store unreadable; no clone is looked for");
-            return None;
-        }
-    };
+    let document = deps.projects.list(&file_path).await?;
     let projects = &document.projects;
     let own = projects
         .iter()
         .find(|project| Some(project.id.as_str()) == project_id);
     let here = root.and_then(|root| project_of(root, projects));
-    [own, here]
-        .into_iter()
-        .flatten()
-        .find_map(|project| Some((project.name.clone(), Unfinished::of(project)?)))
+    let mut both = [own, here].into_iter().flatten();
+    Ok(both.find_map(|project| Some((project.name.clone(), Unfinished::of(project)?))))
+}
+
+/// Without the projects, the folder says whether its repository can still be
+/// on its way: a clone's folder gets its name last, so one with something in it
+/// has its files. A turn there goes on, whatever became of the projects file.
+async fn refuse_without_files(
+    root: Option<&str>,
+    unreadable: HarnessError,
+) -> Result<(), HarnessError> {
+    tracing::warn!(error = %unreadable, "projects store unreadable; a turn goes by its folder");
+    let Some(root) = root else {
+        return Ok(());
+    };
+    let has_files = match tokio::fs::read_dir(root).await {
+        Ok(mut entries) => !matches!(entries.next_entry().await, Ok(None)),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    };
+    if has_files {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        "projects_unreadable",
+        format!(
+            "There is nothing in {root}, and nobody can tell whether a repository is still being \
+             cloned to it: {unreadable}. Repair that file, then send this again."
+        ),
+        json!({ "folder": root }),
+    ))
 }
 
 /// Refuses a turn in a project whose repository isn't there: of a
@@ -412,13 +436,17 @@ pub async fn refuse_turn(
     project_id: Option<&str>,
     root: Option<&str>,
 ) -> Result<(), HarnessError> {
-    let Some((_, waiting)) = waited_for(deps, project_id, root).await else {
-        return Ok(());
+    let waiting = match waited_for(deps, project_id, root).await {
+        Ok(Some((_, waiting))) => waiting,
+        Ok(None) => return Ok(()),
+        Err(error) => return refuse_without_files(root, error).await,
     };
     // The event that it is done can have been lost.
     let _ = ask(deps, std::slice::from_ref(&waiting), MOMENT_MS).await;
-    let Some((name, waiting)) = waited_for(deps, project_id, root).await else {
-        return Ok(());
+    let (name, waiting) = match waited_for(deps, project_id, root).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(()),
+        Err(error) => return refuse_without_files(root, error).await,
     };
     let status = deps.clones.status(&waiting);
     let message = match status.state.as_str() {

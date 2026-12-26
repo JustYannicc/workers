@@ -31,6 +31,31 @@ fn every_way_to_write_it_is_the_same_repository() {
     assert_eq!(read("host:web.git").names(), ["web"]);
 }
 
+/// The same list as for the `ide` worker, which clones what it is sent.
+#[test]
+fn it_is_sent_on_as_the_ide_worker_reads_it_and_without_a_login() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        typed: String,
+        cloned: Option<String>,
+        #[serde(default)]
+        login_removed: bool,
+    }
+    let list = include_str!("../../../ide/tests/fixtures/repository-addresses.json");
+    let cases: Vec<Case> = serde_json::from_str(list).unwrap();
+    for case in cases {
+        let typed = &case.typed;
+        let address = Address::read(typed);
+        let sent = address.as_ref().map(Address::without_login);
+        assert_eq!(sent, case.cloned.as_deref(), "{typed}");
+        let Some(address) = address else { continue };
+        assert_eq!(address.login_removed, case.login_removed, "{typed}");
+        let again = read(address.without_login());
+        assert_eq!(again.without_login(), address.without_login(), "{typed}");
+        assert!(again.same_as(&address) && !again.login_removed, "{typed}");
+    }
+}
+
 #[test]
 fn what_follows_the_path_is_no_part_of_the_repository() {
     let web = read("ssh://git@example.com/acme/web");

@@ -38,13 +38,12 @@ pub async fn clone(
     let home = projects::home_dir();
     let home = home.as_deref();
     let stored = stored(deps).await?;
-    let address = Address::read(&request.url);
-    // Part of it can be a login: it goes nowhere.
-    if address.is_none() && request.url.contains('@') {
+    // Part of what can't be read can be a login: it goes nowhere.
+    let Some(address) = Address::read(&request.url) else {
         return Err(IdeError::no_address().told(CLONING));
-    }
+    };
     if let Some(project) = with_key(&stored, key) {
-        check_same_repository(project, address.as_ref())?;
+        check_same_repository(project, &address)?;
         return answered(deps, project.clone()).await;
     }
     let name = request.name.as_deref();
@@ -52,19 +51,14 @@ pub async fn clone(
     let color = request.color.as_deref();
     let color = color.map(projects::validate_color).transpose()?;
 
-    // What names a folder; whether it is an address is for the ide worker.
-    let called = address.as_ref().map(Address::name);
-    let called = called.as_deref().unwrap_or("repository");
     let (goal, parent) = match request.path.as_deref() {
         Some(path) => (projects::normalize_folder(path, home)?, None),
         None => {
             let parent = projects_folder(deps, home).await?;
-            (inside(&parent, folder_name(called)), Some(parent))
+            (inside(&parent, folder_name(&address.name())), Some(parent))
         }
     };
-    if let Some(address) = &address
-        && let Some(project) = having(&stored, address, &goal).await
-    {
+    if let Some(project) = having(&stored, &address, &goal).await {
         if project.folders.contains(&goal) && !(request.second_copy && parent.is_some()) {
             return answered(deps, project).await;
         }
@@ -94,24 +88,20 @@ pub async fn clone(
             vec![goal]
         }
     };
-    let names = match (&name, &address) {
-        (Some(name), _) => vec![name.clone()],
-        (None, Some(address)) => address.names(),
-        (None, None) => vec![called.to_string()],
-    };
+    let names = name.map_or_else(|| address.names(), |name| vec![name]);
     let mut adding = Adding {
         names,
         color,
         folder: String::new(),
         repository: Repository {
             key: Some(key.to_string()),
-            login_removed: address.is_some_and(|address| address.login_removed),
+            login_removed: address.login_removed,
             ..Repository::default()
         },
     };
 
     let asked = Instant::now();
-    let started = match start(deps, &request, key, &goals, parent.as_deref()).await? {
+    let started = match start(deps, &request, &address, key, &goals, parent.as_deref()).await? {
         Start::Begun(started) => *started,
         // It is there already: a project like any other.
         Start::HereAlready(folder) => {
@@ -172,6 +162,7 @@ enum Start {
 async fn start(
     deps: &Deps,
     request: &ProjectCloneRequest,
+    address: &Address,
     key: &str,
     goals: &[String],
     parent: Option<&str>,
@@ -180,7 +171,7 @@ async fn start(
     let mut last = IdeError::Missing;
     for goal in goals {
         let wanted = ide::Wanted {
-            url: request.url.clone(),
+            url: address.without_login().to_string(),
             path: goal.clone(),
             key: key.to_string(),
             older_files_later: request.older_files_later,

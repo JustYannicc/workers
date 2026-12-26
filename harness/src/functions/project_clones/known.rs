@@ -59,14 +59,10 @@ async fn with_origin(projects: Vec<Project>, address: Address, until: Instant) -
 }
 
 /// Refuses a key that made the project of another repository.
-pub fn check_same_repository(
-    project: &Project,
-    address: Option<&Address>,
-) -> Result<(), HarnessError> {
+pub fn check_same_repository(project: &Project, address: &Address) -> Result<(), HarnessError> {
     let url = Repository::of(project).and_then(|repository| repository.url);
-    let known = url.as_deref().and_then(Address::read);
-    match (known, address) {
-        (Some(known), Some(address)) if !known.same_as(address) => Err(HarnessError::rejected(
+    match url.as_deref().and_then(Address::read) {
+        Some(known) if !known.same_as(address) => Err(HarnessError::rejected(
             "key_used",
             "This key belongs to the project of another repository.",
             json!({ "project_id": project.id, "project_name": project.name }),

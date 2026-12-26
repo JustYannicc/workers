@@ -129,11 +129,14 @@ pub enum IdeError {
 }
 
 impl IdeError {
-    /// What it says to a text that is no address, for one it need not see.
+    /// As it says it to a text that is no address. It never sees such a text,
+    /// which can be a login.
     pub fn no_address() -> Self {
         Self::Refused {
             code: "S210".into(),
-            message: "that is not the address of a repository".into(),
+            message: "that is not an address a repository can be cloned from. Use one with https \
+                      or ssh, git@host:path, or owner/name for GitHub"
+                .into(),
         }
     }
 
@@ -225,9 +228,10 @@ fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, IdeError> {
     })
 }
 
-/// What [`clone`] is asked for. Not `Debug`: the address can hold a login.
-#[derive(Clone, Serialize)]
+/// What [`clone`] is asked for.
+#[derive(Debug, Clone, Serialize)]
 pub struct Wanted {
+    /// Without a login: this goes through the engine, which can keep it.
     pub url: String,
     pub path: String,
     pub key: String,

@@ -1463,8 +1463,9 @@ stored at once, and stays when the clone fails.
   repository's name, without dots in front, in the Chat setting
   `projects_folder` (default: the home folder).
 - **The address:** `https://…`, `ssh://…`, `git@host:path`, a page of the
-  repository, or `owner/name` for GitHub. One with an `@` where only a login
-  has it is refused here (`ide_refused`, `ide_code: S210`) and goes nowhere.
+  repository, or `owner/name` for GitHub. The `ide` worker gets it without the
+  login it had. What can't be read is refused here (`ide_refused`, `ide_code:
+  S210`) and goes nowhere, as part of it can be a login.
 - **Its name:** `name`, else the repository's; when a project has that,
   `owner/name`, then a number. A `name` that is taken is refused
   (`name_taken`) before anything begins.
@@ -1505,7 +1506,9 @@ the repository's new name.
 retry are refused with `clone_unfinished { project_id, project_name, clone }`, in
 every harness, for a conversation of the project and for one that works in its
 folders. Nothing of the message is stored. The folder the clone goes to cannot be
-taken out of the project either.
+taken out of the project either. While the projects file can't be read, the
+folder decides: a turn starts where files are, and is refused with
+`projects_unreadable { folder }` in one that is empty or not there.
 
 `stop-clone` ends it and deletes what was fetched; `retry-clone` starts it again
 from the beginning, and leaves one that is under way alone. Both answer

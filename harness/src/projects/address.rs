@@ -1,7 +1,8 @@
 //! Which repository an address leads to, for names and to find one that is
 //! here already. It is read as the `ide` worker reads it
 //! (`ide/src/repository/address.rs`), so that both mean the same repository.
-//! Whether it can be cloned, and why not, is that worker's to say.
+//! Both are tested with `ide/tests/fixtures/repository-addresses.json`. It is
+//! read here too as a login in it must not leave the harness.
 
 use std::fs;
 use std::io::Read;
@@ -23,6 +24,8 @@ const NOT_PLAIN: &AsciiSet = &CONTROLS.add(b'\\');
 pub struct Address {
     host: String,
     path: String,
+    /// As it is cloned, without a login.
+    clean: String,
     /// The text had a login, which is not used.
     pub login_removed: bool,
 }
@@ -107,7 +110,8 @@ impl Address {
         if path.contains('@') {
             return None;
         }
-        Self::checked(host, &path, login)
+        let clean = format!("https://{host}{}/{path}", port(&url));
+        Self::checked(host, &path, clean, login)
     }
 
     fn ssh(rest: &str) -> Option<Self> {
@@ -115,8 +119,12 @@ impl Address {
         let login = url.password().is_some()
             || !matches!(url.username(), "" | "git")
             || url.query().is_some();
+        let host = url.host_str()?;
         // Without what follows a `?` or `#`.
-        Self::checked(url.host_str()?, url.path(), login)
+        let path = url.path().trim_matches('/');
+        let user = git_user(url.username());
+        let clean = format!("ssh://{user}{host}{}/{path}", port(&url));
+        Self::checked(host, path, clean, login)
     }
 
     fn short(text: &str) -> Option<Self> {
@@ -130,10 +138,13 @@ impl Address {
                 return None;
             }
         }
-        Self::checked(host, path, !matches!(user, "" | "git"))
+        // A `/` in front is not the login's own folder.
+        let to = path.trim_end_matches('/');
+        let clean = format!("{}{}:{to}", git_user(user), lower(host));
+        Self::checked(host, path, clean, !matches!(user, "" | "git"))
     }
 
-    fn checked(host: &str, path: &str, login_removed: bool) -> Option<Self> {
+    fn checked(host: &str, path: &str, clean: String, login_removed: bool) -> Option<Self> {
         let path = path.trim_matches('/');
         // Brackets and colons as in `[::1]`.
         let known = |c: char| c.is_ascii_alphanumeric() || ".-_[]:".contains(c);
@@ -156,6 +167,7 @@ impl Address {
         let address = Self {
             host: lower(host),
             path: path.to_string(),
+            clean,
             login_removed,
         };
         (!matches!(address.name().as_str(), "" | "." | "..")).then_some(address)
@@ -163,6 +175,11 @@ impl Address {
 
     pub fn same_as(&self, other: &Self) -> bool {
         self.host == other.host && lower(&self.path) == lower(&other.path)
+    }
+
+    /// What to clone, for others: it never has the login the text had.
+    pub fn without_login(&self) -> &str {
+        &self.clean
     }
 
     /// The repository's own name, as people read it.
@@ -185,10 +202,21 @@ impl Address {
     }
 }
 
+fn port(url: &Url) -> String {
+    url.port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default()
+}
+
+/// The user every service has for this is no login.
+fn git_user(user: &str) -> &'static str {
+    if user == "git" { "git@" } else { "" }
+}
+
 /// `octocat:123/ab#c@host`: a login that reads like a host with a port, as it
-/// has a `/`, `?` or `#` in it. `rest` is what follows `://`, as it was typed.
+/// has a `/`, `\`, `?` or `#` in it. `rest` is what follows `://`, as it was typed.
 fn is_half_a_login(rest: &str) -> bool {
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
     let (front, after) = rest.split_at(end);
     let is_a_host = front.contains('.') && !front.contains(':');
     !front.contains('@') && after.contains('@') && !is_a_host
