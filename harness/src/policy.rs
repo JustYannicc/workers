@@ -816,10 +816,12 @@ pub fn find_asks_in_payloads(
             continue;
         };
         let contract = contract(call).unwrap_or_default();
-        if declares(&contract, &contract, "needs_human", &mut Vec::new()) {
+        let some =
+            |test: &dyn Fn(&Value) -> bool| some_part(&contract, &contract, test, &mut Vec::new());
+        if some(&|part| !part["properties"]["needs_human"].is_null()) {
             continue;
         }
-        if contract["additionalProperties"] == false
+        if some(&|part| part["additionalProperties"] == false)
             && let Value::Object(arguments) = &mut call.arguments
         {
             arguments.remove("needs_human");
@@ -829,11 +831,16 @@ pub fn find_asks_in_payloads(
     }
 }
 
-/// Whether the object `schema` describes has the property `name`, declared by
-/// itself, by a part it is composed of or by a definition in `root` it refers to.
-/// `seen` are the references followed already.
-fn declares<'a>(root: &'a Value, schema: &'a Value, name: &str, seen: &mut Vec<&'a str>) -> bool {
-    if !schema["properties"][name].is_null() {
+/// Whether `test` holds for `schema` itself, for a part it is composed of or for
+/// a definition in `root` it refers to. `seen` are the references followed
+/// already.
+fn some_part<'a>(
+    root: &'a Value,
+    schema: &'a Value,
+    test: &dyn Fn(&Value) -> bool,
+    seen: &mut Vec<&'a str>,
+) -> bool {
+    if test(schema) {
         return true;
     }
     if let Some(reference) = schema["$ref"].as_str()
@@ -841,7 +848,7 @@ fn declares<'a>(root: &'a Value, schema: &'a Value, name: &str, seen: &mut Vec<&
     {
         seen.push(reference);
         let target = reference.strip_prefix('#').and_then(|at| root.pointer(at));
-        if target.is_some_and(|target| declares(root, target, name, seen)) {
+        if target.is_some_and(|target| some_part(root, target, test, seen)) {
             return true;
         }
     }
@@ -849,7 +856,7 @@ fn declares<'a>(root: &'a Value, schema: &'a Value, name: &str, seen: &mut Vec<&
         .iter()
         .filter_map(|key| schema[*key].as_array())
         .flatten()
-        .any(|part| declares(root, part, name, seen))
+        .any(|part| some_part(root, part, test, seen))
 }
 
 /// Native tool name to the `(namespace, id)` it calls, for every tool not
@@ -1579,10 +1586,17 @@ mod tests {
         };
         let whole = json!({ "to": "a", "needs_human": "why" });
         let strict = json!({ "properties": { "to": {} }, "additionalProperties": false });
-        assert_eq!(
-            found(Some(strict)),
-            (Some("why".into()), json!({ "to": "a" }))
-        );
+        for refuses_others in [
+            strict.clone(),
+            json!({ "oneOf": [strict, { "properties": { "id": {} }, "additionalProperties": false }] }),
+            json!({ "$ref": "#/definitions/Send", "definitions": { "Send": strict } }),
+        ] {
+            assert_eq!(
+                found(Some(refuses_others.clone())),
+                (Some("why".into()), json!({ "to": "a" })),
+                "{refuses_others}"
+            );
+        }
         assert_eq!(
             found(Some(json!({ "properties": { "to": {} } }))),
             (Some("why".into()), whole.clone())
