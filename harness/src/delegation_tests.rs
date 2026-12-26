@@ -7,7 +7,7 @@ use crate::child_report::{Mode, Report};
 use crate::functions::ext_turn::tests::Stack;
 use crate::functions::ext_turn::{ExtTurnRecord, ReportKind, ReportStatus, TurnReportRequest};
 use crate::types::turn::TurnStatus;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const REGISTRY: [&str; 4] = [
     "cc::harness::describe",
@@ -474,14 +474,14 @@ async fn an_effort_needs_the_harnesss_effort_control() {
 /// and what it adds is typed there too: it passes the same check as the task.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_adds_to_a_task_for_another_harness_and_is_checked_like_it() {
-    let hooked = |added: &str| {
+    let hooked = |added: Value| {
         let answer = json!({ "mutations": { "append_task": added } });
         async move {
             let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
             on(stack, describe(true, true)).await
         }
     };
-    let stack = hooked("Run the linter.").await;
+    let stack = hooked(json!("Run the linter.")).await;
     let message = json!({ "role": "custom", "custom_type": "x", "timestamp": 1,
         "content": [{ "type": "text", "text": "Fix the form." }] });
     started(spawn(&stack, task(json!({ "task": message }))).await);
@@ -493,8 +493,14 @@ async fn a_hook_adds_to_a_task_for_another_harness_and_is_checked_like_it() {
     assert!(opening.contains("Fix the form."), "{opening}");
     assert!(opening.contains("Run the linter."), "{opening}");
 
-    let stack = hooked("red: \u{1b}[31mno").await;
+    let stack = hooked(json!("red: \u{1b}[31mno")).await;
     refusal(spawn(&stack, task(json!({}))).await);
+    nothing_started(&stack);
+
+    // Not text: the sub-agent doesn't start without it.
+    let stack = hooked(json!([{ "type": "text", "text": "Run the linter." }])).await;
+    let message = refusal(spawn(&stack, task(json!({}))).await);
+    assert!(message.contains("must be a string"), "{message}");
     nothing_started(&stack);
 }
 
