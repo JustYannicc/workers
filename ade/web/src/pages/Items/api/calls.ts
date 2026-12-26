@@ -54,9 +54,11 @@ const CODES: readonly ProblemCode[] = [
   'half_done',
   'merge_unknown',
   'offline',
+  'changed',
 ]
 
-const CODE_FIRST = new RegExp(`\\b(${CODES.join('|')}): `)
+/** At the start or behind the engine's own words: "has changed: …" is none. */
+const CODE_FIRST = new RegExp(`(?:^|: )(${CODES.join('|')}): `)
 
 const codeOf = (error: unknown): string | null => {
   const code = (error as { code?: unknown } | null)?.code

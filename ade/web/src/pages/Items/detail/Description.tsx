@@ -24,7 +24,7 @@ export function Description() {
           value={from}
           label="Description"
           busy={!!busy}
-          changed={body.value !== from}
+          now={body.value}
           allowEmpty
           onCancel={() => setFrom(null)}
           onSave={(text) =>

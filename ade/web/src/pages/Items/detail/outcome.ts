@@ -226,6 +226,16 @@ export function outcomeOf({
       text: 'It goes into another branch now, so nothing was done. Look at it, then decide again.',
       problem,
     }
+  // The worker's words are for whoever calls it, not for whoever typed.
+  if (problem.code === 'changed' && !shows)
+    return {
+      became: 'refused',
+      text:
+        action.action === 'edit'
+          ? 'Somebody has changed this text meanwhile, so yours was not saved. It is still here: look at theirs, then save again.'
+          : 'Somebody has changed this text meanwhile, so nothing was done. Read it again, then decide.',
+      problem,
+    }
   if (isHalf && sent.length > 0 && !(isWords && shows))
     return {
       became: 'unsure',

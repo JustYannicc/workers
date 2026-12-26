@@ -97,6 +97,8 @@ export type ProblemCode =
   | 'merge_unknown'
   /** No connection was made: nothing was sent. */
   | 'offline'
+  /** The text says something else by now: nothing was written over it. */
+  | 'changed'
 
 export interface Problem {
   code: ProblemCode

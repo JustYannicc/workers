@@ -7,7 +7,7 @@ export function TextEditor({
   value,
   label,
   busy,
-  changed = false,
+  now,
   allowEmpty = false,
   onSave,
   onCancel,
@@ -15,13 +15,14 @@ export function TextEditor({
   value: string
   label: string
   busy: boolean
-  /** Somebody else has changed it since it was opened here. */
-  changed?: boolean
+  /** What it says by now, also when somebody else has changed it. */
+  now: string
   allowEmpty?: boolean
   onSave: (text: string) => void
   onCancel: () => void
 }) {
   const [text, setText] = useState(value)
+  const isChanged = now !== value && now !== text
   const ready = !busy && text !== value && (allowEmpty || !!text.trim())
   return (
     <form
@@ -45,11 +46,24 @@ export function TextEditor({
           onCancel()
         }}
       />
-      {changed ? (
-        <p role="status" className="text-xs text-warn-strong">
-          Somebody has changed this text since you opened it. Saving replaces
-          theirs.
-        </p>
+      {isChanged ? (
+        <div className="space-y-1 text-xs">
+          <p role="status" className="text-warn-strong">
+            Somebody has changed this text since you opened it. Saving replaces
+            theirs.
+          </p>
+          <details>
+            <summary className="cursor-pointer text-ink-faint hover:text-ink">
+              Show theirs
+            </summary>
+            <p
+              dir="auto"
+              className="mt-1 max-h-60 overflow-y-auto rounded-md border border-border p-2 whitespace-pre-wrap wrap-anywhere"
+            >
+              {now || 'It is empty now.'}
+            </p>
+          </details>
+        </div>
       ) : null}
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>

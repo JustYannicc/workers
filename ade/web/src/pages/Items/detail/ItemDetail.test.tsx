@@ -180,6 +180,51 @@ it('keeps the commit on the screen until the newer one is loaded', async () => {
   expect(dialog()).toContain(NEWER.slice(0, 7))
 })
 
+it('keeps what was typed when somebody else changed the description', async () => {
+  const says = (value: string) =>
+    answerWith({
+      body: { markup: 'markdown', value },
+      can: [
+        act('edit', {
+          input: { number: 12, was: value },
+          needs: [{ field: 'body', name: 'Description', required: false }],
+        }),
+      ],
+    })
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  const field = () => document.querySelector('textarea') as HTMLTextAreaElement
+  await settle(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(field(), 'It reads the plan twice.')
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  calls.runAction.mockRejectedValueOnce(
+    new Error('invocation_failed: changed: It is not what `was` says.'),
+  )
+  answer = says('It reads the plan aloud.')
+  await press('Save')
+  await wait()
+  expect(text()).toContain('yours was not saved')
+  expect(text()).not.toContain('may have been done')
+  expect(text()).not.toContain('`was`')
+  expect(field().value).toBe('It reads the plan twice.')
+  expect(document.querySelector('details')?.textContent).toContain(
+    'It reads the plan aloud.',
+  )
+
+  // Saved again it is over theirs, which was seen.
+  answer = says('It reads the plan twice.')
+  await press('Save')
+  await wait()
+  expect(calls.runAction.mock.lastCall?.[0].input.was).toBe(
+    'It reads the plan aloud.',
+  )
+  expect(document.querySelector('textarea')).toBeNull()
+})
+
 it('keeps what is there when a refresh fails, and says so', async () => {
   await open(answerWith({ talk: [said('one')] }))
   answer = Object.assign(new Error('Harbor does not answer.'), {

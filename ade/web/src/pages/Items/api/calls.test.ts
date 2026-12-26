@@ -23,6 +23,15 @@ it('reads the code a message begins with, also behind the engine’s own words',
   ).toEqual({ code: 'head_moved', message: 'Somebody pushed.' })
 })
 
+it('knows a text that somebody else has changed for a refusal', () => {
+  const refused = new Error('invocation_failed: changed: Nothing was written.')
+  expect(problemOf(refused).code).toBe('changed')
+  expect(gotNoAnswer(refused)).toBe(false)
+  // The same word in a sentence is no code.
+  const said = 'The connection has changed: try again.'
+  expect(problemOf(new Error(said)).message).toBe(said)
+})
+
 it('takes no code out of the middle of a sentence', () => {
   const message = 'The branch was not_found in this list'
   expect(problemOf(new Error(message))).toEqual({
