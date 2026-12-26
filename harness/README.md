@@ -1519,7 +1519,8 @@ Its `new_chats` is `{ mode: "inherit" }` (the default: the Chat settings'
 model its new chats start with; any other value is `bad_setting` with the
 `field` (`new_chats.mode`, `new_chats.default`). One this harness cannot read is
 kept as written until an update sets it, and does not count as `inherit`: a send
-that needs it fails with `default_model_unavailable`.
+that needs it fails with `default_model_unavailable`, and one that names another
+harness starts on that harness's own model.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1642,8 +1643,8 @@ script's, only a default on iii counts, and without one it fails as it does
 without any default. Its options count where the send names none; one the
 model does not have is left out. A side chat, a sub-agent, a fork, an imported
 chat and one that has messages or had a turn get none. When a default is set
-and none can run, the send fails with `default_model_unavailable`, which names
-the model and why; without any default it fails as before. A harness that is
+and none can run, the send fails with `default_model_unavailable`, which says
+why and names the model, unless the setting cannot be read; without any default it fails as before. A harness that is
 there and does not answer is not passed over: the send says so.
 
 An agent's mode decides what it asks before it acts, so it is set through the
