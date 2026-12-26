@@ -2443,7 +2443,8 @@ fn active_path<'a, T: PathNode>(
 /// strips the heavy parts of a message inside a collapsed run (see
 /// `pagination::elide_message`); the flag on the wire tells the reader the
 /// entry is a placeholder to fetch later, never a message that was that
-/// small. A `brief` stands in for what it is made of.
+/// small. With a `brief`, the result's content and details are left out and
+/// the brief goes in their place.
 fn tail_item(
     entry: &SessionEntry,
     elide: bool,
@@ -3122,7 +3123,8 @@ mod tests {
         assert!(store.update.lock().unwrap().is_none(), "the update ran");
     }
 
-    /// The last step of a run came whole, however long; an opened run too.
+    /// Without `brief_results` the last step of a run comes whole, however long
+    /// its results are, and so does a run that is read by `messages_range`.
     #[tokio::test]
     async fn long_results_come_as_briefs_to_who_asks_for_them() {
         let dir = tempfile::tempdir().expect("tempdir");

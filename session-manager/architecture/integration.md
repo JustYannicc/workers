@@ -305,8 +305,9 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
 // function_call_id + is_error with content: [] and details: null.
 //
 // brief_results names functions whose long results the caller can do without.
-// Such a result, when it is over 2 kB and did not fail, is `elided` too where
-// it would have come whole, with a `brief`: its content and details with texts
+// Such a result, when it is over 2 kB, did not fail and is at most half as
+// long that way, is `elided` too where it would have come whole, with a
+// `brief`: its content and details with texts
 // cut to their first and last line, lists at their length with the first 20
 // items and failed ones, images without data. It is what a one-line row reads
 // an exit code or a count from; `bytes` is the size of the whole result.
