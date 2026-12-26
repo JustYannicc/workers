@@ -315,8 +315,10 @@ export const writes: Record<string, Write> = {
     say(id, [tell(id, 'turned off auto-merge')], {}, { autoMerge: false })
     return { id }
   },
-  [`${PULL}::ready`]: setState('open', 'marked it as ready for review'),
-  [`${PULL}::draft`]: setState('draft', 'made it a draft'),
+  [`${PULL}::ready`]: (input) =>
+    input.undo
+      ? setState('draft', 'made it a draft')(input)
+      : setState('open', 'marked it as ready for review')(input),
   [`${PULL}::close`]: setState('closed', 'closed it'),
   [`${PULL}::reopen`]: setState('open', 'opened it again'),
   [`${PULL}::update-branch`]: ({ id, head_sha }) => {

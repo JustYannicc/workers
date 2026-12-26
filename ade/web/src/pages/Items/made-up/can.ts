@@ -225,7 +225,7 @@ function ofPull(item: Item, detail: Detail): ItemAction[] {
   all.push(
     item.state.category === 'draft'
       ? act('ready', `${PULL}::ready`, { id })
-      : act('draft', `${PULL}::draft`, { id }),
+      : act('draft', `${PULL}::ready`, { id, undo: true }),
     act('update_branch', `${PULL}::update-branch`, seen, {
       blocked:
         item.merge?.state === 'conflict'
