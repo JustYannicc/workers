@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FolderPlus,
   Keyboard,
   LayoutGrid,
   type LucideIcon,
@@ -26,11 +27,17 @@ import {
   Sun,
   X,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import {
+  AddProjectPage,
+  type AddProjectPageHandle,
+} from '@/components/projects/add-project/AddProjectPage'
+import { useAddProjectHost } from '@/components/projects/add-project/use-add-project-host'
+import { ProjectCloneToastCoordinator } from '@/components/projects/ProjectCloneToastCoordinator'
 import {
   RegistrySearch,
   useRegistryProviders,
@@ -153,6 +160,12 @@ export interface PaletteWorkspace {
   focusPane: (delta: 1 | -1) => void
 }
 
+export interface PalettePage {
+  page: 'add-project'
+  /** The unsent chat a project is being picked for. */
+  chatId?: string
+}
+
 export interface PaletteHostProps {
   /** Owned by `App`, which dispatches `palette.toggle` from the keybinding
    *  registry and hands the phone header the same opener. */
@@ -166,6 +179,9 @@ export interface PaletteHostProps {
   onThemeChange: (theme: 'light' | 'dark') => void
   /** Text the palette opens with this time (`#` for files). */
   initialQuery?: string
+  /** The page it shows instead of its search. */
+  page?: PalettePage | null
+  onPageChange?: (page: PalettePage | null) => void
 }
 
 export function PaletteHost({
@@ -178,11 +194,14 @@ export function PaletteHost({
   theme,
   onThemeChange,
   initialQuery,
+  page = null,
+  onPageChange,
 }: PaletteHostProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
   const { conversations, select, active, backend, presentProviders } =
     useConversationsCtx()
   const live = backend.id === 'real'
+  const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -436,6 +455,21 @@ export function PaletteHost({
           requestChatDialog('new-chat')
         },
       },
+      ...(live && onPageChange
+        ? [
+            {
+              id: 'action:add-project',
+              kind: 'action',
+              title: 'Add project',
+              detail: 'Open a folder or clone a repository',
+              keywords: [...(keybinding('project.add').keywords ?? [])],
+              shortcut: bindingsFor('project.add', platform)[0],
+              icon: FolderPlus,
+              keepOpen: true,
+              run: () => onPageChange({ page: 'add-project' }),
+            } satisfies PaletteEntry,
+          ]
+        : []),
       {
         id: 'action:settings',
         kind: 'action',
@@ -545,14 +579,45 @@ export function PaletteHost({
     chromiumMissing,
     presentProviders,
     registryProviders,
+    live,
+    onPageChange,
   ])
+  const closePalette = () => {
+    onOpenChange(false)
+    onPageChange?.(null)
+  }
+  const addProject = useAddProjectHost({
+    live,
+    chatId: page?.chatId,
+    screenOptions,
+    openScreen,
+    openChat,
+    openWorker,
+    onClose: closePalette,
+    onExit: () => onPageChange?.(null),
+  })
 
   return (
     <>
       <ModelLibraryHost />
+      <ProjectCloneToastCoordinator
+        enabled={live}
+        onOpenProject={addProject.openExistingProject}
+      />
       <CommandPalette
         open={open}
-        onClose={() => onOpenChange(false)}
+        onClose={closePalette}
+        page={
+          open && page
+            ? {
+                label: 'Add project',
+                content: (
+                  <AddProjectPage ref={addProjectPage} {...addProject.host} />
+                ),
+                onEscape: () => addProjectPage.current?.back(),
+              }
+            : null
+        }
         registryNotice={
           live &&
           (registry.manualReason || registry.error || registry.searching) ? (

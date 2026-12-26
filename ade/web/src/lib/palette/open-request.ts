@@ -6,6 +6,10 @@
 
 export interface PaletteOpenRequest {
   query?: string
+  /** Open on this page instead of the search. */
+  page?: 'add-project'
+  /** The unsent chat a project is being picked for; it moves to the new one. */
+  chatId?: string
 }
 
 type Listener = (request: PaletteOpenRequest) => void

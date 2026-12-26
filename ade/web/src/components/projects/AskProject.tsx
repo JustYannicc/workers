@@ -41,6 +41,7 @@ import {
   placeGroups,
   placeWasChosen,
 } from '@/lib/new-chat-places'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import type { Conversation } from '@/types/chat'
 
@@ -273,6 +274,19 @@ export function AskProject({
     if (composerId !== null) requestComposerFocus(composerId)
   }
 
+  /** What was pasted here is kept, and the chat moves once it has a project. */
+  const addProject = () => {
+    const { chatId } = asked
+    if (chatId === null) {
+      setOpen(false)
+      if (hasPasted(pasted)) onStartAnother({ noProject: false, ...pasted })
+    } else answer(null)
+    requestPaletteOpen({
+      page: 'add-project',
+      ...(chatId === null ? {} : { chatId }),
+    })
+  }
+
   // The pane goes away with the list open: what was pasted does not. A moment
   // later, because its composer is still registered while it goes away too.
   const unsaved = useRef<() => void>(() => {})
@@ -322,6 +336,7 @@ export function AskProject({
           query={query}
           onQueryChange={setQuery}
           onChoose={answer}
+          onAddProject={addProject}
           onPaste={onPaste}
           status={
             hasPasted(pasted) ? 'What you pasted goes into your message.' : null

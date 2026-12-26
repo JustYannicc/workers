@@ -7,7 +7,7 @@
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  */
 import { Autocomplete } from '@base-ui/react/autocomplete'
-import { FolderX, Search } from '@iii-workers/icons'
+import { FolderPlus, FolderX, Search } from '@iii-workers/icons'
 import {
   type ClipboardEventHandler,
   type ReactNode,
@@ -31,6 +31,8 @@ interface ProjectChoicesProps {
   query: string
   onQueryChange: (query: string) => void
   onChoose: (place: NewChatPlace) => void
+  /** The last row, whatever is typed. */
+  onAddProject: () => void
   onPaste: ClipboardEventHandler<HTMLInputElement>
   /** A line under the field, read out when it changes. */
   status?: ReactNode
@@ -47,6 +49,7 @@ export function ProjectChoices({
   query,
   onQueryChange,
   onChoose,
+  onAddProject,
   onPaste,
   status,
   escapeLabel,
@@ -96,8 +99,14 @@ export function ProjectChoices({
           onPaste={onPaste}
           {...(lights ? {} : { 'aria-activedescendant': undefined })}
           onKeyDown={(event) => {
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               setReached(true)
+              // The first press only shows the row that is chosen already.
+              if (!lights) {
+                event.preventDefault()
+                event.preventBaseUIHandler()
+              }
+            }
             if (event.key === 'Enter' && !lights) {
               event.preventDefault()
               event.preventBaseUIHandler()
@@ -153,6 +162,30 @@ export function ProjectChoices({
               </Autocomplete.Collection>
             </Autocomplete.Group>
           ))}
+          <Autocomplete.Item
+            value="add-project"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onAddProject}
+            className={rowClass(lights, phone)}
+          >
+            <FolderPlus
+              aria-hidden
+              className="size-4 shrink-0 text-ink-faint"
+            />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span
+                className={cn(
+                  'truncate text-foreground',
+                  phone ? 'text-base' : 'text-sm',
+                )}
+              >
+                Add project
+              </span>
+              <span className="truncate text-xs text-muted-foreground">
+                Open a folder or clone a repository
+              </span>
+            </span>
+          </Autocomplete.Item>
         </Autocomplete.List>
       </div>
       {phone ? null : (
@@ -183,6 +216,14 @@ function Hint({
   )
 }
 
+const rowClass = (lights: boolean, phone: boolean) =>
+  cn(
+    // The browser skips drawing the rows out of sight.
+    'flex cursor-pointer select-none items-center gap-3 rounded-md px-2.5 py-1.5 outline-none [contain-intrinsic-size:auto_2.75rem] [content-visibility:auto]',
+    lights ? 'data-highlighted:bg-surface-hover' : 'hover:bg-surface-hover',
+    phone ? 'min-h-12' : 'min-h-11',
+  )
+
 function ChoiceRow({
   place,
   phone,
@@ -201,12 +242,7 @@ function ChoiceRow({
       // The field keeps the caret while the mouse picks a row.
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => onChoose(place)}
-      className={cn(
-        // The browser skips drawing the rows out of sight.
-        'flex cursor-pointer select-none items-center gap-3 rounded-md px-2.5 py-1.5 outline-none [contain-intrinsic-size:auto_2.75rem] [content-visibility:auto]',
-        lights ? 'data-highlighted:bg-surface-hover' : 'hover:bg-surface-hover',
-        phone ? 'min-h-12' : 'min-h-11',
-      )}
+      className={rowClass(lights, phone)}
     >
       {place.kind === 'none' ? (
         <FolderX aria-hidden className="size-4 shrink-0 text-ink-faint" />

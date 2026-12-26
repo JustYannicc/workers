@@ -62,7 +62,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { CONSOLE_CONFIG_QUERY_KEY } from '@/hooks/lib/console-config-writer'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { requestChatDialog } from '@/lib/chat-requests'
+import { requestChatDialog, requestProjectChat } from '@/lib/chat-requests'
 import { saveNewChatMode } from '@/lib/new-chat-mode'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import { ChatPanel } from './ChatPanel'
@@ -193,6 +193,57 @@ it('does not ask from the plus on a project', async () => {
   expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
   expect(list()).toBeNull()
   expect(loadNewChatNoProject()).toBe(false)
+})
+
+it('puts the chat a project was added for into it', async () => {
+  await mount()
+  await act(async () =>
+    requestProjectChat({ folder: '/w/web', chatId: 'draft' }),
+  )
+  expect(createNew).not.toHaveBeenCalled()
+  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
+  // The chat it was for is gone: a new one.
+  await act(async () => requestProjectChat({ folder: '/w/api', chatId: 'x' }))
+  expect(createNew).toHaveBeenCalledTimes(1)
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
+})
+
+it('waits for a pane when a project is added elsewhere', async () => {
+  requestProjectChat({ folder: '/w/web' })
+  await mount()
+  expect(createNew).toHaveBeenCalledTimes(1)
+  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
+})
+
+it('leaves the folder of a project that is still being cloned alone', async () => {
+  await mount()
+  await act(async () =>
+    seedChatProjectsForTests(
+      [
+        {
+          id: 'web',
+          name: 'web',
+          color: 'blue',
+          folders: ['/w/web'],
+          created_at_ms: 1,
+          updated_at_ms: 1,
+          clone: {
+            id: 'c1',
+            url: '',
+            path: '/w/web',
+            state: 'running',
+            revision: 1,
+            heard_at: 1,
+            started_at: 1,
+          },
+        },
+      ],
+      2,
+    ),
+  )
+  await click('[data-by-name]')
+  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
+  expect(mocks.validateWorkspaceDir).not.toHaveBeenCalled()
 })
 
 it.each([

@@ -7,7 +7,7 @@ web/src/lib/logos/t3.ts and web/src/assets/logos/antigravity.png come from
 T3 Code (https://github.com/pingdotgg/t3code, commit
 e97577c6a7620c8b806ddd137900d7012a99a847): OpenAI and Codex, Claude,
 Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
-Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
+Grok, ElevenLabs, OpenRouter, Ollama and (commit 5a09406d4c) GitLab. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 (https://simpleicons.org, CC0 1.0). The list a new chat picks its project
@@ -42,6 +42,16 @@ The console's messages in the corner are from T3 Code too (commit
 72387102edd), changed for iii and under the license above; each file says what
 changed: web/src/components/ui/Toast.tsx, toast-body.tsx, toast-helpers.ts and
 toast-layout.ts.
+
+The "Add project" page of the command palette, what a chat says while its
+project is being cloned and the page for somebody without projects come from T3
+Code too (commit 5a09406d4c), changed for iii and under the license above; each
+file says what changed: web/src/components/projects/add-project/*,
+web/src/components/projects/NoProjectsHero.tsx,
+web/src/components/projects/ProjectCloneToastCoordinator.tsx,
+web/src/components/chat/useProjectCloneBanner.tsx,
+web/src/hooks/use-remove-cloned-project.ts, web/src/lib/project-clones.ts and
+web/src/lib/backend/project-clone-status.ts.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

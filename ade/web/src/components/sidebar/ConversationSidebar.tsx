@@ -104,7 +104,7 @@ interface ConversationSidebarProps {
    * of the New chat row.
    */
   onClose?: () => void
-  /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
+  /** Opens "Add project", the row next to New chat. */
   onAddProject?: () => void
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
@@ -130,8 +130,6 @@ interface ConversationSidebarProps {
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
-  /** "New project", next to New chat. */
-  onNewProject?: () => void
   /** "Edit project" from a project's menu. */
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
@@ -276,7 +274,6 @@ export function ConversationSidebar({
   onSaveDetails,
   onMoveToProject,
   agentSwitch = false,
-  onNewProject,
   onEditProject,
   finishedUnseen,
 }: ConversationSidebarProps) {
@@ -1173,25 +1170,14 @@ export function ConversationSidebar({
             ) : null}
           </div>
         ) : null}
-        {onNewProject && projectsMode ? (
-          <Pressable
-            onClick={onNewProject}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">New project</span>
-          </Pressable>
-        ) : null}
-        {/* New project picks its folder, so with it here Add folder would be a
- second way to the same place; it stays only without projects. */}
-        {onAddProject && !(onNewProject && projectsMode) ? (
+        {onAddProject ? (
           <Pressable
             onClick={onAddProject}
-            title={hoverTitle('Add folder', 'project.add')}
+            title={hoverTitle('Add project', 'project.add')}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Add folder</span>
+            <span className="min-w-0 flex-1 truncate">Add project</span>
             {narrow ? null : <ShortcutHint id="project.add" />}
           </Pressable>
         ) : null}

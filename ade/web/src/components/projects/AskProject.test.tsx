@@ -24,6 +24,7 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => new Promise(() => {}),
 }))
 
+import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { loadNewChatNoProject } from '@/lib/storage'
 import {
   api,
@@ -78,7 +79,7 @@ describe('a new chat asks for its project', () => {
     await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
     await ask()
     expect(document.activeElement).toBe(field())
-    expect(rows()).toEqual(['api', 'web', 'notes', 'No project'])
+    expect(rows()).toEqual(['api', 'web', 'notes', 'No project', 'Add project'])
     expect(heading()).toBe('Last used')
     expect(lit()).toBe('api')
     await press('Enter')
@@ -109,7 +110,7 @@ describe('a new chat asks for its project', () => {
     await mount([web, api])
     await ask()
     await type('we')
-    expect(rows()).toEqual(['web', 'No project'])
+    expect(rows()).toEqual(['web', 'No project', 'Add project'])
     await press('Enter')
     expect(chatNow()?.workingDir).toBe('/w/web')
   })
@@ -125,6 +126,19 @@ describe('a new chat asks for its project', () => {
     await press('ArrowDown')
     await press('Enter')
     expect(spies.onNoProject).toHaveBeenCalledWith('chat')
+  })
+
+  it('leads to "Add project" for this chat, which stays as it is', async () => {
+    const opened = vi.fn()
+    const off = onPaletteOpenRequest(opened)
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    await type('zzz')
+    await choose('Add project')
+    expect(opened).toHaveBeenCalledWith({ page: 'add-project', chatId: 'chat' })
+    expect(field()).toBeNull()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+    off()
   })
 
   it('takes the marked one on Escape, whatever was typed', async () => {
@@ -156,7 +170,7 @@ describe('a new chat asks for its project', () => {
     setChatCapabilitiesForTests({ projects: false })
     await mount([])
     await ask()
-    expect(rows()).toEqual(['api', 'notes', 'No project'])
+    expect(rows()).toEqual(['api', 'notes', 'No project', 'Add project'])
   })
 
   it('draws 200 projects and finds one of them', async () => {
@@ -164,9 +178,9 @@ describe('a new chat asks for its project', () => {
       Array.from({ length: 200 }, (_, i) => project(`p${i}`, `/w/p${i}`)),
     )
     await ask()
-    expect(rows()).toHaveLength(203)
+    expect(rows()).toHaveLength(204)
     await type('p199')
-    expect(rows()).toEqual(['p199', 'No project'])
+    expect(rows()).toEqual(['p199', 'No project', 'Add project'])
   })
 })
 
@@ -183,7 +197,7 @@ describe('a chat whose place somebody chose', () => {
     await mount([web, api], { chat })
     await ask()
     expect(heading()).toBe('This chat')
-    expect(rows()).toEqual(['web', 'api', 'notes', 'No project'])
+    expect(rows()).toEqual(['web', 'api', 'notes', 'No project', 'Add project'])
     await close()
     expect(field()).toBeNull()
     expect(chatNow()).toBe(chat)

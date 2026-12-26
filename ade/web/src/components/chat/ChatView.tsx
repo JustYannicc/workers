@@ -4981,7 +4981,6 @@ export function ChatView({
                   data-project-chip=""
                   onClick={() =>
                     requestProjectDialog({
-                      mode: 'edit',
                       projectId: chatProject.id,
                     })
                   }

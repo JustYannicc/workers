@@ -4,7 +4,6 @@ import {
   NewChatDialog,
   type NewChatDraft,
 } from '@/components/chat/NewChatDialog'
-import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import {
   AskProject,
   type AskProjectHandle,
@@ -48,14 +47,20 @@ import {
   pendingShownChat,
   savePaneChat,
 } from '@/lib/chat-pane-selection'
-import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import {
+  onChatDialogRequest,
+  onChatShownRequest,
+  onProjectChatRequest,
+  type ProjectChatRequest,
+} from '@/lib/chat-requests'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { draftFromStart } from '@/lib/new-chat-draft'
+import { draftFromStart, unsentChat } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -531,9 +536,8 @@ export function ChatPanel({
     [handleNewChat],
   )
 
-  // Add folder: a new chat scoped to the folder just added, so the first
-  // message lands where the user pointed.
-  const [addProjectOpen, setAddProjectOpen] = useState(false)
+  // A new chat scoped to a project's folder, so the first message lands
+  // where the user pointed.
   const handleProjectAdded = useCallback(
     (path: string, orNext?: boolean) => {
       const id = createNew()
@@ -556,10 +560,48 @@ export function ChatPanel({
         : onChatDialogRequest((dialog) => {
             if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
             if (dialog === 'new-chat') openNewChatRef.current()
-            else setAddProjectOpen(true)
           }),
     [pinned, ownKey],
   )
+
+  // A project was added: the chat it was picked for goes there with all that
+  // is written in it, else a new one starts there. Handled a render later,
+  // when the panel knows the project too.
+  const [projectChat, setProjectChat] = useState<ProjectChatRequest | null>(
+    null,
+  )
+  useEffect(
+    () =>
+      pinned
+        ? undefined
+        : onProjectChatRequest((request) => {
+            if (ownKey === undefined || isChatPaneLead(ownKey))
+              setProjectChat(request)
+          }),
+    [pinned, ownKey],
+  )
+  useEffect(() => {
+    if (!projectChat) return
+    setProjectChat(null)
+    const { folder, chatId } = projectChat
+    const chat =
+      chatId === undefined ? undefined : unsentChat(conversations, chatId)
+    if (!chat) {
+      handleProjectAdded(folder)
+      return
+    }
+    showInPane(chat.id)
+    setWorkingDir(chat.id, folder)
+    askProjectRef.current?.check(chat.id, folder)
+    saveNewChatNoProject(false)
+    setNarrowView('chat')
+  }, [
+    projectChat,
+    conversations,
+    handleProjectAdded,
+    showInPane,
+    setWorkingDir,
+  ])
 
   const handleBack = useCallback(() => {
     setNarrowView('list')
@@ -702,11 +744,6 @@ export function ChatPanel({
         onOpenChange={setImportOpen}
         onImported={handleSelect}
       />
-      <OpenFolderPicker
-        open={addProjectOpen}
-        onOpenChange={setAddProjectOpen}
-        onAdded={handleProjectAdded}
-      />
       {chatProjects.available ? (
         <ProjectDialogHost
           projects={chatProjects.projects}
@@ -808,7 +845,7 @@ export function ChatPanel({
                   ? () => setNarrowView('chat')
                   : undefined
               }
-              onAddProject={() => setAddProjectOpen(true)}
+              onAddProject={() => requestPaletteOpen({ page: 'add-project' })}
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
               onSelect={handleSelect}
@@ -823,10 +860,7 @@ export function ChatPanel({
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
               agentSwitch={agentSwitch}
-              onNewProject={() => requestProjectDialog({ mode: 'new' })}
-              onEditProject={(projectId) =>
-                requestProjectDialog({ mode: 'edit', projectId })
-              }
+              onEditProject={(projectId) => requestProjectDialog({ projectId })}
             />
           </PageSidebar>
         ) : null}

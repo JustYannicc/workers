@@ -64,8 +64,8 @@ export interface EmptyStateProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
-  /** Under the `ready` hero: the offer to add a first project. */
-  offer?: ReactNode
+  /** Around the `ready` hero, to put another one there. */
+  wrapHero?: (hero: ReactNode) => ReactNode
 }
 
 const HARNESS_INSTALL_COMMAND = 'iii call compose::add worker=harness'
@@ -142,7 +142,7 @@ export function EmptyState({
   onRetryInstall,
   installNote,
   onConfigureProvider,
-  offer,
+  wrapHero = (hero) => hero,
 }: EmptyStateProps) {
   const emptyPad =
     density === 'dock' ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
@@ -165,10 +165,7 @@ export function EmptyState({
         )}
       >
         {variant === 'ready' ? (
-          <>
-            <ReadyBody />
-            {offer}
-          </>
+          wrapHero(<ReadyBody />)
         ) : (
           <div className="font-sans text-base font-medium text-ink-faint sm:text-sm">
             {eyebrow}
