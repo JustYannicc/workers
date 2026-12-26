@@ -1,0 +1,67 @@
+name: Proof of a public commit
+on:
+  push:
+    branches: ["proof/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        commit:
+          - ef5d7ad9ef62aa13ed33242104fd0dd1cb7d6b17
+          - ccbadb2749fdd8a2abd11b29a0cd0490f66c16f5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      REPOSITORY: JustYannicc/workers
+      COMMIT: ${{ matrix.commit }}
+      SKIP_UI_BUILD: "1"
+      III_TELEMETRY_ENABLED: "false"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Get the commit
+        run: |
+          git init -q . && git fetch -q --depth 1 "https://github.com/$REPOSITORY.git" "$COMMIT" && git checkout -q FETCH_HEAD
+          git log --oneline -1
+      - name: Build the pages the workers embed
+        run: |
+          npm install -g pnpm@11.13.1 && pnpm install --frozen-lockfile --ignore-scripts
+          for w in state queue session-manager harness; do
+            for p in "$w"/ui "$w"/native-ui "$w"/web; do [ -d "$p" ] && pnpm --dir "$p" build; done
+          done; true
+      - name: Get the engine the tests start
+        run: |
+          mkdir -p "$RUNNER_TEMP/engine" && cd "$RUNNER_TEMP/engine"
+          at=https://github.com/iii-hq/iii/releases/download/iii/v0.28.0/iii-x86_64-unknown-linux-gnu
+          curl -fsSL --retry 3 -o engine.tar.gz $at.tar.gz && curl -fsSL --retry 3 -o sum $at.sha256
+          echo "$(cut -d' ' -f1 sum)  engine.tar.gz" | sha256sum -c -
+          tar xzf engine.tar.gz && bin=$(find "$PWD" -name iii -type f | head -1) && chmod +x "$bin" && "$bin" --version
+          echo "III_ENGINE_BIN=$bin" >> "$GITHUB_ENV"; dirname "$bin" >> "$GITHUB_PATH"
+      - name: Build the workers the tests start
+        run: |
+          for w in state queue session-manager harness; do
+            (cd "$w" && { rustup show active-toolchain || rustup toolchain install; } && cargo build --locked --bin "$w")
+            test -x "$PWD/$w/target/debug/$w"
+            echo "III_$(echo "$w" | tr 'a-z-' 'A-Z_')_BIN=$PWD/$w/target/debug/$w" >> "$GITHUB_ENV"
+          done
+      - name: Format and Clippy
+        working-directory: approval-gate
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Tests of approval-gate, none may skip
+        if: always()
+        working-directory: approval-gate
+        run: |
+          set -o pipefail
+          cargo test --locked --all-features --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          ! grep -n '^skipping:' "$RUNNER_TEMP/tests.log"
+      - name: Tests of fp
+        if: always()
+        working-directory: fp
+        run: cargo test --locked
