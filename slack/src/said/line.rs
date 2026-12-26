@@ -8,7 +8,8 @@ pub const LINE: usize = 256;
 /// The least of a text that has to fit: nobody says yes to words of which they
 /// see none.
 const LEAST: usize = 12;
-/// The room for the words about a text's length, and some more.
+/// The room for the words about a text's length, and some more. A text that is cut
+/// can be longer by so much than the whole one.
 const LENGTH: usize = 60;
 /// A text gives up this much before a name gives way to a count.
 const READABLE: usize = 60;
@@ -85,14 +86,16 @@ impl Line {
         let names = names.max().unwrap_or(0);
         for least in [READABLE, LEAST] {
             for names in (0..=names).rev() {
-                // The shortest first: most lines that have no room fail here.
-                let Some(shortest) = self.written(least, names) else {
+                // A short text may have room whole and none when it is cut.
+                let first = (least..=least + LENGTH)
+                    .find_map(|most| Some((most, self.written(most, names)?)));
+                let Some((most, line)) = first else {
                     continue;
                 };
                 // A text can't grow by more than what is left, and the words about
                 // its length, which go once it is whole.
-                let left = LINE - shortest.chars().count();
-                let mut longest = (least..=LINE.min(least + left + LENGTH)).rev();
+                let left = LINE - line.chars().count();
+                let mut longest = (most..=LINE.min(most + left + LENGTH)).rev();
                 return longest.find_map(|most| self.written(most, names));
             }
         }
@@ -101,7 +104,8 @@ impl Line {
 
     /// How many characters it is too long at its shortest.
     pub fn over(&self) -> usize {
-        let least: usize = self.pieces(LEAST, 0).map(|next| next.chars().count()).sum();
+        let long = |most| -> usize { self.pieces(most, 0).map(|next| next.chars().count()).sum() };
+        let least = (LEAST..=LEAST + LENGTH).map(long).min().unwrap_or(0);
         least.saturating_sub(LINE)
     }
 
@@ -367,6 +371,29 @@ mod tests {
             }
         }
         assert_eq!(line(LINE, "x", 0), None);
+    }
+
+    /// Cut, a short text is longer than whole, by the words about its length.
+    #[test]
+    fn a_short_text_that_has_room_whole_is_whole() {
+        let texts = [40, 58, 90].map(|long| "t".repeat(long));
+        for text in texts.iter().map(String::as_str).chain(["Invoice 13!"]) {
+            let long = text.chars().count() + 2;
+            let line = |room: usize| Line::default().own("h".repeat(LINE - room)).text(text);
+            for room in [long, long + 1, long + 30] {
+                let line = line(room).fit().unwrap();
+                assert!(line.ends_with(&format!("h\"{text}\"")), "{room}: {line}");
+            }
+            if long < LEAST + 40 {
+                assert_eq!(line(long - 1).fit(), None);
+                assert_eq!(line(long - 1).over(), 1);
+            }
+        }
+        // Not at the price of a name.
+        let line = Line::default().own("h".repeat(LINE - 13 - 16));
+        let line = line.telling(vec![], vec!["\"Ann\"".into()], 0);
+        let line = line.text("Invoice 13!").fit().unwrap();
+        assert!(line.ends_with(r#", telling "Ann""Invoice 13!""#), "{line}");
     }
 
     #[test]

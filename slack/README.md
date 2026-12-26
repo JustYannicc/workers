@@ -229,7 +229,7 @@ call would do, with names:
 | `slack::chat::post-message` | `Slack: send a message to the channel "general", in the workspace "Acme", as "ada": "See you at eight"` |
 | the same with `thread_ts` | `Slack: answer the message "Shall we meet?" by "Ben" in the channel "general", in the workspace "Acme", as "ada": "Yes"` |
 | `slack::chat::post-ephemeral` | `Slack: send a message that only "Zoë" sees to the channel "general", …: "Psst"` |
-| `slack::chat::schedule-message` | `Slack: send a message at 2026-12-27 09:00 UTC to the channel "general", which can't be taken back from here, …: "Morning"` |
+| `slack::chat::schedule-message` | `Slack: send a message at 2026-12-27 09:00 UTC to the channel "general", which has no undo of its own, …: "Morning"` |
 | `slack::chat::update` | `Slack: change the message "Shall we meet?" by "Ada" in the channel "general", …, to: "Let's meet"` |
 | `slack::chat::delete` | `Slack: delete for good the message "Here it is" by "Ada" (holds 2 files, "contract.pdf" and 1 more) in the channel "general", …` |
 | `slack::reactions::add` · `remove` | `Slack: put the reaction "tada" on the message "Shall we meet?" by "Ben" in the channel "general", …` |
@@ -277,8 +277,9 @@ depend on the app it can send as somebody else than the line says.
 - **An invitation:** that somebody can read what was written before. It is left out only
   for full members in a public channel, who can do that already.
 - **A file given as base64,** which nobody can read in the call: what it is by its first
-  bytes, and in capitals when its name says something else, such as
-  `NOT A PDF: A PROGRAM`. Where the bytes don't tell, that the contents can't be read.
+  bytes, and in capitals when it is known to be something else than its name says, such
+  as `NOT A PDF: A PROGRAM`. Where the bytes don't tell, that it wasn't recognised and
+  that its contents can't be read.
 
 **What the line refuses** is refused after a yes too, and nothing is sent. The line
 and the error say what to do instead:
@@ -341,11 +342,12 @@ What remains:
   is a moment in which something can change.
 - A scheduled message is compared for the last time when it is handed to Slack, not
   when it goes out, up to 120 days later. By then the channel may be public, or shared
-  with another organisation. This worker can't list scheduled messages or take them
-  back: a person does that in Slack.
+  with another organisation. `slack::chat::list-scheduled` lists what was scheduled with
+  the same token; Slack's own app may not show it. No function of its own takes one back:
+  `slack::call` can, with `chat.deleteScheduledMessage`, until 60 seconds before its time.
 - An upload is compared twice, the second time right before the step that shows the
-  file. The kind of a file comes from its first bytes, and says nothing about what else
-  is in it.
+  file. The kind of a file comes from a few of its bytes, and says nothing about what
+  else is in it.
 - Archiving can be undone in Slack, not with this worker.
 - Two people can have the same name. The id is in the call beside the line.
 - The names need the scopes that read them: `channels:read`, `groups:read`,
@@ -357,7 +359,7 @@ What remains:
 ## Functions
 
 Messaging — `slack::chat::post-message` · `update` · `delete` · `post-ephemeral`
-· `schedule-message` · `get-permalink`
+· `schedule-message` · `list-scheduled` · `get-permalink`
 
 Conversations — `slack::conversations::list` · `info` · `history` · `replies` ·
 `create` · `invite` · `join` · `members` · `open` · `set-topic` · `set-purpose` ·
