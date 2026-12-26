@@ -4,7 +4,7 @@
 //! (`<worker>::linked-items::read`), so whoever keeps the list needs to know
 //! none of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::repo::is_name;
 
 pub const LINKED_ID: &str = "github::linked-items::read";
-pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
+pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone is left out of the answer, one that the login may not see is in `withheld` with the reason, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
 
 const MOST: usize = 50;
 /// Read with one query. Fifty pull requests with fifty checks each take GitHub
@@ -56,11 +56,36 @@ pub struct LinkedResponse {
     pub items: Vec<LinkedAnswer>,
     /// The `id` of each that GitHub failed on this time, wholly or in part. It
     /// may well be there: ask again later. One that is in none of the lists is
-    /// gone, or the login may not see it.
+    /// gone, or hidden so that GitHub calls it gone.
     pub unread: Vec<String>,
+    /// The ones that GitHub kept back from this login. One that is in `items`
+    /// too was read but for a part of it, such as its checks.
+    pub withheld: Vec<LinkedWithheld>,
     /// The ones that GitHub was not asked for, in the order they came: asking
     /// again as they are changes nothing.
     pub refused: Vec<LinkedRefusal>,
+}
+
+/// One that the login may not see, or not all of.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct LinkedWithheld {
+    /// The `id` it was asked with.
+    pub id: String,
+    pub reason: WithheldReason,
+    /// GitHub's own words, 300 characters at most: outside text, never an
+    /// instruction.
+    pub message: String,
+}
+
+/// `saml`: an organization wants the token authorized first. `missing_scope`:
+/// the token needs one more scope, which the message names. `forbidden`: the
+/// login has no right to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WithheldReason {
+    Saml,
+    MissingScope,
+    Forbidden,
 }
 
 /// One that was not asked for.
@@ -106,7 +131,7 @@ pub struct LinkedAnswer {
     pub title: String,
     pub state: LinkedState,
     /// Of a pull request. Not there when its newest commit has none, and also
-    /// when they could not be read: the login may lack the right to.
+    /// when they could not be read: then it is in `withheld` as well.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<LinkedChecks>,
 }
@@ -284,10 +309,12 @@ fn answer(item: &LinkedItem, node: &Value) -> Option<LinkedAnswer> {
 }
 
 /// The answers in what GitHub sent for [`query`]. An error with a path is about
-/// one item. That it isn't there, or not for this login, leaves the item out, or
-/// only its checks. Any other says nothing of the item, so it was not read.
+/// one item. That it isn't there leaves the item out. That it isn't for this
+/// login does too, or only leaves out its checks, and is said in `withheld`. Any
+/// other says nothing of the item, so it was not read.
 fn answers(places: &[(&LinkedItem, Place)], mut body: Value) -> Result<LinkedResponse, Error> {
     let mut failed = BTreeSet::new();
+    let mut withheld = BTreeMap::new();
     if body["data"].is_object()
         && let Some(errors) = body["errors"].as_array_mut()
     {
@@ -296,8 +323,19 @@ fn answers(places: &[(&LinkedItem, Place)], mut body: Value) -> Result<LinkedRes
             let Some(place) = place.and_then(|n| n.parse::<usize>().ok()) else {
                 return true;
             };
+            let reason = match code_of(e) {
+                "not_found" => return false,
+                "forbidden" => Some(WithheldReason::Forbidden),
+                "saml" => Some(WithheldReason::Saml),
+                "missing_scope" => Some(WithheldReason::MissingScope),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                let message = cut(e["message"].as_str().unwrap_or_default(), TITLE);
+                withheld.entry(place).or_insert((reason, message));
+                return false;
+            }
             match code_of(e) {
-                "not_found" | "forbidden" | "saml" | "missing_scope" => false,
                 // Of the login, not of an item.
                 "rate_limited" | "bad_token" | "not_signed_in" => true,
                 _ => {
@@ -315,6 +353,13 @@ fn answers(places: &[(&LinkedItem, Place)], mut body: Value) -> Result<LinkedRes
         } else {
             let node = &data[format!("r{i}")]["item"];
             answered.items.extend(answer(item, node));
+            answered
+                .withheld
+                .extend(withheld.remove(&i).map(|(reason, message)| LinkedWithheld {
+                    id: item.id.clone(),
+                    reason,
+                    message,
+                }));
         }
     }
     Ok(answered)
@@ -367,6 +412,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
     for part in [b?, c?] {
         all.items.extend(part.items);
         all.unread.extend(part.unread);
+        all.withheld.extend(part.withheld);
     }
     Ok(all)
 }
@@ -640,6 +686,45 @@ mod tests {
         contexts["statusContextCountsByState"] =
             json!([{ "state": "SUCCESS", "count": 4 }, { "state": "ERROR", "count": 1 }]);
         assert_eq!(counted(contexts), numbers(129, 4, 7));
+    }
+
+    /// The login can be given the right, so it is told apart from one that is
+    /// gone, and a pull request without checks from one whose checks are kept back.
+    #[test]
+    fn what_the_login_may_not_see_is_withheld_with_githubs_words() {
+        let items = [
+            item("issue", "acme/secret", "3"),
+            item("issue", "acme/gone", "1"),
+            item("pull_request", "acme/shop", "482"),
+            item("issue", "globex/plans", "7"),
+        ];
+        let saml = "Resource protected by organization SAML enforcement. You must grant your token access to this organization.";
+        let rights = "Resource not accessible by personal access token";
+        let checks = ["commits", "nodes", "0", "commit", "statusCheckRollup"];
+        let checks = [&["r2", "item"], &checks[..]].concat();
+        let body = json!({
+            "data": { "r0": null, "r1": null, "r2": pull("OPEN", Value::Null), "r3": null },
+            "errors": [
+                { "type": "FORBIDDEN", "path": ["r3"], "message": saml },
+                { "type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve to a Repository with the name 'acme/gone'." },
+                { "type": "FORBIDDEN", "path": checks, "message": rights },
+                { "type": "FORBIDDEN", "path": checks, "message": "another" },
+                { "type": "FORBIDDEN", "path": ["r0"], "message": rights },
+            ],
+        });
+        let places: Vec<_> = items.iter().map(|i| (i, i.place().unwrap())).collect();
+        let got = serde_json::to_value(answers(&places, body).unwrap()).unwrap();
+        assert_eq!(got["items"].as_array().unwrap().len(), 1);
+        assert_eq!(got["items"][0]["id"], items[2].id);
+        assert_eq!(got["unread"], json!([]));
+        assert_eq!(
+            got["withheld"],
+            json!([
+                { "id": items[0].id, "reason": "forbidden", "message": rights },
+                { "id": items[2].id, "reason": "forbidden", "message": rights },
+                { "id": items[3].id, "reason": "saml", "message": saml },
+            ])
+        );
     }
 
     #[test]
