@@ -1421,7 +1421,16 @@ fn settle(point: &str, binding: &HookBinding, result: Result<Value, String>) -> 
         HookPoint::all()
             .any(|p| p.input_name() == point && p.answers().contains(&super::HookAnswer::Hold))
     };
+    // The sub-agent would start without what the hook meant to add.
+    let lost_task = point == HookPoint::PreSubagent.input_name()
+        && result.as_ref().is_ok_and(|answer| {
+            let added = answer.pointer("/mutations/append_task");
+            added.is_some_and(|task| !task.is_null() && !task.is_string())
+        });
     match result.map(parse_output) {
+        Ok(HookOutcome::Continue(_)) if lost_task => {
+            on_error(binding, "`mutations.append_task` must be a string".into())
+        }
         Ok(HookOutcome::Hold(_)) if !can_hold() => on_error(
             binding,
             format!("{point} cannot hold: answer `deny` or `continue`"),
