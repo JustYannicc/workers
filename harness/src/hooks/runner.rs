@@ -133,6 +133,7 @@ pub(crate) enum PreGenerateOutcome {
 }
 
 /// Outcome of the `pre_call` chain.
+#[derive(Debug)]
 pub enum PreCallOutcome {
     Continue {
         arguments: Value,
