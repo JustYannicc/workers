@@ -18,6 +18,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { PermissionModeUnsure } from '@/components/permissions/PermissionModeUnsure'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
@@ -4966,7 +4967,16 @@ export function ChatView({
       />
     ) : null
 
-  const permissionModePanel = approvalSettings.modeError ? (
+  const permissionModePanel = approvalSettings.modeUnsure ? (
+    <PermissionModeUnsure
+      asked={approvalSettings.modeUnsure}
+      shown={approvalSettings.settings.mode}
+      onKeep={() =>
+        void approvalSettings.setMode(approvalSettings.settings.mode)
+      }
+      onDismiss={approvalSettings.dismissModeError}
+    />
+  ) : approvalSettings.modeError ? (
     <StatusPanel
       role="alert"
       variant="alert"

@@ -15,12 +15,18 @@ import { errText, isUnanswered } from '@/lib/errors'
 /** How long the gate is asked for what holds, after a change that failed. */
 const READ_AGAIN = { timeoutMs: 10_000 }
 
+/** Then again after each of these, five minutes in all, when the change got no
+    answer: a slow gate can still store it. */
+const READ_LATER_MS = [3_000, 7_000, 15_000, 30_000, 60_000, 90_000, 95_000]
+
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
   loaded: boolean
   /** Why the last change of the mode was not made; null once another is tried. */
   modeError: string | null
-  /** Closes what `modeError` says. */
+  /** A mode that was asked for and may still come: the gate gave no answer. */
+  modeUnsure: PermissionMode | null
+  /** Closes what `modeError` and `modeUnsure` say. */
   dismissModeError(): void
   /** Why this console may not change the mode; null when it may. */
   lockedReason: string | null
@@ -50,6 +56,7 @@ export function useApprovalSettings(
   )
   const [loaded, setLoaded] = useState(!enabled)
   const [modeError, setModeError] = useState<string | null>(null)
+  const [modeUnsure, setModeUnsure] = useState<PermissionMode | null>(null)
   const [lockedReason, setLockedReason] = useState<string | null>(null)
   const activeRef = useRef(sessionId)
   /** Counts the changes of the mode: only the last one's answer shows. */
@@ -64,6 +71,7 @@ export function useApprovalSettings(
     activeRef.current = sessionId
     readsRef.current.answered = ++readsRef.current.asked
     setModeError(null)
+    setModeUnsure(null)
     setLockedReason(null)
     if (!enabled) {
       setSettings(DEFAULT_APPROVAL_SETTINGS)
@@ -125,6 +133,7 @@ export function useApprovalSettings(
     })()
     return () => {
       cancelled = true
+      activeRef.current = ''
     }
   }, [sessionId, enabled])
 
@@ -153,6 +162,7 @@ export function useApprovalSettings(
       const last = () =>
         activeRef.current === sessionId && changeRef.current === change
       setModeError(null)
+      setModeUnsure(null)
       setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       try {
         const next = await setApprovalMode(sessionId, mode)
@@ -169,14 +179,30 @@ export function useApprovalSettings(
         if (!unanswered) setModeError(errText(err))
         // And what it holds now. Its list of deciders may be new.
         await readAgain()
-        if (last() && unanswered && heldRef.current.mode !== mode)
-          setModeError(errText(err))
+        if (!last() || !unanswered) return
+        if (heldRef.current.mode === mode) return
+        setModeUnsure(mode)
+        for (const wait of READ_LATER_MS) {
+          await new Promise((resolve) => setTimeout(resolve, wait))
+          if (!last()) return
+          await readAgain()
+          if (!last()) return
+          if (heldRef.current.mode === mode) {
+            setModeUnsure(null)
+            return
+          }
+        }
+        setModeUnsure(null)
+        setModeError(errText(err))
       }
     },
     [sessionId, readAgain],
   )
 
-  const dismissModeError = useCallback(() => setModeError(null), [])
+  const dismissModeError = useCallback(() => {
+    setModeError(null)
+    setModeUnsure(null)
+  }, [])
 
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
@@ -286,6 +312,7 @@ export function useApprovalSettings(
     settings,
     loaded,
     modeError,
+    modeUnsure,
     dismissModeError,
     lockedReason,
     readAgain,
