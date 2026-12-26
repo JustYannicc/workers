@@ -195,7 +195,7 @@ iii call cron::schedules::create --json '{
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
 | `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
-| `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, or the request is not an object. The message says which. |
+| `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, `max_fires` or `expires_at` would end it before the only time it has left (`resume` too), or the request is not an object. The message says which. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
 | `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
 | `HARNESS_OUTDATED` | An agent's `create`, `update`, `resume` or `run` came from a harness that does not check schedules, or without the `authority` it needs. Nothing was changed. |

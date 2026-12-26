@@ -409,6 +409,8 @@ impl Definition {
         // One that is over may still be renamed.
         if next.armed_at != self.armed_at {
             next.check_future(fired, now)?;
+        } else if (next.max_fires, next.expires_at) != (self.max_fires, self.expires_at) {
+            next.check_limits(fired, now)?;
         }
         Ok(next)
     }
@@ -436,23 +438,32 @@ impl Definition {
         }
     }
 
-    /// Refuses one with no fire to come, of which `fired` ran. Its limits count
-    /// when a single time is left: it would be saved and do nothing at all.
+    /// Refuses one with no fire to come, of which `fired` ran.
     pub fn check_future(&self, fired: u64, now: DateTime<Utc>) -> Result<(), Refusal> {
         let cadence = self.cadence()?;
-        let Some(next) = cadence.next(now) else {
+        if cadence.next(now).is_none() {
             let expression = &self.expression;
             let why = match cadence.next(DateTime::UNIX_EPOCH) {
                 Some(_) => format!("every time of cron expression '{expression}' has passed"),
                 None => format!("cron expression '{expression}' has no future fire"),
             };
             return refuse(codes::NO_FUTURE_FIRE, why);
+        }
+        self.check_limits(fired, now)
+    }
+
+    /// Refuses limits that end it before the only time it has left: it would be
+    /// saved and do nothing at all.
+    fn check_limits(&self, fired: u64, now: DateTime<Utc>) -> Result<(), Refusal> {
+        let cadence = self.cadence()?;
+        let Some(next) = cadence.next(now) else {
+            return Ok(());
         };
         if cadence.next(next).is_none() && self.is_over(fired, next.timestamp_millis()) {
             return refuse(
                 codes::INVALID_SCHEDULE,
-                "its limits end it before the one time it has left: give it a later expires_at \
-                 or more max_fires, or null for none",
+                "its limits end it before the one time it has left: send a later expires_at or \
+                 more max_fires with it, or null for none",
             );
         }
         Ok(())
@@ -823,7 +834,19 @@ mod tests {
         };
         assert_eq!(code(ends(time(4))), "INVALID_SCHEDULE");
         assert_eq!(code(ends(time(5))), "INVALID_SCHEDULE", "not in it");
-        assert!(ends(time(5) + 1).is_ok());
+        let waits = ends(time(5) + 1).unwrap();
+        let ended = |expires_at: i64| Wanted {
+            expires_at: Some(Some(expires_at)),
+            ..Wanted::default()
+        };
+        let sooner = waits.changed(ended(time(4)), 0, now());
+        assert_eq!(code(sooner), "INVALID_SCHEDULE");
+        assert!(waits.changed(ended(time(6)), 0, now()).is_ok());
+        // One that ran, and one that repeats, may still be ended.
+        let after = utc(2099, 1, 5, 10, 0, 0);
+        assert!(waits.changed(ended(time(4)), 1, after).is_ok());
+        let repeats = made(wanted()).unwrap();
+        assert!(repeats.changed(ended(1), 0, now()).is_ok());
 
         let only = made(Wanted {
             expression: at(5),

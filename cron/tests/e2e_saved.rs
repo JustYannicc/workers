@@ -429,10 +429,10 @@ async fn one_time_runs_once_late_rather_than_never_and_again_when_moved() {
     assert!(next_at(later.clone()).await.is_some());
 
     // Its time passes while nothing runs, and it still runs, once.
-    let late = create(&acme, one_time(&clock(3))).await;
+    let late = create(&acme, one_time(&clock(6))).await;
     live.kill_everything();
     assert_eq!(count(&calls), 1);
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
     live.start().await;
     ready(&live, &acme).await;
     live.until("it ran on return", || async {
