@@ -1163,6 +1163,18 @@ pub async fn close(
 pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepResponse, HarnessError> {
     let session = deps.session().await;
     side_chat(&session, &req.session_id).await?;
+    if let Some(consults) = consult::record(deps, &req.session_id).await? {
+        // On its own it would be judged by nothing.
+        return Err(HarnessError::rejected(
+            "side_chat_unsupported",
+            format!(
+                "A side chat of a {} conversation stays with it: it may do what that conversation \
+                 may.",
+                consults.name
+            ),
+            json!({ "harness": consults.harness }),
+        ));
+    }
     // What is linked was the conversation's all along (its root's, for a
     // sub-agent); the side chat holds only a copy from when it was forked. Held
     // until it has its own: a link or unlink meanwhile would be lost for it.
@@ -1178,18 +1190,6 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
     };
     // Again: another call may have kept it while this one waited.
     let (_, parent) = side_chat(&session, &req.session_id).await?;
-    if let Some(consults) = consult::record(deps, &req.session_id).await? {
-        // On its own it would be judged by nothing.
-        return Err(HarnessError::rejected(
-            "side_chat_unsupported",
-            format!(
-                "A side chat of a {} conversation stays with it: it may do what that conversation \
-                 may.",
-                consults.name
-            ),
-            json!({ "harness": consults.harness }),
-        ));
-    }
     let parent = session.summary(&parent).await?;
     // Membership writes keep `updated_at` (D50): the kept conversation sorts
     // by its own last activity.

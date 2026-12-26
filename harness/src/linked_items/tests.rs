@@ -22,7 +22,7 @@ fn read(url: &str) -> Option<LinkedItem> {
     .ok()
 }
 
-/// The cases that the console's own reading of addresses runs too.
+/// The cases that anybody else who reads addresses can run too.
 fn addresses(list: &str) -> Vec<Value> {
     let file: Value =
         serde_json::from_str(include_str!("../../tests/golden/item-addresses.json")).unwrap();
