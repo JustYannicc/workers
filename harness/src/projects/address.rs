@@ -1,115 +1,221 @@
 //! Which repository an address leads to, for names and to find one that is
-//! here already. Whether it is an address at all, and what a login in it
-//! means, is the `ide` worker's to say: nothing here is shown or stored.
+//! here already. It is read as the `ide` worker reads it
+//! (`ide/src/repository/address.rs`), so that both mean the same repository.
+//! Whether it is refused, and in which words, is that worker's to say.
 
+use std::fs;
+use std::io::Read;
 use std::path::Path;
+
+use percent_encoding::percent_decode_str;
+use url::Url;
 
 /// These have a repository at `<owner>/<name>`, and its pages below that.
 const OWNER_AND_NAME: [&str; 3] = ["github.com", "bitbucket.org", "codeberg.org"];
+/// Settings of a repository longer than this are not read.
+const MOST_CONFIG: u64 = 1024 * 1024;
 
-/// A repository, whichever way it is reached. Not `Debug`: the path of an
-/// address nobody checked yet can hold a login.
+/// A repository, whichever way it is reached. Not `Debug`: nobody checked its
+/// path yet.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Address {
     host: String,
-    path: Vec<String>,
+    path: String,
+    /// The text had a login, which is not used.
+    pub login_removed: bool,
 }
 
 impl Address {
-    /// `None` when no repository's name can be found in `text`.
+    /// `None` for what the `ide` worker refuses, and for a path without a name
+    /// at its end.
     pub fn read(text: &str) -> Option<Self> {
         let text = text.trim();
         let odd = |c: char| c.is_control() || c.is_whitespace();
-        if text.is_empty() || text.starts_with(['-', '/', '.', '~', '\\']) || text.contains(odd) {
+        if text.is_empty() || text.starts_with('-') || text.contains(odd) {
+            return None;
+        }
+        let word = |s: &str| {
+            s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-_.".contains(c))
+        };
+        if text
+            .split_once("::")
+            .is_some_and(|(helper, _)| word(helper))
+        {
+            return None;
+        }
+        let drive =
+            text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic();
+        if drive || text.starts_with(['/', '.', '~', '\\']) || lower(text).starts_with("file:") {
             return None;
         }
         if let Some((scheme, rest)) = text.split_once("://") {
-            let web = scheme.eq_ignore_ascii_case("https");
-            if !web && !scheme.eq_ignore_ascii_case("ssh") {
-                return None;
-            }
-            let (authority, path) = rest.split_once('/')?;
-            let host = authority.rsplit('@').next()?;
-            return Self::of(host_of(host), path, web);
+            return match lower(scheme).as_str() {
+                "https" => Self::https(rest),
+                "ssh" => Self::ssh(rest),
+                _ => None,
+            };
+        }
+        let user_at_host = |(user, rest): (&str, &str)| {
+            let host = rest.split_once(':').map(|(host, _)| host);
+            word(user) && host.is_some_and(word) && !rest.contains('@')
+        };
+        if text.contains('@') && !text.split_once('@').is_some_and(user_at_host) {
+            return None;
         }
         if text.contains(':') {
-            // `user@host:path`
-            let rest = text.split_once('@').map_or(text, |(_, rest)| rest);
-            let (host, path) = rest.split_once(':')?;
-            return Self::of(host, path, false);
+            return Self::short(text);
         }
-        let (first, rest) = text.split_once('/')?;
-        if first.contains('.') {
-            return Self::of(first, rest, true);
+        let parts: Vec<&str> = text.trim_end_matches('/').split('/').collect();
+        match parts[..] {
+            [owner, name] if !owner.contains('.') && word(owner) && word(name) => {
+                Self::https(&format!("github.com/{owner}/{name}"))
+            }
+            [host, _, ..] if host.contains('.') => Self::https(text),
+            _ => None,
         }
-        Self::of("github.com", text, true)
     }
 
-    fn of(host: &str, path: &str, web: bool) -> Option<Self> {
-        let mut host = host.to_ascii_lowercase();
-        let path = if web {
-            if let Some(short) = host.strip_prefix("www.") {
-                host = short.to_string();
+    fn https(rest: &str) -> Option<Self> {
+        let url = Url::parse(&format!("https://{rest}")).ok()?;
+        // Clone addresses have no query: where there is one, it is a key.
+        let login = !url.username().is_empty() || url.password().is_some() || url.query().is_some();
+        let host = url.host_str()?;
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        let mut parts: Vec<&str> = url
+            .path()
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        // GitLab puts all pages of a repository below `/-/`.
+        if let Some(pages) = parts.iter().position(|part| *part == "-") {
+            parts.truncate(pages);
+        }
+        if OWNER_AND_NAME.contains(&host) {
+            if parts.len() < 2 {
+                return None;
             }
-            path.split(['?', '#']).next().unwrap_or_default()
-        } else {
-            path
+            parts.truncate(2);
+        }
+        Self::checked(host, &parts.join("/"), login)
+    }
+
+    fn ssh(rest: &str) -> Option<Self> {
+        let url = Url::parse(&format!("ssh://{rest}")).ok()?;
+        let login = url.password().is_some()
+            || !matches!(url.username(), "" | "git")
+            || url.query().is_some();
+        // Without what follows a `?` or `#`.
+        Self::checked(url.host_str()?, url.path(), login)
+    }
+
+    fn short(text: &str) -> Option<Self> {
+        let (user, rest) = text.split_once('@').unwrap_or(("", text));
+        let (host, path) = rest.split_once(':')?;
+        if user.is_empty() {
+            if matches!(&*lower(host), "http" | "https" | "ssh" | "git" | "ftp") {
+                return None;
+            }
+            if !path.contains('/') && !path.ends_with(".git") && !host.contains('.') {
+                return None;
+            }
+        }
+        Self::checked(host, path, !matches!(user, "" | "git"))
+    }
+
+    fn checked(host: &str, path: &str, login_removed: bool) -> Option<Self> {
+        let path = path.trim_matches('/');
+        // Brackets and colons as in `[::1]`.
+        let known = |c: char| c.is_ascii_alphanumeric() || ".-_[]:".contains(c);
+        let hidden = ["%00", "%0a", "%0d"];
+        if host.is_empty()
+            || host.starts_with('-')
+            || !host.chars().all(known)
+            || path.is_empty()
+            || path.starts_with('-')
+            || hidden.iter().any(|code| lower(path).contains(code))
+            || (path.contains('@') && path.contains(':'))
+        {
+            return None;
+        }
+        let end = path.len() - ".git".len().min(path.len());
+        let path = match path.get(end..) {
+            Some(last) if last.eq_ignore_ascii_case(".git") => &path[..end],
+            _ => path,
         };
-        let mut parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-        if web {
-            // GitLab puts all pages of a repository below `/-/`.
-            if let Some(pages) = parts.iter().position(|part| *part == "-") {
-                parts.truncate(pages);
-            }
-            if OWNER_AND_NAME.contains(&host.as_str()) {
-                parts.truncate(2);
-            }
-        }
-        let mut path: Vec<String> = parts.into_iter().map(str::to_string).collect();
-        let last = path.last_mut()?;
-        if last.to_ascii_lowercase().ends_with(".git") {
-            last.truncate(last.len() - ".git".len());
-        }
-        let unusable = |part: &String| part.is_empty() || part == "." || part == "..";
-        (!host.is_empty() && !path.iter().any(unusable)).then_some(Self { host, path })
+        let address = Self {
+            host: lower(host),
+            path: path.to_string(),
+            login_removed,
+        };
+        (!matches!(address.name().as_str(), "" | "." | "..")).then_some(address)
     }
 
     pub fn same_as(&self, other: &Self) -> bool {
-        let same = |(a, b): (&String, &String)| a.eq_ignore_ascii_case(b);
-        self.host == other.host
-            && self.path.len() == other.path.len()
-            && self.path.iter().zip(&other.path).all(same)
+        self.host == other.host && lower(&self.path) == lower(&other.path)
     }
 
-    /// The repository's own name.
-    pub fn name(&self) -> &str {
-        self.path.last().map(String::as_str).unwrap_or_default()
+    /// The repository's own name, as people read it.
+    pub fn name(&self) -> String {
+        readable(self.path.rsplit('/').next().unwrap_or_default())
     }
 
     /// What a project of it can be called, the best first: `web`, then
     /// `acme/web`.
     pub fn names(&self) -> Vec<String> {
-        let mut names = vec![self.name().to_string()];
-        if let [.., owner, name] = &self.path[..] {
-            names.push(format!("{owner}/{name}"));
-        }
-        names
+        let name = self.name();
+        let owner = self
+            .path
+            .rsplit('/')
+            .nth(1)
+            .filter(|owner| !owner.is_empty());
+        let owner = owner.map(readable);
+        let owner = owner.map(|owner| format!("{owner}/{name}"));
+        [Some(name), owner].into_iter().flatten().collect()
     }
 }
 
-/// `host` without its port.
-fn host_of(host: &str) -> &str {
-    if host.starts_with('[') {
-        return host.split_inclusive(']').next().unwrap_or(host);
-    }
-    host.split(':').next().unwrap_or(host)
+fn lower(text: &str) -> String {
+    text.to_ascii_lowercase()
+}
+
+/// `part` of an address without its `%C3%BC`, unless it would be more than one
+/// part, or none, then.
+fn readable(part: &str) -> String {
+    let odd = |c: char| c.is_control() || matches!(c, '/' | '\\');
+    percent_decode_str(part)
+        .decode_utf8()
+        .ok()
+        .filter(|text| !text.contains(odd) && !matches!(text.trim(), "" | "." | ".."))
+        .map_or_else(|| part.to_string(), |text| text.into_owned())
 }
 
 /// Where the repository in `folder` came from, by its own settings. Only the
 /// file is read; git is not started.
 pub fn origin_of(folder: &Path) -> Option<Address> {
-    let config = std::fs::read_to_string(folder.join(".git/config")).ok()?;
+    let config = plain_text(&folder.join(".git/config"), MOST_CONFIG)?;
     Address::read(&origin_in(&config)?)
+}
+
+/// The text of the plain file at `path`, when it is no longer than `most`
+/// bytes. Nothing else is read, and no link is followed.
+fn plain_text(path: &Path, most: u64) -> Option<String> {
+    let mut how = fs::OpenOptions::new();
+    how.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A pipe is not waited for.
+        how.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = how.open(path).ok()?;
+    // Of what was opened: another file can have the name by now.
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(most + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= most).then_some(text)
 }
 
 fn origin_in(config: &str) -> Option<String> {
@@ -131,73 +237,5 @@ fn origin_in(config: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::process::Command;
-
-    #[test]
-    fn every_way_to_write_it_is_the_same_repository() {
-        let web = Address::read("acme/web").unwrap();
-        for text in [
-            "https://github.com/acme/web",
-            " https://github.com/Acme/Web.git ",
-            "https://www.github.com/acme/web/tree/main/src",
-            "https://github.com/acme/web/pull/7#note",
-            "https://github.com/acme/web?tab=readme",
-            "https://octocat:hunter2@github.com/acme/web",
-            "github.com/acme/web/blob/main/a.rs",
-            "git@github.com:acme/web.git",
-            "ssh://git@github.com:22/acme/web/",
-        ] {
-            assert!(Address::read(text).unwrap().same_as(&web), "{text}");
-        }
-        for text in ["acme/web2", "other/web", "https://gitlab.com/acme/web"] {
-            assert!(!Address::read(text).unwrap().same_as(&web), "{text}");
-        }
-        let deep = Address::read("https://git.example.com:8443/group/sub/web/-/issues/3").unwrap();
-        assert!(deep.same_as(&Address::read("git@git.example.com:group/sub/web").unwrap()));
-        assert_eq!(deep.names(), ["web", "sub/web"]);
-        assert_eq!(Address::read("host:web.git").unwrap().names(), ["web"]);
-    }
-
-    #[test]
-    fn what_has_no_name_of_a_repository_is_none() {
-        for text in [
-            "",
-            "web",
-            "-u",
-            "/srv/web",
-            "~/web",
-            "./web",
-            "file:///srv/web",
-            "http://github.com/acme/web",
-            "https://example.com/",
-            "https://example.com/acme/..",
-            "https://example.com/a b",
-            "git@host:.git",
-        ] {
-            assert!(Address::read(text).is_none(), "{text}");
-        }
-    }
-
-    #[test]
-    fn a_folder_says_where_its_repository_came_from() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let run = Command::new("git")
-                .current_dir(dir.path())
-                .args(args)
-                .output();
-            assert!(run.unwrap().status.success(), "{args:?}");
-        };
-        assert!(origin_of(dir.path()).is_none());
-        git(&["init", "-q"]);
-        assert!(origin_of(dir.path()).is_none());
-        git(&["remote", "add", "fork", "git@github.com:me/web.git"]);
-        assert!(origin_of(dir.path()).is_none(), "only `origin` counts");
-        git(&["remote", "add", "origin", "git@github.com:acme/web.git"]);
-        git(&["config", "branch.main.remote", "fork"]);
-        let origin = origin_of(dir.path()).unwrap();
-        assert!(origin.same_as(&Address::read("acme/web").unwrap()));
-    }
-}
+#[path = "address_tests.rs"]
+mod tests;
