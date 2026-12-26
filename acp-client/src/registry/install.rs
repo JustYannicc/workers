@@ -35,7 +35,7 @@ pub struct InstallRequest {
     pub id: String,
     /// The fingerprint of the page the person said yes to.
     pub fingerprint: String,
-    /// Only a person installs: a call that names a conversation is refused.
+    /// Set by iii for a call from a conversation.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -48,7 +48,7 @@ pub struct AnswerRequest {
     pub fingerprint: String,
     /// Whether to start the program although nobody signed it.
     pub start: bool,
-    /// Only a person answers: a call that names a conversation is refused.
+    /// Set by iii for a call from a conversation.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -59,7 +59,7 @@ pub struct VersionRequest {
     pub id: String,
     /// The fingerprint of the version that is meant, as `installed` lists it.
     pub fingerprint: String,
-    /// Only a person does this: a call that names a conversation is refused.
+    /// Set by iii for a call from a conversation.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -68,7 +68,7 @@ pub struct VersionRequest {
 pub struct AgentRequest {
     /// The agent's id in the list.
     pub id: String,
-    /// Only a person does this: a call that names a conversation is refused.
+    /// Set by iii for a call from a conversation.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -539,12 +539,17 @@ impl Manager {
     /// What the agent keeps itself, its settings and its sign-in, stays.
     pub async fn registry_remove(self: &Arc<Self>, req: AgentRequest) -> Result<(), String> {
         persons(&req.session_id)?;
-        let run = lock(&self.installs.runs).get(&req.id).cloned();
-        let run = run.filter(|run| !run.ended());
-        match &run {
-            Some(run) => run.stop().await,
-            // What an earlier one failed of is told no more.
-            None => drop(lock(&self.installs.runs).remove(&req.id)),
+        let run = {
+            let mut runs = lock(&self.installs.runs);
+            let run = runs.get(&req.id).filter(|run| !run.ended()).cloned();
+            if run.is_none() {
+                // What an earlier one failed of is told no more.
+                runs.remove(&req.id);
+            }
+            run
+        };
+        if let Some(run) = &run {
+            run.stop().await;
         }
         let removed = self.change_installed(&req.id, |versions| {
             *versions = Default::default();

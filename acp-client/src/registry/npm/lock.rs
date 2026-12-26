@@ -28,6 +28,9 @@ pub(super) struct Brings {
     pub(super) comes: Vec<String>,
     /// How many of them want to run something while they are installed.
     pub(super) scripts: usize,
+    /// The names of optional packages they ask for that the list doesn't
+    /// have. npm leaves one it can't get out of it without a word.
+    pub(super) missing: BTreeSet<String>,
 }
 
 /// The computer as Node sees it, and npm with it: the Node can be made for
@@ -107,7 +110,20 @@ pub(super) fn read(lock: &str, package: &Package, here: &Computer) -> Result<Bri
             .filter(|at| !is(at, |entry| entry.in_bundle))
             .map(|at| at.to_string())
             .collect(),
+        missing: missing(&lock.packages, &comes),
     })
+}
+
+/// Of the packages that come, those inside another one don't count: whoever
+/// packed that one left out what they wanted to.
+fn missing(all: &Packages, comes: &BTreeSet<&str>) -> BTreeSet<String> {
+    let entries = comes.iter().filter_map(|at| Some((*at, all.get(*at)?)));
+    let asks = entries.filter(|(_, entry)| !entry.in_bundle);
+    let names = asks.flat_map(|(at, entry)| {
+        let names = entry.optional_dependencies.keys();
+        names.filter(move |name| find(all, at, name).is_none())
+    });
+    names.map(|name| check::shown(name, 160)).collect()
 }
 
 /// The packages npm installs `here`: all the agent needs, without optional
@@ -279,6 +295,22 @@ mod tests {
         .to_string()
     }
 
+    /// npm leaves it out when it can't get it, but not that it is asked for.
+    #[test]
+    fn an_optional_package_npm_could_not_get_is_named() {
+        let asks = |more: Value| {
+            let mut dep = json!({"optionalDependencies": {"dep-linux": "1", "dep-mac": "1"}});
+            for (key, value) in more.as_object().unwrap() {
+                dep[key] = value.clone();
+            }
+            read(&lock(dep), &package(), &linux()).unwrap().missing
+        };
+        let both = BTreeSet::from(["dep-linux".to_string(), "dep-mac".to_string()]);
+        assert_eq!(asks(json!({})), both);
+        // Packed into another package, without them.
+        assert!(asks(json!({"inBundle": true})).is_empty());
+    }
+
     #[test]
     fn it_says_what_comes_along() {
         let brings = read(
@@ -295,6 +327,7 @@ mod tests {
                 "node_modules/@made/agent/node_modules/dep".into(),
             ],
             scripts: 1,
+            missing: BTreeSet::new(),
         };
         assert_eq!(brings, expected);
         // Inside the agent's own package, whose checksum covers it.

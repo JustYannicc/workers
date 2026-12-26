@@ -121,6 +121,6 @@ mod tests {
         let middle = bytes.len() / 2;
         bytes[middle] ^= 0xff;
         std::fs::write(&changed, bytes).unwrap();
-        assert_ne!(signature(&changed).await, signature(own).await);
+        assert!(signature(&changed).await.is_err());
     }
 }

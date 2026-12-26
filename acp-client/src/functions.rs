@@ -401,7 +401,7 @@ fn register_registry(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.registry_list(request).await.map_err(Error::Handler) }
         })
         .description(
-            "The agents of the public ACP registry that fit the words, the best fit first; a row with a refusal can't be installed on this computer, and says why. The registry is asked at most once an hour; without it the last list is answered, with a problem that says so. The words are never sent.",
+            "The agents of the public ACP registry that fit the words, the best fit first; a row with a refusal can't be installed on this computer, and says why. The registry is asked at most once an hour, or a minute after it couldn't be read; without it the last list is answered, with a problem that says so. The words are never sent.",
         )
         .metadata(internal()),
     );

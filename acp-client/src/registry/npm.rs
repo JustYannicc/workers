@@ -82,6 +82,11 @@ impl Locked {
         &self.brings.command
     }
 
+    /// The optional packages npm couldn't get when it wrote the list.
+    pub(super) fn missing(&self) -> impl Iterator<Item = &str> {
+        self.brings.missing.iter().map(String::as_str)
+    }
+
     pub(super) fn shown(&self) -> FromNpm {
         FromNpm {
             package: format!("{}@{}", self.package.name, self.package.version),
@@ -179,7 +184,7 @@ impl Npm {
             if let Some(at) = brings.comes.iter().find(|at| !is_there(at)) {
                 let name = at.rsplit("node_modules/").next().unwrap_or(at);
                 return Err(format!(
-                    "One of its packages, {name}, didn't arrive as published."
+                    "One of its packages, {name}, didn't arrive as published, or isn't for this version of Node."
                 ));
             }
             unpack::complete(&files, &brings.command)?;

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 
 use super::fetch::Fetch;
 use super::npm::{Locked, Npm};
@@ -22,6 +23,9 @@ const ADDRESS: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/re
 const FRESH: Duration = Duration::from_secs(60 * 60);
 /// After a failure the list is not asked for again this soon.
 const RETRY: Duration = Duration::from_secs(60);
+/// The whole list may take this long. A server that sends a little now and
+/// then would hold up everybody who looks.
+const WHOLE: Duration = Duration::from_secs(60);
 /// How long what npm wrote down counts. It would write down another list
 /// when any package of it has a new version, and the person is still reading.
 const LOCKED: Duration = Duration::from_secs(30 * 60);
@@ -255,7 +259,8 @@ impl Shelf {
             return Ok(kept);
         }
         let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
-        let text = fetch.get(ADDRESS, MAX_LIST).await?;
+        let text = timeout(WHOLE, fetch.get(ADDRESS, MAX_LIST)).await;
+        let text = text.map_err(|_| "The registry took too long.")??;
         let registry = Registry::read(&text)?;
         // An empty list says that something is wrong there, not that all
         // agents are gone.
@@ -280,11 +285,16 @@ impl Shelf {
         Some(matches!(way, Ok(Way::Npm(_))))
     }
 
-    /// What npm wrote down for `package`, when that is not long ago.
+    /// What npm wrote down for `package`, when that is not long ago. A list
+    /// that lacks something counts only until npm can be asked again.
     pub(super) fn locked(&self, id: &str, package: &Package) -> Option<Arc<Locked>> {
         let all = self.all_locked();
         let (at_ms, locked) = all.get(id)?;
-        (recent(*at_ms, LOCKED) && locked.is_for(package)).then(|| locked.clone())
+        let counts = match locked.missing().next() {
+            Some(_) => RETRY,
+            None => LOCKED,
+        };
+        (recent(*at_ms, counts) && locked.is_for(package)).then(|| locked.clone())
     }
 
     /// What the page of `id` was made of: the one whose fingerprint is `list`.

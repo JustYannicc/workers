@@ -161,7 +161,7 @@ async fn connect(end: End) -> Result<TcpStream, String> {
         End::At(address) => vec![address],
     };
     // The checked addresses themselves: the name isn't asked again.
-    for address in found {
+    for address in in_turn(found) {
         if let Ok(Ok(stream)) = timeout(ONE_ADDRESS, TcpStream::connect(address)).await {
             return Ok(stream);
         }
@@ -169,9 +169,33 @@ async fn connect(end: End) -> Result<TcpStream, String> {
     Err("no address of it answers".into())
 }
 
+/// One of each kind after the other: on a computer whose IPv6 leads nowhere,
+/// all of that kind first would take too long.
+fn in_turn(found: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let (six, four): (Vec<_>, Vec<_>) = found.into_iter().partition(SocketAddr::is_ipv6);
+    let most = six.len().max(four.len());
+    let nth = |n: usize| [six.get(n).copied(), four.get(n).copied()];
+    (0..most).flat_map(nth).flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_kinds_of_address_get_their_turn() {
+        let at = |address: &str| address.parse::<SocketAddr>().unwrap();
+        let six = [
+            "[2001:db8::1]:443",
+            "[2001:db8::2]:443",
+            "[2001:db8::3]:443",
+        ]
+        .map(at);
+        let four = at("192.0.2.1:443");
+        let found = [six.as_slice(), &[four]].concat();
+        assert_eq!(in_turn(found), [six[0], four, six[1], six[2]]);
+        assert_eq!(in_turn(vec![four]), [four]);
+    }
 
     /// Asks the way for `what`, and reads the answer's first line.
     async fn asks(way: &Way, what: &str) -> (TcpStream, String) {

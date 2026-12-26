@@ -15,7 +15,7 @@ use super::record::{can_be_key, free_folder};
 use super::unpack::Form;
 use super::{Agent, Download, Launch, Package, Platform};
 
-const FIRST_START: &str = "iii starts it once afterwards, to learn its models. From then on it can do on this computer whatever you can, whatever folder it is in.";
+const FIRST_START: &str = "iii starts it right after the install, and later by itself too, such as each time iii's worker for agents starts, to learn its models. From the first start on it can do on this computer whatever you can, whatever folder it is in.";
 const SIGNATURE: &str = "Who signed its program file, if anybody did, shows after the download.";
 const NPM: &str = "iii can't tell who made these packages: npm only holds each one against its checksum, and a script has no signature.";
 
@@ -117,6 +117,9 @@ pub(super) fn page(
             None if here.is_some_and(Platform::is_mac) => notes.push(SIGNATURE.to_string()),
             None => {}
         }
+        if let Some(Asked::Npm(Ok(locked))) = asked {
+            notes.extend(missing(&locked.missing().collect::<Vec<_>>()));
+        }
     }
     let mut page = Page {
         id: agent.id.clone(),
@@ -148,6 +151,21 @@ fn scripts(count: usize) -> Option<String> {
     Some(format!(
         "{who} to run something when it is installed. iii doesn't let that happen, so the agent may not start."
     ))
+}
+
+/// What to know about optional packages npm couldn't get.
+fn missing(names: &[&str]) -> Option<String> {
+    let more = names.len().saturating_sub(3);
+    let named = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    let named = match more {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    };
+    (!names.is_empty()).then(|| {
+        format!(
+            "npm couldn't get what it calls optional: {named}. The agent may not start or work without it. Look at this page again in a minute: it may only have been the connection."
+        )
+    })
 }
 
 fn npm_program(agent: &Agent, package: &Package, locked: &Locked, folder: &Path) -> Program {
