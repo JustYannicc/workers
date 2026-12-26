@@ -266,6 +266,8 @@ rules:
   # Re-runs a failed turn on another Claude Code account: the person's
   # call from the limit card (chat-projects phase 4).
   - '!harness::retry'
+  # Sends what a restart held in the person's queue: the person's Resume.
+  - '!harness::resume_queued'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'
