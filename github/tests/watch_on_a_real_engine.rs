@@ -264,6 +264,8 @@ async fn a_watch_without_webhooks_tells_each_event_once_and_goes_on_after_a_rest
     assert_eq!(watch["status"], "active", "{watch}");
     assert_eq!(watch["via"], "polling", "{watch}");
     assert_eq!(watch["expires_at"], json!(expires), "{watch}");
+    let all = json!(["ci", "comments", "reviews", "pr"]);
+    assert_eq!(watch["events"], all, "{watch}");
     let check = &watch["snapshot"]["ci"]["check_run:7"];
     assert_eq!(check["status"], "in_progress", "{watch}");
     let start = told.wait("snapshot", dir).await;

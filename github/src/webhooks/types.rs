@@ -302,6 +302,8 @@ pub struct WatchResponse {
     pub repo: String,
     pub number: u64,
     pub status: WatchState,
+    /// The kinds of events it tells. That it ended is always told.
+    pub events: BTreeSet<Category>,
     /// When the watch ends at the latest.
     pub expires_at: DateTime<Utc>,
     /// Why it ended, once it has.
