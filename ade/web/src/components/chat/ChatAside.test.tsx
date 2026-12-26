@@ -63,11 +63,13 @@ vi.mock('./ChatContextPanel', () => ({
     active,
     onChooseSections,
     onEmptySections,
+    onRestorePullRequest,
     onShowInConversation,
   }: {
     active?: boolean
     onChooseSections?: (at: { x: number; y: number }) => void
     onEmptySections?: (ids: ReadonlySet<string>) => void
+    onRestorePullRequest?: (key: string) => void
     onShowInConversation?: (target: { entryId?: string }) => void
   }) => (
     <div data-context-panel data-active={String(active)}>
@@ -85,6 +87,9 @@ vi.mock('./ChatContextPanel', () => ({
         }}
       >
         right-click
+      </button>
+      <button type="button" onClick={() => onRestorePullRequest?.('o/r#9')}>
+        restore
       </button>
     </div>
   ),
@@ -666,6 +671,21 @@ describe('ChatAside sections', () => {
     render()
     act(() => button('Sections')?.click())
     expect(list()).not.toBeNull()
+  })
+})
+
+it('takes one dismissed pull request off the list of dismissed ones', () => {
+  const ctx = makeCtx([main])
+  mocks.ctx = ctx
+  render(
+    null,
+    chat('main', {
+      sessionMetadata: { context_dismissed_prs: ['o/r#9', 'o/r#3'] },
+    }),
+  )
+  act(() => button('restore')?.click())
+  expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
+    context_dismissed_prs: ['o/r#3'],
   })
 })
 
