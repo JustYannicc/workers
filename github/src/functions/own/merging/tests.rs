@@ -948,6 +948,56 @@ fn the_line_says_what_a_merge_does_beside() {
     assert!(said.contains(" more") && said.contains(" \"TTTT"), "{said}");
 }
 
+/// It gives way to all that a person decides by.
+#[test]
+fn a_hint_is_said_where_there_is_room() {
+    let shop = call(json!({ "number": 12345, "head_sha": HEAD, "base": "main" }));
+    let some = |paths: &[&str]| Heard {
+        used: paths.iter().map(|path| path.to_string()).collect(),
+        deploys: Some(Deploys::default()),
+        github: Some(false),
+        elsewhere: Some(false),
+        along: Some(Vec::new()),
+        ..Heard::default()
+    };
+    let says = |heard: &Heard| line(&shop, heard, Some(false), Which::Any).unwrap();
+    let one = some(&["scripts/test.sh"]);
+    let named = ", changes \"scripts/test.sh\", which its checks run";
+    assert!(
+        says(&one).ends_with(&format!("squashed{named}")),
+        "{}",
+        says(&one)
+    );
+    assert_eq!(sets_off(&one).unwrap(), named[2..]);
+    assert_eq!(sets_off(&some(&[])), None);
+    let many = some(&["a", "b", "c", "d", "e", "f", "g"]);
+    let words = "changes \"a\", \"b\", \"c\", \"d\", \"e\" and 2 more, which its checks run";
+    assert_eq!(sets_off(&many).unwrap(), words);
+    // Without the names, and then not at all: whatever else is said stays as it is.
+    let short = ", changes what its checks run";
+    let (mut had_names, mut had_words, mut had_none) = (false, false, false);
+    for length in 0..200 {
+        for why in [None, Some("w".repeat(length))] {
+            let with = Heard {
+                title: Some("T".repeat(40)),
+                why,
+                ..one.clone()
+            };
+            let without = Heard {
+                used: Vec::new(),
+                ..with.clone()
+            };
+            let (said, bare) = (says(&with), says(&without));
+            assert!(said.chars().count() <= super::super::super::line::LINE);
+            assert_eq!(said.replacen(named, "", 1).replacen(short, "", 1), bare);
+            had_names |= said.contains(named);
+            had_words |= said.contains(short);
+            had_none |= said == bare;
+        }
+    }
+    assert!(had_names && had_words && had_none);
+}
+
 /// GitHub closes them with the merge, wherever the account may.
 #[test]
 fn issues_of_other_repositories_are_not_closed_by_the_way() {

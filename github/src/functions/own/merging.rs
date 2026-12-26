@@ -20,6 +20,7 @@ mod look;
 mod owner;
 mod pulls;
 mod said;
+mod used;
 
 use std::time::{Duration, Instant};
 
@@ -194,6 +195,7 @@ fn heard(
         elsewhere: closing::elsewhere(seen).ok(),
         along,
         deploys,
+        used: around.map(used::files).unwrap_or_default(),
         ..Heard::default()
     }
 }

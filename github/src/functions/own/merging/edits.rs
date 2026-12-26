@@ -15,13 +15,13 @@ const ACTIONS: &str = ".github/actions/";
 /// What makes a folder an action.
 const MANIFESTS: [&str; 2] = ["action.yml", "action.yaml"];
 
-type Flows<'a> = Vec<(&'a str, Option<Yaml>)>;
+pub(super) type Flows<'a> = Vec<(&'a str, Option<Yaml>)>;
 
 /// What a workflow runs of its own repository, and whether all of it could be read.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Runs {
+pub(super) struct Runs {
     /// The names of their files.
-    flows: Vec<String>,
+    pub flows: Vec<String>,
     /// Their folders, from the root.
     actions: Vec<String>,
     is_unread: bool,
@@ -118,7 +118,7 @@ fn may_change(around: &Around, runs: &Runs) -> bool {
 }
 
 /// `flows`: the workflows of the branch it goes into.
-fn runs(file: &str, flows: &Flows) -> Runs {
+pub(super) fn runs(file: &str, flows: &Flows) -> Runs {
     let mut found = Runs::default();
     let mut open = vec![file.to_string()];
     let mut seen: Vec<String> = Vec::new();

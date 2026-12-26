@@ -8,6 +8,8 @@ pub(super) const TOO_LONG: &str =
 /// A merge queue decides how it merges.
 const QUEUE: &str = ", by merge queue";
 const UNCHECKED: &str = ", no check ran";
+const SINCE: &str = ". It asks since ";
+const UNKNOWN: &str = ". Why it asks could not be looked up";
 /// The least that is said of others that are merged with it.
 const AND_MORE: &str = " and more";
 
@@ -116,6 +118,25 @@ fn beside_it(along: Option<&[u64]>, most: usize) -> String {
     fits.unwrap_or_default()
 }
 
+/// Which files it changes that its checks run, in at most so many letters: with
+/// names, without, or not at all.
+fn hint(used: &[String], most: usize) -> String {
+    let named = |shown: usize| {
+        let names: Vec<String> = used[..shown].iter().map(|path| quoted(path, 60)).collect();
+        let more = match used.len() - shown {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        format!(", changes {}{more}, which its checks run", names.join(", "))
+    };
+    if used.is_empty() {
+        return String::new();
+    }
+    let short = ", changes what its checks run".to_string();
+    let mut ways = (1..=used.len().min(5)).rev().map(named).chain([short]);
+    ways.find(|way| long(way) <= most).unwrap_or_default()
+}
+
 /// What is merged, which commit and into what: whole, or none. What it does beside
 /// that. Then the title and why it asks, as far as they fit. `bot`: whether one
 /// lands there. What is not known is said as well.
@@ -185,14 +206,23 @@ pub(super) fn line(
     how.push_str(&along);
 
     let mut left = LINE.checked_sub(long(&line) + long(&how))?;
+    // A hint gives way to everything else: to the title and to why it asks too.
+    let title = heard.title.as_deref().map(|title| quoted(title, 60));
+    let of_title = title.map_or(0, |title| 1 + long(&title));
+    let of_why = match &heard.why {
+        Some(why) => SINCE.len() + long(why),
+        None if heard.is_why_unknown => UNKNOWN.len(),
+        None => 0,
+    };
+    let hint = hint(&heard.used, left.saturating_sub(of_title + of_why));
+    left -= long(&hint);
+    how.push_str(&hint);
     if let Some(title) = heard.title.as_ref().filter(|_| left > 12) {
         let title = quoted(title, (left - 1).min(60));
         left -= 1 + long(&title);
         line.push_str(&format!(" {title}"));
     }
     line.push_str(&how);
-    const SINCE: &str = ". It asks since ";
-    const UNKNOWN: &str = ". Why it asks could not be looked up";
     if heard.why.is_none() && heard.is_why_unknown && left >= UNKNOWN.len() {
         line.push_str(UNKNOWN);
     }
@@ -214,6 +244,7 @@ pub(super) fn line(
 pub(super) fn sets_off(heard: &Heard) -> Option<String> {
     let unchecked = if heard.unchecked { UNCHECKED } else { "" };
     let along = beside_it(heard.along.as_deref(), usize::MAX);
-    let all = beside(heard, Some(false), Which::Any, usize::MAX) + &along + unchecked;
+    let hint = hint(&heard.used, usize::MAX);
+    let all = beside(heard, Some(false), Which::Any, usize::MAX) + &along + unchecked + &hint;
     all.strip_prefix(", ").map(str::to_string)
 }

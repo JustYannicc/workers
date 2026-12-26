@@ -453,7 +453,12 @@ lets a chat merge by itself reads it in the answer: `sets_off` has the words, su
 `deploys "Shop", may deploy "Release", changes .github, also merges #13`. `deploys`
 has the names alone, `also_merges` the numbers, and `deploys_unknown: true` says that there may be more. A `rebase` may always
 change `.github`: it brings in each commit by itself, also one that a later one takes
-back. The names come from here:
+back. When it changes a file that a workflow which checks it names in a `run:`, or the
+`package.json`, `Makefile` or `justfile` of a tool that one calls, that is said too,
+where there is room. It is a hint and not complete: what a script calls in turn is
+not seen.
+
+The names of what it deploys come from here:
 
 - `deploys` in `repository_rules`, for what GitHub doesn't show, such as a server
   that fetches the branch by itself: `[{ repository: acme/shop, what: "the shop" }]`.

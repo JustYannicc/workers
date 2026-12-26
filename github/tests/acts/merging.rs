@@ -379,6 +379,36 @@ async fn another_workflow_is_no_stand_in_for_the_one_that_never_ran() {
     }
 }
 
+/// It is said, and nobody is asked for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_what_its_checks_run_is_said() {
+    let (day, start) = a_day(listed()).await;
+    let with = |s: &mut Value| {
+        s["workflows"] = json!({
+            "ci.yml": "on: pull_request\njobs: { a: { steps: [{ run: ./scripts/test.sh }] } }"
+        });
+        let files = the(s, 482)["files"].as_array_mut().unwrap();
+        files.push(json!(["scripts/test.sh", "modified", ""]));
+    };
+    let words = "changes \"scripts/test.sh\", which its checks run";
+    for (id, describer) in [
+        (OPEN, "github::pr::merge::describe"),
+        (ANY, "github::pr::merge-any::describe"),
+    ] {
+        day.change(|s| {
+            *s = start.clone();
+            with(s);
+        });
+        let held = json!({ "arguments": read_as(json!({})), "within_ms": 4_000 });
+        let said = day.call(describer, held).await;
+        let line = said["summary"].as_str().unwrap();
+        assert!(line.contains(words), "{line}");
+        let done = day.call(id, read_as(json!({}))).await;
+        assert_eq!(done["sets_off"], words, "{done}");
+        assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
+    }
+}
+
 /// The pull request brings another `ci.yml`, or none, and all that ran is green.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_of_the_workflow_that_checks_it_asks() {
