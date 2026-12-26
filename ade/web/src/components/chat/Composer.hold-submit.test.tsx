@@ -182,6 +182,20 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('is over, and said to be, when another box takes its place', async () => {
+    const onSubmit = vi.fn()
+    const onHeldDropped = vi.fn()
+    const loading = { submitBlocked: true, holdSubmit: true }
+    await render(onSubmit, { ...loading, onHeldDropped })
+    await act(async () => root?.render(null))
+    expect(onHeldDropped).not.toHaveBeenCalled()
+    await render(onSubmit, { ...loading, onHeldDropped })
+    await pressEnter()
+    await act(async () => root?.render(null))
+    expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('replaced')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('is forgotten once the text is erased', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, loading)

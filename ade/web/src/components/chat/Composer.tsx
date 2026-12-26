@@ -24,6 +24,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -289,9 +290,10 @@ const actionPressSpring = {
   mass: 0.6,
 } as const
 
-/** Why a held send did not go out: what it waited for failed, or the chat came
- *  into a block that does not end by itself. */
-export type HeldDropReason = 'failed' | 'blocked'
+/** Why a held send did not go out: what it waited for failed, the chat came
+ *  into a block that does not end by itself, or another composer took this
+ *  one's place first. */
+export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
 
 interface PendingSubmit {
   text: string
@@ -384,8 +386,9 @@ interface ComposerProps {
   /** Counts up when what a held send waited for did not happen (a model
    *  switch that failed): the send is off, its text stays in the editor. */
   dropHeld?: number
-  /** A held send is off, because of `dropHeld` or because the chat came into
-   *  a block that `holdSubmit` does not wait for. Say so: nothing went out. */
+  /** A held send is off, because of `dropHeld`, because the chat came into a
+   *  block that `holdSubmit` does not wait for, or because the composer went
+   *  away. Say so: nothing went out. */
   onHeldDropped?: (why: HeldDropReason) => void
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
@@ -820,6 +823,19 @@ export function Composer({
         text: textRef.current.trim(),
         attachments: attachmentsRef.current,
       })
+    },
+    [],
+  )
+  // A send that waits is off when another box takes this one's place: the
+  // draft is that one's then.
+  const onHeldDroppedRef = useRef(onHeldDropped)
+  onHeldDroppedRef.current = onHeldDropped
+  useLayoutEffect(
+    () => () => {
+      // Of an edited message of the queue `onAbandonQueued` says it (above).
+      if (pendingSubmitRef.current?.own && browseIdRef.current === null) {
+        onHeldDroppedRef.current?.('replaced')
+      }
     },
     [],
   )
