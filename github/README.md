@@ -826,9 +826,10 @@ approval gate is in between.
   secret's consumers), `invalid_token_reference`, `token_unavailable` (the
   secrets worker is not running or did not answer) or `token_failed` (it
   answered with another error, such as a vault it cannot open). Any other
-  `scheme://` value is refused the same way, never used as a token. The
-  reference keeps the token out of configuration, not out of gh: a caller
-  allowed `github::exec` can still run `gh auth token`.
+  `scheme://` value is refused the same way, never used as a token.
+  `secret://copy.…` is refused too. The reference keeps the token out of
+  configuration, not out of gh: a caller allowed `github::exec` can still run
+  `gh auth token`.
 - **`${GH_TOKEN}`**, the seed's default: expanded from the worker's
   environment when it loads `config.yaml`, and stored in the configuration
   entry as the token itself.
