@@ -161,7 +161,7 @@ rules:
   - '!shell::scm::*'
   # A draft or a check spends an LLM call through router::complete, outside the harness
   # loop's accounting too. Workers ask for one when the person wants it; an
-  # agent writes its texts itself.
+  # agent writes its texts itself and does not judge its own work.
   - '!writing::check'
   - '!writing::draft'
   - '!run::start'

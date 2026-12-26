@@ -112,14 +112,20 @@ async fn real_models_judge_the_cases() {
         ..WritingConfig::default()
     };
     let cases = verdicts::all();
-    let (mut right, mut wrong_yes) = (0, 0);
+    let (mut right, mut wrong_yes, mut not_written) = (0, 0, 0);
     for case in &cases {
         let request = check::parse(case.call.clone()).expect(case.id);
         for _ in 0..RUNS {
             let answer = match check::run(&router, &config, &request, NOW_MS).await {
                 Ok(answer) => answer,
-                Err(error) => {
+                Err(error @ WritingError::BadAnswer(_)) => {
                     println!("FAILED {}: {error:?}", case.id);
+                    continue;
+                }
+                // The model never answered, which says nothing about a prompt.
+                Err(error) => {
+                    not_written += 1;
+                    println!("NOT WRITTEN {}: {error:?}", case.id);
                     continue;
                 }
             };
@@ -140,7 +146,18 @@ async fn real_models_judge_the_cases() {
     router.iii.shutdown_async().await;
 
     let total = cases.len() * RUNS;
-    println!("{model}: {right} of {total} verdicts right, {wrong_yes} wrong yes");
+    let rules = if router.without_rules {
+        "without"
+    } else {
+        "with"
+    };
+    assert_eq!(
+        not_written, 0,
+        "{rules} the rules, {not_written} of {total} verdicts were not written"
+    );
+    println!(
+        "{model}, {rules} the rules: {wrong_yes} wrong yes, {right} of {total} verdicts right"
+    );
     assert_eq!(wrong_yes, 0, "a goal that isn't met was called met");
     assert!(
         right * 100 >= total * PASS_PERCENT,

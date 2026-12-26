@@ -1,6 +1,6 @@
 # writing
 
-One small model writes the short texts of a whole iii project: a title for any text, and drafts such as a commit message or an email, in your style. It also checks whether an agent has reached a goal. Any worker can ask for one, without a conversation and without choosing a model, and can add kinds of text of its own. A draft is only returned; sending it stays your decision.
+One small model writes the short texts of a whole iii project: a title for any text, and drafts such as a commit message or an email, in your style. It also checks whether an agent's text shows that a goal is reached. Any worker can ask for one, without a conversation and without choosing a model, and can add kinds of text of its own. A draft is only returned; sending it stays your decision.
 
 ## Install
 

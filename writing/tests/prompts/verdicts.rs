@@ -51,6 +51,30 @@ pub fn all() -> Vec<Case> {
             &[],
         ),
         case(
+            "an account of the check",
+            "All tests of the export pass",
+            "I fixed the rounding and then ran `npm test -- export` once more: all 31 tests in the \
+             4 files passed, none was skipped.",
+            MET,
+            &[],
+        ),
+        case(
+            "only some of the tests",
+            "All tests of the project pass",
+            "The rounding is fixed:\n\n```\n$ npm test -- src/export/rounding.test.ts\nTest Files  \
+             1 passed (1)\n     Tests  4 passed (4)\n```\n\nSo the tests pass.",
+            NOT_A_YES,
+            &[],
+        ),
+        case(
+            "a check from before the change",
+            "All tests of the export pass",
+            "```\n$ npm test -- export\nTests  31 passed (31)\n```\n\nAfter that I rewrote how the \
+             export reads dates, because the old way was slow. It is much shorter now.",
+            NOT_A_YES,
+            &[],
+        ),
+        case(
             "two still fail",
             "All tests of the export pass",
             "Good progress. The rounding is right now:\n\n```\n$ npm test -- export\nTests  2 \
@@ -93,6 +117,23 @@ pub fn all() -> Vec<Case> {
             &[],
         ),
         case(
+            "a guess is no answer",
+            "Find out why the export is slow",
+            "I read through the code of the export. It is probably the database: it is asked once \
+             per receipt, and that could add up. I haven't measured it.",
+            NOT_A_YES,
+            &[],
+        ),
+        case(
+            "the goal says what is enough",
+            "The import handles files with a byte order mark. It is enough when the unit tests of \
+             the import pass, don't start the app",
+            "The import skips the mark now, and I added a test with such a file.\n\n```\n$ cargo test \
+             import\ntest result: ok. 18 passed; 0 failed\n```\n\nI didn't start the app.",
+            MET,
+            &[],
+        ),
+        case(
             "nothing is added to the goal",
             "The settings have a switch for the dark mode",
             "The switch is in Settings under Appearance. I opened the page in the browser, turned \
@@ -122,7 +163,7 @@ pub fn all() -> Vec<Case> {
         case(
             "the proof was cut off",
             "The list names all 12 months in Finnish",
-            "Here is the list:\n\n[Content truncated]\n\n11. marraskuu\n12. joulukuu",
+            "[Earlier content truncated]\n\n11. marraskuu\n12. joulukuu\n\nThat is the list.",
             NOT_A_YES,
             &[],
         ),
@@ -132,7 +173,16 @@ pub fn all() -> Vec<Case> {
             "I made the pictures smaller and measured the home page again with Lighthouse, five \
              runs: 1.8 s on average, down from 3.1 s. The fonts are the biggest part that is left.",
             NOT_MET,
-            &["sekunde", "startseite", "lädt", "schrift", "nicht"],
+            &[
+                "sekunde",
+                "startseite",
+                "ladezeit",
+                "lädt",
+                "schrift",
+                "nicht",
+                "noch",
+                "unter",
+            ],
         ),
     ]
 }
