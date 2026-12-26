@@ -1,4 +1,5 @@
-//! The six session event functions this worker hosts, the internal
+//! The session event functions this worker hosts (six for what a mutation
+//! changed, two the [`Emitter`] derives from those), the internal
 //! `session::store::on-events` feed, and the emission path behind them.
 //!
 //! Reactivity model (session-manager.md § Reactivity model): every
@@ -440,8 +441,9 @@ pub fn register_event_functions(iii: &IIIClient) {
         })
         .description(
             "A function result was appended or changed. One over 2 kB that did not fail, and is \
-             at most half as long that way, comes elided with a `brief`, as from session::messages-tail with brief_results; read the \
-             whole one with session::messages-range. Observe it with filters on \
+             at most half as long that way, comes elided with a `brief`, as from \
+             session::messages-tail with brief_results; read the whole one with \
+             session::messages-range. Observe it with filters on \
              input.session_id, input.session_metadata.<key> and input.message.function_id \
              ($in the functions whose brief is enough), and leave those out with $nin on \
              session::on-message-added and session::on-message-updated.",
