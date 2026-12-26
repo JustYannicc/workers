@@ -88,7 +88,7 @@ async fn a_device_is_asked_for_waited_for_kept_and_given_back() {
         ("w1.lse_3b9d", "27.0")
     );
     pool.renew(&lease.id).await.unwrap();
-    assert_eq!(pool.held().await.unwrap(), [lease.id.clone()]);
+    assert_eq!(pool.held().await.unwrap(), std::slice::from_ref(&lease.id));
     assert_eq!(pool.lease(&lease.id).await.unwrap(), lease);
     pool.release(&lease.id).await.unwrap();
 
@@ -139,8 +139,9 @@ async fn a_lease_that_is_over_is_known_as_such() {
     assert_eq!(pool.release("lse_1").await, Err(Failure::Unknown));
 
     let stand_in = StandIn::new(|_: &Asked| (409, refusal("EXEC_LEASE_ENDED"))).await;
-    let ran = self::pool(&stand_in).exec("lse_1", Platform::Ios, Do::Screenshot);
-    assert_eq!(ran.await, Err(Failure::LeaseEnded));
+    let pool = self::pool(&stand_in);
+    let ran = pool.exec("lse_1", Platform::Ios, Do::Screenshot).await;
+    assert_eq!(ran, Err(Failure::LeaseEnded));
 }
 
 #[tokio::test]

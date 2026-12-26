@@ -122,17 +122,25 @@ impl WorkerConfig {
             .iter()
             .map(|pool| {
                 let twice = !ids.insert(&pool.id);
-                // A token belongs to one address.
-                let shared = self.pools.iter().any(|other| {
-                    reference(&other.token) == reference(&pool.token)
-                        && other.url.trim_end_matches('/') != pool.url.trim_end_matches('/')
-                });
+                // A token belongs to one address. A pool that isn't filled in yet
+                // has none, so it takes nothing from the others.
+                let shared = || {
+                    self.pools.iter().any(|other| {
+                        reference(&other.token) == reference(&pool.token)
+                            && other.url.trim_end_matches('/') != pool.url.trim_end_matches('/')
+                            && other.check().is_ok()
+                    })
+                };
                 let fine = if twice {
                     Err("another pool has the same id".to_string())
-                } else if shared && reference(&pool.token).is_some() {
-                    Err("another pool has the same token at another address".to_string())
                 } else {
-                    pool.check()
+                    pool.check().and_then(|()| {
+                        if shared() {
+                            Err("another pool has the same token at another address".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    })
                 };
                 (pool, fine)
             })
