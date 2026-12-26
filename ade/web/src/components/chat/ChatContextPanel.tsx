@@ -257,7 +257,8 @@ interface ChatContextPanelProps {
   sideChats?: {
     rows: readonly SideChatRow[]
     onOpen: (id: string) => void
-    onNew: () => void
+    /** Absent where the conversation's harness has no side chats. */
+    onNew?: () => void
     onKeep: (id: string) => void
     onDelete: (id: string) => void
     /** A side chat is being opened: "+ New" waits. */
@@ -1598,21 +1599,25 @@ export function ChatContextPanel({
           ) : null
         }
         action={
-          <Button
-            variant="quiet"
-            size="sm"
-            data-side-chat-new=""
-            disabled={sideChats.opening}
-            onClick={sideChats.onNew}
-          >
-            <Plus aria-hidden className="size-4" />
-            New
-          </Button>
+          sideChats.onNew ? (
+            <Button
+              variant="quiet"
+              size="sm"
+              data-side-chat-new=""
+              disabled={sideChats.opening}
+              onClick={sideChats.onNew}
+            >
+              <Plus aria-hidden className="size-4" />
+              New
+            </Button>
+          ) : null
         }
       >
         {sideChats.rows.length === 0 ? (
           <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
-            No side chats yet. “Side chat” on a reply, or New, starts one.
+            {sideChats.onNew
+              ? 'No side chats yet. “Side chat” on a reply, or New, starts one.'
+              : 'This chat’s agent has no side chats.'}
           </p>
         ) : null}
         {sideChats.rows.map((row) => (

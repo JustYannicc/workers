@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { parseContextItems } from '@/lib/backend/context-items'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
 import type { Conversation, Message } from '@/types/chat'
@@ -140,6 +141,31 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount())
   container?.remove()
+})
+
+describe('the side chats section', () => {
+  const sideChats = {
+    rows: [],
+    opening: false,
+    onOpen: vi.fn(),
+    onKeep: vi.fn(),
+    onDelete: vi.fn(),
+  }
+
+  it('offers New only where the conversation’s harness has side chats', async () => {
+    setChatCapabilitiesForTests({ loaded: true, sideChats: true })
+    const here = await render(chat(), {
+      sideChats: { ...sideChats, onNew: vi.fn() },
+    })
+    expect(here.querySelector('[data-side-chat-new]')).not.toBeNull()
+    act(() => root?.unmount())
+    here.remove()
+
+    const none = await render(chat(), { sideChats })
+    expect(none.querySelector('[data-side-chat-new]')).toBeNull()
+    expect(none.textContent).toContain('This chat’s agent has no side chats.')
+    setChatCapabilitiesForTests(null)
+  })
 })
 
 describe('the context pane reading harness::context-items (D10, D11)', () => {

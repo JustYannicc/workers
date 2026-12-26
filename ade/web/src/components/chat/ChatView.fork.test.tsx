@@ -19,7 +19,8 @@ const draft = vi.hoisted(() => ({
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
 vi.mock('./ChatAside', () => ({
   CONTEXT_PANE_SHORTCUT: 'Mod+Alt+0',
-  ChatAside: () => null,
+  ChatAside: ({ startsSideChats }: { startsSideChats?: boolean }) =>
+    startsSideChats ? <div data-aside-new="" /> : null,
   QuoteChip: () => null,
   SelectionToolbar: () => <div data-ask-in-side-chat="" />,
 }))
@@ -133,7 +134,7 @@ const FORK = 'data-message-action="fork"'
 const SIDE_CHAT = 'data-message-action="side-chat"'
 
 describe('Fork and Side chat', () => {
-  // Prevents: a button that can only answer with an error.
+  // Prevents: a button for something the harness has not.
   it('are there exactly where the harness has them', () => {
     for (const [harness, forks, sideChats] of [
       ['iii', true, true],
@@ -147,6 +148,7 @@ describe('Fork and Side chat', () => {
       expect(composer.props?.canFork, harness).toBe(forks)
       expect(html.includes(SIDE_CHAT), harness).toBe(sideChats)
       expect(html.includes('data-ask-in-side-chat'), harness).toBe(sideChats)
+      expect(html.includes('data-aside-new'), harness).toBe(sideChats)
     }
   })
 

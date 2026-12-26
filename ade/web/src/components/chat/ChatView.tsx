@@ -5605,6 +5605,7 @@ export function ChatView({
               finishedChecklists={checklists.finished}
               itemCount={contextCount}
               engineSideChats={engineSideChats}
+              startsSideChats={sideChatsWork}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
               onVisibleChange={setAsideVisible}
