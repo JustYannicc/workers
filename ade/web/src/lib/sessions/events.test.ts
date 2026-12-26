@@ -100,7 +100,7 @@ describe('subscribeSessionTranscript', () => {
 })
 
 describe('transcript setup rollback', () => {
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 4])(
     'releases partial registrations when observer %s fails',
     (failedObserver) => {
       const handlerCleanups: Array<ReturnType<typeof vi.fn>> = []
@@ -122,10 +122,12 @@ describe('transcript setup rollback', () => {
         }),
       } as unknown as Parameters<typeof subscribeSessionTranscript>[0]
       expect(() =>
-        subscribeSessionTranscript(client, 'session-a', {
-          onMessageAdded: vi.fn(),
-          onMessageUpdated: vi.fn(),
-        }),
+        subscribeSessionTranscript(
+          client,
+          'session-a',
+          { onMessageAdded: vi.fn(), onMessageUpdated: vi.fn() },
+          ['coder::read-file'],
+        ),
       ).toThrow('observe failed')
       expect(handlerCleanups).toHaveLength(failedObserver)
       for (const off of handlerCleanups) expect(off).toHaveBeenCalledOnce()
@@ -456,13 +458,14 @@ describe('a long result in brief', () => {
     const sm = engine()
     const onMessageAdded = vi.fn()
     const onMessageUpdated = vi.fn()
+    const onMissed = vi.fn()
     const off = subscribeSessionTranscript(
       sm.client,
       CHAT,
-      { onMessageAdded, onMessageUpdated },
+      { onMessageAdded, onMessageUpdated, onMissed },
       names,
     )
-    return { ...sm, onMessageAdded, onMessageUpdated, off }
+    return { ...sm, onMessageAdded, onMessageUpdated, onMissed, off }
   }
 
   it('asks for the named functions only, and for nothing without a name', () => {
@@ -494,6 +497,28 @@ describe('a long result in brief', () => {
       const [, wide] = of(kind)
       expect(wide.source.filters).not.toMatchObject(NOT_READS)
     }
+  })
+
+  // An older session-manager may write one before it has the wide observers.
+  it('has the chat read again once everything comes whole again', () => {
+    const { of, onMissed } = open(READS)
+    const [briefs] = of('result-brief')
+    const [streamed] = of('streamed')
+    // Neither the start nor a switch of the pieces misses a result.
+    streamed.state?.('active')
+    of('updated').at(-1)?.state?.('active')
+    briefs.state?.('active')
+    const narrow = ['added', 'updated'].map((kind) => of(kind).at(-1))
+    briefs.state?.('suspended')
+    // Confirmed late, these still leave the named results out.
+    for (const observer of narrow) observer?.state?.('active')
+    of('added').at(-1)?.state?.('active')
+    expect(onMissed).not.toHaveBeenCalled()
+    of('updated').at(-1)?.state?.('active')
+    expect(onMissed).toHaveBeenCalledOnce()
+    // The connection was gone for a moment: that reads the chat by itself.
+    for (const kind of ['added', 'updated']) of(kind).at(-1)?.state?.('active')
+    expect(onMissed).toHaveBeenCalledOnce()
   })
 
   it('keeps out of the way of a reply that streams', () => {

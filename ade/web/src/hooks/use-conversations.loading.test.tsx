@@ -534,3 +534,69 @@ describe('a row that is opened while its group is being read', () => {
     ).toMatchObject({ unloaded: false, resultRevision: 1 })
   })
 })
+
+describe('a result that arrives live', () => {
+  const watch = async () => {
+    let live!: SessionTranscriptHandlers
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [],
+      hasMore: false,
+    })
+    vi.mocked(subscribeSessionTranscript).mockImplementation((_, __, on) => {
+      live = on
+      return () => {}
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    return live
+  }
+  const event = {
+    session_id: meta.session_id,
+    entry_id: 'e2',
+    parent_id: null,
+    elided: true,
+    message: {
+      role: 'function_result' as const,
+      function_call_id: 'fc_1',
+      function_id: 'coder::read-file',
+      content: [],
+      details: null,
+      is_error: false,
+      timestamp: 3,
+    },
+    timestamp: 3,
+  }
+  const brief = (bytes: number) => ({ bytes, content: [], details: null })
+
+  it('stands there as its brief, new and changed', async () => {
+    const live = await watch()
+    const row = () =>
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0]
+    await act(async () =>
+      live.onMessageAdded({ ...event, brief: brief(9_000) }),
+    )
+    expect(row()).toMatchObject({
+      unloaded: true,
+      brief: { bytes: 9_000 },
+      resultRevision: 0,
+    })
+    await act(async () =>
+      live.onMessageUpdated({ ...event, brief: brief(9_001), revision: 1 }),
+    )
+    expect(row()).toMatchObject({
+      unloaded: true,
+      brief: { bytes: 9_001 },
+      resultRevision: 1,
+    })
+    expect(row()).not.toHaveProperty('output')
+  })
+
+  it('is read with the chat when it may have reached nobody', async () => {
+    const live = await watch()
+    expect(fetchTranscriptTail).toHaveBeenCalledOnce()
+    await act(async () => live.onMissed?.())
+    expect(fetchTranscriptTail).toHaveBeenCalledTimes(2)
+  })
+})

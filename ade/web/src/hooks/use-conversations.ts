@@ -3574,6 +3574,23 @@ export function useConversations(
       return revisions
     }
 
+    const readBack = (sessionId: string) => {
+      // Cancel only this session's read; sibling panels stay untouched.
+      cancelHydrationRunsForSessions(
+        [sessionId],
+        hydrationRunsRef.current,
+        hydrationBuffersRef.current,
+      )
+      const timer = hydrationRetryTimersRef.current.get(sessionId)
+      if (timer) clearTimeout(timer)
+      hydrationRetryTimersRef.current.delete(sessionId)
+      patchConversation(sessionId, (conversation) => ({
+        ...conversation,
+        hydrated: false,
+      }))
+      setWatchLifecycleRevision((revision) => revision + 1)
+    }
+
     const subscription = getIiiClient().then((client) => {
       if (cancelled) return
       for (const sessionId of wanted) {
@@ -3586,6 +3603,9 @@ export function useConversations(
           (watchLifecycleEpochsRef.current.get(sessionId) ?? 0) === watchEpoch
         const parents = new Map<string, string>()
         const handlers = {
+          onMissed: () => {
+            if (stillWatched()) readBack(sessionId)
+          },
           onMessageAdded: (event: MessageAddedEvent) => {
             if (!stillWatched()) return
             if (event.parent_id) parents.set(event.entry_id, event.parent_id)
@@ -3667,6 +3687,7 @@ export function useConversations(
               client,
               sessionId,
               handlers,
+              // One that a worker's page names later comes whole meanwhile.
               briefFunctions(),
             )
           } catch {
@@ -3692,20 +3713,7 @@ export function useConversations(
               return next
             })
             // Subscribe first, then read back events missed during the gap.
-            // Cancel only this session's read; sibling panels stay untouched.
-            cancelHydrationRunsForSessions(
-              [sessionId],
-              hydrationRunsRef.current,
-              hydrationBuffersRef.current,
-            )
-            const timer = hydrationRetryTimersRef.current.get(sessionId)
-            if (timer) clearTimeout(timer)
-            hydrationRetryTimersRef.current.delete(sessionId)
-            patchConversation(sessionId, (conversation) => ({
-              ...conversation,
-              hydrated: false,
-            }))
-            setWatchLifecycleRevision((revision) => revision + 1)
+            readBack(sessionId)
           }
         }
         setup()

@@ -133,6 +133,8 @@ export function subscribeSessionDirectory(
 export interface SessionTranscriptHandlers {
   onMessageAdded: (event: MessageAddedEvent) => void
   onMessageUpdated: (event: MessageUpdatedEvent) => void
+  /** A result may have reached no observer: read the chat again. */
+  onMissed?: () => void
 }
 
 /**
@@ -145,7 +147,9 @@ export interface SessionTranscriptHandlers {
  * With an older one that observer never becomes active and nothing changes.
  *
  * In the same way, results of the functions in `briefResults` come from
- * `session::on-result-brief`, a long one `elided` with its `brief`.
+ * `session::on-result-brief`, a long one `elided` with its `brief`. When that
+ * stops, as when an older session-manager takes over, one may have been
+ * written before the whole copies were asked for again: `onMissed`.
  */
 export function subscribeSessionTranscript(
   client: ClientSubset & Pick<IiiClient, 'call'>,
@@ -195,6 +199,16 @@ export function subscribeSessionTranscript(
   const offs: Array<() => void> = [() => replies.dispose()]
   let pieces = false
   let briefs = false
+  /** Since briefs stopped: which observers take the whole results again. */
+  let again: Set<SessionFunction> | undefined
+  const tookAll = (functionId: SessionFunction) => {
+    const all = !briefs
+    return () => {
+      if (!all || again?.add(functionId).size !== 2) return
+      again = undefined
+      handlers.onMissed?.()
+    }
+  }
   /** Without the results that come in brief, once those do. */
   const others = () =>
     briefs
@@ -209,7 +223,8 @@ export function subscribeSessionTranscript(
     functionId: SessionFunction,
     filtersNow: () => Record<string, unknown>,
     onEvent: (event: P) => void,
-    onReplaced?: () => (() => void) | undefined,
+    /** Called when it starts: what to do once it is confirmed. */
+    whenActive: () => () => void,
   ) => {
     const observers: ReturnType<typeof bind>[] = []
     offs.push(() => {
@@ -217,7 +232,7 @@ export function subscribeSessionTranscript(
     })
     return () => {
       const older = [...observers]
-      const then = onReplaced?.()
+      const then = whenActive()
       observers.push(
         bind(
           client,
@@ -229,14 +244,19 @@ export function subscribeSessionTranscript(
             ? (state) => {
                 if (state !== 'active') return
                 for (const off of older) off(LATE_DELIVERY_MS)
-                then?.()
+                then()
               }
             : undefined,
         ),
       )
     }
   }
-  const observeAdded = replaceable('session::on-message-added', others, onAdded)
+  const observeAdded = replaceable(
+    'session::on-message-added',
+    others,
+    onAdded,
+    () => tookAll('session::on-message-added'),
+  )
   const observeUpdated = replaceable(
     'session::on-message-updated',
     () =>
@@ -244,8 +264,15 @@ export function subscribeSessionTranscript(
         ? { ...others(), 'input.message.streaming': { $ne: true } }
         : others(),
     onUpdated,
-    // Without pieces a write may have reached no observer until now.
-    () => (pieces ? undefined : () => replies.readAgain()),
+    () => {
+      const everyWrite = !pieces
+      const then = tookAll('session::on-message-updated')
+      return () => {
+        // Without pieces a write may have reached no observer until now.
+        if (everyWrite) replies.readAgain()
+        then()
+      }
+    },
   )
   try {
     observeAdded()
@@ -279,6 +306,7 @@ export function subscribeSessionTranscript(
           (state) => {
             if (state === 'disposed' || briefs === (state === 'active')) return
             briefs = state === 'active'
+            again = briefs ? undefined : new Set()
             observeAdded()
             observeUpdated()
           },
