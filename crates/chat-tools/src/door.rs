@@ -27,6 +27,7 @@ use iii_connection_owner::{Answer, Connection, Process, is_owned_by_one_of};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
+use tracing::instrument::WithSubscriber;
 
 pub use self::listen::{LISTEN_FD, Listen};
 use crate::ChatTools;
@@ -99,7 +100,7 @@ impl Door {
             looks: Semaphore::new(LOOKS),
             refused: Mutex::default(),
         });
-        tokio::spawn(serve(inner.clone(), listener));
+        tokio::spawn(serve(inner.clone(), listener).with_current_subscriber());
         tracing::info!(port, "listening for the chats' agents");
         Ok(Self(inner))
     }
@@ -175,6 +176,7 @@ struct State {
 
 /// Why a request of the right agent is not passed on.
 #[derive(Debug, PartialEq)]
+#[allow(clippy::enum_variant_names)]
 enum Closed {
     /// The chat was stopped, or its key refused, and no turn began since.
     NoTurn,
@@ -358,10 +360,13 @@ async fn serve(door: Arc<Inner>, listener: TcpListener) {
             continue;
         };
         let door = door.clone();
-        tokio::spawn(async move {
-            connection(door, stream).await;
-            drop(slot);
-        });
+        tokio::spawn(
+            async move {
+                connection(door, stream).await;
+                drop(slot);
+            }
+            .with_current_subscriber(),
+        );
     }
 }
 
