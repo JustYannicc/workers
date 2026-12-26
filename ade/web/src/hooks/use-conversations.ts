@@ -2150,10 +2150,7 @@ export function mergeHydratedTranscript(
     if (own) takenOver.add(own.id)
     // The page has a brief of the output this window holds whole.
     const whole =
-      m.brief &&
-      same.find(
-        (l) => l.output !== undefined && l.resultRevision === m.resultRevision,
-      )
+      m.brief && same.find((l) => l.output !== undefined && !isOutdated(l, m))
     if (whole)
       return {
         ...m,
@@ -2206,8 +2203,8 @@ export function mergeHydratedTranscript(
       (m) => belongsToEntry(m.id, entryId) && isPlaceholder(m),
     )
     if (!pageElided || rows.some(isPlaceholder)) continue
-    // The page may know what the window missed: that a held call is over. Its
-    // result is not on the page, so the row asks for it once it is opened.
+    // The page may know what the window missed: that a held call is over, or
+    // that its result has changed. The result is not on the page, so the row asks for it once it is opened.
     const paged = new Map(
       messages.flatMap((m) =>
         m.role === 'function-call' && m.functionCallId
@@ -2216,16 +2213,20 @@ export function mergeHydratedTranscript(
       ),
     )
     const kept = rows.map((m) => {
-      if (m.role !== 'function-call' || isCallSettled(m)) return m
+      if (m.role !== 'function-call') return m
       const page = paged.get(m.functionCallId ?? '')
       if (!page?.unloaded || page.resultEntryId === undefined) return m
+      if (isCallSettled(m) && !isOutdated(m, page)) return m
       return {
         ...m,
         running: false,
         pendingApproval: false,
         unloaded: true,
+        output: undefined,
+        brief: page.brief,
         resultEntryId: page.resultEntryId,
-        ...(page.failed ? { failed: true } : {}),
+        resultRevision: page.resultRevision,
+        failed: page.failed,
       }
     })
     messages = [
@@ -2243,6 +2244,17 @@ export function mergeHydratedTranscript(
     const prior = m.role === 'thought' ? liveThoughts.get(m.id) : undefined
     return prior && m.role === 'thought' ? timeThought(m, prior) : m
   })
+}
+
+/** Whether the page has a later result of the call than the window's row. */
+function isOutdated(
+  row: FunctionCallMessage,
+  page: FunctionCallMessage,
+): boolean {
+  return (
+    page.resultRevision !== undefined &&
+    page.resultRevision > (row.resultRevision ?? -1)
+  )
 }
 
 /** Insert `rows` (all of entry `entryId`, absent from `messages`) where the
@@ -4742,11 +4754,29 @@ export function useConversations(
         const load = { closed, read: Promise.resolve(false) }
         load.read = (async () => {
           try {
-            const items = await fetchTranscriptRange(
-              id,
-              { entryIds: wanted },
-              { briefResults: closed ? briefFunctions() : [] },
+            const readEntries = (entryIds: string[]) =>
+              fetchTranscriptRange(
+                id,
+                { entryIds },
+                { briefResults: closed ? briefFunctions() : [] },
+              )
+            const items = await readEntries(wanted)
+            // A result that changed while it was read: the row has heard of
+            // the change, and what came is from before.
+            const now = conversationsRef.current.find((c) => c.id === id)
+            const outdated = items.flatMap(({ entry_id, revision }) =>
+              now?.messages.some(
+                (m) =>
+                  m.role === 'function-call' &&
+                  m.resultEntryId === entry_id &&
+                  revision !== undefined &&
+                  revision < (m.resultRevision ?? 0),
+              )
+                ? [entry_id]
+                : [],
             )
+            if (outdated.length > 0)
+              items.push(...(await readEntries(outdated)))
             // Whole entries replace their placeholders by entry id; a result
             // pairs into its row by call id. Nothing here marks running: the
             // rows are history, and their transient state was settled on read.

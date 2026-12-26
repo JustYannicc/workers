@@ -1468,15 +1468,20 @@ export function applyEntryUpsert(
       const known = revision !== undefined && held !== undefined
       const changed = known && revision !== held
       // Reads and events overlap: this one is from before what the row has.
-      // A row that has no output yet takes it all the same.
-      if (known && revision < held && (elided || row.output !== undefined))
-        return {}
+      if (known && revision < held) return {}
+      const failed: FcallPatch =
+        elided && result.is_error
+          ? { failed: true }
+          : row.failed
+            ? { failed: false }
+            : {}
       if (!elided) {
         // A row made from the result itself has no call to wait for.
         const callToCome =
           row.unloaded && row.input === undefined && row.id !== item.entry_id
         return {
           ...settled,
+          ...failed,
           output: functionResultOutput(result),
           brief: undefined,
           ...(callToCome ? {} : { unloaded: false }),
@@ -1488,12 +1493,12 @@ export function applyEntryUpsert(
       if (row.output !== undefined && !changed) return settled
       return {
         ...settled,
+        ...failed,
         ...(row.output === undefined ? {} : { output: undefined }),
         unloaded: true,
         brief: brief ?? (changed || result.is_error ? undefined : row.brief),
         functionId: result.function_id,
         unresolvedTarget: false,
-        ...(result.is_error ? { failed: true } : {}),
       }
     }
     const { messages: patched, found } = applyFcallPatch(

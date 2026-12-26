@@ -1377,6 +1377,41 @@ describe('mergeHydratedTranscript', () => {
       ])
     })
 
+    it('keeps the output, or drops it, also inside a longer run', () => {
+      const elided = (revision: number): TranscriptItem[] => {
+        const { message } = result(1)
+        if (message?.role !== 'function_result') throw new Error('no result')
+        return [
+          { ...call, elided: true },
+          {
+            entry_id: 'e2',
+            message: { ...message, content: [], details: null },
+            elided: true,
+            revision,
+          },
+        ]
+      }
+      const [same, changed] = [0, 1].map((revision) =>
+        mergeHydratedTranscript(
+          toMessages(elided(revision)),
+          toMessages([call, result(900)]),
+          [],
+          opts,
+        ),
+      )
+      expect(same).toEqual([
+        expect.objectContaining({ unloaded: false, resultRevision: 0 }),
+      ])
+      expect(changed).toEqual([
+        expect.objectContaining({
+          input: { path: 'a.ts' },
+          unloaded: true,
+          output: undefined,
+          resultRevision: 1,
+        }),
+      ])
+    })
+
     it('takes over the row an approval made, with its output', () => {
       expect(merge(0, 'local')).toEqual([
         expect.objectContaining({ id: 'e1:0', unloaded: false }),

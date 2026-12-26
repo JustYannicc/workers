@@ -495,4 +495,42 @@ describe('a row that is opened while its group is being read', () => {
     })
     expect(row()).not.toHaveProperty('brief.bytes')
   })
+
+  it('reads it once more when it changed on the way', async () => {
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [result({ elided: true })],
+      hasMore: false,
+    })
+    const first = deferred<TranscriptItem[]>()
+    const changed = result({ revision: 1 })
+    vi.mocked(fetchTranscriptRange)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([changed])
+    let live!: SessionTranscriptHandlers
+    vi.mocked(subscribeSessionTranscript).mockImplementation((_, __, on) => {
+      live = on
+      return () => {}
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const opened = api.loadActivityEntries(meta.session_id, ['e2'])
+    await act(async () => {
+      if (!changed.message) throw new Error('no message')
+      live.onMessageUpdated({
+        session_id: meta.session_id,
+        entry_id: 'e2',
+        message: changed.message,
+        revision: 1,
+        timestamp: 4,
+      })
+    })
+    await act(async () => first.resolve([whole]))
+    expect(await opened).toBe(true)
+    expect(fetchTranscriptRange).toHaveBeenCalledTimes(2)
+    expect(
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0],
+    ).toMatchObject({ unloaded: false, resultRevision: 1 })
+  })
 })
