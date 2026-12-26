@@ -58,6 +58,8 @@ class Query:
         self.words = re.findall(r'\.\.\.|"[^"]*"|\w+|[^\s,\w]', text)
         number = variables.get("number") or variables.get("pr_number")
         self.state = STATES.get(number, "OPEN")
+        # A name that no repository can have.
+        self.nowhere = {name for name, of in variables.items() if of == "refs/heads/.."}
         self.fragments, asked = {}, []
         while self.words:
             word = self.words.pop(0)
@@ -116,6 +118,8 @@ class Query:
                 merge(out, self.object(own, kind=on or kind))
             elif name == "__typename":
                 out[key] = kind
+            elif name == "ref" and args.removesuffix(" )").rsplit(" ", 1)[-1] in self.nowhere:
+                out[key] = None
             elif own is None:
                 merge(out, {key: self.state if name == "state" else scalar(name)})
             elif name in LISTS:

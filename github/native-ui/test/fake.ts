@@ -91,7 +91,7 @@ const WRITES = [
   'github::issue::reopen',
   'github::issue::create',
 ]
-/** Those that the repository rules leave as one function. */
+/** Those that are one function with the repository rules too. */
 const WHOLE = ['github::pr::dismiss-review', 'github::pr::revert', 'github::pr::viewed']
 const SHOP = 'acme/shop'
 export const itemOf = (w: World, number: number, repo = SHOP): Json =>
@@ -177,6 +177,8 @@ function carryOut(w: World, fn: string, p: Json): Json {
     }
     case 'github::pr::dismiss-review':
       if (pull.my_review?.id !== p.review_id) return refuse('Not Found (HTTP 404)')
+      if (p.state !== (pull.my_review.approved ? 'approved' : 'changes_requested') || !p.author)
+        throw new HostError('review_changed', 'Nothing was done.')
       pull.my_review = null
       return done
     case 'github::issue::edit':

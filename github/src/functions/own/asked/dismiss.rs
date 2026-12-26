@@ -1,0 +1,322 @@
+//! A review that no longer counts: whose, what it said, and what comes of that.
+
+use iii_sdk::errors::Error;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::super::super::line::{Heard, Said, whole};
+use super::{Asked, Problem};
+use crate::config::Config;
+use crate::functions::writes::{self, dismiss_args};
+use crate::reads::gh::{graphql, rest};
+use crate::repo::Repo;
+
+pub(super) const ID: &str = writes::DISMISS_ID;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum State {
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(super) struct Request {
+    /// Target repository, "owner/name".
+    pub repo: Repo,
+    /// Pull request number.
+    pub number: u64,
+    /// The review's id, as github::item gives it.
+    pub review_id: u64,
+    /// Whose review it is, by their login. It has to be named.
+    pub author: Option<String>,
+    /// What it says. It has to be named too: with another author or another state by then nothing is done
+    /// (`review_changed`).
+    pub state: Option<State>,
+    /// Why, for everybody to read.
+    pub message: String,
+}
+
+pub(super) const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+  r0: repository(owner: $owner, name: $name) {
+    id nameWithOwner
+    item: issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { title repository { id nameWithOwner } }
+      ... on PullRequest {
+        title repository { id nameWithOwner } reviewDecision mergeStateStatus
+        autoMergeRequest(includeStack: true) { enabledAt }
+        latestOpinionatedReviews(first: 100) { totalCount nodes { fullDatabaseId state } }
+      }
+    }
+  }
+}";
+
+/// gh and GraphQL leave it out of the name of an app.
+fn login(name: &str) -> String {
+    name.trim_start_matches('@')
+        .trim_end_matches("[bot]")
+        .to_ascii_lowercase()
+}
+
+const AUTO: &str = ", and auto-merge may merge it then";
+const FREE: &str = ", which may be free to merge then";
+const ANOTHER: &str = ", which may need another one then";
+
+impl Request {
+    fn author(&self) -> &str {
+        self.author.as_deref().unwrap_or_default()
+    }
+
+    /// What comes of it, as far as GitHub says that. The worst when nobody knows.
+    fn then(&self, seen: &Value) -> &'static str {
+        let item = &seen["r0"]["item"];
+        let is_change = self.state == Some(State::ChangesRequested);
+        let reviews = item["latestOpinionatedReviews"]["nodes"].as_array();
+        let own = self.review_id.to_string();
+        let is_other = |one: &&Value| {
+            let id = &one["fullDatabaseId"];
+            *id != own.as_str() && *id != self.review_id
+        };
+        let others = |state: &str| {
+            let mut others = reviews.into_iter().flatten().filter(is_other);
+            others.any(|one| one["state"] == state)
+        };
+        if !is_change {
+            let is_last = item["reviewDecision"] == "APPROVED" && !others("APPROVED");
+            return if is_last { ANOTHER } else { "" };
+        }
+        if item
+            .get("autoMergeRequest")
+            .is_none_or(|auto| !auto.is_null())
+        {
+            return AUTO;
+        }
+        // Only where a review is what holds it back, and no other one does.
+        let is_held =
+            item["reviewDecision"] == "CHANGES_REQUESTED" && item["mergeStateStatus"] == "BLOCKED";
+        if is_held && !others("CHANGES_REQUESTED") {
+            FREE
+        } else {
+            ""
+        }
+    }
+
+    fn said(&self, then: &str) -> Said {
+        let what = match self.state {
+            Some(State::ChangesRequested) => "the request for changes",
+            _ => "the approval",
+        };
+        Said {
+            does: format!(
+                "dismiss {what} of {} on pull request #{}",
+                whole(self.author()),
+                self.number
+            ),
+            how: format!(" in {}{then}", whole(self.repo.as_str())),
+            texts: vec![("", self.message.clone())],
+            ..Said::default()
+        }
+    }
+}
+
+impl Asked for Request {
+    const ID: &'static str = ID;
+    const DESCRIBE: &'static str = "github::pr::dismiss-review::describe";
+    const DESC: &'static str = "Dismiss a review of a pull request: its approval, or its request for changes, no longer counts, and GitHub writes it in the conversation with `message`. Takes its author and what it says too, as github::item gives them. Needs write access. Returns the review's URL. A person is always asked.";
+
+    fn repo(&self) -> &Repo {
+        &self.repo
+    }
+    fn number(&self) -> Option<u64> {
+        Some(self.number)
+    }
+
+    fn lacks(&self) -> Option<Problem> {
+        if self.author().trim().is_empty() {
+            return Some((
+                "no_author",
+                "It needs author, the login of whom the review is of.".into(),
+            ));
+        }
+        let why = "It needs state, what the review says: approved or changes_requested.";
+        self.state.is_none().then(|| ("no_state", why.into()))
+    }
+
+    async fn look(&self, cfg: &Config) -> Result<Value, Error> {
+        let (host, owner, name) = self.repo.parts();
+        let vars = json!({ "owner": owner, "name": name, "number": self.number });
+        let path = format!(
+            "repos/{owner}/{name}/pulls/{}/reviews/{}",
+            self.number, self.review_id
+        );
+        let (found, review) = tokio::join!(graphql(cfg, host, QUERY, vars), rest(cfg, host, &path));
+        let review = match review {
+            Ok(review) => json!({ "author": review["user"]["login"], "state": review["state"] }),
+            Err(Error::Remote { code, .. }) if code == "not_found" => Value::Null,
+            Err(error) => return Err(error),
+        };
+        let mut seen = found?.data;
+        seen["review"] = review;
+        Ok(seen)
+    }
+
+    fn problem(&self, seen: &Value, is_all: bool) -> Option<Problem> {
+        if !is_all {
+            return None;
+        }
+        if seen["r0"]["item"]["__typename"] == "Issue" {
+            return Some(("is_an_issue", "That number is an issue.".into()));
+        }
+        let review = &seen["review"];
+        let (Some(author), Some(state)) = (review["author"].as_str(), review["state"].as_str())
+        else {
+            return Some((
+                "no_such_review",
+                format!("It has no review {}.", self.review_id),
+            ));
+        };
+        let wants = match self.state {
+            Some(State::ChangesRequested) => "CHANGES_REQUESTED",
+            _ => "APPROVED",
+        };
+        let is_it = login(author) == login(self.author()) && state == wants;
+        (!is_it).then(|| {
+            let state = state.to_ascii_lowercase();
+            (
+                "review_changed",
+                format!(
+                    "That review is of {} and says {}.",
+                    whole(author),
+                    whole(&state)
+                ),
+            )
+        })
+    }
+
+    fn fits(&self) -> bool {
+        self.said(AUTO).line(&Heard::default()).is_some()
+    }
+
+    fn line(&self, seen: &Value) -> String {
+        let heard = Heard {
+            title: seen["r0"]["item"]["title"].as_str().map(str::to_string),
+            ..Heard::default()
+        };
+        self.said(self.then(seen)).line(&heard).unwrap_or_default()
+    }
+
+    fn args(&self, _: &Value) -> Vec<String> {
+        dismiss_args(&writes::DismissRequest {
+            repo: self.repo.clone(),
+            number: self.number,
+            review_id: self.review_id,
+            message: self.message.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(more: Value) -> Request {
+        let mut call = json!({ "repo": "acme/shop", "number": 482, "review_id": 7, "author": "mira", "state": "changes_requested", "message": "All of it is done." });
+        let more = more.as_object().unwrap().clone();
+        call.as_object_mut().unwrap().extend(more);
+        serde_json::from_value(call).unwrap()
+    }
+
+    fn seen(more: Value) -> Value {
+        let mut item = json!({
+            "__typename": "PullRequest", "title": "Retry", "reviewDecision": "CHANGES_REQUESTED",
+            "mergeStateStatus": "BLOCKED", "autoMergeRequest": null,
+            "latestOpinionatedReviews": { "totalCount": 1, "nodes": [{ "fullDatabaseId": "7", "state": "CHANGES_REQUESTED" }] }
+        });
+        let more = more.as_object().unwrap().clone();
+        item.as_object_mut().unwrap().extend(more);
+        json!({ "r0": { "id": "R", "item": item }, "review": { "author": "Mira", "state": "CHANGES_REQUESTED" } })
+    }
+
+    #[test]
+    fn whose_review_it_is_and_what_comes_of_it_is_said() {
+        let start = "GitHub: dismiss the request for changes of \"mira\" on pull request #482 \"Retry\" in \"acme/shop\"";
+        let end = ": \"All of it is done.\"";
+        let line = |more: Value| call(json!({})).line(&seen(more));
+        assert_eq!(line(json!({})), format!("{start}{FREE}{end}"));
+        let auto = json!({ "autoMergeRequest": { "enabledAt": "x" } });
+        assert_eq!(line(auto), format!("{start}{AUTO}{end}"));
+        // Only when a review is what holds it back, and this one alone.
+        let two = json!({ "nodes": [{ "fullDatabaseId": "7", "state": "CHANGES_REQUESTED" }, { "fullDatabaseId": "8", "state": "CHANGES_REQUESTED" }] });
+        for held in [
+            json!({ "mergeStateStatus": "CLEAN" }),
+            json!({ "mergeStateStatus": "DIRTY" }),
+            json!({ "reviewDecision": null }),
+            json!({ "latestOpinionatedReviews": two }),
+        ] {
+            assert_eq!(line(held.clone()), format!("{start}{end}"), "{held}");
+        }
+        // Nobody knows whether auto-merge is on.
+        let unknown = call(json!({})).line(&Value::Null);
+        assert!(
+            unknown.contains(&format!("#482 in \"acme/shop\"{AUTO}")),
+            "{unknown}"
+        );
+        let approval = |more: Value| call(json!({ "state": "approved" })).line(&seen(more));
+        let one = json!({ "nodes": [{ "fullDatabaseId": "7", "state": "APPROVED" }] });
+        let last = json!({ "reviewDecision": "APPROVED", "latestOpinionatedReviews": one });
+        assert!(approval(last.clone()).starts_with("GitHub: dismiss the approval of \"mira\""));
+        assert!(approval(last).contains(ANOTHER));
+        let two = json!({ "nodes": [{ "fullDatabaseId": "7", "state": "APPROVED" }, { "fullDatabaseId": "8", "state": "APPROVED" }] });
+        let more = json!({ "reviewDecision": "APPROVED", "latestOpinionatedReviews": two });
+        assert!(!approval(more).contains("which"));
+        assert!(!approval(json!({ "reviewDecision": null })).contains("which"));
+    }
+
+    #[test]
+    fn it_has_to_be_the_review_that_was_read() {
+        let code = |more: Value, author: &str, state: &str| {
+            let mut seen = seen(json!({}));
+            seen["review"] = json!({ "author": author, "state": state });
+            call(more).problem(&seen, true).map(|(code, _)| code)
+        };
+        let changes = "CHANGES_REQUESTED";
+        assert_eq!(code(json!({}), "mira", changes), None);
+        assert_eq!(code(json!({ "author": "@Mira" }), "mira", changes), None);
+        assert_eq!(
+            code(
+                json!({ "author": "review-bot" }),
+                "review-bot[bot]",
+                changes
+            ),
+            None
+        );
+        for (author, state) in [
+            ("leo", changes),
+            ("mira", "APPROVED"),
+            ("mira", "DISMISSED"),
+            ("mira", "COMMENTED"),
+        ] {
+            assert_eq!(
+                code(json!({}), author, state),
+                Some("review_changed"),
+                "{author} {state}"
+            );
+        }
+        assert_eq!(
+            code(json!({ "state": "approved" }), "mira", "APPROVED"),
+            None
+        );
+        let mut gone = seen(json!({}));
+        gone["review"] = Value::Null;
+        assert_eq!(
+            call(json!({})).problem(&gone, true).map(|(code, _)| code),
+            Some("no_such_review")
+        );
+        let lacks = |more: Value| call(more).lacks().map(|(code, _)| code);
+        assert_eq!(lacks(json!({})), None);
+        assert_eq!(lacks(json!({ "author": null })), Some("no_author"));
+        assert_eq!(lacks(json!({ "state": null })), Some("no_state"));
+    }
+}

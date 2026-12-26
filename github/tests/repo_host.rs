@@ -582,6 +582,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::commit::create" => full["delete"] = json!(["y"]),
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
+            // That server has a tag of every name too.
+            "github::ref::view" => full["ref"] = json!("refs/heads/feat/x"),
             _ => {}
         }
         full

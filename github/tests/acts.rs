@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 mod loopback;
 use loopback::{Engine, Worker, worker};
 
+#[path = "acts/asked.rs"]
+mod asked;
 #[path = "acts/merging.rs"]
 mod merging;
 
@@ -1107,7 +1109,14 @@ fn call_of(row: &Row, state: &mut Value) -> Value {
 /// All that a write can change.
 fn kept(state: &Value) -> Value {
     let branch = &state["branches"]["shop"]["fix/new"];
-    json!([state["items"], state["commits"], state["next"], branch])
+    let started = json!([state["started"], state["tags"], state["releases"]]);
+    json!([
+        state["items"],
+        state["commits"],
+        state["next"],
+        branch,
+        started
+    ])
 }
 
 /// acme is the account of the signed-in person, and nobody else is let in.
@@ -2011,29 +2020,6 @@ async fn the_line_says_when_a_list_refuses_it() {
         let said = day.call(&format!("{}::describe", comment.any), held).await;
         assert!(!said["summary"].as_str().unwrap().contains(words), "{said}");
     }
-}
-
-/// It opens a pull request, and has no second function to ask about.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_revert_opens_nothing_where_the_lists_refuse_it() {
-    let revert = json!({ "repo": "acme/shop", "number": 475 });
-    let id = "github::pr::revert";
-    for (ask, refuse, wants) in [
-        (json!([]), json!(["acme/shop"]), Some("takes_none")),
-        (json!([]), json!(["acme/gone"]), Some("rules_unreadable")),
-        (json!(["acme/shop"]), json!([]), None),
-    ] {
-        let (day, start) = a_day_with(json!({ "ask": ask, "refuse": refuse })).await;
-        let Some(wants) = wants else {
-            day.runs_it(&start, |_| {}, id, &revert).await;
-            continue;
-        };
-        let (ended, wrote) = day.tried(&start, |_| {}, id, &revert).await;
-        let said = ended.expect_err(id);
-        assert!(said.contains(wants) && !wrote, "{said}");
-    }
-    let day = Day::new(json!({ "repository_rules": { "refuse": ["acme/shop"] } })).await;
-    day.call(id, revert).await;
 }
 
 /// gh takes both numbers there, and the line would say that it is an issue.

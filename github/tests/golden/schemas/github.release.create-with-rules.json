@@ -1,0 +1,99 @@
+{
+  "description": "Create a GitHub release for a tag at the commit that `commit` names: github::ref::view gives it for a branch or a tag. Optionally as a draft or prerelease. generate_notes autogenerates notes from merged PRs. A person is always asked.",
+  "function_id": "github::release::create",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "commit": {
+        "description": "The commit that is released, by its whole id: github::ref::view gives it for a branch or a tag. It has to be named, and a tag that is there has to be at this one (`tag_moved`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "draft": {
+        "description": "Create as draft: nobody else sees it, and its tag comes with publishing it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "generate_notes": {
+        "description": "Autogenerate notes from merged PRs since the last release.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "latest": {
+        "description": "Whether it is the latest release of the repository: true when omitted. A draft and a prerelease can't be.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "notes": {
+        "description": "Release notes body (markdown).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "prerelease": {
+        "description": "Mark as prerelease.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      },
+      "tag": {
+        "description": "Tag to release. One that is not there yet is made at `commit`.",
+        "type": "string"
+      },
+      "title": {
+        "description": "Release title.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "repo",
+      "tag"
+    ],
+    "title": "Request",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
+    "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "description": "gh's stdout, trimmed.",
+        "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "output",
+      "unchanged"
+    ],
+    "title": "TextResponse",
+    "type": "object"
+  }
+}

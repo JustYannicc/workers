@@ -162,8 +162,28 @@ describe('a pull request', () => {
     await press('approve')
     expect(host.dialogs[0]).toMatchObject({ title: 'Take back your approval of acme/shop#482?', destructive: true })
     expect(called(host, 'github::pr::dismiss-review')).toEqual([
-      { repo: 'acme/shop', number: 482, review_id: 71, message: 'Taken back by its author.' },
+      {
+        repo: 'acme/shop',
+        number: 482,
+        review_id: 71,
+        author: 'ana',
+        state: 'approved',
+        message: 'Taken back by its author.',
+      },
     ])
+    expect((host.dialogs as Json[])[0].message).not.toContain('Auto-merge')
+  })
+
+  it('says that auto-merge may go on when the person’s own request for changes is taken back', async () => {
+    const w = world()
+    const { pull } = of(w, 'acme/shop', 482)
+    pull.my_review = { id: 71, approved: false, older: false }
+    pull.auto_method = 'SQUASH'
+    await item('acme/shop', 482, w, menu('Take your review back'))
+    await press('more')
+    const asked = (host.dialogs as Json[]).find((d) => d.title === 'Take back your review of acme/shop#482?')
+    expect(asked?.message).toContain('Auto-merge is on, and may merge it then.')
+    expect(called(host, 'github::pr::dismiss-review')[0]).toMatchObject({ review_id: 71, state: 'changes_requested' })
   })
 
   it('has no button for what the login may not do', async () => {

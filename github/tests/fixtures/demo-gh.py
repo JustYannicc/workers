@@ -661,7 +661,7 @@ class Graph:
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
             'defaultBranchRef': None if self.s.get('headless') else {'__call__': True, 'name': 'main', 'compare': lambda headRef: self.compare(name, headRef)},
-            'collaborators': [{**self.person(p), 'may': 'ADMIN' if self.owner() == f'U_{p}' else 'READ' if p in self.s.get('readers', []) else 'WRITE'} for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
+            'collaborators': [{**self.person(p), 'may': 'ADMIN' if self.owner() == f'U_{p}' else 'READ' if p in self.s.get('readers', []) else 'WRITE'} for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'release': lambda tagName: self.s.get('releases', {}).get(tagName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
         }
 
     def owner(self):
@@ -716,6 +716,11 @@ class Graph:
         return kept[repo]
 
     def ref(self, repo, name):
+        if name.startswith('refs/tags/'):
+            # One in a list is annotated: a tag of its own stands before the commit.
+            at = self.s.get('tags', {}).get(name.removeprefix('refs/tags/'))
+            to = {'__typename': 'Ref', '__call__': True, 'target': lambda: self.ends(repo, at)}
+            return at and (to if isinstance(at, str) else {**to, 'target': {'__typename': 'Tag', 'target': self.ends(repo, at[0])}})
         at = self.branches(repo).get(name.removeprefix('refs/heads/'))
         return at and {'__typename': 'Ref', 'name': name.removeprefix('refs/heads/'), 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': lambda: self.ends(repo, at),
                       'associatedPullRequests': lambda: self.pulls(repo, lambda i: i['head'] == name.removeprefix('refs/heads/'))}
@@ -724,7 +729,8 @@ class Graph:
         found = self.branches(repo)
         if expression is None:
             return None
-        known = ['1' * 40, '5' * 40, *found.values(), *(oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr')]
+        tags = [at if isinstance(at, str) else at[0] for at in self.s.get('tags', {}).values()]
+        known = ['1' * 40, '5' * 40, *found.values(), *tags, *(oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr')]
         at = expression if expression in known else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
         its = next((i for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and oid(i['sha']) == at), None)
         checks = self.checks(its) if its else []
@@ -930,7 +936,7 @@ def carry_out(graph, query, variables):
             args = {k: fill(x) for k, x in args.items()}
             if name == 'file' and callable(v) and v(**args) is None:
                 errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve file for path '{args['path']}'."})
-            v = v(**args) if name in ('search', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'compare', 'file', 'label') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'compare', 'file', 'label', 'release') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -1017,6 +1023,9 @@ def flags(args, single=()):
             plain.append(a)
         elif a in single:
             out[a] = True
+        elif a.startswith('--') and '=' in a:
+            name, _, value = a.partition('=')
+            out.setdefault(name, []).append(value)
         else:
             n += 1
             out.setdefault(a, []).append(args[n])
@@ -1038,7 +1047,7 @@ def rows(given):
 
 
 SINGLE = ('--approve', '--request-changes', '--comment-review', '--squash', '--merge', '--rebase', '--auto', '--disable-auto', '--delete-branch',
-          '--remove-milestone', '--failed', '--log-failed', '--draft', '--no-maintainer-edit', '--paginate', '--include')
+          '--remove-milestone', '--failed', '--log-failed', '--draft', '--prerelease', '--generate-notes', '--verify-tag', '--no-maintainer-edit', '--paginate', '--include')
 
 
 def already(item, words):
@@ -1179,6 +1188,15 @@ def rest(state, graph, now, args, stdin):
         found = [{'path': f'.github/workflows/{n}', 'state': 'disabled_manually' if n in off else 'active'} for n in names]
         print(json.dumps({'total_count': len(found), 'workflows': found}))
         return
+    m = re.fullmatch(r'repos/acme/[\w-]+/actions/workflows/([^/]+)', path, re.I)
+    if m:
+        # By the name of its file, or by its number: they are counted from 1.
+        names, off = list(state.get('workflows') or {}), state.get('switched_off', [])
+        name = next((n for at, n in enumerate(names, 1) if m[1] in (n, str(at))), None)
+        if name is None:
+            refuse(404, 'Not Found')
+        print(json.dumps({'id': names.index(name) + 1, 'name': name, 'path': f'.github/workflows/{name}', 'state': 'disabled_manually' if name in off else 'active'}))
+        return
     m = re.fullmatch(r'repos/acme/([\w-]+)/actions/runs/(\d+)', path, re.I)
     if m:
         repo = state.get('moved', {}).get(m[1].lower(), m[1].lower())
@@ -1235,6 +1253,11 @@ def rest(state, graph, now, args, stdin):
             item['threads'].append({'isResolved': False, 'isOutdated': False, 'path': c['path'], 'line': c['line'], 'startLine': c.get('start_line'), 'originalLine': c['line'],
                                     'diffSide': c.get('side', 'RIGHT'), 'comments': [{'fullDatabaseId': str(state['id']), 'author': state['login'], 'body': c['body'],
                                                                                      'createdAt': iso(now), 'diffHunk': '', 'pullRequestReview': {'fullDatabaseId': item['talk'][-1]['fullDatabaseId']}}]})
+    elif re.fullmatch(r'reviews/\d+', what) and method == 'GET':
+        review = next((t for t in item['talk'] if t.get('fullDatabaseId') == what.split('/')[1] and t['__typename'] == 'PullRequestReview'), None)
+        if review is None:
+            refuse(404, 'Not Found')
+        print(json.dumps({'id': int(review['fullDatabaseId']), 'user': {'login': review['author']}, 'state': review['state']}))
     elif re.fullmatch(r'reviews/\d+/dismissals', what) and method == 'PUT':
         review = next((t for t in item['talk'] if t.get('fullDatabaseId') == what.split('/')[1]), None)
         if review is None:
@@ -1299,6 +1322,19 @@ def command(state, graph, now, argv, stdin):
                 c.update(conclusion='CANCELLED')
             elif verb == 'run rerun' and (c['conclusion'] == 'FAILURE' or '--failed' not in f):
                 c.update(startedAt=iso(now), seconds=45, conclusion='SUCCESS')
+        return
+    if verb == 'workflow run':
+        state.setdefault('started', []).append([plain[0], f.get('--ref', ['main'])[0], f.get('-f', [])])
+        return
+    if verb == 'release create':
+        tags = state.setdefault('tags', {})
+        if plain[0] not in tags:
+            if '--verify-tag' in f:
+                fail(f"tag {plain[0]} doesn't exist in the repo acme/{repo}, aborting due to --verify-tag flag")
+            if '--draft' not in f:
+                tags[plain[0]] = f['--target'][0]
+        state.setdefault('releases', {})[plain[0]] = {'isDraft': '--draft' in f, 'latest': f.get('--latest', [''])[0]}
+        print(f'https://github.com/acme/{repo}/releases/tag/{plain[0]}')
         return
     if verb == 'issue create':
         labels = rows(f.get('--label', []))

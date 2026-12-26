@@ -119,7 +119,7 @@ pub(super) fn after(around: &Around) -> (Vec<(&str, Yaml)>, bool) {
     (flows, is_all)
 }
 
-pub(super) fn name_of<'a>(file: &'a str, flow: &'a Yaml) -> &'a str {
+pub(in super::super) fn name_of<'a>(file: &'a str, flow: &'a Yaml) -> &'a str {
     flow.get("name").and_then(Yaml::as_str).unwrap_or(file)
 }
 
@@ -183,7 +183,7 @@ pub(super) fn names(event: &Yaml, name: &str) -> bool {
 
 /// What counts as a deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Looks {
+pub(in super::super) enum Looks {
     Real,
     /// Also one that is there for a look.
     Previews,
@@ -197,7 +197,7 @@ impl Looks {
 
 /// Whether a workflow deploys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Is {
+pub(in super::super) enum Is {
     No,
     /// A job of it runs a workflow of another repository, which nobody reads here.
     Maybe,
@@ -219,7 +219,7 @@ pub(super) fn is_check(around: &Around, file: &str) -> bool {
 
 /// Whether it wants another repository than the one it is in. Without the name of
 /// that nobody can tell.
-pub(super) fn is_foreign(flow: &Yaml, repository: Option<&str>) -> bool {
+pub(in super::super) fn is_foreign(flow: &Yaml, repository: Option<&str>) -> bool {
     repository.is_some_and(|repository| never_runs(flow, repository))
 }
 
@@ -237,7 +237,7 @@ pub(super) fn deploys(flows: &[(&str, Yaml)], n: usize, looks: Looks) -> Is {
 /// Whether one of its jobs has an environment, also one in a file of the same folder
 /// that it calls. `seen`: each counts once, so that those which call each other come
 /// to an end.
-pub(super) fn environment(
+pub(in super::super) fn environment(
     flows: &[(&str, Yaml)],
     n: usize,
     looks: Looks,
@@ -272,7 +272,7 @@ pub(super) fn environment(
     found
 }
 
-fn is_preview(environment: &str) -> bool {
+pub(in super::super) fn is_preview(environment: &str) -> bool {
     environment.to_lowercase().contains("preview")
 }
 
@@ -360,7 +360,7 @@ fn is_running(told: &Value) -> Option<bool> {
 }
 
 /// As a part of an address.
-fn escaped(text: &str) -> String {
+pub(in super::super) fn escaped(text: &str) -> String {
     let one = |byte: u8| match byte {
         b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
         byte if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),

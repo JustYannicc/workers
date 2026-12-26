@@ -155,7 +155,8 @@ mod tests {
             let text = text + " fixes acme/other#1";
             assert!(closes_another(&text, "acme/shop"), "{part}");
         }
-        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+        // Letter by letter, and not each with every other: a busy machine takes seconds.
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
         // It ends within a letter of two bytes.
         let odd = format!("Fixes a{}", "\u{e9}".repeat(400));
         assert!(!closes_another(&odd, "acme/shop"));

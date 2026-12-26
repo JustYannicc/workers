@@ -235,16 +235,27 @@ export async function commentLine(r: Ref, sha: string, remark: Remark): Promise<
 }
 
 /** Takes the person's own review back: GitHub keeps a line that says so. */
-export async function dismissMine(r: Ref, review: number, approved: boolean): Promise<boolean> {
-  const what = approved ? 'your approval' : 'your review'
+export async function dismissMine(item: Item): Promise<boolean> {
+  const r = item.card
+  const mine = item.pull?.myReview
+  if (!mine) return false
+  const what = mine.approved ? 'your approval' : 'your review'
+  const stops = 'It stops counting, and the conversation says that it was dismissed.'
+  const merges = !mine.approved && !!item.pull?.autoMethod
   const sure = await iii.ui.confirm({
     title: `Take back ${what} of ${whole(r)}?`,
-    message: 'It stops counting, and the conversation says that it was dismissed.',
+    message: merges ? `${stops} Auto-merge is on, and may merge it then.` : stops,
     confirm: 'Take it back',
     destructive: true,
   })
   if (!sure) return false
-  const payload = { ...at(r), review_id: review, message: 'Taken back by its author.' }
+  const payload = {
+    ...at(r),
+    review_id: mine.id,
+    author: item.viewer.login,
+    state: mine.approved ? 'approved' : 'changes_requested',
+    message: 'Taken back by its author.',
+  }
   if (!(await act(`take ${what} back`, FN.dismiss, payload, r.repo))) return false
   return told(r, `You took ${what} of #${r.number} back`)
 }

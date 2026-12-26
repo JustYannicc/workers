@@ -55,6 +55,18 @@ pub(super) fn takes(event: &Yaml, branch: &str) -> Option<bool> {
     }
 }
 
+/// The same for a new tag.
+pub(super) fn takes_tag(push: &Yaml, tag: &str) -> Option<bool> {
+    if let Some(ignored) = push.get("tags-ignore") {
+        return last_fit(&texts(ignored)?, tag).map(|is| !is);
+    }
+    match push.get("tags") {
+        Some(listed) => last_fit(&texts(listed)?, tag),
+        // With branches alone no tag counts.
+        None => Some(push.get("branches").is_none() && push.get("branches-ignore").is_none()),
+    }
+}
+
 /// Whether one of these files is one that the workflow takes. `are_all`: without
 /// that a file which is not here could be one.
 pub(super) fn touches(event: &Yaml, files: &[String], are_all: bool) -> Option<bool> {
@@ -184,6 +196,26 @@ mod tests {
             ("{ tags: ['v*'], branches: [main] }", "main", Some(true)),
         ] {
             assert_eq!(takes(&yaml(event), branch), wants, "{event} {branch}");
+        }
+    }
+
+    #[test]
+    fn a_filter_takes_a_tag_or_not() {
+        for (event, wants) in [
+            ("", Some(true)),
+            ("{ paths: [src] }", Some(true)),
+            ("{ branches: [main] }", Some(false)),
+            ("{ branches-ignore: [main] }", Some(false)),
+            ("{ tags: ['v*'] }", Some(true)),
+            ("{ tags: ['v*'], branches: [main] }", Some(true)),
+            ("{ tags: ['next-*'] }", Some(false)),
+            ("{ tags: ['v*', '!v2*'] }", Some(false)),
+            ("{ tags: ['v[0-9]+'] }", None),
+            ("{ tags: }", None),
+            ("{ tags-ignore: ['v*'] }", Some(false)),
+            ("{ tags-ignore: ['next-*'] }", Some(true)),
+        ] {
+            assert_eq!(takes_tag(&yaml(event), "v2.4.0"), wants, "{event}");
         }
     }
 

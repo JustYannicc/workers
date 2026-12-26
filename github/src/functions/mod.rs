@@ -202,43 +202,19 @@ fn register_text<Req>(
 ) where
     Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
 {
-    register_text_where(iii, cell, emitter, id, desc, build, false);
-}
-
-/// `is_refused`: it does nothing in a repository on `repository_rules.refuse`.
-fn register_text_where<Req>(
-    iii: &IIIClient,
-    cell: &ConfigCell,
-    emitter: &CalledEmitter,
-    id: &'static str,
-    desc: &'static str,
-    build: fn(&Req) -> Vec<String>,
-    is_refused: bool,
-) where
-    Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
-{
-    let client = iii.clone();
     let cell = cell.clone();
     let emitter = emitter.clone();
     iii.register_function(
         id,
         RegisterFunction::new_async(move |req: Req| {
-            let client = client.clone();
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
                 let args = build(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                let to = repo.clone();
                 events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
                     let cfg = cell.read().await.clone();
-                    if is_refused {
-                        let to = to.unwrap_or_default().parse();
-                        let to =
-                            to.map_err(|why: &str| crate::reads::gh::failure("github_error", why))?;
-                        rules::refuse(&client, &cfg, &to).await?;
-                    }
                     let out = gh::run(&cfg, &args, None, None)
                         .await
                         .map_err(Error::from)?;
@@ -544,8 +520,8 @@ fn register_create(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter, 
     );
 }
 
-/// The writes that `--repository-rules` makes two of, as they are without it:
-/// one function for all repositories.
+/// The writes that `--repository-rules` makes two of, or always asks about, as they
+/// are without it: one function for all repositories.
 fn register_whole(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     register_text(
         iii,
@@ -659,6 +635,38 @@ fn register_whole(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
         (commits::COMMIT_ID, commits::COMMIT_DESC),
         |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
         |cfg, r| async move { commits::commit(&cfg, &r).await },
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        actions::WORKFLOW_RUN_ID,
+        actions::WORKFLOW_RUN_DESC,
+        actions::workflow_run_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        release::CREATE_ID,
+        release::CREATE_DESC,
+        release::create_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::DISMISS_ID,
+        writes::DISMISS_DESC,
+        writes::dismiss_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::REVERT_ID,
+        writes::REVERT_DESC,
+        writes::revert_args,
     );
 }
 
@@ -776,14 +784,6 @@ pub fn register_all(
         OK,
         actions::workflow_list_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        actions::WORKFLOW_RUN_ID,
-        actions::WORKFLOW_RUN_DESC,
-        actions::workflow_run_args,
-    );
 
     register_json(
         iii,
@@ -802,14 +802,6 @@ pub fn register_all(
         release::VIEW_DESC,
         OK,
         release::view_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        release::CREATE_ID,
-        release::CREATE_DESC,
-        release::create_args,
     );
 
     register_json(
@@ -852,24 +844,6 @@ pub fn register_all(
     passthrough::register(iii, cell, emitter);
     info::register(iii, repository_rules);
 
-    register_text(
-        iii,
-        cell,
-        emitter,
-        writes::DISMISS_ID,
-        writes::DISMISS_DESC,
-        writes::dismiss_args,
-    );
-    register_text_where(
-        iii,
-        cell,
-        emitter,
-        writes::REVERT_ID,
-        writes::REVERT_DESC,
-        writes::revert_args,
-        // It opens a pull request.
-        repository_rules,
-    );
     register_viewed(iii, cell, emitter);
 }
 

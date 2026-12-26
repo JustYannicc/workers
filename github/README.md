@@ -658,6 +658,35 @@ that themselves for an approval, by what they read last.
 describer has to answer `may_start: true` for it. The pages go by that alone and
 ask nothing at `false`.
 
+### What a person is always asked about
+
+Four functions have no open one, since each can start or publish something, or takes
+away what somebody else said. With the flag each keeps its name, takes what the
+person has to read, and has a describer, `…::describe`:
+
+| Function | It takes, beside what it took | Its line says |
+|---|---|---|
+| `github::workflow::run` | `ref`, which has to be named, and `head_sha`, the commit that it is at | the workflow and its file, the branch or the tag, the commit, the inputs of the call, those that the file sets by default, and which environment it deploys to. Without a sign of one: that it may publish or deploy |
+| `github::release::create` | `commit` in place of `target`, and `latest` (true when omitted, but for a draft and a prerelease) | whether everybody sees it, whether it is the latest, whether its tag is there or made, at which commit, whether that may be a stranger's, and the workflows that start with it |
+| `github::pr::revert` | nothing | which pull request goes back out of which branch, and that a workflow may start with the new one, unless none listens |
+| `github::pr::dismiss-review` | `author` and `state` (`approved` or `changes_requested`) | whose review it is and what it says. That the pull request needs another approval then, may be free to merge, or may be merged by auto-merge, where GitHub says so |
+
+`github::ref::view { repo, ref }` gives the commit of a branch or a tag. It reads
+alone, and is there without the flag too.
+
+Right before it writes, each looks whether that is still so, and does nothing when it
+isn't: `head_moved` and `tag_moved` for another commit, `review_changed` for another
+author or state. A name that a branch and a tag have is refused with `ambiguous_ref`.
+A workflow that the commit does not have, that does not start by hand or is switched
+off, an input that it does not have (`unknown_input`) or that it needs
+(`input_missing`), a release that is there and a pull request that is not merged are
+refused as well. The describer says so too, before anybody answers. On `refuse` all
+four write nothing (`takes_none`), and `ask` changes nothing for them.
+
+What a workflow does is read from its files at the commit that the call names. The
+worker keeps them for half an hour after `github::ref::view`, so that the line has
+them even when GitHub is slow.
+
 ### The worker's own pages
 
 A person writes or chooses it there and presses the button, so with the flag the
@@ -674,13 +703,16 @@ approval gate is in between.
 ### Limits of the flag
 
 - One function each for all repositories, so a policy has to decide them as a
-  whole: `github::pr::revert`, `github::pr::dismiss-review`,
-  `github::pr::viewed`, `github::workflow::run`, `github::release::create`,
-  `github::api`, `github::exec`,
+  whole: `github::pr::viewed`, `github::api`, `github::exec`,
   `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
   `github::setup::*` and `github::webhooks::*`.
-- Of these `github::pr::revert` opens nothing in a repository on `refuse`. For the
-  others the lists don't count, and for this one `ask` doesn't.
+  The lists don't count for them.
+- GitHub starts a workflow on a branch or a tag, and takes no commit. What is pushed in
+  the moment between the last look and the start runs instead.
+- Not said of a review that is taken away: workflows that listen to
+  `pull_request_review`.
+- GitHub's own notes of a release (`generate_notes`) are written after the yes, and
+  can name people. The line says that they come, and not what is in them.
 - Not said of a merge: workflows that listen to an issue which it closes, and those of
   `closed` for the pull requests that are merged along, by the files of these.
 - **A commit can change a script that a workflow runs,** and the worker does not
@@ -832,6 +864,7 @@ merging or committing a change to a workflow file also needs `workflow`
 |---|---|---|
 | `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
+| `github::ref::view` | `repo` for private repositories | Contents: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
@@ -901,6 +934,7 @@ fails with `too_big` only when one of those is as large.
 | `github::repo::choices` | `{ repo }` | Its labels, people and milestones |
 | `github::pr::files` | `{ repo, number, path?, patches? }` | The files with their patches, the threads on their lines, and which the person has read |
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
+| `github::ref::view` | `{ repo, ref }` | The commit that a branch or a tag is at, whole: `{ repo, kind, commit, is_default }`. An annotated tag is followed to its commit |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
 | `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large it is |
@@ -924,7 +958,8 @@ The writes that came with them need approval, as the others do:
 `github::pr::disable-auto-merge { repo, number }`,
 `github::pr::revert { repo, number, title?, body?, draft? }` (opens a pull
 request that undoes another) and `github::pr::viewed { repo, number, path,
-viewed }` (the "Viewed" mark of a file).
+viewed }` (the "Viewed" mark of a file). With `--repository-rules`
+`github::pr::dismiss-review` takes `author` and `state` too.
 
 **The commit that was read.** `github::pr::merge` takes `head_sha`, and
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a

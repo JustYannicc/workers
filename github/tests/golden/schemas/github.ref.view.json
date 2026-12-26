@@ -1,0 +1,61 @@
+{
+  "description": "Read-only. The commit that a branch or a tag is at, or that a commit's id stands for, whole, and which of these it is. An annotated tag is followed to its commit. Where a branch and a tag have the same name, write refs/heads/NAME or refs/tags/NAME.",
+  "function_id": "github::ref::view",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ref": {
+        "description": "A branch, a tag, or a commit by its id.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "ref",
+      "repo"
+    ],
+    "title": "RefRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Kind": {
+        "enum": [
+          "branch",
+          "tag",
+          "commit"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "commit": {
+        "description": "The whole id of the commit.",
+        "type": "string"
+      },
+      "is_default": {
+        "description": "Whether it is the default branch.",
+        "type": "boolean"
+      },
+      "kind": {
+        "$ref": "#/definitions/Kind"
+      },
+      "repo": {
+        "description": "The repository, by the name it has now.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "commit",
+      "is_default",
+      "kind",
+      "repo"
+    ],
+    "title": "RefResponse",
+    "type": "object"
+  }
+}

@@ -107,6 +107,8 @@ an address: another host is refused unless a person listed it in
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;
   dispatch with `github::workflow::run`.
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
+- Which commit a branch or a tag is at: `github::ref::view`. Where `workflow::run`
+  asks for `ref` and `head_sha`, or `release::create` for `commit`, take it from there.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
 - Anything gh does that has no typed function → `github::exec { args: [...] }`.
@@ -163,6 +165,7 @@ an address: another host is refused unless a person listed it in
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
   people and milestones).
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
+- `github::ref::view` — the commit of a branch or a tag, whole.
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.
 - `github::search::*` — repos, issues, prs, code.

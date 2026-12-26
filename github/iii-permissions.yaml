@@ -68,3 +68,4 @@ rules:
   - github::pr::artifact
   - github::pr::artifact-media
   - github::run::failed-log
+  - github::ref::view

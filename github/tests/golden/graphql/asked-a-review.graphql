@@ -1,0 +1,14 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  r0: repository(owner: $owner, name: $name) {
+    id nameWithOwner
+    item: issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { title repository { id nameWithOwner } }
+      ... on PullRequest {
+        title repository { id nameWithOwner } reviewDecision mergeStateStatus
+        autoMergeRequest(includeStack: true) { enabledAt }
+        latestOpinionatedReviews(first: 100) { totalCount nodes { fullDatabaseId state } }
+      }
+    }
+  }
+}

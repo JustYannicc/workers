@@ -212,7 +212,7 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
 }
 
 /// The workflows by the names of their files. More than a page of them is not all.
-fn switched(told: &Value) -> Option<BTreeMap<String, bool>> {
+pub(in super::super) fn switched(told: &Value) -> Option<BTreeMap<String, bool>> {
     let all = told["workflows"].as_array()?;
     let one = |one: &Value| {
         let name = one["path"].as_str()?.strip_prefix(".github/workflows/")?;
@@ -411,7 +411,7 @@ fn is_by_push(event: &Yaml) -> Option<bool> {
 }
 
 /// Whether a workflow takes one of these types of a pull request's event.
-pub(super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
+pub(in super::super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
     let is_one = |one: &str| types.iter().any(|by| by.eq_ignore_ascii_case(one));
     match event.get("types") {
         None | Some(Yaml::Null) => Some(BY_PUSH.into_iter().any(is_one)),
@@ -425,7 +425,7 @@ pub(super) fn has_type(event: &Yaml, types: &[&str]) -> Option<bool> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in super::super) mod tests {
     use super::*;
 
     const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
@@ -443,7 +443,7 @@ pub(super) mod tests {
     }
 
     /// `newest`, `into` and `default`: the workflows there.
-    pub(crate) fn around(flows: [&[(&str, &str)]; 3], files: &[&str]) -> Around {
+    pub(in super::super) fn around(flows: [&[(&str, &str)]; 3], files: &[&str]) -> Around {
         let [newest, into, default] = flows;
         Around {
             data: json!({ "r0": {

@@ -99,6 +99,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::artifacts",
             "github::pr::artifact",
             "github::pr::artifact-media",
+            "github::ref::view",
         ]
     );
 }
@@ -108,11 +109,11 @@ fn catalog_lists_all_functions_in_registration_order() {
 fn the_functions_of_the_repository_rules_match_their_goldens() {
     let own = github::functions::own::catalog();
     for spec in github::functions::rules::catalog().iter().chain(&own) {
-        // The one of that name answers more with the rules.
-        let rel = match spec.function_id {
-            "github::pr::merge" => golden_file_name("github::pr::merge-with-rules"),
-            id => golden_file_name(id),
-        };
+        // Those of that name are others with the rules.
+        let id = spec.function_id;
+        let is_other = id == "github::pr::merge" || github::functions::own::ASKED.contains(&id);
+        let more = if is_other { "-with-rules" } else { "" };
+        let rel = golden_file_name(&format!("{id}{more}"));
         support::check_golden(&rel, &spec_to_pretty_json(spec)).unwrap();
     }
 }

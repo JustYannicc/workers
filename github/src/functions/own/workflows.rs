@@ -14,7 +14,7 @@ use super::{branches, conditions};
 
 /// What is asked of a commit: its workflows, and what tells "none" from "not
 /// said".
-pub(super) const OF_COMMIT: &str = r#"{ ... on Commit {
+pub(crate) const OF_COMMIT: &str = r#"{ ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
       workflows: file(path: ".github/workflows") {

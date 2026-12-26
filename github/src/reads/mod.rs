@@ -15,6 +15,7 @@ mod kept;
 pub mod media;
 pub mod overview;
 pub mod pending;
+pub mod refs;
 pub(crate) mod who;
 
 use std::future::Future;
@@ -148,6 +149,9 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         media::MEDIA_DESC,
         |c, r| async move { media::media(&c, &r).await },
     );
+    register(iii, cell, refs::REF_ID, refs::REF_DESC, |c, r| async move {
+        refs::view(&c, &r).await
+    });
 }
 
 /// The wire surface of the reads, in registration order.
@@ -188,6 +192,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             artifacts::ARTIFACT_DESC,
         ),
         spec::<media::MediaRequest, media::MediaResponse>(media::MEDIA_ID, media::MEDIA_DESC),
+        spec::<refs::RefRequest, refs::RefResponse>(refs::REF_ID, refs::REF_DESC),
     ]
 }
 
@@ -214,6 +219,7 @@ pub fn documents() -> Vec<(&'static str, String)> {
             crate::functions::writes::viewed_mutation(false),
         ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
+        ("ref", refs::query()),
         (
             "branch start",
             crate::functions::commits::START_QUERY.into(),

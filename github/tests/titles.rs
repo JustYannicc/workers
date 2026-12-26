@@ -3,7 +3,7 @@
 use github::config::Config;
 use github::configuration;
 use github::events::{ON_CALLED_FN, register_on_called};
-use github::functions::own::TABLE;
+use github::functions::own::{ASKED, TABLE};
 
 /// What the worker registers with `--repository-rules`.
 async fn all() -> iii_function_titles::Functions {
@@ -28,7 +28,7 @@ async fn every_public_function_has_a_title() {
     assert_eq!(iii_function_titles::problems(&registered), [""; 0]);
 }
 
-const READS: [&str; 34] = [
+const READS: [&str; 35] = [
     "github::pending",
     "github::item",
     "github::info",
@@ -57,6 +57,7 @@ const READS: [&str; 34] = [
     "github::workflow::list",
     "github::release::list",
     "github::release::view",
+    "github::ref::view",
     "github::search::code",
     "github::search::issues",
     "github::search::prs",
@@ -67,15 +68,11 @@ const READS: [&str; 34] = [
 ];
 
 /// One function for all repositories, on purpose: the README's limits name them.
-const WHOLE: [&str; 15] = [
-    "github::pr::revert",
-    "github::pr::dismiss-review",
+const WHOLE: [&str; 11] = [
     "github::pr::viewed",
     "github::pr::watch",
     "github::pr::unwatch",
     "github::pr::recover",
-    "github::workflow::run",
-    "github::release::create",
     "github::api",
     "github::exec",
     "github::setup::enable-http-listener",
@@ -93,7 +90,9 @@ async fn every_write_has_a_row_or_none_on_purpose() {
     // Events and hooks of iii, and the lines for a person.
     let describers: Vec<String> = TABLE
         .iter()
-        .map(|row| format!("{}::describe", row.any))
+        .map(|row| row.any)
+        .chain(ASKED)
+        .map(|id| format!("{id}::describe"))
         .collect();
     let mut known = vec![
         "github::on-config-change",
@@ -113,6 +112,8 @@ async fn every_write_has_a_row_or_none_on_purpose() {
     ];
     known.extend(READS);
     known.extend(WHOLE);
+    // A person is always asked, with a line of its own.
+    known.extend(ASKED);
     known.extend(TABLE.iter().flat_map(|row| [row.id, row.any]));
     known.extend(describers.iter().map(String::as_str));
     // Also what is internal: an approval policy sees its name all the same.
@@ -125,6 +126,13 @@ async fn every_write_has_a_row_or_none_on_purpose() {
         for id in [row.id, row.any] {
             assert!(registered.contains_key(id), "{id} is not there");
         }
+    }
+    for id in ASKED {
+        let asks = &registered[id];
+        assert!(
+            registered.contains_key(&format!("{id}::describe")),
+            "{asks:?}"
+        );
     }
     let readme = include_str!("../README.md");
     let limits = readme.split("### Limits of the flag").nth(1).unwrap();
