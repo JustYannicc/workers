@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. The title, the state, the count of checks and the stack of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
+  "description": "Read-only. The title, the state, the count of checks and the stack of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone is left out of the answer, one that the login may not see is in `withheld` with the reason, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
   "function_id": "github::linked-items::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
