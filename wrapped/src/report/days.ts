@@ -20,6 +20,8 @@ export interface Turn {
   readonly threadId: string
   readonly startedAt: number
   readonly endedAt: number
+  /** Open for too long to be all work, although what is left of it in the year is not. */
+  readonly isTooLong?: boolean
 }
 
 export interface Period {

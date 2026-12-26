@@ -25,6 +25,8 @@ export function createWrapped(call: Call, now: () => number = Date.now) {
   const readChats = createChatReader(call, now)
   /** Two windows that ask at once wait for the same count. */
   const running = new Map<string, Promise<Response>>()
+  /** Counts take turns: the store also serves the chats people are in, and the next one knows what this one read. */
+  let last: Promise<unknown> = Promise.resolve()
   return async (request: Request | null | undefined): Promise<Response> => {
     refuseUnknownFields(request)
     const timeZone = knownTimeZone(request?.time_zone)
@@ -35,7 +37,8 @@ export function createWrapped(call: Call, now: () => number = Date.now) {
     const key = `${year} ${timeZone}`
     const known = running.get(key)
     if (known) return known
-    const counting = count(year, timeZone).finally(() => running.delete(key))
+    const counting = last.then(() => count(year, timeZone)).finally(() => running.delete(key))
+    last = counting.catch(() => {})
     running.set(key, counting)
     return counting
   }

@@ -217,3 +217,12 @@ test('prompts after the last known price are not held against the money', () => 
   const unpaid = day('unpaid', MONDAY + 30 * DAY, 40, 'gpt-6-astra')
   assert.equal(report([paid, unpaid]).spend?.contrast, undefined)
 })
+
+test('a long stretch cut at New Year is an agent at work, and no hours of work', () => {
+  const start = at('2026-12-31T23:00:00Z')
+  const crowd = Array.from({ length: 30 }, (_, n) =>
+    chat(`c${n}`, [typed(start), answered(start + 30 * MINUTE), answered(start + 4 * HOUR)]),
+  )
+  const { peakAgents, workday } = report([...crowd, day('a', MONDAY, 20)])
+  assert.deepEqual([peakAgents, workday], [30, undefined])
+})

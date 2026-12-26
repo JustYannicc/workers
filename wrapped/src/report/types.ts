@@ -27,8 +27,8 @@ export interface History {
   readonly prompts: Prompt[]
   /** The chats archived in the year. */
   readonly settled: number[]
-  /** Chat, start and end of every stretch an agent worked. */
-  readonly turns: (readonly [number, number, number])[]
+  /** Chat, start and end of every stretch an agent worked, and whether it was longer before it was cut at New Year. */
+  readonly turns: (readonly [number, number, number, isTooLong?: true])[]
   /** Work one agent handed to another. */
   readonly tasks: { readonly from?: number; readonly to?: number }[]
   /** USD of every answer whose price is known, and when it came. */

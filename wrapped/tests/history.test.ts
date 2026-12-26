@@ -122,20 +122,64 @@ test('a copied or imported past is not counted twice', () => {
   }
 })
 
+/** As the session manager names what comes without a name. */
+const unnamed = (entry: ReturnType<typeof typed>, n: number) => ({ ...entry, entry_id: `e_${String(n).repeat(32)}` })
+const paid = (when: number, usd: number) => answered(when, 'gpt-6-astra', usd)
+const fork = (entries: ReturnType<typeof typed>[]) => chat('b', entries, { created_at: T + HOUR, forked_from: 'a' })
+const usd = ({ spend }: ReturnType<typeof history>) => spend.map((answer) => answer.usd)
+
 test('a copy is one even when the clock of what wrote it ran ahead', () => {
-  const copied = { ...answered(T + 2 * HOUR, 'gpt-6-astra', 5), entry_id: `e_${'3'.repeat(32)}` }
-  const own = [typed(T + HOUR + MINUTE), answered(T + HOUR + 2 * MINUTE, 'gpt-6-astra', 1)]
-  const { spend, turns } = history(chat('b', [copied, ...own], { created_at: T + HOUR, forked_from: 'a' }))
-  assert.deepEqual([spend.map(({ usd }) => usd), turns.length], [[1], 1])
+  const past = [typed(T + 2 * HOUR), paid(T + 2 * HOUR + MINUTE, 5)]
+  const copied = past.map(unnamed)
+  const own = [typed(T + HOUR + MINUTE), paid(T + HOUR + 2 * MINUTE, 1)]
+  // The parent tells where the copy ends, also when it went on itself.
+  const both = history(
+    chat('a', [...past, typed(T + 3 * HOUR), paid(T + 3 * HOUR + MINUTE, 7)]),
+    fork([...copied, ...own]),
+  )
+  assert.deepEqual(usd(both), [5, 7, 1])
+  assert.equal(both.turns.length, 3)
+  // Without it, an answer still needs a question of the fork's own.
+  assert.deepEqual(usd(history(fork([copied[1]!, ...own]))), [1])
+  // An answer from before the fork settles it for its question as well: a browser's clock ran ahead.
+  const asked = unnamed(typed(T + 2 * HOUR), 8)
+  assert.deepEqual(usd(history(fork([asked, unnamed(paid(T + 30 * MINUTE, 5), 9), ...own]))), [1])
+})
+
+test('a message sent to a fork and its parent at the same moment is no copy', () => {
+  const past = [typed(T), paid(T + MINUTE, 5)]
+  const both = () => [typed(T + 2 * HOUR), paid(T + 2 * HOUR + MINUTE, 1)]
+  const counted = history(chat('a', [...past, ...both()]), fork([...past.map(unnamed), ...both()]))
+  assert.deepEqual([counted.prompts.length, usd(counted)], [3, [5, 1, 1]])
+})
+
+test('what a program adds to a fork without naming it is the fork’s own', () => {
+  const past = [typed(T), paid(T + MINUTE, 5)]
+  const added = [sent(T + HOUR + MINUTE), paid(T + HOUR + 10 * MINUTE, 25)]
+  const entries = [...past, ...added].map(unnamed)
+  for (const chats of [[fork(entries)], [chat('a', past), fork(entries)]]) {
+    const counted = history(...chats)
+    assert.deepEqual(usd(counted).at(-1), 25)
+    assert.deepEqual(counted.turns.at(-1)?.slice(1), [T + HOUR + MINUTE, T + HOUR + 10 * MINUTE])
+    assert.equal(usd(counted).filter((amount) => amount === 5).length, chats.length - 1)
+  }
 })
 
 test('a fork that goes on with a message without a key still did that work', () => {
-  const copied = { ...answered(T), entry_id: `e_${'4'.repeat(32)}` }
-  const keyless = { ...sent(T + HOUR + MINUTE), entry_id: `e_${'5'.repeat(32)}` }
-  const { turns } = history(
-    chat('b', [copied, keyless, answered(T + HOUR + 9 * MINUTE)], { created_at: T + HOUR, forked_from: 'a' }),
-  )
-  assert.deepEqual(turns, [[0, T + HOUR + MINUTE, T + HOUR + 9 * MINUTE]])
+  const entries = [unnamed(answered(T), 4), unnamed(sent(T + HOUR + MINUTE), 5), answered(T + HOUR + 9 * MINUTE)]
+  assert.deepEqual(history(fork(entries)).turns, [[0, T + HOUR + MINUTE, T + HOUR + 9 * MINUTE]])
+})
+
+test('an import is one even when the clock of the other tool ran ahead', () => {
+  const brought = [typed(T + 2 * HOUR), answered(T + 2 * HOUR + 30 * MINUTE)].map(unnamed)
+  const imported = (...own: ReturnType<typeof typed>[]) =>
+    history(chat('b', [...brought, ...own], { created_at: T + HOUR, metadata: { imported_at: T + HOUR } }))
+  assert.deepEqual(imported().turns, [])
+  const named = imported(typed(T + 3 * HOUR), paid(T + 3 * HOUR + MINUTE, 1))
+  assert.deepEqual([named.prompts.length, named.turns.length, usd(named)], [1, 1, [1]])
+  // A program went on with it, and named nothing.
+  const nameless = imported(unnamed(sent(T + 3 * HOUR), 6), unnamed(paid(T + 3 * HOUR + MINUTE, 1), 7))
+  assert.deepEqual([nameless.turns.length, usd(nameless)], [1, [1]])
 })
 
 test('a sub-agent’s chat that a person forked is the person’s own', () => {
@@ -165,6 +209,7 @@ test('work across New Year is cut there, and its prompt belongs to the year it w
   assert.deepEqual(turns, [
     [0, FROM, FROM + 10 * MINUTE],
     [1, UNTIL - 10 * MINUTE, UNTIL],
+    [2, FROM, FROM + HOUR, true],
   ])
   assert.deepEqual(
     prompts.map(({ at, family }) => [at, family]),
