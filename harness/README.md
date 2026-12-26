@@ -441,6 +441,16 @@ worker gets the list as it was sent, in `model_options` of
 `<namespace>::harness::turn`; from a send without one it gets the native effort
 as `reasoning_effort` there, `default` for a reset.
 
+An effort that goes on in another model has to be one that model lists. Else
+the turn runs at the nearest level below it, at the model's lowest where none is
+below, or at the model's default for a level the harness has no order for (it
+knows `minimal` to `max`). An effort goes on when the last turn had it in
+another model, also when the send names it again, as clients do with every
+message; that lasts until a model lists it or a send names another. The chat
+gets a `notice` with `reason: "model_options"` when the model changes. An effort
+the last turn did not have goes to the provider as it was sent, and is refused
+there if the model does not take it.
+
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
 `minimal` for a model that only reports `supports_thinking`, else no effort
