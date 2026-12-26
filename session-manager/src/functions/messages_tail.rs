@@ -71,6 +71,10 @@ pub struct TailItem {
     /// one-line view of it needs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief: Option<ResultBrief>,
+    /// The message's revision, on a function result read with `brief_results`:
+    /// whether an output the reader holds is still the current one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

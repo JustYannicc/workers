@@ -289,7 +289,7 @@ result, or half of what the UI collapses as one group.
 ```typescript
 // One item of either reader: session::messages' item shape plus `elided`.
 type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data },
-                  origin?, elided?: true, brief?: { bytes, content, details } };
+                  origin?, elided?: true, brief?: { bytes, content, details }, revision?: number };
 
 // session::messages-tail — the newest page, then backwards. `limit` counts
 // BLOCKS (default 50, clamped). before_entry_id = the oldest entry the caller
@@ -307,10 +307,12 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
 // brief_results names functions whose long results the caller can do without.
 // Such a result, when it is over 2 kB, did not fail and is at most half as
 // long that way, is `elided` too where it would have come whole, with a
-// `brief`: its content and details with texts
-// cut to their first and last line, lists at their length with the first 20
-// items and failed ones, images without data. It is what a one-line row reads
-// an exit code or a count from; `bytes` is the size of the whole result.
+// `brief`: its content and details with texts cut to their first and last
+// line, lists at their length with the first 20 items and failed ones, images
+// without data. It is what a one-line row reads an exit code or a count from;
+// `bytes` is the size of the whole result. With brief_results, also an empty
+// one, every function result says its `revision`: a reader that holds an
+// output sees whether it is still the current one.
 { session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data?,
   brief_results?: string[] }
   -> { messages: TailItem[] /* oldest first */, has_more, oldest_entry_id? }
