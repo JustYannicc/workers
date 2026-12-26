@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import tomllib
 
+import pytest
 import yaml
 
 import deployment_targets
@@ -13,6 +17,15 @@ GITHUB = Path(__file__).parents[2]
 REPOSITORY = GITHUB.parent
 WORKFLOWS = GITHUB / "workflows"
 RUST_CACHE_ACTION = "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6"
+# Every fixed port CI listens on, and where it is set.
+FIXED_PORTS = {
+    49134: "harness/tests/e2e/run-ci.sh",
+    49200: "rbac-proxy/src/config.rs",
+    49234: "browser/tests/e2e/run-tests.sh",
+    49271: "rbac-proxy/tests/e2e/run-tests.sh",
+    49771: "sandbox-libkrun/scripts/sandbox-isolation-e2e.sh",
+}
+RESERVED = f"net.ipv4.ip_local_reserved_ports={','.join(map(str, FIXED_PORTS))}"
 
 
 def workflow(name: str) -> dict:
@@ -272,17 +285,23 @@ def test_interface_smoke_builds_voice_in_the_release_glibc_image() -> None:
     # Voice's smoke builds its release archive, whose glibc check refuses a
     # binary built on a runner image newer than the release's build image.
     job = workflow("ci.yml")["jobs"]["interface-smoke"]
-    assert job["container"] == (
-        f"${{{{ matrix.worker == 'voice' && '{deployment_targets.GLIBC_BUILD_IMAGE}' || '' }}}}"
+    container = re.fullmatch(
+        r"\$\{\{ matrix\.worker == 'voice' && fromJSON\('(.+)'\) \|\| '' \}\}", job["container"]
     )
+    assert container
+    assert json.loads(container[1]) == {
+        "image": deployment_targets.GLIBC_BUILD_IMAGE,
+        # /proc/sys is read-only inside: its ports are reserved on creation.
+        "options": f"--sysctl {RESERVED}",
+    }
     # The container's default shell is sh; the steps are written for bash.
     assert job["defaults"]["run"]["shell"] == "bash"
     steps = job["steps"]
     # The bare image gets git before the checkout, or the checkout is no repository.
-    prepare, checkout = steps[:2]
+    prepare, checkout = steps[1:3]
     assert prepare["name"] == "Prepare the Voice build container"
     assert prepare["if"] == "matrix.worker == 'voice'"
-    for tool in ("sudo", "git", "python3", "jq", "build-essential", "safe.directory"):
+    for tool in ("sudo", "iproute2", "git", "python3", "jq", "build-essential", "safe.directory"):
         assert tool in prepare["run"]
     assert checkout["uses"].startswith("actions/checkout@")
     # The runner's tool-cache Python does not run in the container: use the image's.
@@ -311,6 +330,29 @@ def test_every_changed_binary_worker_is_booted_once() -> None:
     assert other["strategy"]["matrix"]["worker"] == "${{ fromJSON(needs.discover.outputs.smoke) }}"
     assert "github.event_name == 'pull_request'" in other["if"]
     assert named_step(other["steps"], "Interface boot smoke")["uses"] == "./.github/actions/interface-smoke"
+
+
+def test_web_reader_handoff_runs_before_recording_a_pass() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    handoff = named_step(steps, "Test Web page reader on a dedicated engine")
+    assert handoff["if"] == "github.event_name == 'pull_request' && matrix.worker == 'web'"
+    assert handoff["run"] == "bash tests/run-page-reader-engine.sh"
+    assert steps.index(named_step(steps, "Interface boot smoke")) < steps.index(handoff)
+    assert steps.index(handoff) < steps.index(named_step(steps, "Record that this content passed"))
+
+
+def test_the_ades_cold_start_limits_run_before_it_counts_as_passed() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    limits = named_step(steps, "Cold start limits (ade)")
+    assert limits["if"] == "github.event_name == 'pull_request' && matrix.worker == 'ade'"
+    assert "pnpm test:cold-start" in limits["run"]
+    names = [step.get("name") for step in steps]
+    # The smoke builds the binary and installs the engine it opens.
+    assert (
+        names.index("Interface boot smoke")
+        < names.index("Cold start limits (ade)")
+        < names.index("Record that this content passed")
+    )
 
 
 def test_the_smoke_boots_in_a_clean_copy_of_the_worker() -> None:
@@ -342,6 +384,75 @@ def test_interface_smoke_bounds_each_engine_readiness_probe() -> None:
         "timeout --signal=KILL 5s iii call 'engine::workers::list' "
         "--json '{}' >/dev/null 2>&1"
     ) in run
+
+
+def test_fixed_ports_are_reserved_before_any_connection() -> None:
+    # A reservation doesn't free a port that a connection already has.
+    for port, source in FIXED_PORTS.items():
+        assert str(port) in (REPOSITORY / source).read_text(), source
+    reserving, booting = set(), set()
+    for path in WORKFLOWS.glob("*.yml"):
+        for name, job in workflow(path.name)["jobs"].items():
+            steps = job.get("steps", [])
+            if any(step.get("uses") == "./.github/actions/interface-smoke" for step in steps):
+                booting.add((path.name, name))
+            names = [step.get("name") for step in steps]
+            if "Reserve the fixed ports" not in names:
+                continue
+            reserving.add((path.name, name))
+            index = names.index("Reserve the fixed ports")
+            assert steps[index]["run"].splitlines() == [
+                f"sudo sysctl -w {RESERVED}",
+                # Whoever has the engine's port at this point keeps it: the log names them.
+                "sudo ss -Htanp 'sport = :49134'",
+            ], (path.name, name)
+            # The quickstart refuses a foreign actor before anything else.
+            first = ["Validate Release Control dispatch"] if path.name == "harness-quickstart.yml" else []
+            assert names[:index] == first, (path.name, name)
+            # The job's own default folder doesn't exist before the checkout.
+            if "working-directory" in job.get("defaults", {}).get("run", {}):
+                assert steps[index]["working-directory"] == "${{ github.workspace }}", (path.name, name)
+    assert booting == {("ci.yml", "rust"), ("ci.yml", "interface-smoke")}
+    assert reserving == booting | {
+        ("ci.yml", "sandbox-libkrun-vm-linux"),
+        ("_worker-e2e.yml", "e2e"),
+        ("browser-scrapling-e2e.yml", "e2e"),
+        ("database-e2e.yml", "e2e"),
+        ("harness-quickstart.yml", "quickstart"),
+        ("ide-e2e.yml", "e2e"),
+        ("rbac-proxy-e2e.yml", "e2e"),
+        ("storage-e2e.yml", "e2e"),
+        ("storage-e2e.yml", "script-tests"),
+    }
+
+
+@pytest.mark.parametrize(("engine_log", "error"), [
+    ("address 0.0.0.0:49134 is already in use", "Port 49134 is already in use, held by: "),
+    # Worded some other way, the wait runs out and the holder is named there.
+    ("cannot listen", "iii engine did not become ready. Port 49134 was held by: "),
+])
+def test_interface_smoke_names_who_holds_the_engine_port(
+    tmp_path: Path, engine_log: str, error: str
+) -> None:
+    holder = 'ESTAB 0 0 10.1.0.4:49134 140.82.112.3:443 users:(("cargo",pid=71,fd=9))'
+    for name, body in {
+        "sudo": 'exec "$@"',
+        "ss": f"echo '{holder}'",
+        # The engine as it behaves without its port: it logs and stays up.
+        "iii": f'[[ "$1" == call ]] && exit 1; echo "{engine_log}"; exec sleep 20',
+    }.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+        stub.chmod(0o755)
+    steps = composite_action("interface-smoke")["runs"]["steps"]
+    start = named_step(steps, "Start III engine")["run"]
+    result = subprocess.run(
+        ["bash", "-c", start.replace("SECONDS + 60", "SECONDS + 3")],
+        cwd=tmp_path, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        stdout=subprocess.PIPE, text=True, timeout=15,
+    )
+    assert result.returncode == 1
+    assert result.stdout.startswith(f"::error::{error}{holder}\n")
 
 
 def test_interface_smoke_reads_and_asserts_the_workers_observers() -> None:
@@ -550,3 +661,66 @@ def test_sandbox_libkrun_rust_steps_build_init_first() -> None:
     assert "cargo test --locked --lib fails_closed" in rust
     assert rust.index("BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh") < rust.index(
         "--features embed-init,embed-libkrunfw -- -D warnings")
+
+
+# What a draft pull request runs: every other job waits for it to be ready.
+LIGHT_JOBS = {
+    ("ci.yml", "scripts-tests"),
+    ("ci.yml", "terminology"),
+    ("ci.yml", "discover"),
+    ("ci.yml", "pr-checks"),
+    ("ci.yml", "provider-contract-gate"),
+    ("harness-template.yml", "validate"),
+    ("link-check.yml", "iii-dev-links"),
+    ("publish-kits.yml", "changed"),
+    ("publish-kits.yml", "kit"),
+    ("rust-security-audit.yml", "audit"),
+}
+
+
+def test_a_draft_pull_request_runs_only_the_light_jobs() -> None:
+    bucket = next(s for s in workflow("ci.yml")["jobs"]["discover"]["steps"] if s.get("id") == "bucket")
+    assert bucket["env"]["DRAFT"] == "${{ github.event.pull_request.draft }}"
+    assert "args+=(--draft)" in bucket["run"]
+
+    light = set()
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        value = workflow(path.name)
+        if not isinstance(value["on"], dict) or "pull_request" not in value["on"]:
+            continue
+        types = (value["on"]["pull_request"] or {}).get("types", [])
+        if types in (["closed"], ["labeled"]):
+            continue
+        gated: set[str] = set()
+        for name, job in value["jobs"].items():
+            condition = job.get("if", "")
+            needs = job.get("needs", [])
+            needs = {needs} if isinstance(needs, str) else set(needs)
+            # ci.yml's heavy jobs run on what `discover --draft` leaves empty.
+            selected = path.name == "ci.yml" and re.search(
+                r"needs\.discover\.outputs\.(?!changed_workers|source_changed|any)", condition
+            )
+            other_event = re.search(r"github\.event_name == '(push|schedule)'", condition)
+            # `always()` runs a job although the ones it needs were skipped.
+            waits = needs & gated and "always()" not in condition
+            if "!github.event.pull_request.draft" in condition or selected or other_event or waits:
+                gated.add(name)
+            else:
+                light.add((path.name, name))
+        if gated:
+            # Without this type, marking the pull request ready would start nothing.
+            assert "ready_for_review" in types, path.name
+    assert light == LIGHT_JOBS
+
+
+def test_the_live_model_suites_run_on_the_label_alone() -> None:
+    e2e = workflow("harness-e2e.yml")
+    assert e2e["on"] == {"pull_request": {"types": ["labeled"]}}
+    # Another label must not cancel a running suite, nor a fork start one.
+    assert "github.event.label.name" in e2e["concurrency"]["group"]
+    condition = e2e["jobs"]["discover"]["if"]
+    assert "github.event.label.name == 'e2e'" in condition
+    assert "head.repo.full_name == github.repository" in condition
+    for name in ("harness-e2e", "memory-e2e"):
+        assert e2e["jobs"][name]["needs"] == "discover"
+    assert "verify-stack" not in (WORKFLOWS / "ci.yml").read_text()

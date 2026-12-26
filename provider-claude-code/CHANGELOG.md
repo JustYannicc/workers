@@ -4,6 +4,49 @@
 
 ### Added
 
+- **Files in a reply open on a click.** The note sessions get about iii asks
+  for each file a reply names as a link to its absolute path, with the line,
+  as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in. A conversation that already has the note keeps
+  the old one until it is compacted or you start a new one.
+- **Messages from other Claude Code sessions** (held-messages). A message
+  Claude Code holds ("Held message from another session") is a `cc_msg_` card
+  with `held_message`: the sender, the text, and Deliver, Always deliver in
+  this conversation or in every conversation, Decline. Before, it was a
+  terminal card with the dialog's words. Every message Claude reads from
+  another session is in the conversation, with `origin.peer_message`; before,
+  Claude went on with no word of why. "In this conversation" is a rule of kind
+  `peer_messages` in `claude-code::permissions::list`; "in every conversation"
+  is Claude Code's `crossSessionInbound`, read and written by
+  `claude-code::inbox::get` and `::set` (internal). The sessions the worker
+  starts wait 24 hours for the answer instead of 5 minutes, unless Claude
+  Code's settings choose a deadline. Characters nobody sees are marked in the
+  text and counted (`hidden_chars`). The cards need the harness with
+  `held_message`; an older one shows them with their generic question.
+
+- **The conversation takes Claude Code's own name and summary.** The title
+  Claude Code writes in its transcript (`ai-title`) and the one-line summary
+  it keeps of the work (`detail` in the background session's job record) go
+  to the harness (`harness::agent-named`) when they change, and the summary
+  also after a turn ends. A name the person typed stays. Needs a harness
+  with that function; with an older one nothing changes.
+- **A session knows its conversation**: Claude Code's shell has `III_SESSION_ID`
+  (the iii session id) and `III_HARNESS_ID` (`claude-code`), as acp-client's
+  agents do, so `iii call harness::observe session_id=$III_SESSION_ID …` names
+  the conversation it runs in. Each conversation starts on a settings file of
+  its own in the state folder, `claude-settings/<session id>.json` (named by a
+  hash of the id when it is empty, over 100 characters, or has anything but
+  lowercase letters, digits, `_` and `-`), so the ids stay right through a
+  restart, a copy for another model, and a move to another account. The file
+  goes with its conversation, once Claude Code lists no session that starts on
+  it. A conversation from before gets the ids the next time Claude Code starts
+  for it, under the same Claude session id. Until then it has none, or may have
+  those of the conversation whose shell started Claude Code's daemon: one whose
+  session still runs, until that session ends and starts again (a restart after
+  a sign-in error, which has only so long to start, leaves it for the next), and
+  one in a git worktree of its own, until its next change of model, effort or
+  account. The note sessions get about iii has a line on them.
+
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
   for `~/.claude`), written with `session::patch-meta` (`touch: false`) each
@@ -59,8 +102,156 @@
   it. The ADE's model details popover shows the email, organization and
   plan. No token is read or returned.
 
+- **Claude Code sessions know how to call iii functions.** Each session gets
+  the engine's address as `III_URL`, which replaces an `III_URL` from your
+  shell or your Claude Code settings, and a short note in its system prompt on
+  using `iii call` when the `iii` tool is on the PATH. The note is added to
+  your own `--append-system-prompt` text in `claude_args`, if there is one.
+  An engine URL with a user name, a password, a path, a query string or a
+  fragment is never passed on: the session's `iii` tool then uses an
+  `III_URL` of your own if there is one (your shell profile, your Claude Code
+  settings), else the project's compose file or the local default engine.
+  `harness.iii_cli: false` turns both off.
+
+- **A question only Claude Code's terminal showed is answered from the Chat.**
+  Claude Code asks some things outside its hooks: whether to resume an old,
+  large session from a summary, a sub-agent's command it wants confirmed.
+  The conversation got a card that sent the person to the terminal. When the
+  dialog is a plain list of up to six options, the card now has those
+  options, in every app and with no app update, and the worker chooses the
+  person's in the terminal. A message of the Chat's behind such a dialog
+  waits for the answer, however long it takes and across a restart of the
+  worker, instead of failing after 45 s; so does one sent while the card is
+  open, unless it names an option (the card then opens again below it).
+
+- **A record of what sent the person to the terminal.** Each time Claude Code
+  waits outside its hooks, `terminal-needs.jsonl` in the worker's folder gets
+  what it showed, its version and how it ended.
+  `claude-code::terminal::needs {answer_in: "terminal"}` lists the ones the
+  Chat could not answer.
+
 ### Fixed
 
+- **A message to a continued conversation is no longer left unsent.** When
+  Claude Code had to be continued (after a restart of the computer, say), the
+  message could be typed before Claude Code read its input: it stood in the
+  input line, never sent, and the turn ran until the person stopped it. The
+  worker waited for the prompt on the screen, which a continued session draws
+  from its last screen first. It now also waits until Claude Code turns
+  bracketed paste on, at most 10 s.
+- **Every dialog Claude Code shows gets its card, also while another card
+  waits.** Sub-agents ask for several calls at once, and Claude Code shows
+  their dialogs one at a time. The first card ends its Chat turn, so the second
+  call found no turn to open its card in, and its dialog waited in the terminal
+  alone until the first card was answered. The card now opens in the turn the
+  waiting one is in (it needs the harness with the same fix; with an older one
+  it opens once no other card waits). So does the card of a held message. A
+  dialog whose hook failed also gets its card while the others wait, when it is
+  surely about none of them.
+- **An answer Claude Code took is not said refused.** "Claude Code didn't take
+  your answer" came when another call's dialog was on the screen right after
+  the answer. The dialogs of Claude Code's own tools (a command, a file, a
+  fetch) are known by what they show now, so another call's is told from the
+  card's. An answer with no dialog known for it (as after a restart of the
+  worker) says what the terminal shows (`closed_in_terminal`), and a dialog
+  still there gets a card of its own.
+- **The answers an earlier worker left as not taken are closed.** They were
+  kept in memory only, so after a restart the conversation stayed in "Needs
+  you" for good and Try again answered `not_found`. The worker closes them when
+  it starts (`closed_in_terminal`), and on Try again.
+- **A permission card goes when Claude Code ends the call by itself.** Claude
+  Code's own safety check asks also with permissions skipped, refuses the call
+  after two minutes with no answer, and leaves the hook running. The card
+  stayed open then, "Needs you" with it, and the conversation read as done
+  while Claude Code went on. The worker now follows the card's call in
+  the transcript (a sub-agent's in the sub-agent's own). Once it has its
+  result, the card is withdrawn (`hook_gone`, or `answered_in_terminal` for a
+  call that ran or that the person refused there), the hook is let go, and a
+  Chat turn shows Claude Code at work. A hook does not name its call: with two
+  equal ones the card stays until both have ended.
+- **An answer from the Chat reaches the permission dialog of an MCP tool
+  that has a title.** Claude Code 2.1.356 writes the title there, not the
+  tool's name, so a tool that asks the person each time was said to be
+  allowed while its dialog waited, and a second card sent the person to the
+  terminal. The dialog is known by its call too now: its server and all of
+  its arguments, whole.
+- **Several calls asked for at once each get their own answer.** Claude Code
+  shows their dialogs one by one, and one drawn after its answer got a
+  terminal card. The worker keeps what the person answered until Claude Code
+  asks for nothing more, and gives it to the dialog of that call. A dialog
+  that may be about two calls the person answered differently, or about one
+  still waiting, gets no answer: it opens the terminal card, as before.
+- **A finished turn no longer says that a question is still open.** The worker
+  withdraws the cards a turn leaves open before it reports the turn's end, and
+  waits up to 3 s for it, so `harness::on-turn-completed` does not count a
+  card that is being withdrawn. Neither a withdrawal the harness refuses
+  (logged, not sent again) nor one still unanswered after 3 s (it goes on
+  after the end) holds the end: the event can then still count that card. A
+  card that was still opening when its turn ended is withdrawn once it is
+  open.
+- **A pasted message can't end its own paste.** The marker that ends a paste
+  was taken out of the text once, so one inside another was put together
+  again, and Claude Code read the rest as keys: a line that starts with `!`
+  runs in the shell without a permission question. Every control character
+  but a newline and a tab is left out now, in the one place that types. An
+  agent's message to its sub-agent was refused already when it had one.
+
+- **A character nobody sees no longer leaves a turn waiting.** Claude Code
+  takes such characters out at the Enter and then may wait for a second one
+  ("review your prompt"): any of them in 2.1.277 to 2.1.315, the marks around
+  a phone number copied on a phone in 2.1.355. The worker takes them out
+  before it types. An emoji made of several, a flag, and the joiners of
+  Persian, Hindi and other scripts are typed as they are. Each of Unicode's
+  ends of a line is a new line, the one Word puts inside a paragraph too. A
+  `/` behind such a character is the command it shows, and a `!` stays text:
+  what runs in the shell without a permission question is only what was
+  written with a `!` first. An agent's message to its sub-agent is refused
+  with either.
+
+- **The Enter sends the message, whatever it ends in.** After a last `\` it
+  made a new line, and after an unfinished `:tada` or `@./src` it picked an
+  emoji or a file: the turn never began, and the next message was added to
+  this one. A `/name` alone that is no command ran the one most like it
+  (`/ex` closed Claude Code, `/cl` cleared the conversation); Claude Code
+  says now that it doesn't know it. A `/` with no name after it is sent as
+  text, and so is a `!` alone: nothing was sent for it, and the next message
+  ran in the shell.
+
+- **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
+  Claude Code.** It is typed with a full stop, and the model answers it.
+
+- **A message sent while Claude Code works is known in the form Claude Code
+  writes it.** One of four lines or more, or some 800 characters, comes back
+  between two `<pasted_content>` tags (2.1.355), an accent typed apart as one
+  letter with it, and a `<pasted_content>` of the person's own with a `\`.
+  The worker took such a message, or the tags left of it, for one typed in
+  the terminal, and a second turn ran for it; or the Chat said that it did not
+  reach Claude Code, which had answered it.
+
+- **A message that starts with `/` always runs as a turn of its own.** One
+  with no name after it, or whose name begins with a digit or a letter
+  outside a–z (`/ x`, `/9x`), was typed into the turn Claude Code was in:
+  Claude Code answered it itself, the model never read it, and the Chat said
+  that it was lost. Claude Code's words on how a command is written show as
+  its answer, not as something typed in the terminal.
+
+- **So does one that starts with `!`.** Sent while Claude Code worked, its
+  command ran, and the Chat then said that it did not reach Claude Code and
+  to send it again: the command ran twice.
+
+- **Attachments with some names open.** Claude Code writes a prompt, and the
+  path in it, with a letter and its marks as one character, and Read didn't
+  find a file named with them apart, as a Mac names one in Korean. A name of
+  80 letters in Korean or Japanese was too long for the disk, and the file
+  wasn't saved. A name cut at its 80th letter lost its extension, and Read
+  showed a PDF as its raw source. A name keeps up to 200 bytes now, its
+  extension among them.
+
+- **An answer in a continued conversation is not missed.** While Claude Code
+  starts a session again, `claude agents` can name another session id for it,
+  for a second or so. The worker followed that one's transcript, which never
+  came: Claude Code answered, the Chat showed nothing, and the turn ran until
+  the person stopped it. The worker asks again until the session has started.
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
@@ -87,7 +278,25 @@
   sign-in names the background commands that ended with it, as one for
   another setting does.
 
+- **The Chat's list has the commands of the person's plugins.** They were left
+  out: the worker looked for their descriptions in the person's own commands
+  folder, and a command without one isn't listed. They are read in the
+  plugin's folder now, the ones of its skills too, and a command that has no
+  description says which plugin it is from. The person's own commands in a
+  subfolder (`git:push`) are listed as well.
+
 ### Changed
+
+- **A command alone in a message takes its whole name.** The Enter picked the
+  one most like it from Claude Code's list, so these ran and don't any more:
+  the short name of a plugin's command (`/greet` for `/demo:greet`) or of one
+  in a subfolder (`/review-it` for `/team:review-it`), an MCP prompt written
+  `/server:prompt` (its name is `/mcp__server__prompt`), and a name in other
+  capitals (`/Cost`). The Chat shows Claude Code's answer now, "Unknown
+  command: /greet", as it did for one with arguments. A skill's short name
+  works as before. One whose name begins with a digit or with a letter
+  outside a–z (`/1on1`, `/über`) is sent as text in Claude Code 2.1.300, and
+  runs in 2.1.348.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,

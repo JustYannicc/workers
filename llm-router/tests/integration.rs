@@ -169,6 +169,279 @@ async fn router_channel_creation_uses_default_namespace_from_a_namespaced_worker
     router.shutdown();
 }
 
+/// A provider's input declaration rides its stream function's registration
+/// metadata, and `engine::functions::info` hands it back for the function
+/// id, so a reader learns it from the build serving that id. A function
+/// registered without one reads back as no declaration.
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_functions_info_returns_a_stream_functions_input_declaration() {
+    use llm_router::provider_scaffold::inputs::{declared, with_mappings};
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    const MAPPINGS: &[InputMapping] = &[
+        InputMapping::new("chat_completions", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
+    ];
+    let engine = bare_engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    let handler =
+        || RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(json!({})) });
+    iii.register_function(
+        "provider::declares::stream",
+        handler().metadata(with_mappings(json!({ "internal": true }), MAPPINGS)),
+    );
+    iii.register_function("provider::silent::stream", handler());
+    let info = |id: &'static str| {
+        let iii = iii.clone();
+        async move {
+            call_until(
+                &iii,
+                "engine::functions::info",
+                json!({ "function_ids": [id] }),
+                // until the registration has landed: an earlier answer is `not_found`
+                |value| {
+                    value["functions"][0]["function_id"] == id
+                        && value["functions"][0].get("error").is_none()
+                },
+            )
+            .await["functions"][0]
+                .clone()
+        }
+    };
+    let declares = info("provider::declares::stream").await;
+    assert_eq!(declares["metadata"]["internal"], true);
+    assert_eq!(
+        declared(declares.get("metadata")).as_deref(),
+        Some(MAPPINGS)
+    );
+    let silent = info("provider::silent::stream").await;
+    assert_eq!(declared(silent.get("metadata")), None);
+    iii.shutdown();
+}
+
+/// Audio, video and document blocks are refused at the router's door, for
+/// `router::complete` and `router::count_tokens`, before any provider
+/// function runs: mixed with text, and inside a nested function result.
+/// Text, images and block-shaped JSON inside a function call's arguments
+/// still reach the provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn media_blocks_are_refused_before_any_provider_function_runs() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let provider = start_live_provider(&engine.url, ProviderOptions::default()).await;
+    let counter = register_worker(&engine.url, test_init_options());
+    let count_calls = Arc::new(AtomicU64::new(0));
+    let counted = count_calls.clone();
+    counter.register_function(
+        "provider::real::count_tokens",
+        RegisterFunction::new_async(move |_: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async {
+                Ok::<Value, Error>(
+                    json!({ "model": "live-1", "tokens": 7, "estimator": "provider" }),
+                )
+            }
+        }),
+    );
+    let consumer = register_worker(&engine.url, test_init_options());
+    let user = |content: Value| json!({ "role": "user", "timestamp": 1, "content": content });
+    let called = |id: &str, arguments: Value| {
+        json!({ "role": "assistant", "timestamp": 2, "stop_reason": "function_call",
+                "model": "live-1", "provider": "real",
+                "content": [{ "type": "function_call", "id": id, "function_id": "probe::look",
+                              "arguments": arguments }] })
+    };
+    let result = |id: &str, content: Value| {
+        json!({ "role": "function_result", "timestamp": 3, "function_call_id": id,
+                "function_id": "probe::look", "details": {}, "is_error": false,
+                "content": content })
+    };
+    let secret = "c2VjcmV0";
+    let refused = [
+        (
+            json!([user(json!([
+                { "type": "text", "text": "listen" },
+                { "type": "audio", "mime": "audio/wav", "data": secret },
+            ]))]),
+            "messages[0].content[1]",
+        ),
+        (
+            json!([
+                user(json!([{ "type": "text", "text": "look" }])),
+                called("c1", json!({})),
+                result(
+                    "c1",
+                    json!([{ "type": "function_result", "function_call_id": "c1",
+                                      "content": [{ "type": "video", "mime": "video/mp4", "data": secret }] }])
+                ),
+            ]),
+            "messages[2].content[0].content[0]",
+        ),
+        (
+            json!([user(json!([{
+                "type": "function_result", "function_call_id": "c1",
+                "content": [["audio", "audio/wav", secret]]
+            }]))]),
+            "messages[0].content[0].content[0]",
+        ),
+        (
+            json!([user(
+                json!([{ "type": "document", "mime": "application/pdf", "data": secret }])
+            )]),
+            "messages[0].content[0]",
+        ),
+    ];
+    // The counter is live before any refusal, so a zero count below means
+    // the router refused, not that nothing was there to call.
+    call_until(
+        &consumer,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::real::count_tokens"] }),
+        |value| {
+            value["functions"][0].get("error").is_none()
+                && value["functions"][0]["function_id"] == "provider::real::count_tokens"
+        },
+    )
+    .await;
+    for (messages, path) in refused {
+        for function in ["router::complete", "router::count_tokens"] {
+            let error = call(
+                &consumer,
+                function,
+                json!({ "model": "live-1", "messages": messages.clone() }),
+            )
+            .await
+            .expect_err("media is refused");
+            assert_eq!(
+                remote_code(&error),
+                "router/invalid_request",
+                "{function}: {error:?}"
+            );
+            let said = error.to_string();
+            assert!(said.contains(path), "{function}: {said}");
+            assert!(!said.contains(secret), "{function} echoed content: {said}");
+        }
+    }
+    assert_eq!(
+        provider.stream_calls.load(Ordering::SeqCst),
+        0,
+        "no stream call on refused media"
+    );
+    assert_eq!(
+        count_calls.load(Ordering::SeqCst),
+        0,
+        "no counter call on refused media"
+    );
+
+    // The negative control: block-shaped JSON in a call's arguments is not
+    // media, and text and images go through as before.
+    let lookalike = json!([
+        user(json!([
+            { "type": "text", "text": "look" },
+            { "type": "image", "mime": "image/png", "data": "AA==" },
+        ])),
+        called(
+            "c2",
+            json!({ "type": "audio", "data": secret,
+                             "content": [{ "type": "video", "data": secret }] })
+        ),
+        result(
+            "c2",
+            json!([{ "type": "text", "text": "{\"type\":\"document\"}" }])
+        ),
+    ]);
+    let completed = call(
+        &consumer,
+        "router::complete",
+        json!({ "model": "live-1", "messages": lookalike.clone() }),
+    )
+    .await
+    .expect("lookalike JSON in arguments is not media");
+    assert_eq!(completed["message"]["content"][0]["text"], "live");
+    assert_eq!(provider.stream_calls.load(Ordering::SeqCst), 1);
+    let count = call(
+        &consumer,
+        "router::count_tokens",
+        json!({ "model": "live-1", "messages": lookalike }),
+    )
+    .await
+    .expect("lookalike JSON in arguments counts");
+    assert_eq!(count["tokens"], 7, "{count}");
+    assert_eq!(count_calls.load(Ordering::SeqCst), 1);
+
+    counter.shutdown();
+    consumer.shutdown();
+    router_iii.shutdown();
+}
+
+/// A provider registered through the media guard refuses an undeclared
+/// audio block on a direct call, without running its handler, and runs it
+/// for text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_provider_function_refuses_media_without_running() {
+    use llm_router::provider_scaffold::registration::{sdk_decode_error, typed_async_with_inputs};
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Input {
+        #[allow(dead_code)]
+        messages: Vec<Value>,
+    }
+    let engine = bare_engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    iii.register_function(
+        "provider::guarded::stream",
+        typed_async_with_inputs(
+            move |_: Input| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<Value, Error>(json!({ "ok": true })) }
+            },
+            sdk_decode_error,
+            |e: serde_json::Error| Error::Handler(format!("provider/invalid_request: {e}")),
+            &[],
+        ),
+    );
+    call_until(
+        &iii,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::guarded::stream"] }),
+        |value| {
+            value["functions"][0].get("error").is_none()
+                && value["functions"][0]["function_id"] == "provider::guarded::stream"
+        },
+    )
+    .await;
+    let user = |content: Value| json!({ "messages": [{ "role": "user", "timestamp": 1, "content": content }] });
+    let refused = call(
+        &iii,
+        "provider::guarded::stream",
+        user(json!([
+            { "type": "text", "text": "hi" },
+            { "type": "audio", "mime": "audio/wav", "data": "c2VjcmV0" },
+        ])),
+    )
+    .await
+    .expect_err("audio refused");
+    let said = refused.to_string();
+    assert!(
+        said.contains("messages[0].content[1]: audio input is not accepted"),
+        "{said}"
+    );
+    assert!(!said.contains("c2VjcmV0"), "{said}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the handler never ran");
+    call(
+        &iii,
+        "provider::guarded::stream",
+        user(json!([{ "type": "text", "text": "hi" }])),
+    )
+    .await
+    .expect("text runs");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    iii.shutdown();
+}
+
 /// Register the minimal state surface on a bare engine and fail exactly one
 /// numbered write. Used to prove router stores do not publish uncommitted
 /// in-memory state when persistence rejects a mutation.
@@ -2326,6 +2599,80 @@ async fn late_failure_from_an_old_registration_cannot_mark_the_new_generation_do
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_local_only_completion_reaches_a_local_provider_alone_and_tells_it_so() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    for (id, api_url) in [
+        ("near", "http://127.0.0.1:9/v1"),
+        ("far", "https://api.example.test/v1"),
+    ] {
+        let seen = seen.clone();
+        provider.register_function(
+            format!("provider::{id}::stream"),
+            RegisterFunction::new_async(move |input: Value| {
+                seen.lock()
+                    .unwrap()
+                    .push((id.to_string(), input["local_only"].clone()));
+                async move { Err::<Value, Error>(Error::Handler("no upstream here".into())) }
+            }),
+        );
+        call(
+            &provider,
+            "router::provider::register",
+            json!({
+                "id": id,
+                "credential_optional": true,
+                "defaults": { "api_url": api_url },
+                "models": [{ "id": format!("{id}-model"), "provider": id,
+                    "context_window": 1_000, "max_output_tokens": 100 }]
+            }),
+        )
+        .await
+        .expect("the provider registers");
+    }
+    let complete = |model: &str, local_only: bool| {
+        json!({ "model": model, "local_only": local_only, "retry_max": 0,
+            "messages": [{ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "hi" }] }] })
+    };
+
+    let refused = call(
+        &router,
+        "router::complete",
+        complete("far::far-model", true),
+    )
+    .await
+    .expect_err("a remote provider is refused");
+    assert_eq!(remote_code(&refused), "router/not_local", "{refused:?}");
+    assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+
+    let _ = call(
+        &router,
+        "router::complete",
+        complete("near::near-model", true),
+    )
+    .await;
+    let _ = call(
+        &router,
+        "router::complete",
+        complete("far::far-model", false),
+    )
+    .await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("near".to_string(), json!(true)),
+            ("far".to_string(), Value::Null)
+        ]
+    );
+    provider.shutdown();
+    router.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn complete_names_the_malformed_message_field_before_any_provider_call() {
     let engine = engine_or_skip!();
     let router = register_worker(&engine.url, test_init_options());
@@ -3558,6 +3905,109 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     router_iii.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_said() {
+    use futures::StreamExt;
+    use iii_sdk::{InputStream, OutputStream};
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Live {
+        model: Option<String>,
+        audio: InputStream,
+        sample_rate: u32,
+        partials: OutputStream,
+        language: Option<String>,
+    }
+
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    // Counts the bytes of what it hears, and says so at each piece.
+    provider.register_function(
+        "provider::hearer::transcribe_live",
+        RegisterFunction::new_async(|mut live: Live| async move {
+            let mut heard = 0;
+            while let Some(piece) = live.audio.next().await {
+                heard += piece?.len();
+                let so_far = json!({ "text": format!("{heard} so far") });
+                live.partials.send(&so_far).await?;
+            }
+            live.partials.close().await?;
+            Ok::<Value, Error>(json!({
+                "model": live.model.unwrap_or("own-choice".into()),
+                "text": format!("{heard} at {} in {}", live.sample_rate, live.language.unwrap_or_default()),
+                "duration_secs": 0.2,
+            }))
+        }),
+    );
+    for id in ["hearer", "deaf"] {
+        let model = json!({ "id": format!("{id}-1"), "provider": id, "context_window": 0,
+            "max_output_tokens": 0, "speech": { "modality": "stt", "streaming": true } });
+        call(
+            &provider,
+            "router::provider::register",
+            json!({ "id": id, "models": [model] }),
+        )
+        .await
+        .expect("declares");
+    }
+
+    let caller = register_worker(&engine.url, test_init_options());
+    let (say, said) = futures::channel::mpsc::unbounded::<Result<Vec<u8>, String>>();
+    let pipe = call(
+        &caller,
+        "engine::channels::create",
+        json!({ "buffer_size": null }),
+    )
+    .await
+    .expect("a pipe");
+    let read = serde_json::from_value(pipe["reader"].clone()).expect("its read end");
+    let mut partials = InputStream::from_ref(read, &caller)
+        .expect("a stream")
+        .messages::<Value>();
+    let payload = json!({ "model": "hearer-1", "language": "pt-BR",
+        "audio": InputStream::from_stream(said), "partials": pipe["writer"] });
+    let live = tokio::spawn({
+        let caller = caller.clone();
+        async move { call(&caller, "router::transcribe_live", payload).await }
+    });
+    // Each text comes back while the sound still goes on.
+    for (bytes, text) in [(3200, "3200 so far"), (1600, "4800 so far")] {
+        say.unbounded_send(Ok(vec![0; bytes])).unwrap();
+        let partial = tokio::time::timeout(Duration::from_secs(5), partials.next())
+            .await
+            .expect("in time")
+            .expect("a message")
+            .expect("readable");
+        assert_eq!(partial, json!({ "text": text }));
+    }
+    assert!(!live.is_finished());
+    drop(say);
+    let reply = live.await.unwrap().expect("the final text");
+    assert_eq!(
+        reply,
+        json!({ "provider": "hearer", "model": "hearer-1", "text": "4800 at 16000 in pt-BR",
+            "duration_secs": 0.2 })
+    );
+
+    // A provider that does not write live says so, with the router's code.
+    let refused = call(
+        &caller,
+        "router::transcribe_live",
+        json!({ "provider": "deaf", "audio": InputStream::from_bytes(vec![0; 3200]),
+            "partials": pipe["writer"] }),
+    )
+    .await
+    .expect_err("it has no such function");
+    assert!(
+        refused.to_string().contains("router/no_speech_provider"),
+        "{refused}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn voices_list_merges_providers_that_declare_voice_listing() {
     let engine = engine_or_skip!();
@@ -3751,6 +4201,107 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     assert_eq!(remote_code(&ghost), "router/unknown_provider");
 
     provider.shutdown();
+    router_iii.shutdown();
+}
+
+/// Registers `provider::<id>::embed` on `iii`, counting its calls.
+fn register_embedder(iii: &IIIClient, id: &'static str, metadata: Value) -> Arc<AtomicU64> {
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    iii.register_function(
+        format!("provider::{id}::embed"),
+        RegisterFunction::new_async(move |input: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let vectors = vec![[1.0]; input["input"].as_array().map_or(0, Vec::len)];
+            async move {
+                Ok::<Value, Error>(json!({ "model": format!("{id}-embed"), "embeddings": vectors }))
+            }
+        })
+        .metadata(metadata),
+    );
+    calls
+}
+
+#[tokio::test]
+async fn a_local_only_embed_never_calls_a_remote_provider() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let workers = register_worker(&engine.url, test_init_options());
+    let remote = register_embedder(&workers, "cloud", json!({ "internal": true }));
+    let local = register_embedder(
+        &workers,
+        "inproc",
+        json!({ "internal": true, "locality": "local" }),
+    );
+    call(
+        &workers,
+        "router::provider::register",
+        json!({
+            "id": "cloud",
+            "credential_optional": true,
+            "defaults": { "api_url": "https://api.example.test/v1" }
+        }),
+    )
+    .await
+    .expect("the remote provider declares");
+
+    let listed = call(&router_iii, "router::provider::list", json!({}))
+        .await
+        .expect("provider list");
+    assert_eq!(listed["providers"][0]["locality"], "remote", "{listed}");
+    let any = call(&router_iii, "router::embed::providers", json!({}))
+        .await
+        .expect("embed providers");
+    assert_eq!(any["automatic"], "cloud", "{any}");
+    let rows: Vec<_> = any["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_str().unwrap(), p["locality"].as_str().unwrap()))
+        .collect();
+    assert_eq!(rows, [("cloud", "remote"), ("inproc", "local")]);
+    let only = call(
+        &router_iii,
+        "router::embed::providers",
+        json!({ "local_only": true }),
+    )
+    .await
+    .expect("embed providers");
+    assert_eq!(only["automatic"], "inproc", "{only}");
+
+    let embedded = call(
+        &router_iii,
+        "router::embed",
+        json!({ "input": ["a", "b"], "local_only": true }),
+    )
+    .await
+    .expect("the local provider answers");
+    assert_eq!(embedded["provider"], "inproc");
+    let refused = call(
+        &router_iii,
+        "router::embed",
+        json!({ "input": ["a"], "provider": "cloud", "local_only": true }),
+    )
+    .await
+    .expect_err("a named remote provider is refused");
+    assert!(
+        refused.to_string().contains("router/not_local"),
+        "{refused}"
+    );
+    assert_eq!(remote.load(Ordering::SeqCst), 0);
+    assert_eq!(local.load(Ordering::SeqCst), 1);
+
+    // The same call without the flag still goes to the registered provider.
+    let default = call(&router_iii, "router::embed", json!({ "input": ["a"] }))
+        .await
+        .expect("the remote provider answers");
+    assert_eq!(default["provider"], "cloud");
+    assert_eq!(remote.load(Ordering::SeqCst), 1);
+
+    workers.shutdown();
     router_iii.shutdown();
 }
 
@@ -4194,5 +4745,192 @@ async fn pasting_a_secret_reference_is_resolvable_when_discovery_runs() {
 
     provider_iii.shutdown();
     secrets.iii.shutdown();
+    router_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_reads_the_key_of_now_and_spends_only_for_a_caller_who_said_so() {
+    let engine = engine_or_skip!();
+    let secrets = start_fake_secrets(&engine.url).await;
+    secrets.set("TALKER_KEY", Ok("key-one"));
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+
+    let provider = register_worker(&engine.url, test_init_options());
+    let token: Arc<std::sync::Mutex<Value>> = Arc::default();
+    let asked: Arc<std::sync::Mutex<Vec<(Value, Value)>>> = Arc::default();
+    {
+        let (iii, token, asked) = (provider.clone(), token.clone(), asked.clone());
+        provider.register_function(
+            "provider::talker::check",
+            RegisterFunction::new_async(move |input: Value| {
+                let (iii, token, asked) = (iii.clone(), token.clone(), asked.clone());
+                async move {
+                    let who = json!({ "id": "talker", "token": *token.lock().unwrap() });
+                    let resolved = call(&iii, "router::provider::resolve", who).await?;
+                    let key = resolved["credential"]["key"].clone();
+                    asked.lock().unwrap().push((input["spend"].clone(), key));
+                    Ok::<Value, Error>(json!({ "checks": [
+                        { "id": "signs_in", "name": "Signs in", "state": "yes", "says": "Known." }
+                    ] }))
+                }
+            }),
+        );
+    }
+    // One nobody declared to the router: it is never asked.
+    let strangers = Arc::new(AtomicU64::new(0));
+    let counted = strangers.clone();
+    provider.register_function(
+        "provider::stranger::check",
+        RegisterFunction::new_async(move |_: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { Ok::<Value, Error>(json!({ "checks": [] })) }
+        }),
+    );
+    for id in ["talker", "silent"] {
+        let model = json!({ "id": "talk-1", "provider": id, "context_window": 0,
+                            "max_output_tokens": 0, "speech": { "modality": "tts" } });
+        let declared = call(
+            &provider,
+            "router::provider::register",
+            json!({ "id": id, "models": [model] }),
+        )
+        .await
+        .expect("declares");
+        if id == "talker" {
+            *token.lock().unwrap() = declared["registration_token"].clone();
+        }
+    }
+    call(
+        &router_iii,
+        "configuration::set",
+        json!({ "id": "llm-router", "value": { "providers": { "talker": { "api_key": "secret://TALKER_KEY" } } } }),
+    )
+    .await
+    .unwrap();
+    call_until(
+        &provider,
+        "router::provider::resolve",
+        json!({ "id": "talker", "token": *token.lock().unwrap() }),
+        |v| v["credential"]["key"] == "key-one",
+    )
+    .await;
+
+    // Replaced in the vault, and nobody told the router.
+    secrets.set("TALKER_KEY", Ok("key-two"));
+    let person = register_worker(&engine.url, test_init_options());
+    for (said, spends) in [
+        (json!({}), false),
+        (json!({ "spend": null }), false),
+        (json!({ "spend": false }), false),
+        (json!({ "spend": true }), true),
+    ] {
+        let mut request = said.clone();
+        request["provider"] = json!("talker");
+        let reply = call(&person, "router::provider::check", request)
+            .await
+            .expect("checks");
+        assert_eq!(reply["supported"], json!(true));
+        assert_eq!(reply["checks"][0]["state"], json!("yes"));
+        let (spend, key) = asked.lock().unwrap().pop().expect("the provider was asked");
+        assert_eq!(spend, json!(spends), "{said}");
+        assert_eq!(key, json!("key-two"));
+    }
+
+    let silent = json!({ "provider": "silent" });
+    let reply = call(&person, "router::provider::check", silent)
+        .await
+        .expect("a provider without a check is no error");
+    assert_eq!(reply["supported"], json!(false));
+    let stranger = json!({ "provider": "stranger", "spend": true });
+    let err = call(&person, "router::provider::check", stranger)
+        .await
+        .expect_err("not registered");
+    assert_eq!(remote_code(&err), "router/unknown_provider");
+    assert_eq!(strangers.load(Ordering::SeqCst), 0);
+
+    person.shutdown();
+    provider.shutdown();
+    secrets.iii.shutdown();
+    router_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_reaches_the_provider_and_an_account_with_more_voices_is_named() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let asked: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    // `searcher` looks through its whole account; `small` answers what it has.
+    for id in ["searcher", "small"] {
+        let asked = asked.clone();
+        provider.register_function(
+            format!("provider::{id}::voices"),
+            RegisterFunction::new_async(move |input: Value| {
+                asked
+                    .lock()
+                    .unwrap()
+                    .push(input.get("search").cloned().unwrap_or_default());
+                async move {
+                    let voices =
+                        json!([{ "id": "anna", "name": "Anna" }, { "id": "bob", "name": "Bob" }]);
+                    Ok::<Value, Error>(match (id, input["search"].is_string()) {
+                        // Found by something the router does not see.
+                        ("searcher", true) => {
+                            json!({ "voices": [{ "id": "z", "name": "Zoe" }], "searched": true })
+                        }
+                        ("searcher", false) => json!({ "voices": voices, "more": true }),
+                        _ => json!({ "voices": voices }),
+                    })
+                }
+            }),
+        );
+        let model = json!({ "id": "talk-1", "provider": id, "context_window": 0,
+                            "max_output_tokens": 0, "speech": { "modality": "tts" } });
+        call(
+            &provider,
+            "router::provider::register",
+            json!({ "id": id, "models": [model], "supports_voice_listing": true }),
+        )
+        .await
+        .expect("declares");
+    }
+
+    let ids = |reply: &Value| -> Vec<String> {
+        let voices = reply["voices"].as_array().expect("voices").iter();
+        voices
+            .map(|v| format!("{}/{}", v["provider"], v["id"]).replace('"', ""))
+            .collect()
+    };
+    let all = call(&router_iii, "router::voices::list", json!({}))
+        .await
+        .expect("voices");
+    assert_eq!(
+        ids(&all),
+        ["searcher/anna", "searcher/bob", "small/anna", "small/bob"]
+    );
+    assert_eq!(all["more"], json!(["searcher"]));
+    assert_eq!(
+        std::mem::take(&mut *asked.lock().unwrap()),
+        [Value::Null, Value::Null]
+    );
+
+    let found = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "search": "ann" }),
+    )
+    .await
+    .expect("voices");
+    assert_eq!(ids(&found), ["searcher/z", "small/anna"]);
+    assert!(found.get("more").is_none(), "{found}");
+    assert_eq!(*asked.lock().unwrap(), [json!("ann"), json!("ann")]);
+
+    provider.shutdown();
     router_iii.shutdown();
 }

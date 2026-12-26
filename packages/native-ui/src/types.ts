@@ -1,6 +1,20 @@
 /** Types shared by the SDK's modules and the generated props. */
 
-import type { Hue, KnownIcon, MarkState, SortDir, StepState, SummaryKind, Tone, ValueKind } from './generated/catalog'
+import type {
+  BlockState,
+  BoardState,
+  Hue,
+  KnownIcon,
+  LabelPlace,
+  MarkState,
+  PinState,
+  SortDir,
+  StepState,
+  SummaryKind,
+  TextRole,
+  Tone,
+  ValueKind,
+} from './generated/catalog'
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 export type JsonObject = { [key: string]: JsonValue }
@@ -32,6 +46,8 @@ export interface StepItem {
   state?: StepState
   /** 0..1: a thin bar under an active step. */
   progress?: number
+  /** Catalogue 6: a few words at the end of the title's line (`14:22`), in the vertical form that isn't compact. */
+  end?: string
 }
 
 /**
@@ -75,6 +91,8 @@ export interface TimelineTrack {
   id: string
   label: string
   detail?: string
+  /** Catalogue 6: the detail's colour, for the lane that asks for attention. */
+  detailTone?: Tone
   /** Its dot and marks; missing = the text's color. */
   hue?: Hue
   marks: readonly TimelineMark[]
@@ -82,6 +100,11 @@ export interface TimelineTrack {
   band?: { every: number; from?: number; to?: number }
   /** A few words in the lane when nothing is in view (`Next Mon 08:00`). */
   note?: string
+  /**
+   * Catalogue 6: all of it in the muted ink, whatever its hue: something silenced or switched off. Say so in `detail`
+   * too, as a screen reader doesn't.
+   */
+  muted?: boolean
 }
 
 /** A stretch marked down every lane of a Timeline (two starts together). */
@@ -144,6 +167,11 @@ export interface ValueHint {
   decimals?: number
   /** Instead of the kind in words at the row's end (`one of 4`). */
   note?: string
+  /**
+   * Catalogue 6: the value's colour while it is read, not while it is edited. Never the colour alone: `note`, or the
+   * words around it, say what is wrong.
+   */
+  tone?: Tone
 }
 
 /** The order the rows of a DataGrid are in. */
@@ -201,7 +229,223 @@ export interface FlowLink {
   hue?: Hue
 }
 
-/** CodeView lines to mark, numbered as shown: `[12, [20, 24]]` marks 12 and 20 to 24. */
+/**
+ * Bytes the worker has, fetched by the app and never by the script
+ * (catalogue 6): the app calls `fn`, a function of the app's own namespace,
+ * with `payload` and `{offset, length}`, and reads `{data, size, mime}`,
+ * `data` in base64.
+ */
+export interface HostFile {
+  fn: string
+  payload?: JsonObject
+  /**
+   * A hash or a commit: the same `fn`, `payload` and `key` are the same bytes
+   * for ever, so the app keeps them on the device (7 days at most) and
+   * doesn't ask again. None for a picture that shows private things: without
+   * one nothing is kept.
+   */
+  key?: string
+}
+
+/** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6). `regionAround` makes one. */
+export type PictureRegion = readonly [x: number, y: number, w: number, h: number]
+
+/** A pointer on a picture, in fractions 0..1 of the whole (catalogue 6). */
+export interface PicturePoint {
+  x: number
+  y: number
+  /** The ring's; default attention. */
+  tone?: Tone
+  /** Instead of the tone. */
+  hue?: Hue
+}
+
+/** A picture of a Markdown text (catalogue 6): one of `src` and `file`; with neither it is still loading. */
+export interface MarkdownImage {
+  /** A data URI, as Image's `src`. */
+  src?: string
+  file?: HostFile
+  /** Its size in px, for its shape before it is there. */
+  w?: number
+  h?: number
+  /** Instead of the text's own. */
+  alt?: string
+  /** A video's still: a play mark over it. */
+  play?: boolean
+}
+
+/** The pictures of a Markdown text by their address as written in it. */
+export type MarkdownImages = { readonly [address: string]: MarkdownImage }
+
+/** A moment of a Video worth going to (catalogue 6). */
+export interface VideoMark {
+  /** Seconds. */
+  at: number
+  label?: string
+  /** Default the text's color. */
+  tone?: Tone
+}
+
+/**
+ * Keys that do something in a Page (catalogue 6): `j`, `shift+j`, `mod+enter`
+ * (`mod`: Cmd on Apple, Ctrl elsewhere). A press counts once: a key held down
+ * doesn't repeat it, but for the bare arrows, which move.
+ */
+export interface PageShortcut {
+  id: string
+  keys: string
+  /** What it does, for the app's command palette. */
+  label: string
+}
+
+/** A board's picture at one width (catalogue 7): a file, and how many px wide it is. */
+export interface BoardFile extends HostFile {
+  w: number
+}
+
+/** A picture at its place on a Canvas (catalogue 7), in units: dp at zoom 1. */
+export interface Board {
+  id: string
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Over it, on one line. */
+  title?: string
+  /** A small play sign before the title: its page can play. */
+  playable?: boolean
+  /** The same picture at several widths; the app fetches the one it needs. None: a plain block. */
+  files?: readonly BoardFile[]
+  /** Default ready. */
+  state?: BoardState
+  /** At a quarter of its ink. */
+  dim?: boolean
+  /** Its corners, in units; default 24, and never more than 10 dp on the screen. */
+  radius?: number
+  /** What a screen reader says; missing = the title. */
+  a11y?: string
+}
+
+/** Words at a place of a Canvas (catalogue 7), at their own size on the screen whatever the zoom. */
+export interface CanvasLabel {
+  id: string
+  x: number
+  y: number
+  text: string
+  detail?: string
+  /** Default heading above, strong below. */
+  role?: TextRole
+  /** A dot before the text. */
+  hue?: Hue
+  /** Over y (above, the default) or under it. */
+  place?: LabelPlace
+  /** Not drawn under this zoom. */
+  minZoom?: number
+}
+
+/** What a note's number looks like, on a Canvas and on a Compare (catalogue 7). */
+export interface PinLook {
+  /** 1 to 999. */
+  n?: number
+  /** Default draft. */
+  state?: PinState
+  hue?: Hue
+  /** The one being written or read: larger. */
+  active?: boolean
+}
+
+/** A note's number at a place of a board (catalogue 7): x and y in fractions of it. */
+export interface CanvasPin extends PinLook {
+  id: string
+  board: string
+  x: number
+  y: number
+  /** What a screen reader says; missing = the number and the state in words. */
+  a11y?: string
+}
+
+/** A note's number on one of the two pictures of a Compare (catalogue 7), in fractions of it. */
+export interface ComparePin extends PinLook {
+  x: number
+  y: number
+  /** Default before. */
+  side?: 'before' | 'after'
+}
+
+/**
+ * Where a Canvas goes (catalogue 7): to all of it, to some boards, to a part
+ * of the world (units), or a step larger or smaller where it is. `pad`: dp
+ * left free around, default 24. It asks each time its signal is set, with
+ * the same place too: make the object anew (`setView({ all: true })`).
+ */
+export type CanvasView =
+  | { all: true; pad?: number }
+  | { boards: readonly string[]; pad?: number }
+  | { x: number; y: number; w: number; h: number; pad?: number }
+  | { by: number }
+
+/** The room at each side of a Canvas, in dp, that something drawn over it takes (catalogue 7). */
+export interface CanvasInset {
+  top?: number
+  end?: number
+  bottom?: number
+  start?: number
+}
+
+/** The board of a Canvas whose live page plays (catalogue 7). */
+export interface CanvasPlaying {
+  board: string
+  /** The page, as HtmlView's `src`. */
+  src: HostFile
+  /** The size it is laid out at; missing = the board's own. */
+  page?: { w: number; h?: number }
+}
+
+/** Who works on a Canvas, and where (catalogue 7): x and y in fractions of the board, default its middle. */
+export interface CanvasCursor {
+  board: string
+  x?: number
+  y?: number
+  /** Its name, at most 40 characters. */
+  label: string
+}
+
+/** One thing of a Blocks (catalogue 7). */
+export interface Block {
+  /** Default done. */
+  state?: BlockState
+  /** 1 (the default) to 4: how many blocks wide it is. */
+  w?: number
+  /** In place of the ink. */
+  hue?: Hue
+}
+
+/** The size an HtmlView's page is laid out at, in dp, whatever its box (catalogue 7). */
+export interface PageSize {
+  /** 240 to 3,840. */
+  w: number
+  /** 40 to 16,384; missing = as tall as the box lets it. */
+  h?: number
+  /** Its corners. */
+  radius?: number
+}
+
+/** How far the person may change an HtmlView's width, and where it stops by itself (catalogue 7). */
+export interface PageResize {
+  min: number
+  max: number
+  /** At most 8. */
+  stops?: readonly PageStop[]
+}
+
+export interface PageStop {
+  w: number
+  h?: number
+  /** Its name, to a screen reader (`Phone`). */
+  label: string
+}
+
+/** CodeView lines to mark, counted from `startLine`: `[12, [20, 24]]` marks 12 and 20 to 24. */
 export type LineMarks = readonly (number | readonly [number, number])[]
 
 /** All sides, `[vertical, horizontal]` or `[top, end, bottom, start]`, in dp. */

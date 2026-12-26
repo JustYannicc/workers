@@ -136,7 +136,7 @@ A purpose-built agentic chat UI on top of [Lexical](https://lexical.dev). Lives 
 - **Background shells and monitors** — a conversation on a harness whose `harness::harnesses::list` row declares `capabilities.background` (Claude Code, `claude-code`), on an engine with all four of that harness's background functions (`<harness>::background::list`, `read`, `stop`, `on-changed`; internal; the chat harnesses spec, H26), shows what the agent left running: a row in the composer strip while something runs ("2 shells · 1 monitor", the oldest one's clock) opens the list (a bottom sheet on a phone); an item opens its live output or a monitor's events, with Stop; a shell's call gets a chip ("Running in background · shell 2", "Exited 1", "Lost", "Stopped by you") and a monitor's call a card with its last five events. Only a running item is green; a nonzero exit, a lost item and a failed stop are red. A sub-agent's conversation shows the items it started. Without the capability or any of the four functions, nothing shows
 - **Checklist** — the agent's execution list (`harness::todo`, read from `harness::status` → `todo`) is a strip above the composer: the done count and the current step, opening onto the whole list by group. It stays while a step is open; a finished list leaves the strip at once and is kept under **Checklists** in the context pane, newest first, each opening onto its steps. The transcript draws no rows for the todo calls, only one "Checklist started · 4 steps" (or "updated", "completed", "cleared") notice per exchange. A screen reader hears the done count and the current step each time the list moves, and "Checklist completed" when it leaves the strip
 - **Streaming** — abortable mid-flight; live thought stream removed from the DOM on completion
-- **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs
+- **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs; a picture from another origin is a chip naming its host until you tap "Show picture"
 - **Conversation sidebar** — create, delete, auto-title from the first message; **Conversation details** (F2, a double-click or the row menu) edits the name, the one-line description, the agent's switch and the project in one `session::patch-meta` (`session::set-meta` on an older session-manager). On an engine with chat projects (`harness::projects`, chat-projects phase 1) the list groups by project — a colour dot, the folder count, the 3 newest conversations then "N more", "No project" last — with **New project**, **Edit project**, **Move to project** and a second line per row (the status, else the description, else the folder); without them it groups by folder as before. Saved folders live in `harness::folders` ("Add folder"), with the old `harness::projects` ids on an older harness
 - **Chat header** — the name, the description in a muted line with "by agent · 2m" when the agent wrote it (`harness::set-description`, whose calls the transcript hides), the project and folder chips, and the context pane button (⌘⌥0 / Ctrl+Alt+0)
 - **Context pane** — Checklists first (the lists the agent finished, read from `harness::status`), then Agents, Pull requests, Links, Attachments and Images, read from `harness::context-items` when the engine has it (the whole conversation, not only the loaded window; the pane parses the loaded transcript otherwise), then Tracking, Project, Tickets and Observers; every row has "Show in conversation". On a phone it is a drawer from the right with filter chips and the item count on the header button
@@ -301,6 +301,23 @@ flowchart LR
 runtime connection settings, hosts injected worker UI assets, and transparently
 proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 
+## Provider discovery
+
+The command palette, Add a provider and model setup follow **Include installable
+workers** in the Directory settings (`registry_search`, on by default). Turn it
+off to keep these views from fetching the public provider list automatically.
+ADE asks the current project's Directory for its configuration ID before
+reading the switch. If Directory is absent or predates
+`directory::configuration-id`, ADE offers **Search registry once** without
+asking you to update. If the settings read fails, times out or returns an
+invalid switch, ADE explains what to check. In each case, search waits for
+a click. Installed providers and local setup choices remain available.
+
+**Search registry once** fetches the provider list for this view without changing
+the setting. The browser contacts `api.workers.iii.dev` directly, including the
+console origin. The request uses the provider tag and pagination cursor. Search
+text stays local to the console and engine. Installing a worker is a separate action.
+
 ## Configuration
 
 The ADE worker registers a `console` entry with the central `configuration` worker.
@@ -387,10 +404,11 @@ removes it from the entry.
 | `GET /assets/*` | Embedded JS / CSS, content-hashed filenames. `Cache-Control: public, max-age=31536000, immutable` |
 | `GET /runtime` | Runtime settings for the SPA: the ADE worker namespace and the [usage reporting](#anonymous-usage-reporting) settings. `Cache-Control: no-store` |
 | `GET /ui` | Injected-asset manifest JSON (same shape as `ade::ui-manifest`). `no-cache` |
-| `GET /ui/*` | Current bytes for a registered injected UI asset. `no-cache` + `ETag: "<hash>"` (304 on `If-None-Match`) |
+| `GET /ui/*` | Current bytes for a registered injected UI asset, with `ETag: "<hash>"` (304 on `If-None-Match`). Under `?v=<hash>` with the content's own hash `private, max-age=31536000, immutable`: the browser keeps it. Any other address `no-cache` |
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
 | `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private`, `args_format` and `observable` from browser registrations, and stamps `metadata.internal` on `registerfunction`) |
 | `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
+| `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |
 
 The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.
@@ -475,9 +493,12 @@ fired, retired — with host fallbacks for every slot), and
 inside global Settings; dirty/save/reset and schema validation stay
 host-owned), and `host.mentions` (draw the hover preview of the worker's own
 `@<provider>(id=…)` chat mentions; the generic card covers a renderer that
-is absent or throws). There is no generic schema-generated form fallback. A
-configuration form can opt into `{ layout: 'full' }` to receive the entire
-available editor width and height; contained layout remains the default.
+is absent or throws). Settings lists operator configurations even when no
+form is registered. You can find those entries by name and read their
+descriptions, but Settings does not fetch their values or offer field links.
+There is no generic schema-generated form fallback. A configuration form
+can opt into `{ layout: 'full' }` to receive the entire available editor
+width and height; contained layout remains the default.
 Renders are fenced by an ErrorBoundary and scoped under
 `data-iii-ui="<worker>"`. `ade::ui-manifest` (internal) lists the
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
@@ -493,6 +514,53 @@ requests are independent. Closing Settings does not wait for the workspace
 to select the pane, and cancelling the close leaves the pane request intact.
 If the form needs to confirm that the destination is visible, leave Settings
 open for the user to dismiss.
+
+## Optional registry update notes
+
+To show a reason beside Update on the Workers page, connect one trusted
+`package-updates` worker in the running Compose project's namespace. ADE
+calls that namespace only when the engine lists one live provider there and
+`compose::list` identifies the current file as the only project there.
+
+Use a separate namespace and report for each deployment. The report has no
+project or package identifier beyond the container name and versions. A
+shared report could show another project's note if these match. Clear or
+replace the provider's note when switching packages under the same name.
+Keep notes safe for all readers. The read-only function `package-updates::status`
+takes an empty object and returns a report like this one.
+
+```json
+{
+  "checkedAt": "2026-06-05T08:00:00Z",
+  "packages": [
+    { "name": "sample", "current": "1.0.0", "latest": "1.1.0", "reason": "Waiting for compatibility review." }
+  ]
+}
+```
+
+End the ISO timestamp with `Z` or a colon-separated offset such as `+00:00`.
+Include at most 1,000 entries. Each entry needs a nonempty container name
+and current version. For a channel such as `latest`, set `current` to the
+version resolved in the Compose lock (for example, `1.0.0`). Set `latest` to
+the target version or `null` if unknown. Keep each reason between 1 and 500
+characters after trimming. An invalid entry hides the entire report. Check
+the browser console for the namespace and first invalid field, or for a
+failed or timed-out status call. Returning `null` produces no warning.
+
+Expose `package-updates::on-changed` in the same namespace. Call it with
+`{}` after publishing, replacing or clearing the report. Notify each new
+observer once when it becomes active, as `ade::workspace::on-changed` does,
+to cover changes during setup. Return `null` from `package-updates::status`
+when no report is available.
+
+While updates are available, the page reads the report when the view opens,
+on reconnect and on each change notification. It ignores the event payload.
+If the handler or observer throws during setup, check the browser console
+for the event and namespace. Without notifications, an open page can keep
+an old note until it reconnects or the view reopens.
+
+A dated note requires a unique match on container name, running version and
+update target. It never selects versions or prevents an update.
 
 ## Tech stack
 

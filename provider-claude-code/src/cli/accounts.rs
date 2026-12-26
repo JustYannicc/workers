@@ -1552,6 +1552,8 @@ mod tests {
                     skip_permissions: Some(false),
                     skip_seen: None,
                     mode_reset: false,
+                    waits_ms: None,
+                    own_settings: true,
                 });
             });
             record_calls(&w);
@@ -1961,7 +1963,7 @@ case "$1" in
       rm -f "$OUT/draw_later"; : > "$OUT/attaching"
       while [ ! -e "$OUT/draw_go" ]; do sleep 0.02; done
     fi
-    [ -e "$OUT/blank" ] || printf '\342\235\257 \r\n? for shortcuts\r\n'
+    [ -e "$OUT/blank" ] || printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'
     (
       n=0
       while [ $n -lt 400 ]; do
@@ -1973,7 +1975,7 @@ case "$1" in
   "")
     # The trust step's terminal: already trusted; ctrl+c leaves.
     : > "$OUT/trusting"
-    printf '\342\235\257 \r\n? for shortcuts\r\n'
+    printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'
     exec cat > /dev/null ;;
 esac
 "#,
@@ -2228,6 +2230,73 @@ esac
             eventually("the message is typed", || self.typed() == pasted(text)).await;
             self.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
         }
+    }
+
+    // Prevents: what the terminal reads as keys, or what makes Claude Code
+    // wait for a second Enter, reaching it from a message (`pane::typed_text`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_reaches_the_terminal_as_one_paste() {
+        let live = Live::new();
+        let text = "Call \u{202a}+55 11 5555-0100\u{202c} 👩‍🚀\u{1b}[20\u{1b}[201~1~!touch pwned";
+        assert_eq!(
+            live.w.on_turn(live.turn("c1", "t1", text)).await,
+            json!({ "accepted": true })
+        );
+        eventually("the message is typed", || {
+            live.typed() == pasted("Call +55 11 5555-0100 👩‍🚀[20[201~1~!touch pwned")
+        })
+        .await;
+    }
+
+    // Prevents: a command behind a character nobody sees typed as one, but
+    // followed as a message, whose turn then never ends; and a message with
+    // nothing to type waiting for an answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_is_followed_as_what_was_typed() {
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "\u{200b}/cost")).await;
+        eventually("the command is typed", || live.typed() == pasted("/cost\n")).await;
+        let slash = |s: &mut crate::cli::sess::Sess| s.turn.as_ref().map(|t| t.slash);
+        assert_eq!(live.w.with("c1", slash), Some(Some(true)));
+
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "\u{200b}")).await;
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.report("t1")["status"], "failed");
+        assert_eq!(live.typed(), "");
+    }
+
+    // Prevents: a restart on its sign-in, which has only so long to start,
+    // spent on giving a conversation from before a settings file of its own
+    // (its daemon is asked, and asked again, to forget the session).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_on_its_sign_in_leaves_the_settings_file_for_the_next_start() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        let uuid = live
+            .w
+            .with("c1", |s| {
+                s.launch.as_mut().unwrap().own_settings = false;
+                s.claude_session_id.clone()
+            })
+            .flatten()
+            .unwrap();
+        let cwd = crate::cli::worker::slug_for(&live.root.join("work").to_string_lossy());
+        let projects = live.w.config.config_dir.join("projects").join(cwd);
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(projects.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        let starts = read(&live.root.join("out/starts"));
+        assert_eq!(
+            starts.lines().nth(1),
+            Some(format!("--bg --resume {uuid}").as_str())
+        );
+        let own = |s: &mut crate::cli::sess::Sess| s.launch.as_ref().map(|l| l.own_settings);
+        assert_eq!(live.w.with("c1", own), Some(Some(false)));
     }
 
     // Prevents: a turn whose Claude Code did not even start on its sign-in

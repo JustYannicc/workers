@@ -1,9 +1,18 @@
-/** examples/hello, catalog2, catalog3, catalog5 and widgets build (the known-good bundles for a host) and work in the harness. */
+/** examples/hello, catalog2, catalog3, catalog5, catalog6, catalog7 and widgets build (the known-good bundles for a host) and work in the harness. */
+
+import { createSocket } from 'node:dgram'
+import { Resolver } from 'node:dns/promises'
 import { readFileSync } from 'node:fs'
+import { connect, type Socket } from 'node:net'
 import { join } from 'node:path'
+import { connect as connectTls } from 'node:tls'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { calls, files } from '../examples/catalog6/fixtures.mjs'
+import { sealedFor, serveOutside } from '../examples/catalog6/outside.mjs'
+import { calls as calls7, files as files7, WIDTHS } from '../examples/catalog7/fixtures.mjs'
 import { buildNativeUi } from '../src/build.mjs'
-import { createTestHost } from '../src/testing/index.mjs'
+import { ENUMS, TYPES } from '../src/generated/catalog'
+import { createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
 import { pkg } from './helpers'
 
 const outfile = join(pkg, 'examples/hello/dist/native.js')
@@ -517,3 +526,571 @@ describe('examples/widgets', () => {
     expect(h.prop('projects', 'badge')).toBe('1 active')
   })
 })
+
+describe('examples/catalog6', () => {
+  const out = join(pkg, 'examples/catalog6/dist/catalog6.js')
+  const now = Date.UTC(2026, 11, 18, 14, 26)
+  let source = ''
+  beforeAll(async () => {
+    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog6/src/app.tsx'), outfile: out, ns: 'catalog6' })
+    expect(r.warnings).toEqual([])
+    expect(r.ready?.catalog).toBe(6)
+    expect(r.widgets.map((w) => w.id)).toEqual(['last-click'])
+    source = readFileSync(out, 'utf8')
+  })
+  const open = async (page: string, options: Partial<TestHostOptions> = {}) => {
+    const h = await createTestHost({ bundle: source, ns: 'catalog6', now, calls, ...options })
+    await h.mount('root', { now })
+    await h.press(`open-${page}`)
+    return h
+  }
+  const last = (h: TestHost, prefix: string) => h.prop(`${prefix}-last`, 'text')
+
+  it('opens every page, compact and wide, without a warning or a violation', async () => {
+    const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
+    await root.mount('root')
+    const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
+    expect(pages).toHaveLength(24)
+    for (const page of pages) {
+      for (const windowClass of ['compact', 'wide'] as const) {
+        const h = await open(page, { env: { windowClass } })
+        // One shortcut is wrong on purpose: hosts skip it.
+        expect(h.violations, page).toEqual([])
+        expect(
+          h.logs.filter((l) => l.level === 'warn' || l.level === 'error'),
+          page,
+        ).toEqual([])
+        h.dispose()
+      }
+    }
+  })
+
+  it('serves its files right: pictures, recordings and pages', async () => {
+    let h = await open('image')
+    expect(await h.readFile('im-file')).toMatchObject({ mime: 'image/png', size: files['cart-after.png'].bytes.length })
+    expect((await h.readFile('im-natural')).mime).toBe('image/webp')
+    await expect(h.readFile('im-missing')).rejects.toMatchObject({ code: 'not_found' })
+    await expect(h.readFile('im-too-big')).rejects.toThrow(/too_big/)
+    await expect(h.readFile('im-text')).rejects.toThrow(/unsupported/)
+    await expect(h.readFile('im-other')).rejects.toMatchObject({ code: 'forbidden' })
+    h = await open('video')
+    const { bytes, mime } = await h.readFile('vd-checkout', { chunkBytes: 50_000 })
+    expect(mime).toBe('video/mp4')
+    expect(new TextDecoder().decode(bytes.subarray(4, 8))).toBe('ftyp')
+    h = await open('sealed')
+    expect(new TextDecoder().decode((await h.readFile('rp-page')).bytes)).toMatch(/^<!DOCTYPE html>/)
+  })
+
+  it('goes from a picture to all of it, and says where the person went', async () => {
+    const h = await open('artifact')
+    await h.press('ab-picture', 0.5, 0.2)
+    expect(h.deck.at(-1)).toMatchObject({ name: 'zoom', params: { path: 'cart-after.png' } })
+    await h.region('zm-picture', [0.25, 0.25, 0.5, 0.5])
+    expect(last(h, 'zm')).toBe('0.25, 0.25, 0.50, 0.50')
+  })
+
+  it.each([
+    ['zoom', 'zm-picture', 21, 'zm-near', 'zm-whole'],
+    ['screen', 'rs-screen', 25, 'rs-near', 'rs-whole'],
+  ] as const)('goes back to the same place at each press of its button (%s)', async (page, picture, prop, near, whole) => {
+    const h = await open(page)
+    const { id } = h.find(picture)
+    const from = h.ops.length
+    for (const button of [near, near, whole, whole]) {
+      await h.press(button)
+      await h.region(picture, [0.5, 0.5, 0.25, 0.25])
+    }
+    const asked = h.ops.slice(from).flatMap((op) => (op[0] === 2 && op[1] === id && op[2] === prop ? [op[3]] : []))
+    expect(asked).toHaveLength(4)
+    expect(asked[1]).toEqual(asked[0])
+    expect(asked.slice(2)).toEqual([null, null])
+  })
+
+  it('goes back to the same mark of a recording', async () => {
+    const h = await open('video')
+    const { id } = h.find('vd-checkout')
+    const from = h.ops.length
+    for (let i = 0; i < 2; i++) {
+      await h.press('vd-at-10')
+      await h.time('vd-checkout', 12)
+    }
+    expect(h.ops.slice(from).filter((op) => op[0] === 2 && op[1] === id && op[2] === 22)).toHaveLength(2)
+  })
+
+  it('has a page whose ways out lead to an address that knows who came', async () => {
+    const outside = await serveOutside()
+    try {
+      const page = sealedFor(outside.address)
+      expect(page).toContain(`const GIVEN = '${outside.address}'`)
+      expect(page).not.toMatch(/__(OUT|NAMES)__/)
+      // As the page was written, before any script: to the address, and to names that say which way.
+      const names = `acme.test:${new URL(outside.address).port}`
+      expect(
+        [...page.split('<script>')[0].matchAll(/<link rel="([a-z-]+)" href="([^"]+)">/g)].map((m) => m.slice(1)),
+      ).toEqual([
+        ['preconnect', outside.address],
+        ['preconnect', `https://preconnect-page.${names}/`],
+        ['dns-prefetch', `https://dns-page.${names}/`],
+      ])
+      // One script, whole: no </script> written inside it ends it early.
+      const [, script, ...rest] = page.split(/<\/?script>/)
+      expect(rest).toHaveLength(1)
+      expect(() => new Function(script)).not.toThrow()
+      // What a browser fetches and draws ahead goes past a Content-Security-Policy.
+      const rules: { type: string; textContent: string }[] = []
+      const rule = /const ahead = [\s\S]*?\n {2}\}\n/.exec(script)?.[0]
+      const ahead = new Function('OUT', 'NAMES', 'TAG', 'document', `${rule}; return ahead`)(
+        outside.address,
+        names,
+        'script',
+        { createElement: () => ({}), head: { append: (it: (typeof rules)[0]) => rules.push(it) } },
+      )
+      for (const kind of ['prefetch', 'prerender']) {
+        expect(script).toContain(`ahead('${kind}')`)
+        ahead(kind)
+        expect(rules.at(-1)?.type).toBe('speculationrules')
+        const urls = [`${outside.address}${kind}`, `https://${kind}.${names}/`]
+        expect(JSON.parse(rules.at(-1)?.textContent ?? '')).toEqual({
+          [kind]: [{ source: 'list', urls, eagerness: 'immediate' }],
+        })
+      }
+      expect(outside.came).toEqual([])
+      await fetch(`${outside.address}a.js`)
+      const { hostname, port } = new URL(outside.address)
+      const socket = new WebSocket(`ws://${hostname}:${port}/socket`)
+      await new Promise((done, failed) => {
+        socket.onopen = done
+        socket.onerror = failed
+      })
+      expect(outside.came[0]).toBe('connection')
+      // The second may come over the connection of the first.
+      expect(outside.came.filter((what) => what !== 'connection')).toEqual(['GET /a.js', 'GET /socket'])
+      const peer = createSocket('udp4')
+      const request = Buffer.alloc(20)
+      request.writeUInt16BE(1, 0)
+      request.writeUInt32BE(0x2112a442, 4)
+      const answer = await new Promise<Buffer>((done) => {
+        peer.once('message', done)
+        peer.send(request, Number(port), hostname)
+      })
+      expect(answer.readUInt16BE(0)).toBe(0x0101)
+      expect(answer.readUInt16BE(26) ^ 0x2112).toBe(peer.address().port)
+      expect(outside.came.at(-1)).toBe('stun')
+      peer.close()
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('goes on after a first message that is cut short', async () => {
+    const outside = await serveOutside()
+    try {
+      const { hostname, port } = new URL(outside.address)
+      const socket = connect({ host: hostname, port: Number(port) })
+      const closed = new Promise<void>((done) => socket.on('close', () => done()))
+      socket.write(Buffer.from('16030100050100000103', 'hex'))
+      await closed
+      expect(outside.came).toEqual(['connection', 'hello'])
+      expect((await fetch(`${outside.address}fetch`)).status).toBe(200)
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('counts the connections with no request, and the names somebody asks for', async () => {
+    const outside = await serveOutside({ dns: 0 })
+    const { hostname, port } = new URL(outside.address)
+    const at = { host: hostname, port: Number(port) }
+    const ended = (socket: Socket) =>
+      new Promise<void>((done) => {
+        socket.on('error', () => {})
+        socket.on('close', () => done())
+      })
+    try {
+      const silent = connect(at)
+      await new Promise((done) => silent.once('connect', done))
+      await ended(connectTls({ ...at, servername: 'preconnect-page.acme.test' }))
+      await ended(connectTls(at))
+      const resolver = new Resolver()
+      resolver.setServers([`${hostname}:${outside.dns}`])
+      expect(outside.dns).not.toBe(at.port)
+      expect(await resolver.resolve4('Dns-Page.acme.test')).toEqual([hostname])
+      await expect(resolver.resolve6('dns-page.acme.test')).rejects.toMatchObject({ code: 'ENODATA' })
+      await expect(resolver.resolve4('somebody.example')).rejects.toMatchObject({ code: 'ENOTFOUND' })
+      await fetch(`${outside.address}fetch`, { headers: { connection: 'close' } })
+      const count = {
+        connections: 4,
+        bare: 3,
+        names: ['preconnect-page.acme.test', 'dns-page.acme.test'],
+        visits: [
+          'hello preconnect-page.acme.test',
+          'hello',
+          'name dns-page.acme.test',
+          'name dns-page.acme.test',
+          'GET /fetch',
+        ],
+      }
+      // Asking is no visit, however often.
+      for (let i = 0; i < 2; i++) expect(await (await fetch(`${outside.address}count`)).json()).toEqual(count)
+      expect(outside.count()).toEqual(count)
+      silent.destroy()
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('serves the page with the headers of a host, the ones the catalogue says', async () => {
+    const outside = await serveOutside()
+    try {
+      const answer = await fetch(outside.page)
+      expect(await answer.text()).toBe(sealedFor(outside.address))
+      const said = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8')).media.sealed
+      expect(said).toContain(`in its header: ${answer.headers.get('content-security-policy')}.`)
+      expect(said).toContain(`Connection-Allowlist: ${answer.headers.get('connection-allowlist')},`)
+      const open = await fetch(`${outside.page}open`)
+      expect(open.headers.get('content-security-policy') ?? open.headers.get('connection-allowlist')).toBeNull()
+      // None of it is a way out of the page.
+      expect(outside.count()).toEqual({ connections: 0, bare: 0, names: [], visits: [] })
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('follows a drag of the pictures', async () => {
+    const h = await open('snap')
+    await h.select('sp-center', 3)
+    expect(h.prop('sp-center', 'at')).toBe(3)
+    expect(last(h, 'sp')).toBe('center 3')
+  })
+
+  it('opens pictures and links of the text', async () => {
+    const h = await open('markdown')
+    await h.open('md-article', 'https://acme.test/recordings/checkout.mp4')
+    expect(last(h, 'md')).toBe('open https://acme.test/recordings/checkout.mp4')
+    await h.link('md-links', 'https://acme.test/runs/9f2c1ab')
+    expect(last(h, 'md')).toBe('link https://acme.test/runs/9f2c1ab')
+  })
+
+  it('keeps the marks through a filter, and three at most where the script says so', async () => {
+    const h = await open('rows', { env: { windowClass: 'wide' } })
+    await h.press('dg-only-shipped')
+    await h.checkAll('dg-letters')
+    expect(h.prop('dg-letters', 'checked')).toHaveLength(12)
+    expect(h.prop('dg-put-back', 'text')).toBe('Put back 12')
+    await h.press('dg-only-all')
+    for (const key of ['m2', 'm3', 'm4']) await h.check('dg-few', key)
+    expect(h.prop('dg-few', 'checked')).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('shows the own lines of a file in a patch, and still says the position picked', async () => {
+    const h = await open('patch')
+    const own = [null, 12, 13, 14, 15, 15, 16, 17, 18, 19, null, 1039, 1040, 1040, 1041, 1042, 1043]
+    expect(h.prop('pt-own', 'numbers')).toEqual(own)
+    const lines = (h.prop('pt-own', 'text') as string).split('\n')
+    expect(lines).toHaveLength(own.length)
+    // Marked: the second hunk's title. Numbered in the short one: the first hunk, whole.
+    const second = lines.map((line) => line.startsWith('@@')).lastIndexOf(true)
+    expect(h.prop('pt-own', 'highlight')).toEqual([second + 1])
+    expect(h.prop('pt-short', 'numbers')).toEqual(own.slice(0, second))
+    await h.select('pt-own', 12)
+    expect(last(h, 'pt')).toBe('12 shows 1039')
+    await h.select('pt-own', 11)
+    expect(last(h, 'pt')).toBe('11 shows nothing')
+    await expect(h.select('pt-own', 1039)).rejects.toThrow(/1039 is not a line of CodeView/)
+    expect(h.prop('pt-counted', 'numbers')).toBeUndefined()
+  })
+
+  it('puts the cells past the limit in a tone, and says so in words', async () => {
+    const h = await open('details')
+    const toned = () =>
+      (h.items('dt-grid') as { key: string; cells: string[]; tones?: (string | null)[] }[])
+        .filter((r) => r.tones)
+        .map((r) => [r.key, r.cells[1], r.tones])
+    expect(toned()).toEqual([['o4813', '5, gave up', [null, 'danger']]])
+    await h.press('dt-limit-3')
+    expect(toned()).toEqual([
+      ['o4813', '5, gave up', [null, 'danger']],
+      ['o4814', '3, gave up', [null, 'danger']],
+    ])
+  })
+
+  it('has a clock that counts up at a size, and tracks that are muted', async () => {
+    const h = await open('time')
+    expect(h.prop('tm-clock', 'size')).toBe(72)
+    expect(h.prop('tm-role', 'size')).toBeUndefined()
+    const tracks = h.prop('tm-lanes', 'tracks') as { id: string; muted?: boolean }[]
+    expect(tracks.filter((t) => t.muted).map((t) => t.id)).toEqual(['digest', 'sync'])
+    await h.select('tm-lanes', 'digest', 'failed')
+    expect(last(h, 'tm')).toBe('digest failed')
+  })
+
+  it('says why under each name, in its tone, also from an item of a List', async () => {
+    const h = await open('keys')
+    const tones = [0, 1, 2, 3, 4].map((i) => h.prop(`ky-row-${i}`, 'subtitleTone'))
+    expect(tones).toEqual(['danger', 'attention', undefined, 'success', undefined])
+    expect(h.prop('ky-row-2', 'subtitleMono')).toBe(true)
+    const feed = await open('feed')
+    const row = feed.ops.find((op) => op[0] === 1 && op[2] === TYPES.ListRow.tag)
+    const bound = feed.ops.find((op) => op[0] === 2 && op[1] === row?.[1] && op[2] === 31)
+    expect(bound?.[3]).toEqual({ $item: 'tone' })
+    const items = feed.items('fd-list') as { tone: number }[]
+    expect(items.slice(0, 2).map((i) => i.tone)).toEqual([ENUMS.tone.indexOf('warning'), 0])
+  })
+
+  it('answers keys, the detail before the list, and none under a sheet', async () => {
+    const h = await open('keys')
+    await h.shortcut('j')
+    await h.shortcut('enter')
+    await h.shortcut('j')
+    expect(last(h, 'ky')).toBe('detail next')
+    await h.shortcut('mod+arrowleft')
+    await h.shortcut('mod+shift+arrowdown')
+    expect(last(h, 'ky')).toBe('list both')
+    await h.press('ky-sheet')
+    await expect(h.shortcut('j')).rejects.toThrow(/Sheet/)
+  })
+
+  it('answers the keys of both pages side by side, and on a phone those of the one on top', async () => {
+    const wide = await open('keys', { env: { windowClass: 'wide' } })
+    await wide.press('ky-row-2')
+    await wide.shortcut('j')
+    expect(last(wide, 'ky')).toBe('detail next')
+    await wide.shortcut('k')
+    expect(last(wide, 'ky')).toBe('list previous')
+    const phone = await open('keys')
+    await phone.press('ky-row-2')
+    await expect(phone.shortcut('k')).rejects.toThrow(/no Page on screen/)
+  })
+
+  it('asks for the microphone at the first hold, and records at the second', async () => {
+    const h = await open('mic')
+    await h.hold('mc-hold', 'start')
+    expect(last(h, 'mc')).toBe('stopped after 0.0 s')
+    await expect(h.hold('mc-hold', 'release')).rejects.toThrow(/release can't come before start/)
+    await h.hold('mc-hold', 'start')
+    await h.speak(1000)
+    await h.hold('mc-hold', 'release')
+    expect(last(h, 'mc')).toBe('stopped after 1.0 s')
+  })
+
+  it('records while the button is held, and to where it says later', async () => {
+    const h = await open('mic', { micAllowed: true })
+    await h.hold('mc-hold', 'start')
+    await h.speak(1000)
+    await h.hold('mc-hold', 'release')
+    expect(last(h, 'mc')).toBe('stopped after 1.0 s')
+    await h.press('mc-later')
+    await h.speak(2000)
+    await h.press('mc-stop')
+    expect(last(h, 'mc')).toBe('stopped after 2.0 s')
+    expect(h.recordings.map((r) => r.chunks.reduce((ms, c) => ms + c.ms, 0))).toEqual([1000, 2000])
+    expect(h.recordings[1].chunks.at(-1)?.args).toMatchObject({ session: 's2', last: true })
+  })
+
+  it('opens the Chat, and the app from its widget', async () => {
+    const h = await open('chat', { ui: { chat: (asked) => !('session' in asked) || asked.session === 'demo-session' } })
+    for (const [button, says] of [
+      ['ch-start', 'start: opened'],
+      ['ch-open', 'open: opened'],
+      ['ch-gone', 'gone: not opened'],
+      ['ch-empty', 'empty: invalid'],
+    ]) {
+      await h.press(button)
+      expect(last(h, 'ch')).toBe(says)
+    }
+    const home = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
+    await home.mountWidget('last-click')
+    await home.press('wg-open')
+    expect(home.deck.map((c) => c.name)).toEqual(['root', 'zoom'])
+  })
+})
+
+describe('examples/catalog7', () => {
+  type Named = { name: string }
+  const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
+  const NEW = new Set(['Canvas', 'Compare', 'Blocks', 'Pin'])
+  const out = join(pkg, 'examples/catalog7/dist/catalog7.js')
+  let source = ''
+  beforeAll(async () => {
+    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog7/src/app.tsx'), outfile: out, ns: 'catalog7' })
+    expect(r.warnings).toEqual([])
+    expect(r.ready?.catalog).toBe(7)
+    expect(r.widgets.map((w) => w.id)).toEqual(['round', 'canvas'])
+    source = readFileSync(out, 'utf8')
+  })
+  const host = (options: Partial<TestHostOptions> = {}) =>
+    createTestHost({ bundle: source, ns: 'catalog7', calls: calls7, ...options })
+  const open = async (page: string, params: Record<string, string | object> = {}, options = {}) => {
+    const h = await host(options)
+    await h.mount('root', JSON.parse(JSON.stringify(params)))
+    await h.press(`open-${page}`)
+    return h
+  }
+  const last = (h: TestHost, prefix: string) => h.prop(`${prefix}-last`, 'text') as string
+  const boardsOf = (h: TestHost, canvas: string) =>
+    h.prop(canvas, 'boards') as { id: string; files?: { w: number }[] }[]
+
+  it('opens every page, compact and wide, and its widgets, without a warning or a violation', async () => {
+    const clean = (h: TestHost, name: string) => {
+      expect(h.violations, name).toEqual([])
+      const said = h.logs.filter((l) => l.level === 'warn' || l.level === 'error')
+      expect(said, name).toEqual([])
+      h.dispose()
+    }
+    const root = await host()
+    await root.mount('root')
+    const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
+    expect(pages).toHaveLength(19)
+    for (const page of pages) {
+      for (const windowClass of ['compact', 'wide'] as const)
+        clean(await open(page, {}, { env: { windowClass } }), page)
+    }
+    for (const id of ['round', 'canvas']) {
+      const h = await host()
+      await h.mountWidget(id)
+      clean(h, id)
+    }
+  })
+
+  it('draws every type of the catalogue, and uses every prop and event it added', async () => {
+    const used = new Map<string, Set<string>>()
+    const see = (node: { type: string; props?: Record<string, unknown>; slots?: object }) => {
+      const props = used.get(node.type) ?? new Set()
+      used.set(node.type, props)
+      const { events, ...rest } = node.props ?? {}
+      for (const name of [...Object.keys(rest), ...((events as string[]) ?? []).map((e) => `on ${e}`)]) props.add(name)
+    }
+    const root = await host()
+    await root.mount('root')
+    for (const b of root.findAll({ type: 'Button' })) {
+      const h = await open(String(b.props?.testTag).replace('open-', ''))
+      for (const act of h.findAll({ type: 'Chip' })) await h.press(String(act.props?.testTag))
+      for (const type of [...NEW, 'HtmlView']) {
+        for (const node of h.findAll({ type }, { templates: true })) see(node)
+      }
+      h.dispose()
+    }
+    for (const { name, props, events } of catalog.types.filter((t: Named) => NEW.has(t.name))) {
+      const all = [...props.map((p: Named) => p.name), ...events.map((e: string) => `on ${e}`)]
+      expect(
+        all.filter((p: string) => !used.get(name)?.has(p)),
+        name,
+      ).toEqual([])
+    }
+    const added = ['page', 'resize', 'fold', 'cover', 'on frame', 'on end']
+    expect(added.filter((p) => !used.get('HtmlView')?.has(p))).toEqual([])
+  })
+
+  it('serves its files right, each width as wide as it says, and fails as it should', async () => {
+    const h = await open('checkout')
+    const picture = (name: string) => h.readFile({ fn: 'catalog7::file', payload: { path: name } }, { as: 'picture' })
+    for (const board of [...boardsOf(h, 'cv-canvas'), ...boardsOf(await open('widths'), 'wt-canvas')]) {
+      expect(board.files?.length, board.id).toBeGreaterThan(1)
+      for (const f of board.files ?? []) {
+        const { bytes } = await h.readFile(f as never, { as: 'picture' })
+        expect(webpWidth(bytes), `${board.id} ${f.w}`).toBe(f.w)
+      }
+    }
+    expect(boardsOf(await open('widths'), 'wt-canvas')[0].files?.map((f) => f.w)).toEqual(WIDTHS)
+    await expect(picture('missing.webp')).rejects.toMatchObject({ code: 'not_found' })
+    await expect(picture('too-big.webp')).rejects.toMatchObject({ code: 'too_big' })
+    await expect(picture('torn.webp')).rejects.toMatchObject({ code: 'bad_answer' })
+    // One page, that begins at the screen it is the page of.
+    for (const step of ['cart', 'addr', 'pay', 'done']) {
+      expect(files7[`${step}.html`].bytes.toString()).toContain(`<html lang="en" data-step="${step}">`)
+    }
+  })
+
+  it('selects, points, plays and goes where a link of the page says', async () => {
+    const h = await open('checkout')
+    await h.press('cv-canvas', 'pay', 0.5, 0.25)
+    expect(h.prop('cv-canvas', 'selected')).toBe('pay')
+    await h.press('cv-note')
+    expect(h.prop('cv-canvas', 'mode')).toBe('point')
+    await h.press('cv-canvas', 'pay', 0.3, 0.6)
+    expect(h.prop('cv-canvas', 'pins')).toContainEqual({ id: 'a1', board: 'pay', x: 0.3, y: 0.6, n: 5 })
+
+    await h.press('cv-play')
+    expect(h.prop('cv-canvas', 'playing')).toEqual({
+      board: 'pay',
+      src: { fn: 'catalog7::file', payload: { path: 'pay.html' } },
+    })
+    await h.pageSays('cv-canvas', 'ready')
+    await h.link('cv-canvas', 'kept.html')
+    expect(h.prop('cv-canvas', 'playing') ?? null).toBeNull()
+    expect(h.prop('cv-canvas', 'view')).toEqual({ boards: ['kept'] })
+    // A screen with no page has no Play.
+    expect(h.findAll('cv-play')).toEqual([])
+    expect(last(h, 'cv')).toMatch(/^link kept\.html/)
+
+    await h.play('cv-canvas', 'addr')
+    expect(last(h, 'cv')).toMatch(/^play addr/)
+    expect(h.prop('cv-canvas', 'playing')).toMatchObject({ board: 'addr' })
+  })
+
+  it('shows a part of both pictures, another, and all of them again', async () => {
+    const h = await open('compare')
+    expect(h.prop('cp-region', 'region')).toEqual([0, 0.2, 1, 0.3])
+    await h.press('cp-near')
+    expect(h.prop('cp-region', 'region')).toEqual([0.4, 0.2, 0.6, 0.15])
+    await h.press('cp-whole')
+    expect(h.prop('cp-region', 'region') ?? null).toBeNull()
+    await h.press('cp-part')
+    expect(h.prop('cp-region', 'region')).toEqual([0, 0.2, 1, 0.3])
+  })
+
+  it('holds two hundred screens, in 25 groups with a name', async () => {
+    const h = await open('table')
+    expect(boardsOf(h, 'tb-canvas')).toHaveLength(200)
+    expect(h.prop('tb-canvas', 'labels')).toHaveLength(25)
+    await h.select('tb-canvas', 'g3')
+    expect(h.prop('tb-canvas', 'selected')).toEqual(Array.from({ length: 8 }, (_, i) => `g3-${i}`))
+    expect(await h.arrow('tb-canvas', 'right')).toBe('g4-0')
+  })
+
+  it('plays what its params say, and tells what the page told', async () => {
+    const h = await open('playing', { board: 'fold', page: { w: 700, h: 725 } })
+    expect(h.prop('pl-canvas', 'playing')).toMatchObject({ board: 'fold', page: { w: 700, h: 725 } })
+    await h.link('pl-canvas', 'report?w=700&x=10&y=12')
+    expect(last(h, 'pl')).toBe('link report?w=700&x=10&y=12')
+    await h.escape('pl-canvas')
+    await expect(h.pageSays('pl-canvas', 'ready')).rejects.toThrow(/no page plays/)
+    const gone = await open('playing', { path: 'missing.html' })
+    expect(gone.prop('pl-canvas', 'playing')).toMatchObject({ src: { payload: { path: 'missing.html' } } })
+  })
+
+  it('gives a page the width of a device, and says where a handle was let go', async () => {
+    const h = await open('size')
+    await h.press('sz-computer')
+    expect(h.prop('sz-page', 'page')).toMatchObject({ w: 1440, h: 900 })
+    await h.resize('sz-page', 860, { scale: 0.5 })
+    expect(last(h, 'sz')).toBe('end 851 882 · 851 × 882 at 0.5')
+  })
+
+  it('puts files out, or says why not', async () => {
+    const h = await open('out')
+    const codes: Record<string, string> = {}
+    for (const id of ['image', 'html', 'drawn', 'twice', 'share', 'save', 'missing', 'big', 'torn', 'kind']) {
+      await h.press(`ot-${id}`)
+      codes[id] = last(h, 'ot').replace(`${id} `, '')
+    }
+    expect(codes).toEqual({
+      ...{ image: 'ok', html: 'ok', drawn: 'ok', twice: 'ok', share: 'ok', save: 'ok' },
+      ...{ missing: 'not_found', big: 'too_big', torn: 'bad_answer', kind: 'unsupported' },
+    })
+    expect(h.clipboardFiles.map((f) => f.as)).toEqual(['image', 'text', 'image', 'text'])
+    const w = await host()
+    await w.mountWidget('canvas')
+    await w.press('wc-copy')
+    expect(last(w, 'wc')).toBe('forbidden')
+  })
+})
+
+/** The width of a WebP in px, from its header (lossy, lossless or extended). */
+function webpWidth(bytes: Uint8Array): number {
+  const b = Buffer.from(bytes)
+  const kind = b.toString('latin1', 12, 16)
+  if (kind === 'VP8X') return 1 + b.readUIntLE(24, 3)
+  if (kind === 'VP8L') return 1 + (b.readUInt16LE(21) & 0x3fff)
+  return b.readUInt16LE(26) & 0x3fff
+}

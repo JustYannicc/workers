@@ -183,6 +183,24 @@ pub struct ExtTurnRecord {
 }
 
 impl ExtTurnRecord {
+    /// The send this turn runs, as [`TurnRecord::taken`]: none when its agent
+    /// never got the message or was stopped, for then the same send is new.
+    ///
+    /// [`TurnRecord::taken`]: crate::types::turn::TurnRecord::taken
+    fn taken(&self) -> Option<IdemRecord> {
+        let undelivered = self.status == TurnStatus::Failed && self.undelivered_entry_id.is_some();
+        if undelivered || self.stopping || self.status == TurnStatus::Cancelled {
+            return None;
+        }
+        Some(IdemRecord {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+            entry_id: self.user_entry_id.clone()?,
+            ts: self.started_at,
+            person: false,
+        })
+    }
+
     fn opts(&self) -> TurnOpts {
         TurnOpts {
             model: self.model.clone(),
@@ -447,7 +465,7 @@ pub async fn send(
         None => None,
     };
     if let Some(key) = &req.idempotency_key
-        && let Some(first) = crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
+        && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
         super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
         let mut response = accepted(first.session_id, first.turn_id);
@@ -630,7 +648,9 @@ pub async fn send(
                 entry_id,
                 origin: None,
                 channel: Some(DeliveryChannel::Direct),
+                written_at: None,
                 turn_opts: Some(opts),
+                voice: None,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -819,7 +839,9 @@ pub(crate) async fn delegate(
             entry_id,
             origin: Some(origin),
             channel: Some(DeliveryChannel::InvokedAgent),
+            written_at: None,
             turn_opts: Some(opts),
+            voice: None,
             queued_at: AgentMessage::now_ms(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -863,7 +885,9 @@ async fn queue_notification(
         entry_id,
         origin: origin.cloned(),
         channel: Some(DeliveryChannel::Notification),
+        written_at: None,
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -871,6 +895,24 @@ async fn queue_notification(
         .emit_queued(session_id, &row.entry_id, row.queued_at)
         .await;
     Ok(())
+}
+
+/// The earlier send with this key: as it was noted, else as the session's
+/// turn runs it, when the harness died before noting it.
+async fn known_send(
+    deps: &Deps,
+    key: &str,
+    session_id: Option<&str>,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let noted = crate::state::get_idem(&deps.iii, key, timeout).await?;
+    let (None, Some(session_id)) = (&noted, session_id) else {
+        return Ok(noted);
+    };
+    let entry_id = ids::idem_user_entry_id(key);
+    let turn = get_record(deps, session_id).await?;
+    let taken = turn.and_then(|turn| turn.taken());
+    Ok(taken.filter(|send| send.entry_id == entry_id))
 }
 
 /// The `harness_idem` key of a launched notification, apart from send keys.
@@ -1077,6 +1119,10 @@ async fn launch(
         user_entry_id,
         ended_at: None,
     };
+    if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::note_sends(&deps.iii, &[send], timeout).await;
+    }
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
@@ -1412,7 +1458,7 @@ async fn refuse_iii_session(deps: &Deps, session_id: &str, what: &str) -> Result
 pub const ASK_OPEN_DESC: &str = "Internal: the owning harness worker opens a question card for its \
 running turn. The answer goes to <namespace>::harness::answer, never into a new turn; a card whose turn \
 the harness ends without the worker is withdrawn. A turn that is not the session's running one is \
-refused with stale_turn.";
+refused with stale_turn, unless it is the last one and another card of that worker waits in the session.";
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1422,12 +1468,19 @@ pub struct AskOpenRequest {
     /// The card's id, unique in the session.
     pub question_id: String,
     /// The question, plus at most one v2 object (`permission`, `trust` or
-    /// `terminal`, each at most 16 KiB) the harness keeps as given.
+    /// `terminal`, each at most 16 KiB) the harness keeps as given. The
+    /// limits this schema gives a question's `options` are a model's: here a
+    /// question may have none (the person types the answer) or up to 12, and
+    /// `free_text: false` makes it take only its options.
     pub request: crate::ask::CardRequest,
 }
 
 /// `harness::ask::open`: store a card for the session's running foreign
-/// turn, answered through its namespace's `harness::answer`.
+/// turn, answered through its namespace's `harness::answer`. A turn may end
+/// on its card (the person's answer reaches the agent, which waits), and an
+/// agent whose sub-agents ask for several things at once then asks for the
+/// next with no turn running: while a card of its worker waits, the next one
+/// goes to the session's last turn.
 pub async fn ask_open(
     deps: &Deps,
     req: AskOpenRequest,
@@ -1445,10 +1498,19 @@ pub async fn ask_open(
     // Held so the turn cannot end between the check and the store, which
     // would leave a card nobody withdraws.
     let _guard = deps.locks.guard(session_id).await;
-    let live = get_record(deps, session_id)
+    let last = get_record(deps, session_id)
         .await?
-        .filter(|r| r.status == TurnStatus::Running);
-    let Some(record) = live.filter(|r| r.turn_id == req.turn_id) else {
+        .filter(|r| r.turn_id == req.turn_id);
+    let record = match last {
+        Some(r)
+            if r.status == TurnStatus::Running
+                || crate::ask_store::waits_on_worker(deps, session_id, &r.namespace).await? =>
+        {
+            Some(r)
+        }
+        _ => None,
+    };
+    let Some(record) = record else {
         refuse_iii_session(
             deps,
             session_id,
@@ -1570,7 +1632,9 @@ pub(crate) async fn finalize_locked(
 /// The end of one turn: its terminal record, the session status, the
 /// notices and `harness::on-turn-completed`. Answers the terminal record and
 /// the queued messages to start now, oldest first: none while the turn holds
-/// the queue ([`holds_queue`]). `None` when the turn is not the running one.
+/// the queue ([`holds_queue`]), and none when the queue cannot be read (its
+/// messages then start when the session's next turn ends). `None` when the
+/// turn is not the running one.
 async fn settle(
     deps: &Deps,
     session_id: &str,
@@ -1647,13 +1711,23 @@ async fn settle(
     let queued = if holds_queue(&done) {
         Vec::new()
     } else {
-        crate::state::list_queued(&deps.iii, session_id, timeout).await?
+        // Not `?`: the record already says ended, so an error here would
+        // leave the end unannounced for good (a resend is stale).
+        crate::state::list_queued(&deps.iii, session_id, timeout)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(session_id, %error, "could not read the queue of an ended turn; its messages wait for the session's next turn to end");
+                Vec::new()
+            })
     };
     let open_asks = crate::ask_store::open_count(deps, session_id)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(session_id, %error, "could not count the session's open questions");
-            0
+            // Not 0: a reader of the event then holds and asks
+            // `harness::status`, where 0 let it move on from a turn that
+            // ended on a question.
+            1
         });
     let status = match end.status {
         TurnStatus::Completed => "completed",

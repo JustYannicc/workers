@@ -4,6 +4,19 @@
 
 ### Added
 
+- **A held message is a card** (held-messages §1). `harness::ask::open` takes
+  a fourth object, `held_message`: a message another session sent that an
+  agent holds until the person delivers or declines it. The Needs-you index
+  lists it as kind `message` (`Message from ‹name›`), always high risk and
+  with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
+  for an agent whose own deadline ran out; an earlier harness keeps it as
+  `other`.
+- **A conversation in another harness gets the name its agent gives it.**
+  `harness::agent-named {session_id, title?, description?}`, internal, for
+  the worker that runs the agent: the title replaces a client's provisional
+  one or the agent's last, never one the person typed, and the description
+  an empty one or the agent's last. Neither moves the conversation in the
+  list.
 - **Codex conversations run on their account** (harness-hub W8). A harness
   that describes `account_family` of a family another worker holds (`codex`,
   acp-client's built-in Codex) gets an account at each turn, resolved as
@@ -23,6 +36,14 @@
   then names. A multi-account family's `used_by.conversations` counts each
   account's conversations; a single-account family's counts those its
   turns named too.
+
+### Fixed
+
+- **A worker's card opens while another of its cards waits.** `harness::ask::open`
+  took only the session's running turn, and a card ends the turn it opens in, so
+  an agent whose sub-agents asked for two permissions at once had the second one
+  refused with `stale_turn`: the person saw it only in the agent's terminal. While
+  a card of the same worker waits in the session, its last turn takes the next one.
 
 ### Changed
 
@@ -58,8 +79,39 @@
   `not_supported` and changes nothing), and the answer says
   `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
   only their project pins.
+- A send may hold its session to its folder with `metadata.fs_scope.boundary: "workspace"`,
+  whatever `filesystem_boundary` is and with or without approval-gate. Its scoped calls
+  (`coder::*`, `shell::fs::*`, an exec's `cwd`) then stay in the folder; a command that an
+  allowed `shell::exec` runs is not a scoped call. The session, its later turns, its sub-agents
+  and its side chats keep the folder and the functions they were opened with: a later
+  message may narrow them, never widen them, and a sub-agent in another harness is refused
+  (`session_held`). A message that names a folder outside it is refused, and so is one that asks
+  for the hold while a turn without it runs. `harness::filesystem::info` answers
+  `session_boundary: true`.
+- A copy of a held session (`session::fork`) is held as well: its first
+  turn keeps the folder and the functions of the conversation it was copied from.
 
 ### Added
+
+- **Spoken side chats**: `harness::send` takes `options.voice: { heard?, returnable? }`, a message
+  said aloud whose reply is read aloud. In a side chat a notice asks for a short reply that names file and
+  line, once while it stays in the window, and another says how far a cut reply was heard. Such a
+  message never answers a question card and is never a command, and the agent is told that a
+  microphone may hear somebody else.
+  With `returnable: true` the message goes no further than what waits for the person's tap: it is
+  refused (`waits_for_person`), or leaves the queue unread (`harness::on-message-returned`).
+  `harness::side-chat::summarize` takes `items: true`: it
+  waits for the reply, up to a minute, and returns each conclusion with the message it was said in
+  (`{ turn_id?, entry_id?, summary?, items? }`), kept in the side chat's
+  `side_chat_summary_items`. A side chat in which the person sent nothing answers
+  `{ items: [] }` and asks no model. Without them both answer as before.
+- **A worker's question card takes a free-text question, a longer list and a choice with no
+  free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
+  the person types the answer to, a question may have up to 12 options (it was 4), and
+  `free_text: false` on a question makes it take only its options: the card shows no
+  "Something else" row, and an answer with `other` text for it is refused. A model's
+  `harness::ask` keeps its 2 to 4 options and its free-text row, and is refused when it sends
+  `free_text`. The Chat's question card shows each of the three.
 
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
   conversation }` (internal; the person approves) has the Chat harness that runs a conversation
@@ -204,6 +256,49 @@
 
 ### Fixed
 
+- **The end of a turn in another harness is announced when its queue cannot be read.** The end
+  reads the session's queued messages after the turn is written as ended, and a read that failed
+  there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
+  that its sub-agent ended, and the worker's resend was answered as stale, so nothing announced
+  it later. The end now goes out as `terminal: true`, and the queued messages, which could not be
+  read, start when the session's next turn ends.
+- **A turn in another harness that ended on a question is not announced with none open.** The end
+  of such a turn counts the session's open questions for `harness::on-turn-completed`, and a count
+  that could not be read went out as `open_asks: 0`: the board moved the card on while its agent
+  waited on the person. It now goes out as `1`, so a reader of the event holds and reads
+  `harness::status`, which has the count or says that it cannot be read.
+- **`harness::metrics` reports a session another harness runs as complete once its turn ended.** It
+  read only iii's own turn record, so `complete` stayed `false` for ever for a Codex or Claude Code
+  conversation, and for every tree with one: a caller waiting for it never went on, and the card
+  always said "partial". It now reads that harness's turn record, and for a sub-agent the other
+  agent started itself, the status its worker wrote. As in an iii session, a turn that ended on a
+  question is complete, and `open_asks` tells of the question. A refused turn held for a retry stays
+  incomplete until it is retried, and so does a session with a message still queued. A turn that
+  starts while the transcript is read makes that answer incomplete.
+- **A message sent right after a Stop is answered.** While the stopped turn still ended, the
+  message joined its queue and the turn's end dropped it: the person saw it in the chat with
+  nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so
+  does one that joins a stopped turn while a function of another worker runs. As before, what
+  already waited in the queue is dropped with the turn (the ADE takes it back to the composer
+  first), an agent's or an observer's message starts nothing, and a second Stop ends the new turn.
+  The turn record keeps `stopped_at`, `written_at` and `opened_at`: stamps taken when the stop or
+  the message came. They only go up, so their order holds when the system's clock is set back.
+- **A Stop pressed right after a message stops it.** A send takes a moment to start its turn; a stop
+  that came in that moment found nothing to stop, and the reply was written all the same. Now the
+  turn starts stopped: the message is in the chat, marked as stopped, and the model is not asked.
+  Two stops are not about that message: one that was refused, because the session or its sub-agents
+  could not be read, and the one that only ended the compaction at the end of the turn before (a
+  second stop is).
+- A client that sends a queued message again, because the harness died before it answered the first
+  time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
+  it is also noted before the message leaves the queue.
+- **A message sent again after the harness died is answered once.** The turn started first and the
+  send's `idempotency_key` was noted after it, so a harness that died in between answered the retry
+  with a second turn. The turn record now keeps the keyed sends it took in (`sends`), written with
+  the turn itself, and a retry that finds its key there gets `deduplicated` with the first turn's id.
+  The keys are noted as before when a next turn replaces the record. The same goes for a turn that
+  another harness runs. A stopped turn that nothing follows gives its keys up: the retry is what
+  gets that message an answer.
 - A whole-stack kill no longer breaks a session for good. The state worker saves the turn
   record on a timer, so a kill could roll it back a step while the transcript kept the step's
   reply and the results of its calls. The redelivered step then generated again over that reply

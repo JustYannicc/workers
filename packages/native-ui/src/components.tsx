@@ -6,19 +6,22 @@
  * `trailing`, …).
  */
 
-import { createRenderEffect, type JSX, untrack } from 'solid-js'
+import { createRenderEffect, getOwner, type JSX, untrack } from 'solid-js'
 import { EVENTS } from './generated/events'
 import type {
   AvatarProps,
   BadgeProps,
+  BlocksProps,
   BoxProps,
   ButtonProps,
+  CanvasProps,
   CardProps,
   ChartProps,
   CheckboxProps,
   ChipProps,
   CodeViewProps,
   ColumnProps,
+  CompareProps,
   CountdownProps,
   DialProps,
   DiffProps,
@@ -27,6 +30,7 @@ import type {
   FlowProps,
   GaugeProps,
   HeatGridProps,
+  HtmlViewProps,
   IconButtonProps,
   IconProps,
   ImageProps,
@@ -36,6 +40,7 @@ import type {
   MarkdownProps,
   MeterProps,
   PageProps,
+  PinProps,
   ProgressProps,
   RemoteScreenProps,
   RowProps,
@@ -58,6 +63,7 @@ import type {
   TimestampProps,
   TreemapProps,
   ValueViewProps,
+  VideoProps,
   WaveformProps,
   WidgetProps,
 } from './generated/props'
@@ -213,8 +219,93 @@ function dragged<P>(typeName: string): (props: P) => JSX.Element {
   return component
 }
 
+/** What Solid keeps of what an effect read: a signal, or a memo (which has `fn`). */
+type Read = { value: unknown; fn?: unknown }
+
+/** Whether `value`, just read in this effect, is what a signal itself holds, not something made or picked out of one. */
+function isHeld(value: unknown): boolean {
+  const { sources } = getOwner() as unknown as { sources: Read[] | null }
+  return sources?.every((s) => s.value === value && !s.fn) ?? false
+}
+
+/**
+ * A picture or a recording, which the person moves too. `prop` (region, at)
+ * asks the host to go to a place, and `event` (onRegion, onTime) says that
+ * the person may be somewhere else since. From then on the same place goes
+ * out again when the signal that holds it is set again. A place computed in
+ * the JSX, or read out of data that a poll replaces, goes out only when it
+ * changes: its effect runs for other reasons too, and the picture would be
+ * pulled back while the person moves it.
+ */
+function placed<P>(typeName: string, prop: string, event: string): (props: P) => JSX.Element {
+  const own = new Set([prop, event])
+  const component = (props: P) => {
+    const p = props as AnyProps
+    const node = createNode(typeName)
+    const tag = node.spec.props[prop][0]
+    let left = false
+    applyProps(node, p, own)
+    if (prop in p) {
+      createRenderEffect(() => {
+        const value = p[prop]
+        const again = left && isHeld(value)
+        const before = node.props.get(tag)
+        setNamedProp(node, prop, value)
+        if (!sameValue(before, node.props.get(tag))) left = false
+        else if (again) {
+          left = false
+          resendProp(node, tag)
+        }
+      })
+    }
+    if (event in p) {
+      createRenderEffect(() => {
+        const handler = p[event]
+        const heard = (...args: unknown[]) => {
+          left = true
+          ;(handler as (...args: unknown[]) => void)(...args)
+        }
+        setNamedProp(node, event, typeof handler === 'function' ? heard : undefined)
+      })
+    }
+    return node as unknown as JSX.Element
+  }
+  Object.defineProperty(component, 'name', { value: typeName })
+  return component
+}
+
+/**
+ * A type whose `prop` asks for something each time it is set, with the value
+ * it had too (Canvas `view`, HtmlView `page`; catalogue 7): the same value
+ * goes out again whenever the signal that holds it is set. One made in the
+ * JSX goes out when it changes, as `placed`'s: its effect runs for other
+ * reasons too.
+ */
+function asking<P>(typeName: string, prop: string): (props: P) => JSX.Element {
+  const own = new Set([prop])
+  const component = (props: P) => {
+    const p = props as AnyProps
+    const node = createNode(typeName)
+    const tag = node.spec.props[prop][0]
+    applyProps(node, p, own)
+    if (prop in p) {
+      createRenderEffect(() => {
+        const value = p[prop]
+        const again = isHeld(value)
+        const before = node.props.get(tag)
+        setNamedProp(node, prop, value)
+        if (again && before !== undefined && sameValue(before, node.props.get(tag))) resendProp(node, tag)
+      })
+    }
+    applySlots(node, p)
+    return node as unknown as JSX.Element
+  }
+  Object.defineProperty(component, 'name', { value: typeName })
+  return component
+}
+
 function defaultOf(node: ElementNode, tag: number): unknown {
-  for (const spec of Object.values(node.spec.props)) if (spec[0] === tag) return spec[3]
+  for (const spec of Object.values(node.spec.props)) if (spec[0] === tag) return spec[2] ?? null
   return undefined
 }
 
@@ -236,7 +327,14 @@ export const StatusDot = /* @__PURE__ */ make<StatusDotProps>('StatusDot')
 export const Spinner = /* @__PURE__ */ make<SpinnerProps>('Spinner')
 export const Progress = /* @__PURE__ */ make<ProgressProps>('Progress')
 export const EmptyState = /* @__PURE__ */ make<EmptyStateProps>('EmptyState')
-export const Image = /* @__PURE__ */ make<ImageProps>('Image')
+
+/**
+ * A picture: `src`, a small data URI, or `file`, one the worker has and the
+ * app fetches by itself (catalogue 6). `region` shows a part of it, `point`
+ * draws a pointer on it, `zoom` lets the person enlarge it; `onPress(x, y)`
+ * says where, in fractions of the whole picture.
+ */
+export const Image = /* @__PURE__ */ placed<ImageProps>('Image', 'region', 'onRegion')
 export const StatusPanel = /* @__PURE__ */ make<StatusPanelProps>('StatusPanel')
 
 /**
@@ -476,8 +574,21 @@ export function ValueView(props: ValueViewProps): JSX.Element {
   return node as unknown as JSX.Element
 }
 
-/** What changed between two JSON values, worked out by the host (catalogue 5): in one line each, or old over new. */
-export const Diff = /* @__PURE__ */ make<DiffProps>('Diff')
+/**
+ * What changed between two JSON values, worked out by the host (catalogue
+ * 5): in one line each, or old over new. `kind="words"` (catalogue 6) is for
+ * two texts: one paragraph with what went struck through and what came marked.
+ */
+export function Diff(props: DiffProps): JSX.Element {
+  const node = createNode('Diff')
+  applyProps(node, props as AnyProps)
+  if ('kind' in props) {
+    createRenderEffect(() => {
+      if (props.kind === 'words') checkSince('Diff kind="words"', 6)
+    })
+  }
+  return node as unknown as JSX.Element
+}
 
 /** Shares of a whole as tiles (catalogue 5): `onSelect(id)` on a tap, `onOpen(id)` to go inside. */
 export const Treemap = /* @__PURE__ */ make<TreemapProps>('Treemap')
@@ -498,4 +609,42 @@ export const ListDetail = /* @__PURE__ */ make<ListDetailProps>('ListDetail')
  */
 export const Widget = /* @__PURE__ */ make<WidgetProps>('Widget')
 export const Sheet = /* @__PURE__ */ make<SheetProps>('Sheet')
-export const RemoteScreen = /* @__PURE__ */ make<RemoteScreenProps>('RemoteScreen')
+export const RemoteScreen = /* @__PURE__ */ placed<RemoteScreenProps>('RemoteScreen', 'region', 'onRegion')
+
+/**
+ * A recording the worker has (catalogue 6), played in the page: nothing is
+ * fetched until the person taps it or `at` asks for a moment. `marks` are
+ * moments on its bar, `at` goes to one, `onTime(seconds, playing)` follows it.
+ */
+export const Video = /* @__PURE__ */ placed<VideoProps>('Video', 'at', 'onTime')
+
+/**
+ * A page of HTML somebody published (catalogue 6), with its own script, in a
+ * sealed box: no network, nothing kept, no way to the app or to `iii`.
+ * `onLink(href)` gets the link pressed; the page itself goes nowhere.
+ * `page` (catalogue 7) lays it out at a size of its own, scaled to fit, and
+ * `resize` lets the person change that width: `onFrame(w, h, scale)` says
+ * the size as it is, `onEnd(w, h)` the one they left it at.
+ */
+export const HtmlView = /* @__PURE__ */ asking<HtmlViewProps>('HtmlView', 'page')
+
+// ── The canvas (catalogue 7) ────────────────────────────────────────────────
+
+/**
+ * A surface with pictures at their places, that the person moves and
+ * enlarges. The app has the camera, the gestures and the files: the script
+ * gives `boards` and hears `onPress(board, x, y)`. `view` asks for a place
+ * each time its signal is set, the same place too; `onRegion` says where it
+ * came to rest. `playing` puts a board's live page in its place, and `bar`
+ * is what can be done with the selected one.
+ */
+export const Canvas = /* @__PURE__ */ asking<CanvasProps>('Canvas', 'view')
+
+/** Before and after of one picture (catalogue 7), cut at a line the person drags, side by side, or one while it is held. */
+export const Compare = /* @__PURE__ */ make<CompareProps>('Compare')
+
+/** A block for each thing (catalogue 7): done, being done, to come. `label` says it to a screen reader. */
+export const Blocks = /* @__PURE__ */ make<BlocksProps>('Blocks')
+
+/** A note's number as a Canvas draws it (catalogue 7), beside the note's words in a list. */
+export const Pin = /* @__PURE__ */ make<PinProps>('Pin')

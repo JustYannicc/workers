@@ -4,6 +4,22 @@
 
 ### Added
 
+- **Reasoning efforts for models whose provider does not list them.** The
+  router ships a model file (`model-manifest.json`) and fills
+  `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
+  where a provider's row leaves them open, so a Claude model behind a gateway
+  that sends ids and limits only has its effort choices again. What a provider
+  reports always wins, and requests that name no level go out as before. Update
+  `provider-anthropic` and this worker together: an older provider ignores a
+  chosen `max` without a warning, and with an older router the new provider
+  sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
+  are listed without `capabilities`.
+- **`router::transcribe_live` writes speech while it is said.** It resolves the
+  provider as `router::transcribe` does and passes the caller's two streams on
+  to `provider::<id>::transcribe_live`: the sound to read, and the text so far
+  to write as `{text}` messages. The reply, once the sound ends, is
+  `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
+  the function answers `router/no_speech_provider`.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus
@@ -30,6 +46,18 @@
   so existing providers and callers are unchanged. Rust code that builds a
   `ProviderDeclaration` field by field adds `supports_voice_listing: None`
   (every provider in this repository does).
+- **What a voice picker needs from `router::voices::list`.** Voices may carry
+  `preview_url` (an `https` sample that spends no credits), `own` and
+  `category`; the request takes `search`, applied by the provider when it can
+  (`searched: true`) and by the router otherwise; `more` names providers with
+  more voices than they listed. All optional: a provider that answers as
+  before is listed as before, and gets `search` only when a caller sent one.
+- **`router::provider::check`: what a provider's key may do**, one line per
+  permission (`yes`, `no` with how to fix it, or `unknown`), the credits left
+  when the key may show them, and the page where keys are edited. Answered by
+  the new optional `provider::<id>::check`; a provider without it is
+  `supported: false`. It spends nothing unless `spend: true` asks to settle an
+  `unknown` with the smallest real request.
 
 ## 1.7.0
 

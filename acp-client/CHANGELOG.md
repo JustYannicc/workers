@@ -7,6 +7,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Files in a reply open on a click.** The note on iii asks for each file a
+  reply names as a link to its absolute path, with the line, as
+  `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in.
+- **The conversation takes the name the agent gives it.** The title of a
+  `session_info_update` goes to the harness (`harness::agent-named`),
+  during a turn, between turns and on a resume. An agent that advertises
+  `sessionCapabilities.systemPrompt`, as Codex does, gets the note on iii
+  there and no longer in front of the first message, which Codex names the
+  session after.
 - **pi without its adapter installed.** With `pi` and `npx` on the agent PATH
   and no `pi-acp`, the worker runs the adapter through `npx`, as it does for
   Codex: `npx --prefix=<prefix> -y pi-acp@0.0.36`. npm downloads that
@@ -39,6 +49,17 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   sign-in state alone; `account_in_use` writes land in order, and your own
   `codex` entry in the built-in's place clears it. Turns with no `account`
   run as before.
+- **A question card for a form with a text, a number, a yes or no, or a long list.** An
+  agent's form (an ACP form elicitation) of up to four fields now shows as a question card
+  when its fields are choices of 2 to 12 options (it was 4), yes or no boxes, texts and
+  numbers; before, any field but a choice of 2 to 4 options left the question unanswered, and
+  an agent such as omp ended its turn there. The person types the answer to a text or a
+  number. What a field does not take (not a number, outside its bounds, a text outside its
+  length limits) opens the card again with a line that says so, and the agent's question
+  waits on. A text or number field and a list of more than four options need a harness
+  worker that takes them; an older one refuses the card and the question is answered
+  `cancel` with its notice, as before.
+
 - **A level between allowing everything and asking for everything.**
   `"auto_allow": "edits"` allows an agent's reads, and its file changes
   inside the chat's folder, with no card, and shows a card for each command
@@ -195,6 +216,42 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **An engine URL with a path or a fragment is no longer passed to agents.** It
+  may hold a secret, and `iii call` refuses it. As with a user name, a password
+  or a query string, agents get no `III_URL` and no note: their `iii` tool then
+  uses the entry's own `env.III_URL` if it has one, else the project's compose
+  file or the local default engine.
+- **Text typed for a choice with no free text is no longer dropped.** A choice the agent
+  gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
+  what the person typed there never reached the agent. Such a question now takes only its
+  options (`free_text: false` on the card), and the row is gone, with a harness worker that
+  knows the field. A text field that is not one choice's own free text (required, extending
+  no choice, or one of several that extend the same choice) is a question of its own; before,
+  the whole form was not shown.
+- **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
+  prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
+  left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
+  itself."; the turn still ends as cancelled.
+- **A command's output is shown once.** An agent that sends a tool call's result text and
+  the same text again as the next content item (omp, for its shell tool) had the output
+  twice in the call's card. A text that only repeats the item before it, give or take the
+  space around it, is left out.
+- **omp's "Fill in the form" is no longer a card's question or its reason.** omp sends that
+  message for a form with no text of its own; a lone dropdown showed it in place of the
+  question.
+- **An agent's error that is only a text reads as that text.** A failed turn showed an
+  agent's JSON-RPC error whose `data` is a text, or `{"details": "..."}` as ACP's SDK sends
+  it, as raw JSON with `\n` for its line breaks (a signed-out omp's "No model selected").
+  It now reads `<message>: <text>`, with the lines the agent wrote. Other data stays as JSON.
+- **A whole number is checked and sent as typed.** In a question card's number field, digits
+  past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
+  whole-number field now takes only what can be sent as an integer, and a bound is the
+  number the agent's schema wrote, not its nearest float. A number written with a point or
+  an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
+  no longer passes for a whole number.
+- **A choice's own free text is held to its length.** The text typed in a choice's "Other"
+  row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
+  text. It now opens the card again with the reason, as a text field of its own does.
 - A sign-in or a sign-out of an agent found without its adapter (Codex or
   pi with neither the adapter nor `npx`) starts nothing and says what to
   install. It tried to start the adapter by its name before.

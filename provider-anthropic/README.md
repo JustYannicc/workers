@@ -50,10 +50,15 @@ const res = await iii.call({
 
 For token-by-token streaming, call `router::chat` with an iii channel — the
 walkthrough lives in [llm-router's Quickstart](https://github.com/iii-hq/workers/blob/main/llm-router/README.md).
-Request extended thinking with `thinking_level`; the worker maps the level
-to an Anthropic thinking budget from the model's catalog record. `xhigh`
-degrades to `high` on models that don't support it, and the level is
-dropped on models that don't support thinking at all.
+Request extended thinking with `thinking_level`, or name one of the model's own
+levels with `provider_options: {"anthropic": {"reasoning_effort": "max"}}`,
+which wins when both are set. Either goes out as `output_config.effort` with
+adaptive thinking. A level the model does not take becomes the nearest one it
+does (below first), with a warning; `minimal` is sent as `low`. The effort is
+dropped, with a warning, on models that take none. A name neither the model nor
+this worker knows is refused, with the levels to choose from. `off` uses the
+switch the model has (`disabled`, or `between_tools` on Sonnet 5.5) and becomes
+`low` on models that always think, such as Opus 5.6 and Sonnet 5.6.
 
 ## Configuration
 
@@ -106,13 +111,26 @@ everywhere.
 ## Models
 
 The catalog slice is **live** `GET /v1/models`: model ids, display names,
-context windows, output ceilings, and the capability flags (adaptive
-thinking, `xhigh` effort, vision) all come from the API on every refresh, so
-a newly shipped model (Opus 5.5, Sonnet 5, Fable 5.1, …) appears in the
-picker as soon as the API lists it — no code or SDK change required. Rows the
-API marks as thinking-capable but *not* adaptive-capable (the pre-4.6
-generation) are dropped because this provider only implements adaptive
-thinking; the haiku family is the exception and stays with thinking gated off.
+context windows, output ceilings, and the capabilities (adaptive thinking,
+every effort level, whether thinking can be turned off, vision) all come from
+the API on every refresh, so a newly shipped model (Opus 5.5, Sonnet 5, Fable
+5.1, …) appears in the picker as soon as the API lists it — no code or SDK
+change required. This provider only asks for adaptive thinking, so models that
+think with a token budget instead (Opus 4.5, Sonnet 4.5, Haiku 4.5 and older)
+are listed with thinking gated off; Opus 4.5 still takes its effort levels.
+
+A gateway may list ids and limits without `capabilities`. The router then fills
+the effort levels and whether thinking can be turned off from its [model
+file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels).
+A request that names no level goes out as before, without a `thinking` field;
+only a row that reports adaptive thinking makes it the default.
+
+**Upgrading: update `llm-router` together with this worker.** Whether thinking
+can be turned off is no longer guessed from the model id here. With a router
+that does not have the model file yet, a model listed without `capabilities`
+offers no effort levels, and `off` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku
+5.5 is sent as adaptive thinking at `low`, with a warning, instead of turning
+thinking off.
 
 The API does not publish pricing, so that is the one hand-maintained table:
 [`src/curated.rs`](src/curated.rs), USD per MTok keyed by base model id
@@ -134,10 +152,10 @@ research preview with the `fast-mode-2026-02-01` beta header (an account
 without fast-mode access is refused and falls back to standard). The catalog
 advertises it as a `speeds` tier with its card (2x the standard price on
 every token class). A response that reports `usage.speed: "fast"` is
-priced on that card. A 429 (fast mode has its own rate limit) or a 400/403
-about the speed is retried once without `speed`, with a warning; the log line
-carries Anthropic's reason. Any other model runs at standard speed with a
-warning.
+priced on that card. A 429 (fast mode has its own rate limit; a usage limit
+is not retried, see Notes) or a 400/403 about the speed is retried once
+without `speed`, with a warning; the log line carries Anthropic's reason.
+Any other model runs at standard speed with a warning.
 
 ## Notes
 
@@ -173,6 +191,15 @@ warning.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited`, 413/context →
   `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`.
   The worker never retries — the router owns retry policy.
+- **Usage limits:** Anthropic answers a subscription account's used-up plan
+  with a 429 whose `anthropic-ratelimit-unified-status` header is `rejected`;
+  this provider sees it when `api_url` points at a gateway that passes those
+  `anthropic-ratelimit-unified-*` headers through. That 429 stays
+  `rate_limited` but carries `error_details {usage_limit, window?,
+  resets_at_ms?}` from the unified headers, so the router does not retry it
+  (see llm-router's README). On a fast-mode request it is not retried at
+  standard speed either. Any other 429 stays a plain, retried
+  `rate_limited`.
 - **Credentials:** resolved per request via `router::provider::resolve`
   (config slice → `ANTHROPIC_API_KEY` on the router → none). Both `api_key`
   (x-api-key) and `oauth` (Bearer) shapes work; v1 performs no OAuth refresh.
