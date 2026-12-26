@@ -129,15 +129,27 @@ pub enum IdeError {
 }
 
 impl IdeError {
-    /// For a text that is no address, with the code the worker has for it. The
-    /// worker never sees that text, which can be a login.
-    pub fn no_address() -> Self {
+    /// For `text` that is no address, with the code the worker has for it. It
+    /// never sees the text, which can be a login, and nor does the sentence.
+    pub fn no_address(text: &str) -> Self {
+        let text = text.trim();
+        let begins = |with: &str| {
+            let start = text.get(..with.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(with))
+        };
+        let drive =
+            text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic();
+        let message = if begins("http://") {
+            "http is not encrypted: use the https address of the repository"
+        } else if drive || text.starts_with(['/', '.', '~', '\\']) || begins("file:") {
+            "that is a folder on this computer: open it instead of cloning it"
+        } else {
+            "that is not an address a repository can be cloned from. Use one with https or ssh, \
+             git@host:path, or owner/name for GitHub"
+        };
         Self::Refused {
             code: "S210".into(),
-            message: "that is not an address a repository can be cloned from. Use one with https \
-                      or ssh, git@host:path, or owner/name for GitHub. Open a folder on this computer \
-                      instead of cloning it"
-                .into(),
+            message: message.into(),
         }
     }
 
@@ -338,6 +350,27 @@ mod tests {
         });
         let read: CloneStatus = serde_json::from_value(from_the_worker.clone()).unwrap();
         assert_eq!(json!(read), from_the_worker);
+    }
+
+    #[test]
+    fn a_text_that_is_no_address_is_told_what_to_do() {
+        for (text, part) in [
+            (
+                "http://example.com/acme/web?token=hunter2",
+                "use the https address",
+            ),
+            (" HTTP://example.com/web", "use the https address"),
+            ("~/web", "open it instead"),
+            (r"C:\work\hunter2", "open it instead"),
+            (r"\\server\web", "open it instead"),
+            ("file:///srv/hunter2", "open it instead"),
+            ("octocat:hunter2", "owner/name for GitHub"),
+            ("größe", "owner/name for GitHub"),
+            ("", "owner/name for GitHub"),
+        ] {
+            let told = IdeError::no_address(text).told("Cloning").to_string();
+            assert!(told.contains(part) && !told.contains("hunter2"), "{told}");
+        }
     }
 
     #[test]

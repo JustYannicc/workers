@@ -40,7 +40,7 @@ pub async fn clone(
     let stored = stored(deps).await?;
     // Part of what can't be read can be a login: it goes nowhere.
     let Some(address) = Address::read(&request.url) else {
-        return Err(IdeError::no_address().told(CLONING));
+        return Err(IdeError::no_address(&request.url).told(CLONING));
     };
     if let Some(project) = with_key(&stored, key) {
         check_same_repository(project, &address)?;
