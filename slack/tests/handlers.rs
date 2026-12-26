@@ -130,12 +130,27 @@ async fn whoever_is_asked_about_has_a_describer_that_only_reads() {
         fetch(Arc::default()),
     ));
     slack::functions::chat::register(&iii, &deps);
+    slack::functions::conversations::register(&iii, &deps);
+    slack::functions::files::register(&iii, &deps);
     slack::functions::reactions::register(&iii, &deps);
-    let asked = [
+    let asked: std::collections::BTreeSet<&str> = [
         "slack::chat::post-message",
+        "slack::chat::post-ephemeral",
+        "slack::chat::schedule-message",
+        "slack::chat::update",
+        "slack::chat::delete",
+        "slack::conversations::archive",
+        "slack::conversations::create",
+        "slack::conversations::invite",
+        "slack::conversations::join",
+        "slack::conversations::open",
+        "slack::conversations::set-purpose",
+        "slack::conversations::set-topic",
+        "slack::files::upload",
         "slack::reactions::add",
         "slack::reactions::remove",
-    ];
+    ]
+    .into();
     let mut all = std::collections::HashMap::new();
     let is_there = |all: &std::collections::HashMap<String, Value>, id: &str| {
         all.contains_key(id) && all.contains_key(&format!("{id}::describe"))
@@ -147,10 +162,13 @@ async fn whoever_is_asked_about_has_a_describer_that_only_reads() {
         all.insert(id.as_str().unwrap().to_string(), metadata);
     }
     iii.shutdown_async().await;
-    for id in asked {
+    for (id, metadata) in &all {
         let describer = format!("{id}::describe");
-        assert_eq!(all[id]["approval_describe"], json!(describer));
+        if !asked.contains(id.as_str()) {
+            assert!(metadata["approval_describe"].is_null(), "{id}");
+            continue;
+        }
+        assert_eq!(metadata["approval_describe"], json!(describer));
         assert_eq!(all[&describer]["read_only"], true, "{describer}");
     }
-    assert!(all["slack::reactions::get"]["approval_describe"].is_null());
 }

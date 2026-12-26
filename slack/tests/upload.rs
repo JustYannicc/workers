@@ -11,6 +11,7 @@ use serde_json::json;
 use slack::WorkerConfig;
 use slack::configuration::ConfigCell;
 use slack::functions::files::{UploadReq, upload};
+use slack::said::Call;
 use support::standin::{self, Request, Response, deps};
 
 #[tokio::test]
@@ -55,9 +56,9 @@ async fn a_config_change_mid_upload_does_not_split_it() {
         },
     ));
 
-    let req: UploadReq =
+    let call: Call<UploadReq> =
         serde_json::from_value(json!({ "filename": "a.txt", "content": "hello" })).unwrap();
-    let out = upload(&d, req).await.unwrap();
+    let out = upload(&d, call).await.unwrap();
     assert_eq!(out.file_id, "F1");
 
     let seen: Vec<_> = first

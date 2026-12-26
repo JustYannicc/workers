@@ -10,7 +10,11 @@ use serde_json::{Value, json};
 use slack::WorkerConfig;
 use slack::deps::Deps;
 use slack::functions::Routed;
-use slack::functions::chat::{POST_ID, PostMessageReq};
+use slack::functions::chat::{
+    DELETE_ID, DeleteReq, POST_ID, PostMessageReq, SCHEDULE_ID, ScheduleMessageReq,
+};
+use slack::functions::conversations::{INVITE_ID, InviteReq, SetTopicReq, TOPIC_ID};
+use slack::functions::files::{UPLOAD_ID, UploadReq, upload};
 use slack::functions::reactions::{ADD_ID, ReactionReq};
 use slack::said::{Asks, Call, Description, Held, describe, send};
 use support::standin::{self, Request, Response, StandIn, deps};
@@ -115,6 +119,8 @@ async fn an_answer_is_sent_as_it_was_described() {
         r#"Slack: answer the message "Shall we meet?" by "Ben" in the channel "general", in the workspace "Acme", as "ada": "Yes""#
     );
     assert_eq!(said.account.as_deref(), Some("Acme"));
+    let fields = serde_json::to_value(&said).unwrap();
+    assert!(fields.get("refused").is_none(), "{fields}");
     assert!(sent(&standin, "chat.postMessage").is_empty());
     post(&deps, &call).await.unwrap();
     assert_eq!(sent(&standin, "chat.postMessage"), [call]);
@@ -210,13 +216,15 @@ async fn what_the_line_refuses_is_not_sent() {
         json!({ "channel": "general", "text": "Hi" }),
         json!({ "channel": "C1", "text": "Hi", "new_field": 1 }),
     ] {
-        let line = ask(&deps, &call).await;
-        assert!(
-            line.ends_with("It is refused, whatever you answer."),
-            "{line}"
+        let said = line::<PostMessageReq>(&deps, POST_ID, &call).await;
+        let why = said.refused.unwrap();
+        assert_eq!(
+            said.summary,
+            format!("Slack: {POST_ID}. {why} It is refused, whatever you answer.")
         );
         let error = post(&deps, &call).await.unwrap_err();
         assert!(error.contains("refused: nothing was sent"), "{error}");
+        assert!(error.ends_with(&why), "{error}");
     }
     // A field the request has no place for would be dropped without a word.
     let call = json!({ "channel": "C1", "timestamp": "1.2", "name": "tada", "full": true });
@@ -357,6 +365,73 @@ async fn a_line_that_knew_less_does_not_stand_in_for_the_one_that_was_read() {
     assert!(sent(&standin, "chat.postMessage").is_empty());
 }
 
+/// Whoever made the call is told what to do instead, and nothing of what stood in it.
+#[tokio::test]
+async fn a_call_that_is_not_one_is_refused_without_its_words() {
+    let (standin, deps) = start(&acme()).await;
+    for call in [
+        json!({ "text": "Hi" }),
+        json!({ "channel": "C1", "text": { "launch": "plan" } }),
+        json!("launch plan"),
+    ] {
+        let said = line::<PostMessageReq>(&deps, POST_ID, &call).await;
+        let why = said.refused.unwrap();
+        assert!(why.contains("the function's request schema"), "{why}");
+        assert!(!why.contains("launch"), "{why}");
+    }
+    assert!(standin.requests().is_empty());
+}
+
+/// A line that is too long is a refusal for good only when Slack said everything in it.
+#[tokio::test]
+async fn a_line_that_is_too_long_is_told_as_refused_once_all_of_it_is_known() {
+    let slack = acme();
+    let (_standin, deps) = start(&slack).await;
+    let message = {
+        let mut slack = slack.lock().unwrap();
+        let channel = &mut slack["conversations.info"]["channel"];
+        channel["name"] = json!("c".repeat(80));
+        channel["is_private"] = json!(true);
+        channel["is_ext_shared"] = json!(true);
+        slack["conversations.replies"].take()
+    };
+    let too_long = |said: &Description| {
+        let line = &said.summary;
+        assert!(line.contains("characters too long"), "{line}");
+    };
+    // The message it answers can't be read.
+    let answer = json!({ "channel": "C1", "text": "word ".repeat(63), "thread_ts": "1.2" });
+    let said = line::<PostMessageReq>(&deps, POST_ID, &answer).await;
+    too_long(&said);
+    assert_eq!(said.refused, None);
+    slack.lock().unwrap()["conversations.replies"] = message;
+    let said = line::<PostMessageReq>(&deps, POST_ID, &answer).await;
+    too_long(&said);
+    let why = said.refused.unwrap();
+    assert!(why.contains("Shorten the text"), "{why}");
+}
+
+/// A name from before may be another one by now, and then the call may have a line.
+#[tokio::test]
+async fn a_line_that_is_too_long_with_a_slow_slack_is_not_told_as_refused() {
+    // It takes every connection and answers none.
+    let quiet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    slack::config::allow_loopback_api_base(true);
+    let deps = deps_at(&format!("http://{}", quiet.local_addr().unwrap()));
+    let route = Default::default();
+    let creds = slack::clients::slack::credentials(&deps, "test", &route);
+    let creds = creds.await.unwrap();
+    let info = json!({ "channel": { "id": "C1", "name": "c".repeat(80), "is_channel": true,
+        "is_private": true, "is_ext_shared": true } });
+    deps.said.names.learn(&creds, "conversations.info", &info);
+    let call = json!({ "channel": "C1", "text": format!("{}<!channel>", "word ".repeat(63)) });
+    let said = line::<PostMessageReq>(&deps, POST_ID, &call).await;
+    let line = &said.summary;
+    assert!(line.contains("characters too long"), "{line}");
+    assert_eq!(said.refused, None);
+    drop(quiet);
+}
+
 /// The card that says so may be the one that gets the yes.
 #[tokio::test]
 async fn a_card_that_refuses_is_not_sent_on_an_older_line() {
@@ -382,6 +457,54 @@ async fn a_card_that_refuses_is_not_sent_on_an_older_line() {
     let error = post(&deps, &call).await.unwrap_err();
     assert!(error.contains("not_described"), "{error}");
     assert!(sent(&standin, "chat.postMessage").is_empty());
+}
+
+/// A gate that waited longer may have shown it.
+#[tokio::test]
+async fn a_late_line_is_compared_with_and_never_used() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    deps.said.only_described();
+    let call = json!({ "channel": "C1", "text": "Hi" });
+    let mut info = slack.lock().unwrap()["conversations.info"].take();
+    let first = ask(&deps, &call).await;
+    assert!(first.contains("the conversation C1"), "{first}");
+    let route = Default::default();
+    let creds = slack::clients::slack::credentials(&deps, "test", &route);
+    let creds = creds.await.unwrap();
+    deps.said.names.learn(&creds, "conversations.info", &info);
+    // The name is the same whether Slack's answer is there already or not.
+    slack.lock().unwrap()["conversations.info"] = info.clone();
+    let held = Held {
+        arguments: call.clone(),
+        within_ms: Some(0),
+    };
+    let late = describe::<Routed<PostMessageReq>>(&deps, POST_ID, held).await;
+    assert!(late.summary.contains("general"), "{}", late.summary);
+    info["channel"]["name"] = json!("everybody");
+    slack.lock().unwrap()["conversations.info"] = info;
+    let error = post(&deps, &call).await.unwrap_err();
+    assert!(error.contains("changed: nothing was sent"), "{error}");
+    assert!(sent(&standin, "chat.postMessage").is_empty());
+}
+
+/// Slack may have posted the first part of it before.
+#[tokio::test]
+async fn a_long_text_that_meets_a_limit_may_have_gone_out() {
+    for (long, said) in [
+        (4_000, "limited: nothing was sent"),
+        (4_001, "outcome_unknown"),
+    ] {
+        let left = Arc::new(Mutex::new(0));
+        let (_standin, deps) = start_limited("chat.postMessage", 40, &left).await;
+        let call = json!({ "channel": "C1", "text": "x".repeat(long) });
+        ask(&deps, &call).await;
+        *left.lock().unwrap() = 1;
+        let error = post(&deps, &call).await.unwrap_err();
+        assert!(error.contains(said), "{long}: {error}");
+        // Only what surely didn't go out keeps its line.
+        assert_eq!(post(&deps, &call).await.is_ok(), long == 4_000);
+    }
 }
 
 /// The older card may be the one that gets the yes.
@@ -470,4 +593,188 @@ async fn a_limit_of_slacks_is_no_change_and_leaves_the_line() {
                 .contains("not_described")
         );
     }
+}
+
+#[tokio::test]
+async fn the_message_that_was_shown_is_the_one_that_goes() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    slack.lock().unwrap()["chat.delete"] = json!({ "ok": true });
+    let call = json!({ "channel": "C1", "ts": "1.2" });
+    let run = || run::<DeleteReq>(&deps, DELETE_ID, "chat.delete", &call);
+    line::<DeleteReq>(&deps, DELETE_ID, &call).await;
+    slack.lock().unwrap()["conversations.replies"]["messages"][0]["edited"] = json!({ "ts": "2" });
+    assert!(run().await.unwrap_err().contains("was changed"));
+    assert!(sent(&standin, "chat.delete").is_empty());
+    let said = line::<DeleteReq>(&deps, DELETE_ID, &call).await.summary;
+    assert!(said.starts_with(r#"Slack: delete for good the message "Shall we meet?" by "Ben""#));
+    run().await.unwrap();
+    assert_eq!(sent(&standin, "chat.delete"), std::slice::from_ref(&call));
+}
+
+#[tokio::test]
+async fn a_topic_is_written_over_only_while_it_is_the_one_that_was_shown() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    {
+        let mut slack = slack.lock().unwrap();
+        slack["conversations.info"]["channel"]["topic"] = json!({ "value": "Old" });
+        slack["conversations.setTopic"] = json!({ "ok": true });
+    }
+    let call = json!({ "channel": "C1", "topic": "New" });
+    let run = || run::<SetTopicReq>(&deps, TOPIC_ID, "conversations.setTopic", &call);
+    let said = line::<SetTopicReq>(&deps, TOPIC_ID, &call).await.summary;
+    assert!(said.ends_with(r#"in place of "Old": "New""#), "{said}");
+    slack.lock().unwrap()["conversations.info"]["channel"]["topic"]["value"] = json!("Newer");
+    assert!(
+        run()
+            .await
+            .unwrap_err()
+            .contains("what it writes over was changed")
+    );
+    line::<SetTopicReq>(&deps, TOPIC_ID, &call).await;
+    run().await.unwrap();
+    assert_eq!(
+        sent(&standin, "conversations.setTopic"),
+        std::slice::from_ref(&call)
+    );
+}
+
+#[tokio::test]
+async fn whoever_was_named_is_whoever_is_let_in() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    slack.lock().unwrap()["conversations.invite"] = json!({ "ok": true });
+    let call = json!({ "channel": "C1", "users": "U1" });
+    line::<InviteReq>(&deps, INVITE_ID, &call).await;
+    slack.lock().unwrap()["users.info"]["user"]["is_restricted"] = json!(true);
+    let error = run::<InviteReq>(&deps, INVITE_ID, "conversations.invite", &call).await;
+    assert!(error.unwrap_err().contains("another name or standing"));
+    assert!(sent(&standin, "conversations.invite").is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_is_checked_before_any_of_it_leaves() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    let call = json!({ "filename": "a.txt", "content": "hello", "channel_id": "C1" });
+    let held = || Held {
+        arguments: call.clone(),
+        within_ms: None,
+    };
+    let said = describe::<UploadReq>(&deps, UPLOAD_ID, held())
+        .await
+        .summary;
+    assert!(
+        said.starts_with(r#"Slack: upload the file "a.txt" (5 bytes) to the channel "general""#)
+    );
+    slack.lock().unwrap()["conversations.info"]["channel"]["is_ext_shared"] = json!(true);
+    let call: Call<UploadReq> = serde_json::from_value(call.clone()).unwrap();
+    let error = upload(&deps, call).await.unwrap_err().to_string();
+    assert!(error.contains("changed: nothing was sent"), "{error}");
+    assert!(
+        !standin
+            .requests()
+            .iter()
+            .any(|request| method(request).starts_with("files."))
+    );
+}
+
+/// A stand-in for the three steps of an upload; `before` runs with each request.
+async fn start_uploads<F>(slack: &Slack, before: F) -> (StandIn, Deps)
+where
+    F: Fn(&Slack, &str) -> Option<Response> + Send + Sync + 'static,
+{
+    let slack = slack.clone();
+    let standin = standin::start(move |request| {
+        if let Some(answer) = before(&slack, method(request)) {
+            return answer;
+        }
+        let host = request.header("host").unwrap_or_default();
+        match method(request) {
+            "files.getUploadURLExternal" => Response::json(json!({ "ok": true, "file_id": "F1",
+                "upload_url": format!("http://{host}/upload") })),
+            "/upload" => Response::bytes(b"OK".to_vec()),
+            "files.completeUploadExternal" => Response::json(json!({ "ok": true })),
+            name => Response::json(slack.lock().unwrap()[name].clone()),
+        }
+    })
+    .await;
+    let deps = deps_at(&standin.origin);
+    deps.said.only_described();
+    (standin, deps)
+}
+
+async fn uploads(deps: &Deps, call: &Value) -> Result<(), String> {
+    let call: Call<UploadReq> = serde_json::from_value(call.clone()).unwrap();
+    let sent = upload(deps, call).await;
+    sent.map(|_| ()).map_err(|error| error.to_string())
+}
+
+async fn ask_upload(deps: &Deps, call: &Value) {
+    let held = Held {
+        arguments: call.clone(),
+        within_ms: None,
+    };
+    describe::<UploadReq>(deps, UPLOAD_ID, held).await;
+}
+
+fn finished(standin: &StandIn) -> usize {
+    let requests = standin.requests();
+    let last = |request: &&Request| method(request) == "files.completeUploadExternal";
+    requests.iter().filter(last).count()
+}
+
+/// The upload itself may take long, and only its last step shows the file.
+#[tokio::test]
+async fn an_upload_is_compared_again_before_anybody_sees_it() {
+    let call = json!({ "filename": "a.txt", "content": "hello", "channel_id": "C1" });
+    let (standin, deps) = start_uploads(&acme(), |slack, name| {
+        if name == "/upload" {
+            slack.lock().unwrap()["conversations.info"]["channel"]["is_ext_shared"] = json!(true);
+        }
+        None
+    })
+    .await;
+    ask_upload(&deps, &call).await;
+    let error = uploads(&deps, &call).await.unwrap_err();
+    assert!(error.contains("changed: nothing was sent"), "{error}");
+    assert_eq!(finished(&standin), 0);
+}
+
+#[tokio::test]
+async fn a_limit_on_the_first_step_of_an_upload_leaves_the_line() {
+    let call = json!({ "filename": "a.txt", "content": "hello", "channel_id": "C1" });
+    let left = Arc::new(Mutex::new(1));
+    let (standin, deps) = start_uploads(&acme(), move |_, name| {
+        let mut left = left.lock().unwrap();
+        if name == "files.getUploadURLExternal" && *left > 0 {
+            *left -= 1;
+            return Some(too_many(40));
+        }
+        None
+    })
+    .await;
+    ask_upload(&deps, &call).await;
+    let error = uploads(&deps, &call).await.unwrap_err();
+    assert!(error.contains("limited: nothing was sent"), "{error}");
+    uploads(&deps, &call).await.unwrap();
+    assert_eq!(finished(&standin), 1);
+    let error = uploads(&deps, &call).await.unwrap_err();
+    assert!(error.contains("not_described"), "{error}");
+}
+
+#[tokio::test]
+async fn a_lost_answer_says_where_to_look_for_this_very_call() {
+    let slack = acme();
+    let (_standin, deps) = start(&slack).await;
+    slack.lock().unwrap()["chat.scheduleMessage"] = json!(502);
+    let call = json!({ "channel": "C1", "text": "Hi", "post_at": 1_798_362_000 });
+    let later = run::<ScheduleMessageReq>(&deps, SCHEDULE_ID, "chat.scheduleMessage", &call).await;
+    let later = later.unwrap_err();
+    assert!(later.contains("outcome_unknown"), "{later}");
+    assert!(later.contains("Ask the person to look in Slack"), "{later}");
+    // It isn't there before its time.
+    assert!(!later.contains("conversations::history"), "{later}");
+    assert!(!later.contains("slack::call"), "{later}");
 }

@@ -221,21 +221,31 @@ pub async fn ask_with(
 }
 
 /// [`ask_with`] for something that others see: when Slack's answer to it is
-/// lost, the error says that it may have happened, and is no invitation to do it
-/// again.
+/// lost, the error says that it may have happened, and `where_to_look` before
+/// anybody does it again.
 pub async fn send_with(
     deps: &Deps,
     creds: &Credentials,
     method: &str,
     params: Value,
+    where_to_look: &str,
 ) -> Result<Value, Failed> {
     let sent = ask_with(deps, creds, method, params).await;
     sent.map_err(|failed| match failed {
-        Failed::Unknown(why) => Failed::Unknown(format!(
-            "slack {method} outcome_unknown: nobody knows whether Slack did it, because its answer didn't come ({why}). Don't call this again before you looked: read the conversation with slack::conversations::history, or its thread with slack::conversations::replies."
-        )),
+        Failed::Unknown(why) => lost(
+            method,
+            &format!("its answer didn't come: {why}"),
+            where_to_look,
+        ),
         failed => failed,
     })
+}
+
+/// Nobody knows what came of it, and `why`.
+pub fn lost(method: &str, why: &str, where_to_look: &str) -> Failed {
+    Failed::Unknown(format!(
+        "slack {method} outcome_unknown: nobody knows whether Slack did it ({why}). {where_to_look}"
+    ))
 }
 
 /// Call a Slack method for a typed function, sent as [`credentials`] chooses.
@@ -399,7 +409,8 @@ async fn post(
             .unwrap_or("unknown_error");
         let why = format!("slack {method} failed: {err}");
         return Err(match MAYBE_DONE.contains(&err) {
-            _ if err == "ratelimited" => Failed::Limited { wait, why },
+            // The documentation has both.
+            _ if matches!(err, "ratelimited" | "rate_limited") => Failed::Limited { wait, why },
             true => Failed::Unknown(why),
             false => Failed::Not(why),
         });

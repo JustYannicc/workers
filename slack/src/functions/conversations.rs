@@ -8,7 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::deps::Deps;
-use crate::slack_method;
+use crate::{said, slack_method};
+
+pub const CREATE_ID: &str = "slack::conversations::create";
+pub const INVITE_ID: &str = "slack::conversations::invite";
+pub const JOIN_ID: &str = "slack::conversations::join";
+pub const OPEN_ID: &str = "slack::conversations::open";
+pub const TOPIC_ID: &str = "slack::conversations::set-topic";
+pub const PURPOSE_ID: &str = "slack::conversations::set-purpose";
+pub const ARCHIVE_ID: &str = "slack::conversations::archive";
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct ListReq {
@@ -126,59 +134,10 @@ slack_method!(
     RepliesReq
 );
 slack_method!(
-    create,
-    "slack::conversations::create",
-    "conversations.create",
-    "Create a channel.",
-    CreateReq
-);
-slack_method!(
-    invite,
-    "slack::conversations::invite",
-    "conversations.invite",
-    "Invite users to a channel.",
-    InviteReq
-);
-slack_method!(
-    join,
-    "slack::conversations::join",
-    "conversations.join",
-    "Join a public channel.",
-    ChannelReq
-);
-slack_method!(
     members,
     "slack::conversations::members",
     "conversations.members",
     "List member ids of a conversation.",
-    ChannelReq
-);
-slack_method!(
-    open,
-    "slack::conversations::open",
-    "conversations.open",
-    "Open a direct message (DM) or group DM channel with users.",
-    OpenReq
-);
-slack_method!(
-    set_topic,
-    "slack::conversations::set-topic",
-    "conversations.setTopic",
-    "Set a channel topic.",
-    SetTopicReq
-);
-slack_method!(
-    set_purpose,
-    "slack::conversations::set-purpose",
-    "conversations.setPurpose",
-    "Set a channel purpose.",
-    SetPurposeReq
-);
-slack_method!(
-    archive,
-    "slack::conversations::archive",
-    "conversations.archive",
-    "Archive a channel.",
     ChannelReq
 );
 
@@ -187,12 +146,54 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     info(iii, deps);
     history(iii, deps);
     replies(iii, deps);
-    create(iii, deps);
-    invite(iii, deps);
-    join(iii, deps);
+    said::register::<CreateReq>(
+        iii,
+        deps,
+        CREATE_ID,
+        "conversations.create",
+        "Create a channel.",
+    );
+    said::register::<InviteReq>(
+        iii,
+        deps,
+        INVITE_ID,
+        "conversations.invite",
+        "Invite users to a channel.",
+    );
+    said::register::<ChannelReq>(
+        iii,
+        deps,
+        JOIN_ID,
+        "conversations.join",
+        "Join a public channel.",
+    );
     members(iii, deps);
-    open(iii, deps);
-    set_topic(iii, deps);
-    set_purpose(iii, deps);
-    archive(iii, deps);
+    said::register::<OpenReq>(
+        iii,
+        deps,
+        OPEN_ID,
+        "conversations.open",
+        "Open a direct message (DM) or group DM channel with users.",
+    );
+    said::register::<SetTopicReq>(
+        iii,
+        deps,
+        TOPIC_ID,
+        "conversations.setTopic",
+        "Set a channel topic.",
+    );
+    said::register::<SetPurposeReq>(
+        iii,
+        deps,
+        PURPOSE_ID,
+        "conversations.setPurpose",
+        "Set a channel purpose.",
+    );
+    said::register::<ChannelReq>(
+        iii,
+        deps,
+        ARCHIVE_ID,
+        "conversations.archive",
+        "Archive a channel.",
+    );
 }

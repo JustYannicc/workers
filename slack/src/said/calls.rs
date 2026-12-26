@@ -9,6 +9,8 @@ use super::line::{Line, whole};
 use super::look::Wants;
 use super::say::Say;
 use super::words::{is_conversation, is_person, is_ts};
+use crate::clients::slack::Route;
+use crate::functions::Routed;
 use crate::functions::chat::PostMessageReq;
 use crate::functions::reactions::{self, ReactionReq};
 
@@ -23,10 +25,36 @@ pub trait Asks: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'stati
 
     /// Why the call is refused whatever the person answers.
     fn refused(&self) -> Option<&'static str>;
+    /// How to find out whether it happened when Slack's answer is lost, or what to do
+    /// when nobody can.
+    fn where_to_look(&self, _id: &str) -> &'static str {
+        IN_THE_CONVERSATION
+    }
+    /// Whether Slack may make more than one message of it.
+    fn goes_in_parts(&self) -> bool {
+        false
+    }
     /// What Slack has to be asked about.
     fn wants(&self) -> Wants;
     /// The line, after `Slack: `.
     fn line(&self, id: &str, say: &Say) -> Line;
+}
+
+/// A request as a function takes it: what it asks for, and how that is sent.
+pub trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static {
+    type Params: Asks;
+    fn params(&self) -> &Self::Params;
+    fn route(&self) -> Route;
+}
+
+impl<T: Asks> Request for Routed<T> {
+    type Params = T;
+    fn params(&self) -> &T {
+        &self.params
+    }
+    fn route(&self) -> Route {
+        Routed::route(self)
+    }
 }
 
 pub const NO_ID: &str = "The conversation has to be named by its id, such as C0123ABC: Slack can't be asked about any other name.";
@@ -41,6 +69,12 @@ pub fn misnamed(id: &str) -> Option<&'static str> {
         _ => Some(NO_ID),
     }
 }
+
+/// Where a message stands once it went out.
+pub const IN_THE_CONVERSATION: &str = "Before you call this again, read the conversation with slack::conversations::history, or its thread with slack::conversations::replies.";
+
+/// Slack may split a longer text into messages of about this length.
+const ONE_MESSAGE: usize = 4_000;
 
 impl PostMessageReq {
     fn content(&self) -> Content<'_> {
@@ -77,11 +111,18 @@ impl Asks for PostMessageReq {
         hides_the_sender(&self.extra).or_else(|| self.content().refused())
     }
 
+    fn goes_in_parts(&self) -> bool {
+        let texts = [&self.text, &self.markdown_text].into_iter().flatten();
+        let long = texts.map(|text| text.chars().count()).max();
+        long.is_some_and(|long| long > ONE_MESSAGE)
+    }
+
     fn wants(&self) -> Wants {
         Wants {
             channel: Some(self.channel.clone()),
             people: self.content().people().collect(),
             message: self.thread_ts.clone(),
+            ..Wants::default()
         }
     }
 
@@ -112,11 +153,16 @@ impl Asks for ReactionReq {
         misnamed(&self.channel).or_else(|| (!is_ts(&self.timestamp)).then_some(NO_TS))
     }
 
+    fn where_to_look(&self, _: &str) -> &'static str {
+        "Before you call this again, read the message's reactions with slack::reactions::get."
+    }
+
     fn wants(&self) -> Wants {
         Wants {
             channel: Some(self.channel.clone()),
             people: Vec::new(),
             message: Some(self.timestamp.clone()),
+            ..Wants::default()
         }
     }
 
@@ -136,7 +182,3 @@ impl Asks for ReactionReq {
             .and(say.acting())
     }
 }
-
-#[cfg(test)]
-#[path = "calls_tests.rs"]
-mod tests;

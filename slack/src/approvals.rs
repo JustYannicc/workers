@@ -19,6 +19,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(400);
 
 /// Room for the arguments in one block; Slack refuses a longer one.
 const MAX_DETAIL: usize = 2_500;
+/// As much as is shown of the line that says what a call does.
+const MAX_SUMMARY: usize = 257;
 
 /// Ask in the thread. A sub-agent's call is asked for in the thread of the
 /// session it works for.
@@ -27,7 +29,7 @@ pub async fn ask(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> 
         return Ok(());
     };
     let token = &rec.function_call_id;
-    let (head, detail) = (question(rec), detail(rec.arguments_excerpt.as_ref()));
+    let (head, detail) = (question(rec), content(rec));
     // The card is what the thread waits for now.
     progress::pause(deps, &session_id, None).await;
     let resp = slack::call(
@@ -270,6 +272,18 @@ fn question(rec: &PendingApprovalRecord) -> String {
     }
 }
 
+/// What the call does in words, when somebody said it, and its arguments.
+fn content(rec: &PendingApprovalRecord) -> String {
+    let arguments = detail(rec.arguments_excerpt.as_ref());
+    let summary = rec.summary.as_deref().unwrap_or_default();
+    let summary: String = summary.chars().take(MAX_SUMMARY).collect();
+    match (summary.trim(), arguments.as_str()) {
+        ("", _) => arguments,
+        (summary, "") => summary.to_string(),
+        (summary, arguments) => format!("{summary}\n\n{arguments}"),
+    }
+}
+
 /// The arguments, one a line, without the empty ones and the folder scope the
 /// harness puts on every call. A line of a value that has several is indented, so
 /// a value cannot pass for another argument.
@@ -343,6 +357,20 @@ mod tests {
         let access =
             json!({ "access_request": { "requested_root": "/etc", "error_code": "S215" } });
         assert_eq!(question(&held(access)), "*Let `shell::exec` into `/etc`?*");
+    }
+
+    #[test]
+    fn what_a_call_does_stands_before_its_arguments() {
+        let args = json!({ "channel": "C1" });
+        let rec = held(json!({ "arguments_excerpt": args, "summary": "Slack: join \"general\"" }));
+        assert_eq!(content(&rec), "Slack: join \"general\"\n\nchannel: C1");
+        assert_eq!(
+            content(&held(json!({ "arguments_excerpt": args }))),
+            "channel: C1"
+        );
+        assert_eq!(content(&held(json!({ "summary": "Join" }))), "Join");
+        let long = held(json!({ "summary": "é".repeat(9_000) }));
+        assert_eq!(content(&long).chars().count(), MAX_SUMMARY);
     }
 
     #[test]
