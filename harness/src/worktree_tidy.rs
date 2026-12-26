@@ -281,7 +281,7 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
     // The person can turn it off, or ask for other days, while it runs.
     let still_wanted = async || deps.cfg().await.worktrees.tidy_after_days == Some(days);
     let mut turns = LocalTurns::read(deps).await?;
-    for main in repositories(deps, &folders).await?.values() {
+    for main in repositories(deps, &folders, report).await?.values() {
         if !still_wanted().await {
             return Ok(());
         }
@@ -341,6 +341,11 @@ fn would_lose(error: &Error) -> Option<&str> {
     }
 }
 
+/// Whether the IDE worker found no such folder.
+fn is_gone(error: &Error) -> bool {
+    matches!(error, Error::Remote { code, .. } if code == "S211")
+}
+
 /// Whether `folder` is `worktree` or in it, compared as the IDE worker does:
 /// without links, and in lower case, as two spellings are the same folder on
 /// many disks.
@@ -380,14 +385,21 @@ async fn claim(
 async fn repositories(
     deps: &Deps,
     folders: &BTreeSet<String>,
+    report: &mut Report,
 ) -> Result<BTreeMap<String, String>, HarnessError> {
     let mut found = BTreeMap::new();
     for folder in folders {
         let git = match chat_folders::rev_parse(deps, folder).await {
             Ok(Some(git)) => git,
             Err(error) if absent(&error) => return Err(HarnessError::Dependency(reason(&error))),
-            // In no repository, or a folder that is gone.
-            Ok(None) | Err(_) => continue,
+            // In no repository.
+            Ok(None) => continue,
+            Err(error) if is_gone(&error) => continue,
+            // What is wrong with one folder leaves the others alone.
+            Err(error) => {
+                report.fail(reason(&error));
+                continue;
+            }
         };
         if let Some(common) = git.lines().nth(1) {
             let main = common.strip_suffix("/.git").unwrap_or(folder);

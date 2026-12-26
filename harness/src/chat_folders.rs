@@ -52,7 +52,8 @@ pub(crate) fn reason(error: &Error) -> String {
 
 /// Four lines of git's about the checkout `folder` is in: its top, the folder
 /// all worktrees share (`.git`), its own one, and `folder` below the top.
-/// `None` in no repository.
+/// `None` where there is no checkout. When git took too long, or did not say why
+/// in those words, that is an error.
 pub(crate) async fn rev_parse(deps: &Deps, folder: &str) -> Result<Option<String>, Error> {
     let git = json!({
         "command": "git",
@@ -60,10 +61,28 @@ pub(crate) async fn rev_parse(deps: &Deps, folder: &str) -> Result<Option<String
             "--git-dir", "--show-prefix"],
         "cwd": folder,
         "timeout_ms": CALL_TIMEOUT_MS / 2,
+        // What it says is read below.
+        "env": { "LC_ALL": "C" },
     });
     let read = call(deps, EXEC_FN, git, CALL_TIMEOUT_MS).await?;
-    let ok = read["exit_code"] == json!(0);
-    Ok(read["stdout"].as_str().filter(|_| ok).map(str::to_string))
+    if read["exit_code"] == json!(0) {
+        return Ok(read["stdout"].as_str().map(str::to_string));
+    }
+    let said = read["stderr"].as_str().unwrap_or_default();
+    let no_checkout = ["not a git repository", "must be run in a work tree"];
+    if no_checkout.iter().any(|words| said.contains(words)) {
+        return Ok(None);
+    }
+    let why = match said.lines().next() {
+        _ if read["timed_out"] == json!(true) => "it took too long",
+        Some(line) => line,
+        None => "it ended without a word",
+    };
+    Err(Error::Remote {
+        code: "git_failed".into(),
+        message: format!("git could not look at {folder}: {why}"),
+        stacktrace: None,
+    })
 }
 
 /// When a session was archived, by its metadata (epoch ms).

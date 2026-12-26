@@ -273,6 +273,44 @@ async fn a_failed_sweep_is_reported_and_not_tried_again_today() {
     assert_eq!(yard.run(NOW + HOUR_MS).await, Report::default());
 }
 
+// Prevents: a day on which nothing was cleaned up and no line says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_git_does_not_answer_for_is_reported() {
+    let slow = json!({ "exit_code": null, "stdout": "", "stderr": "", "timed_out": true });
+    let owned = "fatal: detected dubious ownership in repository at '/w/shop'\nTo add an exception";
+    let owned = json!({ "exit_code": 128, "stdout": "", "stderr": owned });
+    let cases = [
+        (None, ""),
+        (Some(slow), "/w/shop: it took too long"),
+        (Some(owned), "dubious ownership"),
+    ];
+    for (answer, why) in cases {
+        let yard = Yard::new().await;
+        yard.stack.data.lock().unwrap().answers.remove(EXEC_FN);
+        if let Some(answer) = answer {
+            yard.answer(EXEC_FN, answer);
+        }
+        let report = yard.run(NOW).await;
+        let error = report.error.unwrap();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(report.repositories, 0);
+        assert!(yard.swept().is_empty());
+    }
+    // In no repository: nothing to say.
+    let yard = Yard::new().await;
+    let none = "fatal: not a git repository (or any of the parent directories): .git";
+    let none = json!({ "exit_code": 128, "stdout": "", "stderr": none });
+    yard.answer(EXEC_FN, none);
+    assert_eq!(yard.run(NOW).await, Report::default());
+    let answer = |code: &str| Error::Remote {
+        code: code.into(),
+        message: "cwd not found: /w/shop".into(),
+        stacktrace: None,
+    };
+    assert!(is_gone(&answer("S211")));
+    assert!(!is_gone(&answer("S210")) && !is_gone(&answer("S215")));
+}
+
 /// Off, the cron run asks nobody anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_happens_until_the_person_turns_it_on() {
