@@ -1,5 +1,5 @@
-//! Tests that need restic run when `TEST_RESTIC` holds its absolute path, and
-//! pass without checking anything when it is unset.
+//! The ignored tests need `TEST_RESTIC`, the absolute path of restic. CI runs
+//! them with `cargo test -- --ignored`.
 use backup::{
     Host, Settings, Status,
     keys::{self, Credentials},
@@ -9,6 +9,13 @@ use backup::{
 use rusqlite::Connection;
 use std::{collections::BTreeMap, env, fs, time::Instant};
 use tempfile::TempDir;
+
+fn real_restic() {
+    assert!(
+        env::var_os("TEST_RESTIC").is_some(),
+        "set TEST_RESTIC to the path of restic"
+    );
+}
 
 fn fixture() -> (TempDir, Host) {
     let dir = tempfile::tempdir().unwrap();
@@ -282,10 +289,9 @@ fn db_write(data: &std::path::Path) {
 }
 
 #[test]
+#[ignore = "needs restic in TEST_RESTIC"]
 fn restic_rehearsal_is_isolated_and_rejects_a_wrong_password() {
-    if env::var_os("TEST_RESTIC").is_none() {
-        return;
-    }
+    real_restic();
     let (_dir, host) = fixture();
     let auth = Credentials {
         password: "fixture".into(),
@@ -378,11 +384,10 @@ fn stale_or_concurrent_checkpoint_cannot_replace_a_preparation() {
 }
 
 #[test]
+#[ignore = "needs restic in TEST_RESTIC"]
 fn coordinated_restore_keeps_checkpoint_and_does_not_reuse_it() {
     use backup::restic::Mode;
-    if env::var_os("TEST_RESTIC").is_none() {
-        return;
-    }
+    real_restic();
     let (_dir, host) = fixture();
     let auth = Credentials {
         password: "fixture".into(),
@@ -482,11 +487,10 @@ fn leftovers_of_a_killed_run_are_swept_and_nothing_else_is() {
 }
 
 #[test]
+#[ignore = "needs restic in TEST_RESTIC"]
 fn a_lock_left_by_a_killed_restic_does_not_block_the_next_run() {
     use std::process::{Command, Stdio};
-    if env::var_os("TEST_RESTIC").is_none() {
-        return;
-    }
+    real_restic();
     let (_dir, host) = fixture();
     let auth = Credentials {
         password: "fixture".into(),
@@ -541,11 +545,10 @@ fn a_lock_left_by_a_killed_restic_does_not_block_the_next_run() {
 }
 
 #[test]
+#[ignore = "needs restic in TEST_RESTIC"]
 fn retention_is_one_series_per_kind_and_keeps_no_unverified_snapshot() {
     use std::process::Command;
-    if env::var_os("TEST_RESTIC").is_none() {
-        return;
-    }
+    real_restic();
     let (dir, host) = fixture();
     let auth = Credentials {
         password: "fixture".into(),
@@ -717,10 +720,9 @@ fn an_object_replaced_during_the_copy_keeps_its_data() {
 }
 
 #[test]
+#[ignore = "needs restic in TEST_RESTIC"]
 fn damage_that_the_cache_would_hide_fails_the_restore_check() {
-    if env::var_os("TEST_RESTIC").is_none() {
-        return;
-    }
+    real_restic();
     let (_dir, host) = fixture();
     // Without contents, the repository holds nothing but directory listings.
     fs::write(host.project.join("worker-compose.yaml"), "").unwrap();

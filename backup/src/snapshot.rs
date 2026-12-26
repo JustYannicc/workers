@@ -1,12 +1,18 @@
 //! The staged copy: how it is made, completed after a stop, checked and removed.
-use crate::{Host, ensure_running, now, save};
+use crate::{
+    Host, ensure_running,
+    fault::{Explain, fault},
+    now, save,
+};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 use std::{fs, path::Path, time::Instant};
 use walkdir::WalkDir;
 
 mod copy;
-use copy::{OBJECTS, Source, broken_objects, check_links, copy_tree, is_sqlite, repair_objects};
+use copy::{
+    OBJECTS, Source, below, broken_objects, check_links, copy_tree, is_sqlite, repair_objects,
+};
 
 /// How long a preparation waits for the checkpoint, in seconds.
 const PREPARED: u64 = 1800;
@@ -14,6 +20,12 @@ const PREPARED: u64 = 1800;
 // Called by the same executable after a graceful stop, before any writer
 // restarts. A failed capture cannot publish half of a new state/queue pair.
 pub fn checkpoint(host: &Host) -> Result<()> {
+    capture(host).explain("CHECKPOINT_FAILED", || {
+        "cannot take the checkpoint; check the free space and owner of BACKUP_HOME, then call backup::prepare again before the next stop".into()
+    })
+}
+
+fn capture(host: &Host) -> Result<()> {
     let _lock = host.lock()?;
     let start = Instant::now();
     let marker = host.home.join("armed");
@@ -26,7 +38,10 @@ pub fn checkpoint(host: &Host) -> Result<()> {
         id.len() == 64
             && id == status.snapshot
             && (prepared..=prepared.saturating_add(PREPARED)).contains(&now()),
-        "stale backup preparation"
+        fault(
+            "STALE_PREPARATION",
+            "the backup was prepared more than 30 minutes ago or a newer one exists; call backup::prepare again"
+        )
     );
     fs::remove_file(marker)?;
     let scratch = tempfile::tempdir_in(&host.home)?;
@@ -46,7 +61,13 @@ pub fn checkpoint(host: &Host) -> Result<()> {
         &(id, now(), elapsed),
     )?;
     let target = host.home.join("staged/project/data");
-    ensure!(target.is_dir(), "missing prepared snapshot");
+    ensure!(
+        target.is_dir(),
+        fault(
+            "STALE_PREPARATION",
+            "the prepared copy is gone; call backup::prepare again"
+        )
+    );
     for name in ["state", "queue", "secrets"] {
         if target.join(name).is_dir() {
             fs::remove_dir_all(target.join(name))?;
@@ -64,6 +85,12 @@ pub fn checkpoint(host: &Host) -> Result<()> {
 
 /// Remove scratch copies left by a killed worker. Call with the lock held.
 pub fn sweep(host: &Host) -> Result<()> {
+    remove_scratch(host).explain("HOST_SETUP", || {
+        "cannot remove what an earlier run left in BACKUP_HOME; check its owner".into()
+    })
+}
+
+fn remove_scratch(host: &Host) -> Result<()> {
     for entry in fs::read_dir(&host.home)? {
         let entry = entry?;
         // The prefix tempfile gives every scratch directory and unsaved file.
@@ -88,7 +115,10 @@ fn separate(host: &Host) -> Result<()> {
             !home.starts_with(&source)
                 && !source.starts_with(&home)
                 && !source.starts_with(&host.home),
-            "backup directory overlaps configured source"
+            fault(
+                "SOURCE_OVERLAPS",
+                "a path in BACKUP_EXTRA and BACKUP_HOME lie inside each other; keep them apart"
+            )
         );
     }
     Ok(())
@@ -106,6 +136,12 @@ pub fn discard(host: &Host) -> Result<()> {
 }
 
 pub fn clear(host: &Host) -> Result<()> {
+    remove_copies(host).explain("HOST_SETUP", || {
+        "cannot remove the unencrypted copy in BACKUP_HOME; check its owner, or delete the folder `staged` there".into()
+    })
+}
+
+fn remove_copies(host: &Host) -> Result<()> {
     separate(host)?;
     for name in ["armed", "staged/checkpoint.json"] {
         let path = host.home.join(name);
@@ -125,7 +161,10 @@ pub fn clear(host: &Host) -> Result<()> {
 pub fn stage(host: &Host) -> Result<Vec<String>> {
     ensure!(
         !host.home.join("staged/checkpoint.json").try_exists()?,
-        "unfinished checkpoint"
+        fault(
+            "CHECKPOINT_WAITING",
+            "a checkpoint waits to be finished; call backup::finish, or discard it with `backup --disarm`"
+        )
     );
     let marker = host.home.join("armed");
     if marker.try_exists()? {
@@ -134,15 +173,23 @@ pub fn stage(host: &Host) -> Result<Vec<String>> {
         let (_, prepared): (String, u64) = serde_json::from_slice(&fs::read(&marker)?)?;
         ensure!(
             now() > prepared.saturating_add(PREPARED),
-            "waiting for a checkpoint"
+            fault(
+                "CHECKPOINT_WAITING",
+                "a prepared backup waits up to 30 minutes for `backup --checkpoint`; run that, or discard it with `backup --disarm`"
+            )
         );
         clear(host)?;
     }
     separate(host)?;
-    for path in host.extra.values() {
+    for (label, path) in &host.extra {
         // Configured exports are required. A disappeared mount must not
         // turn a partial snapshot into the latest verified backup.
-        ensure!(path.try_exists()?, "missing configured source");
+        let exists = path.try_exists().explain("SOURCE_UNREADABLE", || {
+            format!(
+                "cannot open the BACKUP_EXTRA path of `{label}`; check that the worker may read it"
+            )
+        })?;
+        ensure!(exists, missing(label));
     }
     let root = host.home.canonicalize()?.join("staged");
     if root.exists() {
@@ -167,7 +214,10 @@ pub fn stage(host: &Host) -> Result<Vec<String>> {
     }
     ensure!(
         root.join("project/worker-compose.yaml").is_file(),
-        "no Compose project"
+        fault(
+            "NO_PROJECT",
+            "there is no worker-compose.yaml in the project folder; start the worker with Compose, or in that folder"
+        )
     );
     // Only a graceful stop can supply a coherent state and queue pair.
     let left_out = copy_tree(
@@ -194,22 +244,37 @@ pub fn stage(host: &Host) -> Result<Vec<String>> {
         let holds_files = WalkDir::new(&target)
             .into_iter()
             .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_file()));
-        ensure!(holds_files, "empty configured source");
+        ensure!(holds_files, missing(label));
     }
     check_links(&root)?;
     Ok(left_out)
 }
 
+fn missing(label: &str) -> anyhow::Error {
+    fault(
+        "SOURCE_MISSING",
+        format!(
+            "the BACKUP_EXTRA path of `{label}` is missing or holds no file; check that it is mounted and that its export ran"
+        ),
+    )
+}
+
 pub fn validate(root: &Path) -> Result<()> {
-    ensure!(
-        root.join("project/worker-compose.yaml").is_file(),
-        "missing compose file"
-    );
+    let damaged = |path: &Path| {
+        fault(
+            "RESTORE_DAMAGED",
+            format!(
+                "{} is missing or damaged in the restored snapshot",
+                below(root, path)
+            ),
+        )
+    };
+    let compose = root.join("project/worker-compose.yaml");
+    ensure!(compose.is_file(), damaged(&compose));
     check_links(root)?;
-    ensure!(
-        broken_objects(&root.join("project/data").join(OBJECTS))?.is_empty(),
-        "stored object without data"
-    );
+    if let Some(object) = broken_objects(&root.join("project/data").join(OBJECTS))?.first() {
+        return Err(damaged(object));
+    }
     for entry in WalkDir::new(root) {
         ensure_running()?;
         let entry = entry?;
@@ -218,11 +283,14 @@ pub fn validate(root: &Path) -> Result<()> {
             && !p.starts_with(root.join("project/data/storage"))
             && is_sqlite(p)?
         {
-            let conn = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            ensure!(
-                conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok",
-                "restored SQLite check failed"
-            );
+            let check = || -> Result<String> {
+                let conn = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                Ok(conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?)
+            };
+            let result = check().explain("RESTORE_DAMAGED", || {
+                format!("cannot check the restored database {}; it is damaged, or has an index on a collation that only its program knows", below(root, p))
+            })?;
+            ensure!(result == "ok", damaged(p));
         }
     }
     Ok(())

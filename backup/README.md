@@ -5,7 +5,7 @@ Encrypted, incremental [restic](https://restic.net/) backups of a Compose projec
 ## Install
 
 ```bash
-iii call compose::add worker=backup worker=secrets
+iii call compose::add worker=backup worker=secrets worker=cron
 ```
 
 The worker needs a Unix host with restic 0.18.1 or newer on `PATH`, or its path in `BACKUP_RESTIC`. It also needs the `secrets` worker set to keep new secrets in [another worker's store](https://github.com/iii-hq/workers/blob/main/secrets/README.md#worker-backends), so that the repository password survives the loss of this machine. That worker serves `<worker>::secrets::put`, `get` and `delete` for your password manager or cloud secret store; this repository does not include one. Without it, backups fail before anything is written to the repository. A secret stays in the store it was created in, so after such a failure delete `BACKUP_REPOSITORY_PASSWORD` once the store is set up, then try again. Keep the default vault and key file paths, or every backup fails. A vault whose key comes from `III_SECRETS_KEY` is not supported: there is no key file to keep a copy of, and every backup fails. Add `.backup/` to `.gitignore`: during a run, and between `backup::prepare` and `backup::finish`, it holds a copy of the project that is not encrypted.
@@ -33,11 +33,21 @@ iii call backup::run --timeout-ms 1800000
   "checkpoint_ms": 0,
   "left_out": [],
   "rehearsal": false,
-  "failure": null
+  "failure": null,
+  "schedule_problem": null
 }
 ```
 
 Times are Unix seconds. `last_backup` is when the files were copied. The backup continues if the caller stops waiting; `backup::status` gives the same answer at any time. `backup::rehearse` restores and checks the recorded snapshot again. It updates `last_verified` and leaves the failure of a newer backup in place, so check the age of both `last_backup` and `last_verified`.
+
+A call that fails answers with a code and a sentence that says what failed and what to do, for example:
+
+```text
+EXTERNAL_STORE_REQUIRED: the secret BACKUP_REPOSITORY_PASSWORD is stored on this machine and would be lost with it; set `secrets` to keep new secrets in another worker's store, delete BACKUP_REPOSITORY_PASSWORD, then try again
+SOURCE_UNREADABLE: cannot copy data/orders/app.db; check that the worker may read it and that BACKUP_HOME has space (permission denied)
+```
+
+`failure` in the status keeps the same text for the last backup or restore check, also for the daily one, and the worker writes it to its log. It names files and secrets, and never holds a secret's value or what restic printed.
 
 The first run creates the secret `BACKUP_REPOSITORY_PASSWORD`, which only this worker may read. The worker also stores the master key of the project's secrets vault, encrypted, as `BACKUP_VAULT_<vault_id>`. Neither the key nor the password is part of a snapshot.
 
@@ -76,7 +86,7 @@ Use `BACKUP_PREPARE` with `BACKUP_EXTRA` for a database server: the executable w
 
 ## Include state and queue
 
-The daily timer runs online backups at the set minute. A machine that is asleep then, or a worker that is busy, skips that day. Online backups leave out `data/state` and `data/queue`. For a recovery point that includes them, call `backup::prepare` before a planned shutdown. After a clean stop, before writers restart, run the worker's own binary as `.iii/workers/backup/backup --checkpoint` in the project directory, with the same environment as the worker. Nothing runs it for you. It copies state, queue and vault records and consumes the preparation once. Start the checkpoint within 30 minutes of preparation. Call `backup::finish` after startup to verify and retain the coordinated snapshot. Only the default file stores under `data/state` and `data/queue` are captured at shutdown. Databases, objects and other files reflect the earlier online copy. There is no common transaction across stores. The host controls shutdown. The worker never restarts the engine.
+The daily backup is an online one. The worker observes `cron::on-tick` of the `cron` worker with `backup::on-schedule`, and follows a change of `daily_at` at once. `cron` counts in UTC, so where clocks change it ticks at both times, and the worker takes the one that is `daily_at` on this computer. A day is skipped if the project does not run then, the worker is busy or the clocks jump over that time. The day on which this computer moves to another time zone can be skipped too. `schedule_problem` in the status says what keeps it from running, for example that the `cron` worker is missing. Online backups leave out `data/state` and `data/queue`. For a recovery point that includes them, call `backup::prepare` before a planned shutdown. After a clean stop, before writers restart, run the worker's own binary as `.iii/workers/backup/backup --checkpoint` in the project directory, with the same environment as the worker. Nothing runs it for you. It copies state, queue and vault records and consumes the preparation once. Start the checkpoint within 30 minutes of preparation. Call `backup::finish` after startup to verify and retain the coordinated snapshot. Only the default file stores under `data/state` and `data/queue` are captured at shutdown. Databases, objects and other files reflect the earlier online copy. There is no common transaction across stores. The host controls shutdown. The worker never restarts the engine.
 
 The preparation reserves the staging directory. Retry a failed finish with the same destination. Until the checkpoint is finished, daily backups fail. A preparation without a checkpoint stops blocking them after 30 minutes. To drop one earlier, or a checkpoint you will not finish, run the same binary with `--disarm` to discard the staged copy. Ordinary online backups and completed snapshots clear staging. `backup::status` reports `coordinated_snapshot` and `checkpoint` separately from the latest online run. A new destination starts without a coordinated recovery point.
 

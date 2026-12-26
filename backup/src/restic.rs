@@ -1,9 +1,12 @@
 //! Never include subprocess output in an engine reply. Restic receives its
 //! repository password on a private pipe, separate from every command line.
 use crate::{
-    CHECK_FAILED, Host, Settings, Status, ensure_running, keys::Credentials, now, save, snapshot,
+    Host, Settings, Status, ensure_running,
+    fault::{Explain, fault},
+    keys::Credentials,
+    now, save, snapshot,
 };
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Error, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -60,7 +63,13 @@ fn wait(child: &mut Child, check: impl Fn() -> Result<()>) -> Result<ExitStatus>
             return Ok(status);
         }
         let checked = check().and_then(|()| {
-            ensure!(start.elapsed() < LIMIT, "deadline");
+            ensure!(
+                start.elapsed() < LIMIT,
+                fault(
+                    "TIMED_OUT",
+                    "one step took longer than 12 hours and was ended"
+                )
+            );
             Ok(())
         });
         if let Err(error) = checked {
@@ -71,6 +80,49 @@ fn wait(child: &mut Child, check: impl Fn() -> Result<()>) -> Result<ExitStatus>
     }
 }
 
+/// What a restic command that failed means for the operator.
+fn failed(command: &str, code: Option<i32>) -> Error {
+    let (name, text) = match (code, command) {
+        (Some(11), _) => (
+            "REPOSITORY_LOCKED",
+            "another restic is using the repository; try again when it has ended",
+        ),
+        (Some(12), _) => (
+            "REPOSITORY_PASSWORD",
+            "BACKUP_REPOSITORY_PASSWORD does not open this repository; use one repository per project",
+        ),
+        (_, "init") => (
+            "REPOSITORY_FAILED",
+            "cannot create the repository; check the destination, its sign-in and its free space, and delete a repository that an earlier attempt left unfinished",
+        ),
+        (_, "backup") => (
+            "REPOSITORY_FAILED",
+            "cannot save the snapshot; check the connection to the repository and its free space",
+        ),
+        (_, "restore") => (
+            "RESTORE_FAILED",
+            "the snapshot could not be restored, so it cannot be relied on; check the free space of BACKUP_HOME, then the repository with `restic check`",
+        ),
+        (_, "tag" | "forget") => (
+            "REPOSITORY_FAILED",
+            "the snapshot was restored, but the list of snapshots could not be updated; check that this worker may change and delete files in the repository",
+        ),
+        _ => (
+            "REPOSITORY_FAILED",
+            "cannot open the repository; check the destination, the connection and its sign-in",
+        ),
+    };
+    let end = match code {
+        Some(code) => format!("exit code {code}"),
+        None => "killed".into(),
+    };
+    fault(name, format!("{text} (restic {command}: {end})"))
+}
+
+fn unreadable() -> String {
+    "restic gave an answer that this worker does not understand; use restic 0.18.1 or newer".into()
+}
+
 pub struct Repository<'a> {
     pub host: &'a Host,
     pub location: String,
@@ -79,6 +131,13 @@ pub struct Repository<'a> {
 
 impl Repository<'_> {
     fn call(&self, args: &[&str]) -> Result<Option<Vec<u8>>> {
+        self.restic(args).explain("HOST_SETUP", || {
+            let command = args[0];
+            format!("cannot run `restic {command}` in BACKUP_HOME; check its free space and owner")
+        })
+    }
+
+    fn restic(&self, args: &[&str]) -> Result<Option<Vec<u8>>> {
         let mut cmd = Command::new(&self.host.restic);
         cmd.env_clear();
         for key in [
@@ -131,7 +190,9 @@ impl Repository<'_> {
         if creates {
             cmd.process_group(0);
         }
-        let mut child = cmd.spawn()?;
+        let mut child = cmd.spawn().explain("RESTIC_MISSING", || {
+            "cannot start restic; install 0.18.1 or newer, or set BACKUP_RESTIC to its path".into()
+        })?;
         let sent = writeln!(child.stdin.take().unwrap(), "{}", self.auth.password);
         let status = wait(&mut child, || {
             if !creates {
@@ -139,11 +200,11 @@ impl Repository<'_> {
             }
             credentials.as_ref().map_or(Ok(()), |p| p.serve())
         })?;
-        sent?;
         if status.code() == Some(10) && args == EXISTS {
             return Ok(None);
         }
-        ensure!(status.success(), "restic operation failed");
+        ensure!(status.success(), failed(args[0], status.code()));
+        sent?;
         use std::io::{Read, Seek, SeekFrom};
         let mut file = output;
         let mut data = Vec::new();
@@ -171,14 +232,14 @@ impl Repository<'_> {
         let last = bytes
             .split(|b| *b == b'\n')
             .rfind(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("no summary"))?;
-        let summary: Value = serde_json::from_slice(last)?;
+            .ok_or_else(|| fault("RESTIC_ANSWER", unreadable()))?;
+        let summary: Value = serde_json::from_slice(last).explain("RESTIC_ANSWER", unreadable)?;
         let id = summary["snapshot_id"]
             .as_str()
-            .ok_or_else(|| anyhow!("missing snapshot"))?;
+            .ok_or_else(|| fault("RESTIC_ANSWER", unreadable()))?;
         let size = summary["total_bytes_processed"]
             .as_u64()
-            .ok_or_else(|| anyhow!("missing size"))?;
+            .ok_or_else(|| fault("RESTIC_ANSWER", unreadable()))?;
         Ok((id.to_owned(), size))
     }
 
@@ -190,15 +251,20 @@ impl Repository<'_> {
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
             .find(|line| line["old_snapshot_id"] == id)
             .and_then(|line| line["new_snapshot_id"].as_str().map(str::to_owned))
-            .ok_or_else(|| anyhow!("snapshot not tagged"))
+            .ok_or_else(|| fault("RESTIC_ANSWER", unreadable()))
     }
 
     pub fn rehearse(&self, id: &str) -> Result<()> {
         ensure!(
             id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid snapshot"
+            fault(
+                "NO_BACKUP",
+                "there is no backup to check yet; call backup::run first"
+            )
         );
-        let scratch = tempfile::tempdir_in(&self.host.home)?;
+        let scratch = tempfile::tempdir_in(&self.host.home).explain("HOST_SETUP", || {
+            "cannot make a folder for the restore check in BACKUP_HOME; check its free space and owner".into()
+        })?;
         self.call(&[
             "restore",
             id,
@@ -210,24 +276,35 @@ impl Repository<'_> {
             scratch
                 .path()
                 .to_str()
-                .ok_or_else(|| anyhow!("invalid restore path"))?,
+                .ok_or_else(|| fault("HOST_SETUP", "BACKUP_HOME must be valid UTF-8"))?,
         ])?;
-        snapshot::validate(scratch.path())?;
-        Ok(())
+        snapshot::validate(scratch.path()).explain("RESTORE_FAILED", || {
+            "cannot read the restored snapshot to check it".into()
+        })
     }
 
     pub fn recheck(&self, mut status: Status) -> Result<Status> {
         // Another worker that starts now would sweep the scratch copy.
         let _lock = self.host.lock()?;
         ensure!(
-            status.repository_id == repository_id(&self.location),
-            "backup repository changed"
+            status.snapshot.is_empty() || status.repository_id == repository_id(&self.location),
+            fault(
+                "DESTINATION_CHANGED",
+                "the last backup went to another destination; call backup::run to make one there first"
+            )
+        );
+        ensure!(
+            !status.snapshot.is_empty(),
+            fault(
+                "NO_BACKUP",
+                "there is no backup to check yet; call backup::run first"
+            )
         );
         self.unlock()?;
         self.rehearse(&status.snapshot)?;
         // A restore of an older copy cannot repair a newer failed backup, only
         // an earlier check that failed.
-        if status.failure.as_deref() == Some(CHECK_FAILED) {
+        if status.check_failed() {
             status.failure = None;
         }
         status.last_verified = now();
@@ -254,7 +331,13 @@ impl Repository<'_> {
         };
         let fingerprint = repository_id(&self.location);
         if fingerprint != status.repository_id {
-            ensure!(!stopped, "backup repository changed");
+            ensure!(
+                !stopped,
+                fault(
+                    "DESTINATION_CHANGED",
+                    "this backup was prepared for another destination; set that one again, or discard it with `backup --disarm`"
+                )
+            );
             status.checkpoint = 0;
             status.checkpoint_ms = 0;
             status.coordinated_snapshot.clear();
@@ -264,24 +347,46 @@ impl Repository<'_> {
         let attempt = now();
         if !stopped {
             if let Some(program) = &self.host.prepare {
-                ensure!(program.is_absolute(), "expected an absolute program");
+                ensure!(
+                    program.is_absolute(),
+                    fault("PREPARE_FAILED", "BACKUP_PREPARE must be an absolute path")
+                );
                 let mut child = Command::new(program)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .spawn()?;
+                    .spawn()
+                    .explain("PREPARE_FAILED", || {
+                        "cannot start the BACKUP_PREPARE program".into()
+                    })?;
+                let end = wait(&mut child, ensure_running)?;
                 ensure!(
-                    wait(&mut child, ensure_running)?.success(),
-                    "source preparation failed"
+                    end.success(),
+                    fault(
+                        "PREPARE_FAILED",
+                        format!(
+                            "the BACKUP_PREPARE program failed ({end}); run it by hand to see why"
+                        )
+                    )
                 );
             }
-            status.left_out = snapshot::stage(self.host)?;
+            status.left_out = snapshot::stage(self.host).explain("HOST_SETUP", || {
+                "cannot make the copy to back up in BACKUP_HOME; check its free space and owner"
+                    .into()
+            })?;
         } else {
+            let none = || {
+                "there is no checkpoint to finish; call backup::prepare, stop the project and run `backup --checkpoint` first".to_owned()
+            };
+            let bytes = fs::read(staged.join("checkpoint.json")).explain("NO_CHECKPOINT", none)?;
             let (prepared_id, stamp, ms): (String, u64, u64) =
-                serde_json::from_slice(&fs::read(staged.join("checkpoint.json"))?)?;
+                serde_json::from_slice(&bytes).explain("NO_CHECKPOINT", none)?;
             ensure!(
                 prepared_id == status.snapshot && stamp >= status.last_backup && stamp <= attempt,
-                "stale checkpoint"
+                fault(
+                    "STALE_CHECKPOINT",
+                    "the checkpoint does not belong to the last backup; discard it with `backup --disarm` and prepare again"
+                )
             );
             status.checkpoint = stamp;
             status.checkpoint_ms = ms;

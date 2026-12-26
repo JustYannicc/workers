@@ -1,10 +1,13 @@
 //! Instance snapshots. All paths except the approved repository selection
 //! come from the host. Neither RPC inputs nor settings can select source files.
+pub mod fault;
 pub mod keys;
 pub mod restic;
+pub mod schedule;
 pub mod snapshot;
 
 use anyhow::{Result, ensure};
+use fault::{Explain, Fault, fault};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,7 +26,13 @@ pub fn stop() {
     STOPPING.store(true, Ordering::Relaxed);
 }
 pub(crate) fn ensure_running() -> Result<()> {
-    ensure!(!STOPPING.load(Ordering::Relaxed), "worker is stopping");
+    ensure!(
+        !STOPPING.load(Ordering::Relaxed),
+        fault(
+            "STOPPED",
+            "the worker was stopped before it was done; try again"
+        )
+    );
     Ok(())
 }
 
@@ -33,8 +42,10 @@ pub struct Settings {
     /// Where to send backups. Use local for a second folder or an approved restic SFTP or S3 address.
     pub destination: String,
     /// Daily backup time on this computer (HH:MM). Leave blank for manual backups.
+    #[schemars(regex(pattern = r"^(([01][0-9]|2[0-3]):[0-5][0-9])?$"))]
     pub daily_at: String,
     /// How many days of daily recovery points to keep. The latest three runs are always kept.
+    #[schemars(range(min = 1, max = 3650))]
     pub keep_days: u16,
 }
 impl Default for Settings {
@@ -48,15 +59,29 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
-        ensure!((1..=3650).contains(&self.keep_days), "invalid retention");
-        if !self.daily_at.is_empty() {
-            let time = chrono::NaiveTime::parse_from_str(&self.daily_at, "%H:%M")?;
-            ensure!(
-                time.format("%H:%M").to_string() == self.daily_at,
-                "expected HH:MM"
-            );
-        }
+        ensure!(
+            (1..=3650).contains(&self.keep_days),
+            fault("INVALID_SETTINGS", "keep_days must be from 1 to 3650")
+        );
+        self.daily()?;
         Ok(())
+    }
+
+    /// The time of the daily backup, if there is one.
+    pub fn daily(&self) -> Result<Option<chrono::NaiveTime>> {
+        if self.daily_at.is_empty() {
+            return Ok(None);
+        }
+        chrono::NaiveTime::parse_from_str(&self.daily_at, "%H:%M")
+            .ok()
+            .filter(|time| time.format("%H:%M").to_string() == self.daily_at)
+            .map(Some)
+            .ok_or_else(|| {
+                fault(
+                    "INVALID_SETTINGS",
+                    "daily_at must be a time such as 03:00, or empty",
+                )
+            })
     }
 }
 
@@ -83,22 +108,42 @@ pub struct Status {
     pub left_out: Vec<String>,
     /// The last attempt checked an existing snapshot and took no backup.
     pub rehearsal: bool,
-    /// Why the last backup, or a restore check after it, failed.
+    /// Why the last backup, or a restore check after it, failed, and what to do.
     pub failure: Option<String>,
+    /// What keeps the daily backup from running, although `daily_at` is set.
+    pub schedule_problem: Option<String>,
 }
 impl Status {
-    pub fn fail(&mut self) {
+    pub fn fail(&mut self, why: &Fault) {
         self.running = false;
-        if !self.rehearsal {
-            self.failure = Some(BACKUP_FAILED.into());
-        } else if self.failure.is_none() {
-            // The failure of a backup outweighs that of a later check.
-            self.failure = Some(CHECK_FAILED.into());
+        let subject = if self.rehearsal {
+            CHECK
+        } else {
+            "The last backup"
+        };
+        // The failure of a backup outweighs that of a later check.
+        if !self.rehearsal || self.failure.is_none() || self.check_failed() {
+            self.failure = Some(format!("{subject} failed: {}", why.with_code()));
         }
     }
+
+    /// A check that passes makes up for this failure, and not for a backup's.
+    pub fn check_failed(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|text| text.starts_with(CHECK))
+    }
 }
-const BACKUP_FAILED: &str = "The last backup failed or was interrupted";
-pub const CHECK_FAILED: &str = "The last restore check failed or was interrupted";
+const CHECK: &str = "The last restore check";
+
+/// A variable of the worker's environment, or the empty value of its kind.
+fn json<T: Default + serde::de::DeserializeOwned>(name: &str, kind: &str) -> Result<T> {
+    let Some(value) = env::var_os(name) else {
+        return Ok(T::default());
+    };
+    serde_json::from_slice(value.as_encoded_bytes())
+        .explain("HOST_SETUP", || format!("{name} must be {kind}"))
+}
 
 #[derive(Clone)]
 pub struct Host {
@@ -115,7 +160,10 @@ impl Host {
         let project = env::var_os("III_COMPOSE_DIR")
             .map(PathBuf::from)
             .unwrap_or(env::current_dir()?)
-            .canonicalize()?;
+            .canonicalize()
+            .explain("NO_PROJECT", || {
+                "cannot open the project folder, III_COMPOSE_DIR".into()
+            })?;
         let home = env::var_os("BACKUP_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| project.join(".backup"));
@@ -131,13 +179,9 @@ impl Host {
             project,
             home,
             restic,
-            extra: serde_json::from_str(&env::var("BACKUP_EXTRA").unwrap_or_else(|_| "{}".into()))?,
-            approved: serde_json::from_str(
-                &env::var("BACKUP_DESTINATIONS").unwrap_or_else(|_| "[]".into()),
-            )?,
-            omit_buckets: serde_json::from_str(
-                &env::var("BACKUP_OMIT_BUCKETS").unwrap_or_else(|_| "[]".into()),
-            )?,
+            extra: json("BACKUP_EXTRA", "a JSON map of labels to paths")?,
+            approved: json("BACKUP_DESTINATIONS", "a JSON array of addresses")?,
+            omit_buckets: json("BACKUP_OMIT_BUCKETS", "a JSON array of names")?,
             prepare: env::var_os("BACKUP_PREPARE").map(PathBuf::from),
         };
         for (name, path) in &host.extra {
@@ -145,19 +189,25 @@ impl Host {
                 !name.is_empty()
                     && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                     && path.is_absolute(),
-                "invalid extra source"
+                fault(
+                    "HOST_SETUP",
+                    "a label in BACKUP_EXTRA may hold letters, digits and `-`, and its path must be absolute"
+                )
             );
         }
         for name in &host.omit_buckets {
             // An empty name would match every bucket.
             ensure!(
                 Path::new(name).file_name() == Some(name.as_ref()),
-                "invalid bucket name"
+                fault(
+                    "HOST_SETUP",
+                    "BACKUP_OMIT_BUCKETS must hold names of directories in data/storage/buckets"
+                )
             );
         }
         ensure!(
             host.home.is_absolute(),
-            "expected absolute working directory"
+            fault("HOST_SETUP", "BACKUP_HOME must be an absolute path")
         );
         Ok(host)
     }
@@ -170,7 +220,7 @@ impl Host {
                 .home
                 .join("repository")
                 .to_str()
-                .ok_or_else(|| anyhow::anyhow!("invalid path"))?
+                .ok_or_else(|| fault("HOST_SETUP", "BACKUP_HOME must be valid UTF-8"))?
                 .into());
         }
         ensure!(
@@ -178,21 +228,32 @@ impl Host {
                 && (value.starts_with("sftp:") || value.starts_with("s3:https://"))
                 && !value.contains(['\n', '\r', ' ', '\t'])
                 && !value.starts_with("sftp:-"),
-            "unapproved backup destination"
+            fault(
+                "DESTINATION_NOT_APPROVED",
+                "the destination must be `local`, or an sftp: or s3:https:// address that is listed exactly in BACKUP_DESTINATIONS in the worker's environment"
+            )
         );
         Ok(value.clone())
     }
 
     pub fn initialize(&self) -> Result<()> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let private = || "cannot use BACKUP_HOME as a folder of the worker's own".to_owned();
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&self.home)?;
-        let meta = self.home.symlink_metadata()?;
+            .create(&self.home)
+            .explain("HOST_SETUP", private)?;
+        let meta = self
+            .home
+            .symlink_metadata()
+            .explain("HOST_SETUP", private)?;
         ensure!(
             meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
-            "backup folder must be private"
+            fault(
+                "HOST_SETUP",
+                "BACKUP_HOME must be a folder that only its owner can open (mode 0700), and not a link"
+            )
         );
         Ok(())
     }
@@ -202,9 +263,17 @@ impl Host {
         let file = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.home.join("lock"))?;
-        file.try_lock()?;
-        Ok(file)
+            .open(self.home.join("lock"))
+            .explain("HOST_SETUP", || {
+                "cannot open the lock file in BACKUP_HOME".into()
+            })?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(fs::TryLockError::WouldBlock) => Err(busy()),
+            Err(fs::TryLockError::Error(error)) => Err(error).explain("HOST_SETUP", || {
+                "cannot lock the file `lock` in BACKUP_HOME".into()
+            }),
+        }
     }
     pub fn status(&self) -> Result<Status> {
         let p = self.home.join("status.json");
@@ -214,15 +283,28 @@ impl Host {
                 ..Status::default()
             });
         }
-        Ok(serde_json::from_slice(&fs::read(p)?)?)
+        let unreadable = || "cannot read status.json in BACKUP_HOME".to_owned();
+        let bytes = fs::read(p).explain("HOST_SETUP", unreadable)?;
+        serde_json::from_slice(&bytes).explain("HOST_SETUP", unreadable)
     }
 }
+pub fn busy() -> anyhow::Error {
+    fault(
+        "BUSY",
+        "another backup, restore check or checkpoint is running; try again when it has ended",
+    )
+}
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    serde_json::to_writer(file.as_file(), value)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
-    Ok(())
+    let write = || -> Result<()> {
+        let file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        serde_json::to_writer(file.as_file(), value)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    };
+    write().explain("HOST_SETUP", || {
+        "cannot write to BACKUP_HOME; check its disk space and owner".into()
+    })
 }
 pub fn now() -> u64 {
     SystemTime::now()

@@ -1,5 +1,6 @@
 //! Restic can read the AWS profile more than once per command. A private
 //! FIFO supplies a fresh copy per open, without leaving credentials on disk.
+use crate::fault::fault;
 use anyhow::{Result, ensure};
 use std::{
     ffi::CString,
@@ -25,7 +26,10 @@ impl Profile {
                     && field
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || b"+/=._-".contains(&c)),
-                "invalid S3 credential"
+                fault(
+                    "SECRET_INVALID",
+                    "BACKUP_ACCESS_KEY_ID and BACKUP_SECRET_ACCESS_KEY may hold up to 200 letters, digits and characters from +/=._-"
+                )
             );
         }
         let dir = tempfile::tempdir_in(home)?;

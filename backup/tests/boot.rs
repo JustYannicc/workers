@@ -78,6 +78,9 @@ async fn registers_typed_functions_and_serves_status_without_running_a_backup() 
                     assert_ne!(frame["private"], true);
                     assert!(frame.get("args_format").is_none());
                     assert_eq!(frame["request_format"]["type"], "object");
+                    if frame["metadata"]["internal"] == true {
+                        continue;
+                    }
                     assert!(frame["response_format"]["properties"]["running"].is_object());
                     seen.insert(frame["id"].as_str().unwrap().to_owned(), frame["metadata"].clone());
                     if seen.len() != 5 {

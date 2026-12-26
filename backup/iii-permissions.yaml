@@ -4,4 +4,6 @@ rules:
   - '!backup::prepare'
   - '!backup::finish'
   - '!backup::rehearse'
+  - '!backup::on-schedule'
+  - '!backup::on-config-change'
   - backup::status

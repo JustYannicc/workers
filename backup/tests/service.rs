@@ -16,6 +16,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -70,8 +71,9 @@ struct Fixture {
     /// Name, consumers, backend and value of each secret.
     secrets: BTreeMap<String, (Value, Option<&'static str>, String)>,
     backend: Option<&'static str>,
-    /// `now` stands for the minute in which the worker asks.
     daily_at: &'static str,
+    /// How many of the next reads of the settings find none.
+    lost: usize,
     destination: &'static str,
     prepare: Option<PathBuf>,
     /// Where the secrets worker keeps its vault, in the project.
@@ -103,6 +105,7 @@ impl Fixture {
             secrets: BTreeMap::new(),
             backend: Some("keeper"),
             daily_at: "",
+            lost: 0,
             destination: "local",
             prepare: None,
             vault: "data/secrets/vault.json",
@@ -162,10 +165,6 @@ impl Fixture {
             )
             .current_dir(self.project(""))
             .stdin(Stdio::null());
-        // The worker compares the daily time with the clock this test reads.
-        if let Some(zone) = std::env::var_os("TZ") {
-            cmd.env("TZ", zone);
-        }
         if let Some(program) = &self.prepare {
             cmd.env("BACKUP_PREPARE", program);
         }
@@ -231,13 +230,12 @@ impl Fixture {
                 self.entry = Some(data.clone());
                 json!({"action":"preserved"})
             }
+            "configuration::get" if self.lost > 0 => {
+                self.lost -= 1;
+                json!({})
+            }
             "configuration::get" => {
-                let daily_at = if self.daily_at == "now" {
-                    chrono::Local::now().format("%H:%M").to_string()
-                } else {
-                    self.daily_at.to_owned()
-                };
-                json!({"value":{"daily_at":daily_at,"keep_days":9,"destination":self.destination}})
+                json!({"value":{"daily_at":self.daily_at,"keep_days":9,"destination":self.destination}})
             }
             "secrets::status" => json!({"vault_path":self.project(self.vault)}),
             "secrets::get" => match self.secrets.get(name) {
@@ -268,26 +266,47 @@ impl Fixture {
         }
     }
 
-    async fn send(&self, running: &mut Running, function: &str) {
-        let call = json!({"type":"invokefunction","invocation_id":ID,"function_id":function,
-            // The engine adds this to every call.
-            "data":{"_caller_worker_id":"caller"}});
-        running
-            .socket
-            .send(Message::Text(call.to_string().into()))
-            .await
-            .unwrap();
+    async fn send(&self, running: &mut Running, function: &str, mut data: Value) -> String {
+        // Its own ID, so that a late reply is not taken for that of the next call.
+        let id = CALLS.fetch_add(1, Ordering::Relaxed);
+        let id = format!("00000000-0000-0000-0000-{id:012}");
+        // The engine adds this to every call.
+        data["_caller_worker_id"] = "caller".into();
+        let call =
+            json!({"type":"invokefunction","invocation_id":id,"function_id":function,"data":data});
+        running.frame(call).await;
+        id
     }
 
-    /// Call one of the worker's functions: its result, or `None` if it failed.
-    async fn call(&mut self, running: &mut Running, function: &str) -> Option<Value> {
-        self.send(running, function).await;
+    /// Call one of the worker's functions: its result, or the code of its error.
+    async fn call(&mut self, running: &mut Running, function: &str) -> Result<Value, String> {
+        self.call_with(running, function, json!({})).await
+    }
+
+    async fn call_with(
+        &mut self,
+        running: &mut Running,
+        function: &str,
+        data: Value,
+    ) -> Result<Value, String> {
+        let id = self.send(running, function, data).await;
         let frame = self
             .serve(running, |f| {
-                f["type"] == "invocationresult" && f["invocation_id"] == ID
+                f["type"] == "invocationresult" && f["invocation_id"] == id
             })
             .await;
-        frame["error"].is_null().then(|| frame["result"].clone())
+        if frame["error"].is_null() {
+            return Ok(frame["result"].clone());
+        }
+        assert!(frame["error"]["message"].as_str().unwrap().len() > 20);
+        Err(frame["error"]["code"].as_str().unwrap().to_owned())
+    }
+
+    /// Deliver a tick of `cron::on-tick`: whether a backup ran.
+    async fn tick(&mut self, running: &mut Running, time: &str) -> Value {
+        let tick = json!({"observer_id":"daily","output":{"scheduled_time":time}});
+        let reply = self.call_with(running, "backup::on-schedule", tick).await;
+        reply.unwrap()["ran"].clone()
     }
 }
 
@@ -295,9 +314,14 @@ const S3: &str = "s3:https://example.invalid/bucket";
 const SFTP: &str = "sftp:user@example.invalid:/backup";
 const VAULT: &str = "12345678-1234-1234-1234-123456789012";
 const KEY: [u8; 32] = [42; 32];
-const ID: &str = "00000000-0000-0000-0000-000000000001";
+static CALLS: AtomicU32 = AtomicU32::new(1);
 
 impl Running {
+    async fn frame(&mut self, frame: Value) {
+        let text = Message::Text(frame.to_string().into());
+        self.socket.send(text).await.unwrap();
+    }
+
     fn terminate(mut self) {
         let pid = self.worker.0.id().to_string();
         assert!(
@@ -366,7 +390,10 @@ async fn a_backup_creates_its_password_keeps_the_vault_key_and_prunes_last() {
 
     // A snapshot that does not restore fails the run and prunes nothing.
     fs::write(fixture.restic("broken"), "").unwrap();
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "RESTORE_FAILED"
+    );
     let log = fixture.log();
     assert_eq!(log.matches("forget").count(), 2);
     assert_eq!(log.matches("tag --set").count(), 1);
@@ -375,7 +402,9 @@ async fn a_backup_creates_its_password_keeps_the_vault_key_and_prunes_last() {
         2
     );
     let failed = fixture.call(&mut worker, "backup::status").await.unwrap();
-    assert!(failed["failure"].is_string());
+    let why = failed["failure"].as_str().unwrap();
+    assert!(why.starts_with("The last backup failed: the snapshot could not be restored"));
+    assert!(why.ends_with("(restic restore: exit code 1) [RESTORE_FAILED]"));
     assert_eq!(failed["snapshot"], status["snapshot"]);
     assert!(!fixture.project(".backup/staged").exists());
 
@@ -387,14 +416,16 @@ async fn a_backup_creates_its_password_keeps_the_vault_key_and_prunes_last() {
     let done = fixture.call(&mut worker, "backup::run").await.unwrap();
     assert!(done["failure"].is_null());
     fs::write(fixture.restic("broken"), "").unwrap();
-    assert!(
+    assert_eq!(
         fixture
             .call(&mut worker, "backup::rehearse")
             .await
-            .is_none()
+            .unwrap_err(),
+        "RESTORE_FAILED"
     );
     let failed = fixture.call(&mut worker, "backup::status").await.unwrap();
-    assert!(failed["failure"].is_string());
+    let why = failed["failure"].as_str().unwrap();
+    assert!(why.starts_with("The last restore check failed: "));
     fs::remove_file(fixture.restic("broken")).unwrap();
     let checked = fixture.call(&mut worker, "backup::rehearse").await.unwrap();
     assert!(checked["failure"].is_null());
@@ -406,7 +437,10 @@ async fn a_backup_creates_its_password_keeps_the_vault_key_and_prunes_last() {
     )
     .unwrap();
     fixture.vault = "data/vault.json";
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "VAULT_MOVED"
+    );
     fixture.vault = "data/secrets/vault.json";
     fixture.call(&mut worker, "backup::run").await.unwrap();
 
@@ -416,19 +450,25 @@ async fn a_backup_creates_its_password_keeps_the_vault_key_and_prunes_last() {
         .path()
         .join(format!("home/.config/iii/secrets/{VAULT}.key"));
     fs::rename(&key, key.with_extension("moved")).unwrap();
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "VAULT_KEY"
+    );
     fs::rename(key.with_extension("moved"), &key).unwrap();
 
     // Without the vault in its place there is no key to keep a copy of.
     fs::remove_file(fixture.project("data/secrets/vault.json")).unwrap();
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "VAULT_MOVED"
+    );
 }
 
 #[tokio::test]
 async fn a_password_that_is_not_safe_elsewhere_or_is_shared_stops_the_backup() {
-    for (backend, consumers) in [
-        (None, json!(["backup"])),
-        (Some("keeper"), json!(["backup", "other"])),
+    for (backend, consumers, code) in [
+        (None, json!(["backup"]), "EXTERNAL_STORE_REQUIRED"),
+        (Some("keeper"), json!(["backup", "other"]), "SECRET_SHARED"),
     ] {
         let mut fixture = Fixture::new().await;
         fixture.secrets.insert(
@@ -436,7 +476,10 @@ async fn a_password_that_is_not_safe_elsewhere_or_is_shared_stops_the_backup() {
             (consumers, backend, STANDARD.encode([1; 32])),
         );
         let mut worker = fixture.start().await;
-        assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+        assert_eq!(
+            fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+            code
+        );
         assert_eq!(fixture.log(), "");
     }
 }
@@ -478,8 +521,20 @@ async fn the_environment_adds_an_export_and_leaves_out_a_bucket() {
 
     // An export that failed may be half written.
     script(&program, "#!/bin/sh\nexit 1\n");
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "PREPARE_FAILED"
+    );
     assert_eq!(fixture.log().matches("backup --force").count(), 1);
+
+    // One that cannot be opened is named, and not taken for a full disk.
+    script(&program, "#!/bin/sh\n");
+    fs::remove_dir_all(&export).unwrap();
+    std::os::unix::fs::symlink(&export, &export).unwrap();
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "SOURCE_UNREADABLE"
+    );
 
     // An empty name would leave out every bucket.
     fixture.env = vec![("BACKUP_OMIT_BUCKETS", json!([""]).to_string())];
@@ -533,38 +588,128 @@ async fn approved_remote_destinations_are_used_and_any_other_is_refused() {
 
     fs::remove_file(&options).unwrap();
     fixture.destination = "sftp:user@other.invalid:/backup";
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "DESTINATION_NOT_APPROVED"
+    );
     assert!(!options.exists());
 }
 
-#[tokio::test]
-async fn the_daily_backup_runs_once_that_day() {
-    let mut fixture = Fixture::new().await;
-    fixture.daily_at = "now";
-    let mark = fixture.project(".backup/scheduled");
-    let mut worker = fixture.start().await;
-    let begin = Instant::now();
-    while !mark.exists() {
-        assert!(begin.elapsed() < Duration::from_secs(60));
-        // Answers the calls of the scheduled run while it waits for this one.
-        fixture.call(&mut worker, "backup::status").await.unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    worker.terminate();
-    let runs = fixture.log().matches("forget").count();
-    assert!(runs >= 1);
-
-    // Unless midnight passed, the same day must not start another one.
-    let day = fs::read_to_string(&mark).unwrap();
-    let mut worker = fixture.start().await;
-    fixture
-        .serve(&mut worker, |f| f["function_id"] == "configuration::get")
+/// The observer of `cron::on-tick` that the worker asks for: its id and expression.
+async fn schedule(fixture: &mut Fixture, worker: &mut Running) -> (Value, String) {
+    let frame = fixture
+        .serve(worker, |f| {
+            f["type"] == "observe" && f["source"]["function_id"] == "cron::on-tick"
+        })
         .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    fixture.call(&mut worker, "backup::status").await.unwrap();
-    if day == chrono::Local::now().format("%Y-%m-%d").to_string() {
-        assert_eq!(fixture.log().matches("forget").count(), runs);
+    assert_eq!(frame["target"]["function_id"], "backup::on-schedule");
+    let expression = frame["source"]["args"]["expression"].as_str().unwrap();
+    (frame["id"].clone(), expression.to_owned())
+}
+
+#[tokio::test]
+async fn the_daily_backup_follows_the_setting_and_the_clock_of_this_computer() {
+    let mut fixture = Fixture::new().await;
+    fixture.daily_at = "03:00";
+    // One hour ahead of UTC in winter and two in summer.
+    fixture.env = vec![("TZ", "Europe/Berlin".into())];
+    let mut worker = fixture.start().await;
+    let (id, expression) = schedule(&mut fixture, &mut worker).await;
+    assert_eq!(expression, "0 0 1,2 * * *");
+
+    // The engine accepts the observer once the cron worker is there.
+    let status = fixture.call(&mut worker, "backup::status").await.unwrap();
+    assert!(
+        status["schedule_problem"]
+            .as_str()
+            .unwrap()
+            .contains("cron")
+    );
+    worker
+        .frame(json!({"type":"observeresult","id":id,"state":"active"}))
+        .await;
+    let status = fixture.call(&mut worker, "backup::status").await.unwrap();
+    assert!(status["schedule_problem"].is_null());
+
+    let summer = "2026-07-01T01:00:00+00:00";
+    assert_eq!(fixture.tick(&mut worker, summer).await, true);
+    // Once a day, also when the tick comes twice, and not at the winter time.
+    assert_eq!(fixture.tick(&mut worker, summer).await, false);
+    assert_eq!(
+        fixture.tick(&mut worker, "2026-07-02T02:00:00Z").await,
+        false
+    );
+    assert_eq!(
+        fixture.tick(&mut worker, "2027-01-15T01:00:00Z").await,
+        false
+    );
+    assert_eq!(
+        fixture.tick(&mut worker, "2027-01-15T02:00:00Z").await,
+        true
+    );
+    assert_eq!(fixture.log().matches("backup --force").count(), 2);
+    assert_eq!(
+        fixture
+            .call_with(
+                &mut worker,
+                "backup::on-schedule",
+                json!({"output":{"scheduled_time":"now"}})
+            )
+            .await
+            .unwrap_err(),
+        "INVALID_TICK"
+    );
+
+    // Another time replaces the schedule, and none ends it.
+    fixture.daily_at = "04:30";
+    let change = "backup::on-config-change";
+    fixture.send(&mut worker, change, json!({})).await;
+    let (second, expression) = schedule(&mut fixture, &mut worker).await;
+    assert_eq!(expression, "0 30 2,3 * * *");
+    fixture
+        .serve(&mut worker, |f| f["type"] == "unobserve" && f["id"] == id)
+        .await;
+    assert_eq!(
+        fixture.tick(&mut worker, "2026-07-03T01:00:00Z").await,
+        false
+    );
+    fixture.daily_at = "";
+    fixture.send(&mut worker, change, json!({})).await;
+    fixture
+        .serve(&mut worker, |f| {
+            f["type"] == "unobserve" && f["id"] == second
+        })
+        .await;
+    let status = fixture.call(&mut worker, "backup::status").await.unwrap();
+    assert!(status["schedule_problem"].is_null());
+
+    // A setting that is wrong for a while is reported and does not end the
+    // schedule for good.
+    for schedule_before in [false, true] {
+        if schedule_before {
+            fixture.daily_at = "05:00";
+            fixture.send(&mut worker, change, json!({})).await;
+            let (id, _) = schedule(&mut fixture, &mut worker).await;
+            worker
+                .frame(json!({"type":"observeresult","id":id,"state":"active"}))
+                .await;
+        }
+        fixture.daily_at = "5:00";
+        fixture.call(&mut worker, change).await.unwrap();
+        let status = fixture.call(&mut worker, "backup::status").await.unwrap();
+        let problem = status["schedule_problem"].as_str().unwrap();
+        assert!(problem.ends_with("[INVALID_SETTINGS]"));
     }
+    fixture.daily_at = "05:00";
+    let summer = "2026-07-04T03:00:00Z";
+    assert_eq!(fixture.tick(&mut worker, summer).await, true);
+    // Nor does a read that fails at the very moment.
+    fixture.lost = 1;
+    let summer = "2026-07-05T03:00:00Z";
+    assert_eq!(fixture.tick(&mut worker, summer).await, true);
+    assert_eq!(fixture.lost, 0);
+    let status = fixture.call(&mut worker, "backup::status").await.unwrap();
+    assert!(status["schedule_problem"].is_null());
 }
 
 #[tokio::test]
@@ -606,7 +751,10 @@ async fn the_command_line_adds_state_and_queue_after_a_stop_or_discards_the_prep
     assert!(!staged.exists());
 
     fixture.call(&mut worker, "backup::prepare").await.unwrap();
-    assert!(fixture.call(&mut worker, "backup::run").await.is_none());
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await.unwrap_err(),
+        "CHECKPOINT_WAITING"
+    );
     assert!(staged.exists());
     worker.terminate();
     assert!(
@@ -640,7 +788,7 @@ async fn stopping_ends_the_preparation_or_restic_and_leaves_no_copy() {
             fs::write(fixture.restic("hang-backup"), "").unwrap();
         }
         let mut worker = fixture.start().await;
-        fixture.send(&mut worker, "backup::run").await;
+        fixture.send(&mut worker, "backup::run", json!({})).await;
         let process = tokio::select! {
             process = hanging(&pid) => process,
             _ = fixture.serve(&mut worker, |_| false) => unreachable!(),
@@ -661,7 +809,7 @@ async fn stopping_while_the_repository_is_created_does_not_break_it() {
     fs::write(fixture.restic("slow"), "").unwrap();
     let creating = fixture.restic("creating");
     let mut worker = fixture.start().await;
-    fixture.send(&mut worker, "backup::run").await;
+    fixture.send(&mut worker, "backup::run", json!({})).await;
     tokio::select! {
         _ = hanging(&creating) => (),
         _ = fixture.serve(&mut worker, |_| false) => unreachable!(),
@@ -696,5 +844,10 @@ async fn starting_removes_the_copies_of_a_killed_run_and_reports_it() {
     assert!(!home.join(".tmpabc").exists());
     let status = fixture.call(&mut worker, "backup::status").await.unwrap();
     assert_eq!(status["running"], false);
-    assert!(status["failure"].is_string());
+    assert!(
+        status["failure"]
+            .as_str()
+            .unwrap()
+            .contains("[INTERRUPTED]")
+    );
 }

@@ -247,6 +247,8 @@ rules:
   - '!backup::prepare'
   - '!backup::finish'
   - '!backup::rehearse'
+  - '!backup::on-schedule'
+  - '!backup::on-config-change'
   - backup::status
   # storage: the secrets::on-changed sink and bucket management (rewrites which
   # providers and credentials the worker uses; testBucket sends a candidate's
