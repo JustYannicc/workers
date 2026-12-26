@@ -122,10 +122,9 @@ agents, pair with the `skills` worker.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.
-- `shell::servers::list`: the running servers that were started from a chat. Look
-  here before you start a second dev server.
-- `shell::servers::stop-own`: stop one that was started in your own chat. When it
-  is refused as not yours, ask the person, who can stop it in the console.
+- Before you start a second dev server, see in `shell::servers::list` whether one
+  runs already. When `shell::servers::stop-own` refuses one as not yours, ask the
+  person, who can stop it in the console.
 - `shell::config-status` *(operator/automation only — not agent-callable)*:
   report the last hot-reload outcome — `last_outcome` (`applied`/`rejected`),
   `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or
@@ -156,7 +155,7 @@ rather than inlining them.
 
 ## Observable functions
 
-The worker hosts five private event functions: observe them, never call
+The worker hosts private event functions: observe them, never call
 them. An agent observes through `harness::observe`
 (`{ function_id, args?, filters?, once? }`); a worker uses `iii.observe`.
 
@@ -187,8 +186,6 @@ them. An agent observes through `harness::observe`
   the repository `path` sits in changes state, with
   `{ path, worktree?, git_dir?, common_dir?, changes }` (`head`, `index`,
   `refs`, `worktrees`, `repository`).
-- `shell::servers::on-changed`, args `{ all? }`: that list when it changes. It
-  names no chat: list again to see which are yours.
 - `shell::turns::on-changed`, no args (filter on `input.session_id`):
   `{ session_id }` when a session's change history (`shell::turns::list`)
   changes.

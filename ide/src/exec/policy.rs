@@ -108,8 +108,9 @@ pub const COMPOSE_ENV_KEYS: &[&str] = &[
 
 /// The chat a command was started from, by its iii session id.
 /// Everything it starts inherits it, so a server it leaves running can be
-/// shown with that chat (`shell::servers::list`). For showing, never for a
-/// right.
+/// shown with that chat (`shell::servers::list`). It gives one right: that
+/// chat's agent may stop the server. A program can write it only for itself and
+/// for what it starts, so a wrong one gives that program away and no other.
 ///
 /// Only this worker sets it: one it inherited itself is taken out, and a
 /// caller's `env` may not name it. Not `III_SESSION_ID`: an agent's extension
