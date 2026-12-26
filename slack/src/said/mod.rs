@@ -27,7 +27,7 @@ pub mod words;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -58,6 +58,8 @@ const WITHIN: Duration = Duration::from_millis(300);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const LINES: usize = 2_000;
 
+/// The worker whose lines count, unless the start of the process names another one.
+pub const GATE: &str = "approval-gate";
 /// What the engine adds to a call.
 const OF_THE_ENGINE: &str = "_caller_worker_id";
 /// As long as a call waits for Slack to take requests again.
@@ -108,9 +110,27 @@ pub struct Lines {
     pub names: Names,
     open: Mutex<Open>,
     only_described: AtomicBool,
+    gate: OnceLock<String>,
+}
+
+/// The worker that makes the call being served, by the engine's word and not its own.
+fn calling_worker() -> Option<String> {
+    iii_sdk::current_invocation()?.caller?.worker_name
 }
 
 impl Lines {
+    /// Only the lines that `worker` asks for count, in place of [`GATE`]'s.
+    pub fn described_for(&self, worker: String) {
+        let _ = self.gate.set(worker);
+    }
+
+    /// Whether a line for the call being served counts. Anybody else reads the same line,
+    /// and leaves nothing behind that permits a call or stands in the way of one.
+    fn counts(&self) -> bool {
+        let gate = self.gate.get().map_or(GATE, String::as_str);
+        calling_worker().is_some_and(|worker| worker == gate)
+    }
+
     /// From now on nothing runs without a line of its own.
     pub fn only_described(&self) {
         self.only_described.store(true, Ordering::Relaxed);
@@ -306,6 +326,12 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
         return refused("The call can't be read.", Some(NOT_A_CALL));
     };
     let key = call.key(id);
+    let counts = deps.said.counts();
+    let give = |said: Said, late: bool| {
+        if counts {
+            deps.said.give(key, said, late);
+        }
+    };
     let params = call.req.params();
     let why = match call.unknown() {
         Some(field) => Some(format!(
@@ -320,7 +346,7 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
     };
     if let Some(why) = why {
         let refused = refused(&why, Some(&why));
-        deps.said.give(key, Err(why), false);
+        give(Err(why), false);
         return refused;
     }
     let route = call.req.route();
@@ -346,7 +372,7 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
     let is_all = is_all && facts.is_all_of(&wants);
     if let Some(why) = facts.no_file {
         let refused = refused(why.words(), Some(why.words()));
-        deps.said.give(key, Err(why.words().to_string()), false);
+        give(Err(why.words().to_string()), false);
         return refused;
     }
     let line = |brief: bool| {
@@ -369,12 +395,12 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
         );
         // With what is missing now, the same call may have a line the next time.
         let refused = refused(&why, is_all.then_some(why.as_str()));
-        deps.said.give(key, Err(why), false);
+        give(Err(why), false);
         return refused;
     };
     let account = facts.team.as_ref().map(|team| team.name.clone());
     let late = began.elapsed() > within;
-    deps.said.give(key, Ok(facts.folded()), late);
+    give(Ok(facts.folded()), late);
     Description {
         summary,
         account,
@@ -646,7 +672,7 @@ pub fn register_describer<R: Request>(iii: &Arc<IIIClient>, deps: &Arc<Deps>, id
             async move { Ok::<_, Error>(describe::<R>(&deps, id, held).await) }
         })
         .description(format!(
-            "Describes a call of {id} in one line, for the person who approves it. Changes nothing."
+            "Describes a call of {id} in one line, for the person who approves it. Changes nothing in Slack."
         ))
         .metadata(json!({ "internal": true, "read_only": true })),
     );

@@ -295,6 +295,12 @@ it too. It is a flag and no setting, so that no change of the configuration lift
 it, and `slack::config-status` answers `only_described: true` while it is on. Other
 workers that call these functions need a line then too.
 
+**Only the approval gate's lines count.** The worker goes by the name that the engine
+gives for the caller: `approval-gate`, or the one named at the start with
+`--described-for <worker>`. Anybody else who has a call described reads the same line,
+and nothing is remembered: it permits no call and stands in the way of none. When the
+engine names nobody, the line doesn't count either.
+
 **When Slack's answer is lost,** the error says `outcome_unknown`: it may have
 happened. Nothing is sent again by itself. The error says where to look before the
 call is made again, for this very function.

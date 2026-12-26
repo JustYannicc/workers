@@ -150,18 +150,19 @@ async fn the_engine_says_which_chat_sends_a_file() {
     let Some(engine) = engine_or_skip().await else {
         return;
     };
-    let slack = slack().await;
+    let standin = slack().await;
     let deleted = Arc::default();
     let storage = storage(&engine, &deleted);
     let harness = register_worker(&engine.url, named("harness"));
     let other = register_worker(&engine.url, named("other-worker"));
-    let _worker = worker_on(&engine, &harness, &slack).await;
+    let gate = register_worker(&engine.url, named(slack::said::GATE));
+    let _worker = worker_on(&engine, &harness, &standin).await;
 
     let file = json!({ "key": format!("chats/{}/0b9f7f0e-3f0c-4a55-9d3e-1c1d2f3a4b5c", hex(b"s-1")),
         "sha256": hex(PLAN), "size": PLAN.len() });
     let upload = json!({ "filename": "plan.pdf", "file": file, "channel_id": "C1" });
     let describer = format!("{UPLOAD_ID}::describe");
-    let said = call(&harness, &describer, json!({ "arguments": upload })).await;
+    let said = call(&gate, &describer, json!({ "arguments": upload })).await;
     let line = said.unwrap()["summary"].as_str().unwrap().to_string();
     let file = r#"the file "plan.pdf" (a PDF, 17 bytes, a picture of "example.com/pricing", 2026-12-26 13:05 UTC, not shown here)"#;
     assert!(line.contains(file), "{line}");
@@ -174,15 +175,15 @@ async fn the_engine_says_which_chat_sends_a_file() {
         assert!(error.contains("belongs to another chat"), "{error}");
     }
     let is_upload = |request: &standin::Request| request.path == "/upload";
-    assert!(!slack.requests().iter().any(is_upload));
+    assert!(!standin.requests().iter().any(is_upload));
     assert_eq!(*deleted.lock().unwrap(), 0);
 
     send(&harness, &upload, Some("s-1")).await.unwrap();
-    let requests = slack.requests();
+    let requests = standin.requests();
     let sent = requests.iter().find(|request| is_upload(request)).unwrap();
     assert!(sent.body.windows(PLAN.len()).any(|part| part == PLAN));
     assert_eq!(*deleted.lock().unwrap(), 1);
-    for client in [&harness, &other, &storage] {
+    for client in [&harness, &other, &gate, &storage] {
         client.shutdown_async().await;
     }
 }
