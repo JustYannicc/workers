@@ -236,6 +236,8 @@ interface ChatAsideProps {
    * (a page on phones). Off: the pane's own one-fork Side chat tab.
    */
   engineSideChats?: boolean
+  /** The conversation's harness has them, so the Context pane offers New. */
+  startsSideChats?: boolean
   /** The side chats changed here: re-read the context items. */
   onSideChatsChanged?: () => void
 }
@@ -269,6 +271,7 @@ export function ChatAside({
   onShowInConversation,
   onVisibleChange,
   engineSideChats = false,
+  startsSideChats = true,
   onSideChatsChanged,
 }: ChatAsideProps) {
   useDateTimeFormat()
@@ -976,10 +979,12 @@ export function ChatAside({
                 if (phone) onSheetOpenChange(false)
                 openExistingSideChat(id)
               },
-              onNew: () => {
-                if (phone) onSheetOpenChange(false)
-                void openNewSideChat({})
-              },
+              onNew: startsSideChats
+                ? () => {
+                    if (phone) onSheetOpenChange(false)
+                    void openNewSideChat({})
+                  }
+                : undefined,
               onKeep: (id) => void keepSide(id),
               onDelete: setConfirmDeleteId,
             }

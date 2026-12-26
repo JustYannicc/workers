@@ -49,6 +49,13 @@ export interface HarnessCapabilities {
   switch_from: boolean
   /** A chat can enter this harness. */
   switch_to: boolean
+  /** A copy of one of its chats goes on in it: forking a chat needs it. */
+  fork: boolean
+  /**
+   * A side chat can consult its conversations (H34). A harness that has only
+   * `fork` runs its side chats itself, in a copy (H42).
+   */
+  side_chats: boolean
   /**
    * It reports a conversation's background shells and monitors through
    * `<id>::background::{list, read, stop, on-changed}` (H26): the tray, the
@@ -93,6 +100,9 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   // A worker that omits them cannot switch.
   switch_from: false,
   switch_to: false,
+  // Nor copy a chat; iii's own loop can (`harnessForks`).
+  fork: false,
+  side_chats: false,
   // Only a harness that declares it has background work to show (H26).
   background: false,
 }
@@ -147,6 +157,8 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
+    fork: row.fork === true,
+    side_chats: row.side_chats === true,
     background: row.background === true,
   }
 }
@@ -229,7 +241,9 @@ export function harnessEntry(
     description: '',
     worker: id,
     state: 'ready',
-    capabilities: ALL_HARNESS_CAPABILITIES,
+    // Whether its chats can be copied is unknown while its worker is away:
+    // the harness says so, and which one is missing.
+    capabilities: { ...ALL_HARNESS_CAPABILITIES, fork: true },
   }
 }
 

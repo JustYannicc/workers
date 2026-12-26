@@ -498,6 +498,8 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
             stop: true,
             switch_from: false,
             switch_to: false,
+            fork: false,
+            side_chats: false,
             background: false,
           },
         },

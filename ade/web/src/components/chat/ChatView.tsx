@@ -88,6 +88,7 @@ import {
   useClaudeAccounts,
 } from '@/lib/backend/claude-accounts'
 import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
+import { harnessForks } from '@/lib/backend/fork-chat'
 import {
   getTurnStatus,
   type HarnessImageBlock,
@@ -130,6 +131,7 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { onComposerRefill, refillComposers } from '@/lib/composer-refills'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -149,6 +151,7 @@ import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_CATALOG,
   compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
@@ -181,6 +184,7 @@ import {
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
+  parseForkCommand,
   slashChip,
 } from '@/lib/slash-commands'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
@@ -295,6 +299,10 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { ForkedFrom } from './fork/ForkRows'
+import { ForkContext } from './fork/fork-links'
+import { takeLeftFork } from './fork/fork-runs'
+import { useForkChat } from './fork/use-fork-chat'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -525,12 +533,6 @@ const unsureCopies = new Map<
   string,
   QueuedRow & { attachments: Attachment[] }
 >()
-
-/**
- * Remount the composers of each chat's open views, also for a draft that a
- * view that is gone put back.
- */
-const composerRefills = new Map<string, Set<() => void>>()
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -785,6 +787,13 @@ export function ChatView({
   // Side chats from the engine (`harness::side-chat::*`), several per
   // conversation; without them the pane keeps its own one-fork side chat.
   const engineSideChats = asideEnabled && chatCaps.sideChats
+  // A fork is a copy: none where the harness can't go on from an earlier
+  // message. A side chat is one too, or consults the conversation. An engine
+  // without side chats of its own keeps the ADE's.
+  const copiesGoOn = harnessForks(harnessId, harnessControls)
+  const sideChatsWork =
+    asideEnabled &&
+    (!engineSideChats || copiesGoOn || harnessControls.side_chats)
   const conversationMetadata = conversation.sessionMetadata
   const dismissedPrKeys = useMemo(
     () =>
@@ -938,7 +947,7 @@ export function ChatView({
   )
   const sideChatValue = useMemo(
     () =>
-      asideEnabled
+      sideChatsWork
         ? {
             ask: askInSideChat,
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
@@ -952,7 +961,7 @@ export function ChatView({
           }
         : null,
     [
-      asideEnabled,
+      sideChatsWork,
       askInSideChat,
       heldQuotes,
       engineSideChats,
@@ -961,6 +970,36 @@ export function ChatView({
       openSideChat,
     ],
   )
+  // Another harness's list hasn't been read right after a load.
+  const forksKnown =
+    chatCaps.loaded &&
+    (harnessId === DEFAULT_HARNESS_ID || harnessCatalog !== BUILT_IN_CATALOG)
+  const forksHere =
+    realBackend &&
+    forksKnown &&
+    chatCaps.fork &&
+    copiesGoOn &&
+    !side &&
+    !readOnly
+  const started = conversation.draft !== true
+  const forkStartedRef = useRef(() => {})
+  const forkFailedRef = useRef((_why: string) => {})
+  const { links: forkLinks, forkFromHere } = useForkChat({
+    conversation,
+    known: listedConversations,
+    canFork: forksHere && started,
+    working: isStreaming || conversation.status === 'working',
+    onStarted: () => forkStartedRef.current(),
+    onFailed: (why) => forkFailedRef.current(why),
+  })
+  // Nothing copied is in sight to stand under: the line opens the chat.
+  const forkedFromAtTop =
+    !side &&
+    forkLinks.original?.under === null &&
+    conversation.hydrated !== false &&
+    conversation.history?.hasMore !== true ? (
+      <ForkedFrom original={forkLinks.original} />
+    ) : undefined
   // A quote card's way back: land this transcript on its source message.
   const [quoteFocusId, setQuoteFocusId] = useState<string | null>(null)
   const sideQuotesValue = useMemo(
@@ -1260,12 +1299,7 @@ export function ChatView({
       })
       setComposerGeneration((generation) => generation + 1)
     }
-    const refills = composerRefills.get(conversation.id) ?? new Set()
-    composerRefills.set(conversation.id, refills.add(refill))
-    return () => {
-      refills.delete(refill)
-      if (refills.size === 0) composerRefills.delete(conversation.id)
-    }
+    return onComposerRefill(conversation.id, refill)
   }, [conversation.id])
   // Answers waiting until the chat can send (`Composer`). One that still
   // waits when the chat closes stays in its draft.
@@ -1283,11 +1317,7 @@ export function ChatView({
       )
       // Another view of the chat shows it too, or its next letter would save
       // over it. One that opens in this same moment is there a turn later.
-      queueMicrotask(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      queueMicrotask(() => refillComposers(conversation.id))
     },
     [conversation.id],
   )
@@ -2217,6 +2247,11 @@ export function ChatView({
    * users hear them via the polite/assertive ARIA live regions
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
+  forkStartedRef.current = () => announcer.announce('Forking this chat')
+  forkFailedRef.current = (why) => {
+    onAppendMessage(conversation.id, makeSystemNotice(why, 'error'))
+    announcer.announceAssertive(why)
+  }
   const announcedApprovalIdsRef = useRef(new Set<string>())
 
   /* Wrap the backend's resolver in a stable callback so MessageList
@@ -2681,15 +2716,31 @@ export function ChatView({
       putBack(conversation.id, [copy])
       // At once: a key pressed before the composer is replaced would save
       // the old one's text over what was just put back.
-      flushSync(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      flushSync(() => refillComposers(conversation.id))
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // A `/fork` this page was reloaded under is asked for again, which answers
+  // the copy that was made meanwhile; without one its words are back here.
+  const finishLeftForkRef = useRef(async () => {})
+  finishLeftForkRef.current = async () => {
+    const left = takeLeftFork(conversation.id)
+    if (!left) return
+    const { words, reply, askAgain } = left
+    if (askAgain && forksHere && (await forkFromHere(words, reply))) return
+    restoreDraft({ text: `/fork ${words}`, attachments: [] })
+  }
+  const draftKnown = conversation.hydrated !== false
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat starts over
+  useEffect(() => {
+    if (!draftKnown) return
+    // Never in the effect itself: the composer is replaced at once. And no
+    // longer than this for a list of agents that can't be read.
+    const wait = forksKnown ? 0 : 5_000
+    const timer = setTimeout(() => void finishLeftForkRef.current(), wait)
+    return () => clearTimeout(timer)
+  }, [conversation.id, draftKnown, forksKnown])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -3695,6 +3746,29 @@ export function ChatView({
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      // Where chats can be forked it is never a message to the agent.
+      const fork = parseForkCommand(payload.text)
+      if (fork && realBackend && !forksKnown) {
+        // Also after a list that could not be read.
+        void refreshHarnessCatalog()
+        await composerCleared()
+        restoreDraft(payload)
+        forkFailedRef.current(
+          'The chat is still loading. Send /fork again in a moment.',
+        )
+        return
+      }
+      if (fork && forksHere) {
+        await composerCleared()
+        // Files stay in this chat's composer.
+        if (payload.attachments.length > 0) {
+          restoreDraft({ ...payload, text: '' })
+        }
+        if (!(await forkFromHere(fork.words))) {
+          restoreDraft({ text: payload.text, attachments: [] })
+        }
+        return
+      }
       if (!sideQuote) return submit(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
@@ -3713,7 +3787,16 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent],
+    [
+      submit,
+      sideQuote,
+      onQuoteSent,
+      forksHere,
+      forkFromHere,
+      restoreDraft,
+      realBackend,
+      forksKnown,
+    ],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),
@@ -4530,21 +4613,25 @@ export function ChatView({
               enabled: () => asideVisible,
               run: hideAside,
             },
-            {
-              id: 'ask-in-side-chat',
-              title: 'Ask in side chat',
-              detail: 'Ask a quick question without leaving this chat',
-              keywords: ['side panel', 'question', 'quote', 'btw'],
-              run: () => {
-                const picked = selectionQuote(
-                  viewRef.current,
-                  messagesRef.current,
-                  conversation.agentProfile?.name,
-                )
-                if (picked) askInSideChat(picked.quote)
-                else showAside('side-chat')
-              },
-            },
+            ...(sideChatsWork
+              ? [
+                  {
+                    id: 'ask-in-side-chat',
+                    title: 'Ask in side chat',
+                    detail: 'Ask a quick question without leaving this chat',
+                    keywords: ['side panel', 'question', 'quote', 'btw'],
+                    run: () => {
+                      const picked = selectionQuote(
+                        viewRef.current,
+                        messagesRef.current,
+                        conversation.agentProfile?.name,
+                      )
+                      if (picked) askInSideChat(picked.quote)
+                      else showAside('side-chat')
+                    },
+                  },
+                ]
+              : []),
           ]
         : []),
     ])
@@ -4557,6 +4644,7 @@ export function ChatView({
     streamingIndicator,
     readOnly,
     asideEnabled,
+    sideChatsWork,
     asideVisible,
     hideAside,
     showAside,
@@ -5071,7 +5159,7 @@ export function ChatView({
                               ? side.empty
                               : continuedEmpty
                                 ? continuedLine
-                                : undefined
+                                : forkedFromAtTop
                           }
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}
@@ -5406,6 +5494,7 @@ export function ChatView({
                 agentPicker={agentPicker}
                 harnessPicker={harnessPicker}
                 harnessControls={harnessControls}
+                canFork={forksHere && started}
                 harness={harnessUi ? harnessId : undefined}
                 modelProviders={
                   ownModelList ? ownModels.presentProviders : undefined
@@ -5510,10 +5599,14 @@ export function ChatView({
       <div
         className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
       >
-        {view}
+        <ForkContext.Provider value={side ? null : forkLinks}>
+          {view}
+        </ForkContext.Provider>
         {asideEnabled ? (
           <>
-            <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
+            {sideChatsWork ? (
+              <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
+            ) : null}
             <ChatAside
               conversation={conversation}
               side={asideSide}
@@ -5533,6 +5626,7 @@ export function ChatView({
               finishedChecklists={checklists.finished}
               itemCount={contextCount}
               engineSideChats={engineSideChats}
+              startsSideChats={sideChatsWork}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
               onVisibleChange={setAsideVisible}

@@ -223,6 +223,8 @@ const HARNESS_CAPS = {
   stop: true,
   switch_from: false,
   switch_to: false,
+  fork: false,
+  side_chats: false,
   background: false,
 }
 const harness = (id: string, name: string) => ({
