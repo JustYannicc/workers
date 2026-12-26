@@ -15,6 +15,7 @@ use crate::problem::{self, Problem, Side};
 use crate::router::Speech;
 use crate::speech_settings::check_speed;
 use crate::tts::Spoken;
+use crate::{language_choice, router};
 
 pub const ID: &str = "voice::speak";
 pub const DESC: &str = "Synthesize text and return audio_base64 plus mime to the requesting caller. \
@@ -55,7 +56,9 @@ pub struct Request {
     /// configured languages when absent. Without a preset for it, Piper keeps
     /// the configured voice when it speaks the language, else reads with an
     /// installed one that does, and refuses with the voice to download when
-    /// there is none.
+    /// there is none. The country chosen for the language
+    /// (voice::choices::set, `accents`) then takes the place of its region;
+    /// without one, a region asks for no accent.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
@@ -279,10 +282,15 @@ async fn read(
     } else {
         cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
     }
+    // The country that was chosen for the language of the text; one that merely
+    // came with the call asks for nothing that is paid for. A preset has its
+    // own voice and settings, and never gets here.
+    let accent = language_choice::accent_for(&cfg.tts.accents, req.language.as_deref());
     let say = Say {
         text: &text,
         voice: req.voice.as_deref(),
-        language: req.language.as_deref(),
+        language: accent.as_deref().or(req.language.as_deref()),
+        accent: accent.as_deref(),
         speed: speed_for(&req, &cfg),
         rate_wpm: req.rate_wpm,
         words: req.words,
@@ -295,6 +303,9 @@ pub(super) struct Say<'a> {
     pub text: &'a str,
     pub voice: Option<&'a str>,
     pub language: Option<&'a str>,
+    /// The country to read with, in the language of the text. Of a voice that
+    /// was not named, it picks the voice; a model that can be told it is.
+    pub accent: Option<&'a str>,
     pub speed: Option<f64>,
     pub rate_wpm: Option<u32>,
     /// Ask the router for per-word timings.
@@ -309,26 +320,43 @@ pub(super) async fn say_with(
 ) -> Result<Spoken, String> {
     let text = req.text;
     if cfg.tts.backend == TtsBackend::Router {
-        let opts = crate::router::SpeakOptions {
+        let told = match req.accent {
+            Some(accent) => state.desk.told.takes(&state.iii, cfg, accent).await,
+            None => false,
+        };
+        let opts = router::SpeakOptions {
             voice: req.voice,
             language: req.language,
+            accent: req.accent.filter(|_| told),
             speed: req.speed,
             words: req.words,
             ..crate::router::SpeakOptions::default()
         };
-        let speech = crate::router::speak(&state.iii, cfg, text, opts).await?;
+        let speech = router::speak(&state.iii, cfg, text, opts).await?;
         return Ok(spoken(speech));
     }
+    let unnamed = req.voice.is_none_or(|voice| voice.trim().is_empty());
+    let accent = req.accent.filter(|_| unnamed);
+    let mut voice = req.voice.map(str::to_string);
     let cfg = match cfg.tts.backend {
         TtsBackend::Piper => {
-            let language = crate::language_choice::tag(req.language)?;
-            crate::language_choice::reader(cfg, req.voice, language.as_deref())?
+            let language = language_choice::tag(req.language)?;
+            match accent.and_then(|accent| language_choice::from_there(cfg, accent)) {
+                Some(cfg) => cfg,
+                None => language_choice::reader(cfg, req.voice, language.as_deref())?,
+            }
+        }
+        TtsBackend::Host if accent.is_some() => {
+            let voices = state.desk.host_voices().await;
+            let accent = accent.unwrap_or_default();
+            voice = language_choice::computers_voice(&voices, &cfg.tts.voice, accent).or(voice);
+            cfg.clone()
         }
         _ => crate::address::with_key(&state.iii, cfg, Side::Reading).await?,
     };
     state
         .speaker
-        .speak(&cfg, text, req.voice, req.rate_wpm)
+        .speak(&cfg, text, voice.as_deref(), req.rate_wpm)
         .await
 }
 
@@ -378,6 +406,7 @@ async fn speak_preset(
                 model: Some(entry.model.as_str()),
                 voice: entry.voice.as_deref(),
                 language,
+                accent: None,
                 speed,
                 settings: entry.settings.as_ref(),
                 words,
