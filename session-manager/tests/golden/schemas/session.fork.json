@@ -3,6 +3,13 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "draft": {
+        "description": "Unsent composer text the new session starts with (default: none; the source's own draft never travels).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "entry_id": {
         "description": "Fork point: the root -> entry path is copied (copy-on-fork, fresh entry ids) and becomes the new session's active path.",
         "type": "string"

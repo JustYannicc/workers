@@ -42,6 +42,7 @@ pub mod file_ledger;
 pub mod filesystem_grants;
 pub mod filesystem_scope;
 pub mod folders;
+pub mod fork;
 pub mod functions;
 pub mod handoff;
 pub mod hooks;

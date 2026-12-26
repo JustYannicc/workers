@@ -228,6 +228,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::handoff::RENDER_ID,
         ),
         spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
+        spec::<crate::fork::ForkRequest, crate::fork::ForkResponse>(crate::fork::ID),
         spec::<crate::merge_fork::MergeForkRequest, crate::merge_fork::MergeForkResponse>(
             crate::merge_fork::ID,
         ),

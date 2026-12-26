@@ -3,6 +3,7 @@
 //! No live engine, no model.
 
 mod foreign;
+mod fork;
 
 use super::*;
 use futures_util::{SinkExt, StreamExt};
@@ -14,6 +15,8 @@ use crate::types::turn::{ParentLink, SkillContext};
 
 pub(super) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
+
+type Change = Box<dyn FnOnce(&mut Data) + Send>;
 
 #[derive(Default)]
 pub(super) struct Data {
@@ -27,6 +30,11 @@ pub(super) struct Data {
     codex: Value,
     /// What `acp-codex::harness::fork` answers.
     codex_fork: Value,
+    /// A session-manager whose `session::fork` takes no draft.
+    old_store: bool,
+    /// What changes right after the next `session::messages-tail`: a turn
+    /// that ran while it was read.
+    after_tail: Option<Change>,
     /// What `router::models::get` lists, as `provider/id`.
     pub(super) models: Vec<String>,
     /// `claude-code::permissions::check`'s answer by the command, path or
@@ -164,6 +172,9 @@ impl Data {
                 meta["session_id"] = json!(new_id);
                 meta["title"] = p.get("title").cloned().unwrap_or(meta["title"].clone());
                 meta["forked_from"] = json!(sid);
+                if let Some(draft) = p.get("draft").filter(|_| !self.old_store) {
+                    meta["draft"] = draft.clone();
+                }
                 meta["status"] = json!("idle");
                 meta["created_at"] = json!(now);
                 meta["updated_at"] = json!(now);
@@ -181,13 +192,21 @@ impl Data {
                     .into_iter()
                     .flatten()
                     .filter(|e| !e["message"].is_null())
+                    .take_while(|e| e["entry_id"] != p["before_entry_id"])
                     .cloned()
                     .collect();
                 let skip = spoken.len().saturating_sub(limit);
-                json!({ "messages": spoken[skip..] })
+                let page = json!({ "messages": spoken[skip..] });
+                if let Some(change) = self.after_tail.take() {
+                    change(self);
+                }
+                page
             }
             "session::messages" => {
-                json!({ "messages": self.entries.get(&sid).cloned().unwrap_or_default() })
+                let entries = self.entries.get(&sid).cloned().unwrap_or_default();
+                let after = &p["after_entry_id"];
+                let start = entries.iter().position(|e| e["entry_id"] == *after);
+                json!({ "messages": entries[start.map_or(0, |at| at + 1)..] })
             }
             "session::append" => {
                 let now = self.tick();

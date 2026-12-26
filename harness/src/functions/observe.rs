@@ -616,6 +616,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Puts one chat's words into another chat's context, whichever chat
         // the call names: the person's decision, from the fork's menu.
         || function_id == crate::merge_fork::ID
+        // Makes a chat of its own that goes on with the original's rights.
+        || function_id == crate::fork::ID
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -3294,6 +3296,7 @@ pub(crate) mod tests {
         "acp-x::harness::sessions",
         "harness::switch",
         "harness::merge-fork",
+        "harness::fork",
         "harness::handoff::render",
         "harness::handoff::later",
         // They reach a foreign harness's adopt one hop later.

@@ -2740,6 +2740,38 @@ stays the one it started in. A spawn of this kind is refused,
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
 
+
+### Forking a chat
+
+`harness::fork { session_id, entry_id?, title?, draft?, idempotency_key? }`
+(internal; agents are denied it) copies a chat up to a finished reply into a chat of its
+own and answers `{ session_id, meta }`. `entry_id` is the reply the copy ends
+with, by default the last finished one; the results of the calls it made come
+along. `draft` waits in the copy's composer. Nothing is sent, and the original
+stays as it is.
+
+The copy runs in the same harness, project and folder. In iii's own loop it goes
+on from the original's last turn: the same instructions, model, effort, skills
+and policy, so its first request reads the original's prompt cache. In another
+harness its worker gets it ready (`capabilities.fork`,
+`<namespace>::harness::fork`, see [Side chats](#side-chats)). It takes no parent,
+no side chat marks, no budget and no name along: its title is the original's with
+"(fork)" behind it. What a running turn wrote, the queue, the draft, open
+questions and approvals, "always" grants, observers and auto-fixed pull requests
+stay with the original. Where a question card waits, the copy ends before it. A
+copy that could not be made ready is deleted. The same `idempotency_key` for the
+same chat answers the copy made the first time.
+
+Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
+belongs to the running turn), `question_waits` (a question before it does),
+`cannot_fork` (a read-only transcript, a side chat about one decision or one
+that consults a conversation in another harness, an entry
+that is no reply, or a `draft` for a session-manager whose `session::fork` takes
+none), `unsupported_by_harness`, `harness_unavailable`,
+`not_found`.
+`session::fork` alone copies the messages and all metadata, a sub-agent's link to
+its parent among it.
+
 ### Merging a fork back
 
 `harness::merge-fork { session_id }` (internal; agents are denied it) takes a

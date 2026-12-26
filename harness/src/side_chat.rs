@@ -117,7 +117,7 @@ pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 /// Keys the harness writes on a spawned session. A fork copies them and a
 /// side chat must not keep them: deleting it would then notify the parent,
 /// and its approvals would route to the parent (the ADE's `SPAWN_LINK_KEYS`).
-const SPAWN_LINK_KEYS: [&str; 7] = [
+pub(crate) const SPAWN_LINK_KEYS: [&str; 7] = [
     "parent_session_id",
     "parent_turn_id",
     "function_call_id",
@@ -129,7 +129,7 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 
 /// Keys that name or describe the conversation itself. A side chat has its
 /// own title and description, so it does not inherit who wrote them.
-const OWN_NAME_KEYS: [&str; 7] = [
+pub(crate) const OWN_NAME_KEYS: [&str; 7] = [
     "title_manual",
     "title_by",
     "description_by",
@@ -388,7 +388,7 @@ impl SideChatLock {
 
 // ── small rules ──
 
-fn not_found(what: &str) -> HarnessError {
+pub(crate) fn not_found(what: &str) -> HarnessError {
     HarnessError::rejected("not_found", format!("{what} does not exist"), json!({}))
 }
 
@@ -680,9 +680,9 @@ async fn last_spoken_entry(
 
 // ── open ──
 
-/// What a side chat starts from: the conversation's last turn, in the
-/// harness that runs it.
-enum Base {
+/// What a side chat or a fork starts from: the conversation's last turn, in
+/// the harness that runs it.
+pub(crate) enum Base {
     Iii(Box<TurnRecord>),
     Foreign {
         target: ForeignTarget,
@@ -692,18 +692,18 @@ enum Base {
 }
 
 impl Base {
-    async fn of(
+    /// `None`: a conversation in iii that ran no turn yet.
+    pub(crate) async fn of(
         deps: &Deps,
         parent_id: &str,
         route: Route,
         stored: Option<StoredSession>,
-    ) -> Result<Self, HarnessError> {
+    ) -> Result<Option<Self>, HarnessError> {
         let timeout = deps.cfg().await.session_timeout_ms;
         match route {
             Route::Iii => {
                 let record = crate::state::get_turn(&deps.iii, parent_id, timeout).await?;
-                let record = record.ok_or_else(|| nothing_to_fork(parent_id))?;
-                Ok(Self::Iii(Box::new(record)))
+                Ok(record.map(|record| Self::Iii(Box::new(record))))
             }
             Route::Foreign(target) => {
                 // A sub-agent's transcript: its copy would take no message.
@@ -711,7 +711,7 @@ impl Base {
                     ensure_writable(&stored.metadata, parent_id)?;
                 }
                 let last = ext_turn::get_record(deps, parent_id).await?.map(Box::new);
-                Ok(Self::Foreign { target, last })
+                Ok(Some(Self::Foreign { target, last }))
             }
         }
     }
@@ -728,6 +728,26 @@ impl Base {
         }
     }
 
+    /// The conversation's last turn, running or not.
+    pub(crate) fn last_turn(&self) -> Option<&str> {
+        match self {
+            Self::Iii(last) => Some(&last.turn_id),
+            Self::Foreign { last, .. } => last.as_ref().map(|last| last.turn_id.as_str()),
+        }
+    }
+
+    /// The turn running now, in either harness, unless its reply is final.
+    pub(crate) fn running(&self) -> Option<&str> {
+        match self {
+            Self::Iii(last) => (!last.status.is_terminal() && last.compacting.is_none())
+                .then_some(last.turn_id.as_str()),
+            Self::Foreign { last, .. } => last
+                .as_ref()
+                .filter(|last| last.status == TurnStatus::Running)
+                .map(|last| last.turn_id.as_str()),
+        }
+    }
+
     /// Whether the entry is a reply the running turn may still change.
     fn is_streaming(&self, entry_id: &str) -> bool {
         match self {
@@ -740,10 +760,7 @@ impl Base {
             }
             // Another harness's turn writes several, and says only at its end
             // that they are final.
-            Self::Foreign { last, .. } => last.as_ref().is_some_and(|last| {
-                last.status == TurnStatus::Running
-                    && entry_id.starts_with(&format!("e_{}_", last.turn_id))
-            }),
+            Self::Foreign { .. } => crate::fork::wrote(self.running(), entry_id),
         }
     }
 }
@@ -751,7 +768,7 @@ impl Base {
 const FORK_TIMEOUT_MS: u64 = 15_000;
 
 /// The worker gives the copy what it keeps for the conversation.
-async fn fork_in_worker(
+pub(crate) async fn fork_in_worker(
     deps: &Deps,
     target: &ForeignTarget,
     parent_id: &str,
@@ -775,6 +792,57 @@ async fn fork_in_worker(
         "{} could not copy the chat: {why}",
         target.name
     )))
+}
+
+/// A chat of many megabytes takes a while to copy.
+const COPY_TIMEOUT_MS: u64 = 60_000;
+
+/// `session::fork`: the new session's id, and how many messages it got.
+/// `draft` waits in its composer from the start: who opens the copy while it
+/// is being made ready finds it, and nothing written there is replaced.
+pub(crate) async fn copy_session(
+    deps: &Deps,
+    from: &str,
+    entry_id: &str,
+    title: &str,
+    draft: Option<&str>,
+) -> Result<(String, u64), HarnessError> {
+    // A copy the store finishes after the wait stays, and nobody knows its id.
+    let timeout = deps.cfg().await.session_timeout_ms.max(COPY_TIMEOUT_MS);
+    let mut request = json!({ "session_id": from, "entry_id": entry_id, "title": title });
+    if let Some(draft) = draft {
+        request["draft"] = json!(draft);
+    }
+    let forked = deps
+        .iii
+        .call(CallRequest {
+            function_id: "session::fork".into(),
+            payload: request,
+            action: None,
+            timeout_ms: Some(timeout),
+        })
+        .await
+        .map_err(|error| match error {
+            iii_sdk::Error::Remote { code, .. } if code.contains("not_found") => {
+                not_found(&format!("entry {entry_id} of session {from}"))
+            }
+            error => HarnessError::Dependency(format!("session::fork: {error}")),
+        })?;
+    let id = forked
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?;
+    if draft.is_some_and(|draft| forked["meta"]["draft"] != draft) {
+        // Written afterwards they could replace what somebody types there.
+        discard_untagged(deps, &deps.session().await, id).await;
+        return Err(HarnessError::rejected(
+            "cannot_fork",
+            "This session-manager can't take words along yet. Update it, or fork without them.",
+            json!({ "session_id": from }),
+        ));
+    }
+    let copied = forked["meta"]["message_count"].as_u64().unwrap_or(0);
+    Ok((id.to_string(), copied))
 }
 
 pub async fn open(
@@ -812,8 +880,9 @@ pub async fn open(
     {
         return consult::open(deps, target, &parent, req).await;
     }
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let base = Base::of(deps, parent_id, route, stored).await?;
+    let base = Base::of(deps, parent_id, route, stored)
+        .await?
+        .ok_or_else(|| nothing_to_fork(parent_id))?;
     let entry_id = match req
         .entry_id
         .as_deref()
@@ -828,27 +897,7 @@ pub async fn open(
                 .ok_or_else(|| nothing_to_fork(parent_id))?,
         },
     };
-    let forked = deps
-        .iii
-        .call(CallRequest {
-            function_id: "session::fork".into(),
-            payload: json!({ "session_id": parent_id, "entry_id": entry_id, "title": TITLE }),
-            action: None,
-            timeout_ms: Some(timeout),
-        })
-        .await
-        .map_err(|error| match error {
-            iii_sdk::Error::Remote { code, .. } if code.contains("not_found") => {
-                not_found(&format!("entry {entry_id} of session {parent_id}"))
-            }
-            error => HarnessError::Dependency(format!("session::fork: {error}")),
-        })?;
-    let side_chat_id = forked
-        .get("session_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?
-        .to_string();
-    let copied = forked["meta"]["message_count"].as_u64().unwrap_or(0);
+    let (side_chat_id, copied) = copy_session(deps, parent_id, &entry_id, TITLE, None).await?;
     let tagged = tag(
         deps,
         &session,
@@ -956,7 +1005,7 @@ async fn tag(
 }
 
 /// The side chat starts from the conversation's own turn, finished.
-async fn seed_turn(
+pub(crate) async fn seed_turn(
     deps: &Deps,
     last: &TurnRecord,
     side_chat_id: &str,
@@ -993,7 +1042,7 @@ async fn seed_turn(
 }
 
 /// Best effort: a fork `open` could not tag goes, with what it wrote.
-async fn discard_untagged(deps: &Deps, session: &SessionClient, side_chat_id: &str) {
+pub(crate) async fn discard_untagged(deps: &Deps, session: &SessionClient, side_chat_id: &str) {
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = session
         .call_raw("session::delete", json!({ "session_id": side_chat_id }))
