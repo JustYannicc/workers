@@ -15,14 +15,13 @@ use reqwest::Url;
 use serde_json::Value;
 
 use crate::catalog::model_manifest::ModelManifest;
-use crate::config::state::snapshot;
 use crate::provider_scaffold::http::client_builder;
 use crate::register::RouterRefs;
 use crate::state::{state_get, state_set};
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
-/// How often the loop looks whether a download is due: the wait after an
-/// unreachable address, and the longest a changed one takes to be used.
+/// How often the loop looks whether a download is due, so also the wait after
+/// an unreachable address. A changed setting wakes it at once.
 const TICK: Duration = Duration::from_secs(5 * 60);
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// The bundled file is a few kilobytes.
@@ -133,10 +132,15 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
             }
             _ => {}
         }
+        let mut edited = config.subscribe();
         let mut asked: Option<(String, Instant)> = None;
         let mut said = Said::default();
         loop {
-            let url = snapshot(&config).settings().model_manifest_url.clone();
+            let url = edited
+                .borrow_and_update()
+                .settings()
+                .model_manifest_url
+                .clone();
             let due = |url: &String| {
                 asked
                     .as_ref()
@@ -165,7 +169,7 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
                     Err(Failed::Unreachable(error)) => said.warn(&url, error),
                 }
             }
-            tokio::time::sleep(TICK).await;
+            let _ = tokio::time::timeout(TICK, edited.changed()).await;
         }
     });
 }
