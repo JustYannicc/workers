@@ -1566,7 +1566,9 @@ same on every device: `phone` is `off`, `needs-you` or `all`, `quiet_hours` is
 `{ from, to, time_zone }` (`HH:MM`, and an IANA time zone) or `null`.
 `phone_available` says whether `notices.phone_function` is configured and its
 worker is there; it cannot be set, and neither can the function. Anything else
-is `bad_setting`, with `field`.
+is `bad_setting`, with `field`. Quiet hours written into the entry another way
+that cannot be read are none, for the devices that ask too, and the log names
+the field and what belongs there.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its

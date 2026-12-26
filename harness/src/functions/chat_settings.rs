@@ -400,7 +400,7 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let chat = crate::config::ChatEntry::from_stored(&merged.chat);
+    let chat = crate::config::ChatEntry::from_raw(&merged.chat);
     let mut notices = NoticesSettings::of(&chat.notices);
     if let Some(id) = &chat.notices.phone_function {
         notices.phone_available = !deps.function_known_absent(id).await;

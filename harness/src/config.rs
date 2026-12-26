@@ -303,6 +303,16 @@ impl ChatEntry {
     /// The stored value, read key by key: a key that does not parse keeps
     /// its default (and is logged), unknown keys are ignored.
     pub fn from_stored(value: &Value) -> Self {
+        Self::read(value, false)
+    }
+
+    /// [`Self::from_stored`] for the value as it was written, each `${NAME}` in
+    /// it not filled in.
+    pub(crate) fn from_raw(value: &Value) -> Self {
+        Self::read(value, true)
+    }
+
+    fn read(value: &Value, raw: bool) -> Self {
         let mut entry = Self::default();
         let Some(map) = value.as_object() else {
             if !value.is_null() {
@@ -347,7 +357,7 @@ impl ChatEntry {
         }
         match map.get("notices") {
             None | Some(Value::Null) => {}
-            Some(stored) => match serde_json::from_value(stored.clone()) {
+            Some(stored) => match crate::notices::NoticesConfig::from_stored(stored, raw) {
                 Ok(notices) => entry.notices = notices,
                 Err(error) => {
                     tracing::warn!(%error, "unreadable notices in the harness chat entry; using the default");
@@ -1028,6 +1038,17 @@ mod tests {
         assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
         let odd = serde_json::json!({ "notices": { "phone": "sometimes" } });
         assert_eq!(ChatEntry::from_stored(&odd), ChatEntry::default());
+        // Quiet hours nobody can read are none, and take nothing else along.
+        let mut odd = stored.clone();
+        odd["notices"]["quiet_hours"]["to"] = serde_json::json!("7 am");
+        let read = ChatEntry::from_stored(&odd).notices;
+        assert_eq!(read.quiet_hours, None);
+        assert_eq!(read.phone, PhoneChoice::NeedsYou);
+        assert_eq!(read.phone_function.as_deref(), Some("phone::notice"));
+        // As it was written, a variable is not judged before it is filled in.
+        odd["notices"]["quiet_hours"]["to"] = serde_json::json!("${MORNING}");
+        assert_eq!(ChatEntry::from_raw(&odd).to_json(), odd);
+        assert_eq!(ChatEntry::from_stored(&odd).notices.quiet_hours, None);
     }
 
     #[test]

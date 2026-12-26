@@ -305,6 +305,27 @@ fn n29_quiet_hours_are_the_persons_own() {
     }
 }
 
+/// Whoever wrote them by hand learns which field is wrong, and what it wants.
+#[test]
+fn n29_quiet_hours_nobody_can_read_say_why() {
+    let night = json!({ "from": "22:00", "to": "07:00", "time_zone": "Europe/Lisbon" });
+    assert!(QuietHours::from_stored(&night).is_ok());
+    for (field, value, wanted) in [
+        ("from", json!("10 pm"), "HH:MM"),
+        ("from", json!(22), "HH:MM"),
+        ("to", json!("7:00"), "HH:MM"),
+        ("to", json!("22:00"), "same time"),
+        ("time_zone", json!("here"), "IANA"),
+        ("time_zone", json!(null), "IANA"),
+    ] {
+        let mut odd = night.clone();
+        odd[field] = value;
+        let problem = QuietHours::from_stored(&odd).unwrap_err();
+        assert!(problem.contains(&format!("`{field}`")), "{problem}");
+        assert!(problem.contains(wanted), "{problem}");
+    }
+}
+
 #[test]
 fn n29_a_device_sets_the_phone_and_the_quiet_hours() {
     let merge = |stored: Value, patch: Value| {
