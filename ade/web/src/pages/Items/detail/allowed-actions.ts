@@ -176,7 +176,7 @@ export const isQueued = ({ item, can }: ItemAnswer) =>
 
 /** What the shared button goes by, from what the worker says can be done. */
 export function mergeFacts(answer: ItemAnswer): MergeFacts {
-  const { item, can, checks } = answer
+  const { item, can, checks, unread } = answer
   const has = (name: string) => findAction(can, name)
   const auto = has('auto_merge')
   const isOn =
@@ -184,7 +184,11 @@ export function mergeFacts(answer: ItemAnswer): MergeFacts {
   return {
     state: item.state.category,
     conflicts: item.merge?.state === 'conflict',
-    checks: checks?.length ? CHECKS[summarizeChecks(checks).tone] : null,
+    checks: checks?.length
+      ? CHECKS[summarizeChecks(checks, unread).tone]
+      : unread.includes('checks')
+        ? 'pending'
+        : null,
     autoMerge: isOn ? true : auto ? false : undefined,
     misses: item.merge?.state === 'blocked' || item.merge?.state === 'waiting',
     methods: methodsOf(has('merge') ?? auto),

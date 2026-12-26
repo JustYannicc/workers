@@ -107,16 +107,20 @@ export function whyNoPatch(file: ChangedFile): string | null {
   if (file.no_patch === 'too_big')
     return 'This change is too large to come with the others.'
   if (file.patch) return null
-  const counted = file.additions + file.deletions > 0
+  const { additions, deletions } = file
+  const isKnown = additions != null && deletions != null
+  const counted = isKnown && additions + deletions > 0
   if (PICTURE.test(file.path) && !counted)
     return 'A picture. It can be seen on the service.'
   if (file.status === 'renamed' || file.status === 'copied') {
     const moved = file.status === 'renamed' ? 'Moved' : 'Copied'
-    if (!counted)
+    if (isKnown && !counted)
       return file.was
         ? `${moved} from ${file.was}. Nothing in it has changed.`
         : `${moved}. Nothing in it has changed.`
   }
+  if (!isKnown)
+    return 'The service doesn’t show this change: it is too large, or it is not text.'
   if (counted) return 'This change is too large for the service to show.'
   if (file.status === 'added') return 'A new file that is empty or not text.'
   if (file.status === 'removed')

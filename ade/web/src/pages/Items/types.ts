@@ -183,6 +183,11 @@ export interface ItemText {
   value: string
   /** What a relative link starts from. */
   base_url?: string | null
+  /**
+   * What a link that begins with `/uploads/` is put behind. Where it is there,
+   * any other that begins with `/` starts from `base_url`, not from the host.
+   */
+  uploads_url?: string | null
   /** Only the start of a very long one. */
   cut?: boolean | null
 }
@@ -344,8 +349,9 @@ export interface ChangedFile {
   /** Its name before, when it moved. */
   was?: string | null
   status: 'added' | 'removed' | 'modified' | 'renamed' | 'copied' | 'changed'
-  additions: number
-  deletions: number
+  /** Missing where the service doesn't count them. */
+  additions?: number | null
+  deletions?: number | null
   patch?: string | null
   /**
    * `none`: the service gives none, for a picture, a file only moved or a

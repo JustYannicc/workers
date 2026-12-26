@@ -24,6 +24,7 @@ import { Hint } from '../../list/hint'
 import { MetaLine, SizeStat } from '../../list/presentation'
 import type { ChangedFile } from '../../types'
 import { ChangeBreakdownGrid } from './ChangeBreakdownGrid'
+import { isCounted } from './change-kinds'
 import { FileTree } from './FileTree'
 import { matchesSearch } from './tree'
 
@@ -56,7 +57,7 @@ export function CodeToolbar({
   /** All files, also those not read yet. */
   /** Not known before the last part of one commit. */
   total: number | null
-  size: { additions: number; deletions: number }
+  size: { additions: number; deletions: number } | null
   /** `null` where the service has no ticks. */
   viewed: number | null
   narrow: boolean
@@ -80,9 +81,13 @@ export function CodeToolbar({
             ? `${files.length} files so far`
             : `${files.length < total ? `${files.length} of ` : ''}${total} ${total === 1 ? 'file' : 'files'}`}
         </span>
-        <Hint label={<ChangeBreakdownGrid files={files} />}>
+        {size && files.every(isCounted) ? (
+          <Hint label={<ChangeBreakdownGrid files={files} />}>
+            <SizeStat size={size} />
+          </Hint>
+        ) : size ? (
           <SizeStat size={size} />
-        </Hint>
+        ) : null}
         {viewed === null ? null : (
           <span className="truncate tabular-nums">
             {viewed} / {total ?? files.length} viewed

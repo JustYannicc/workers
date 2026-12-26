@@ -48,7 +48,7 @@ export function ActionDialog({
   const [pressed, setOutcome] = useState<Outcome | null>(null)
   const outcome = settled ?? pressed
   const [isPosted, setPosted] = useState(false)
-  const { item, checks } = answer
+  const { item, checks, unread } = answer
   const { label, danger } = wordsOf(action)
   const [values, setValues] = useState<Extra>(filled)
   const form = useId()
@@ -170,7 +170,7 @@ export function ActionDialog({
               </>
             ) : null}
             {checks?.length ? (
-              <Fact name="Checks">{summarizeChecks(checks).text}</Fact>
+              <Fact name="Checks">{summarizeChecks(checks, unread).text}</Fact>
             ) : null}
             {action.also?.length ? (
               <Fact name="It also">{action.also.join('; ')}</Fact>

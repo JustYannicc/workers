@@ -14,6 +14,7 @@ import type {
   ItemAnswer,
   ItemKind,
   ItemsChanged,
+  Problem,
   Source,
 } from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
@@ -49,15 +50,12 @@ export const sourcesKey = (worker: string) => [ROOT, 'sources', worker]
 
 export interface SourcesAnswer {
   sources: Source[]
+  /** The accounts themselves couldn't be read, or not all of them. */
+  problems?: Problem[] | null
 }
 
-const hasProblem = ({
-  data,
-  error,
-}: {
-  data?: SourcesAnswer
-  error: unknown
-}) => !!error || !!data?.sources.some(({ problem }) => problem)
+const hasProblem = ({ data }: { data?: SourcesAnswer }) =>
+  !!data?.problems?.length || !!data?.sources.some(({ problem }) => problem)
 
 /** The accounts and hosts of one kind of item. */
 export function useItemSources(
@@ -65,10 +63,23 @@ export function useItemSources(
   workers: readonly string[],
   visible: boolean,
 ) {
+  const queries = useQueryClient()
   return useQueries({
     queries: workers.map((worker) => ({
       queryKey: sourcesKey(worker),
-      queryFn: () => callWorker<SourcesAnswer>(worker, 'sources'),
+      // A failure is kept like an answer: it stands there until the next
+      // reading goes well, and the accounts known before stay.
+      queryFn: async (): Promise<SourcesAnswer> => {
+        try {
+          return await callWorker<SourcesAnswer>(worker, 'sources')
+        } catch (error) {
+          const before = queries.getQueryData<SourcesAnswer>(sourcesKey(worker))
+          return {
+            sources: before?.sources ?? [],
+            problems: [problemOf(error)],
+          }
+        }
+      },
       staleTime: 5 * 60_000,
       // Somebody signs in elsewhere and comes back: the page has to notice.
       refetchOnWindowFocus: ({ state }: Query<SourcesAnswer>) =>
@@ -80,9 +91,10 @@ export function useItemSources(
     combine: (results) => ({
       isPending: results.some((result) => result.isPending),
       failed: results.flatMap((result, index) =>
-        result.error
-          ? [{ worker: workers[index], ...problemOf(result.error) }]
-          : [],
+        (result.data?.problems ?? []).map((problem) => ({
+          ...problem,
+          worker: workers[index],
+        })),
       ),
       sources: results.flatMap((result, index): WorkerSource[] =>
         (result.data?.sources ?? [])

@@ -51,13 +51,15 @@ const answer = (more: Partial<ListAnswer> = {}): ListAnswer => ({
 })
 
 let list: ReturnType<typeof useItemList>
+let accounts: ReturnType<typeof useItemSources>
 let first: ListAnswer
 let sources: object[]
 const WORKERS = ['a']
+const ASKED = [{ worker: 'a' }]
 function List() {
   useItemsChange('pull_request', WORKERS, true)
-  useItemSources('pull_request', WORKERS, true)
-  list = useItemList({ kind: 'pull_request' }, WORKERS, true)
+  accounts = useItemSources('pull_request', WORKERS, true)
+  list = useItemList({ kind: 'pull_request' }, ASKED, true)
   return null
 }
 const asked = (name = 'list') =>
@@ -176,6 +178,45 @@ it('keeps the rows of an account that fails, and only those', async () => {
   })
   await pass(60_000)
   expect(keys()).toEqual(['1'])
+})
+
+it('keeps the rows of a place on the host that failed, not of its namesake', async () => {
+  const host = 'other.example'
+  sources = [{ id: 's2', kinds: ['pull_request'], host }]
+  const other = { ...item('7'), id: 'other', host }
+  first = answer({ items: [item('1'), other] })
+  await show()
+  const place = 'quay/tide'
+  first = answer({
+    problems: [{ code: 'not_found', message: 'Gone.', source: 's2', place }],
+  })
+  await pass(60_000)
+  expect(keys()).toEqual(['7'])
+})
+
+it('says that accounts can’t be read, also while it tries again', async () => {
+  let answers = async (): Promise<object> => ({
+    sources: [],
+    problems: [{ code: 'unavailable', message: 'No accounts.' }],
+  })
+  mocks.callWorker.mockImplementation(async (_, name: string) =>
+    name === 'sources' ? answers() : first,
+  )
+  await show()
+  const message = () => accounts.failed.map((problem) => problem.message)
+  expect(message()).toEqual(['No accounts.'])
+  // It takes a while: what was said stays, and nobody waits for it anew.
+  let fail = () => {}
+  answers = () =>
+    new Promise((_, reject) => {
+      fail = () => reject(new Error('unavailable: Still away.'))
+    })
+  await pass(60_000)
+  expect(message()).toEqual(['No accounts.'])
+  expect(accounts.isPending).toBe(false)
+  await act(async () => fail())
+  await pass(10)
+  expect(message()[0]).toContain('Still away.')
 })
 
 it('reads nothing on an event while nobody sees it, and does on coming back', async () => {

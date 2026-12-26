@@ -7,6 +7,7 @@ import type {
   Item,
   ItemAnswer,
 } from '../types'
+import { isIn } from './basics'
 import { failure, ghost, people, renewer } from './basics.ts'
 import { canDo } from './can.ts'
 import { viewFile, withCan } from './can-talk.ts'
@@ -222,8 +223,7 @@ export function choices(input: ChoicesRequest): ChoicesAnswer {
   const near = rows.filter((row) =>
     item
       ? row.host === item.host
-      : row.kind === input.kind &&
-        (!places?.length || places.includes(row.scope)),
+      : row.kind === input.kind && isIn(places, row),
   )
   const hosts = new Set(near.map(({ host }) => host))
   const everybody = [...hosts].flatMap((host) => people[host])

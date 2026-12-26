@@ -10,6 +10,7 @@ import type { ListRequest } from '../types'
 import { reading } from './fresh'
 import { keepLastList, readLastList } from './last-list'
 import { type ListPage, mergeLists } from './merge-lists'
+import type { Asked } from './places'
 import { type SourcesAnswer, sourcesKey } from './queries'
 import {
   type Cursors,
@@ -30,13 +31,13 @@ const NO_PAGES: Cursors[] = []
  * after it are read again when the first one has other rows than before.
  */
 export function useItemList(
-  asked: Omit<ListRequest, 'cursor' | 'fresh' | 'limit'>,
-  workers: readonly string[],
+  request: Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>,
+  asked: readonly Asked[],
   visible: boolean,
 ) {
   const queries = useQueryClient()
-  const enabled = visible && workers.length > 0
-  const list = JSON.stringify([asked, workers])
+  const enabled = visible && asked.length > 0
+  const list = JSON.stringify([request, asked])
   const [more, setMore] = useState({ list, pages: NO_PAGES })
   const later = more.list === list ? more.pages : NO_PAGES
 
@@ -47,8 +48,8 @@ export function useItemList(
       queryFn: () =>
         reading(queryKey, (how) =>
           readPage({
-            request: { ...asked, limit: LIMIT, ...how },
-            workers,
+            request: { ...request, limit: LIMIT, ...how },
+            asked,
             cursors,
             before: queries.getQueryData<ListPage>(queryKey),
             sourceOf: (worker, id) =>
@@ -61,14 +62,15 @@ export function useItemList(
       retry: false,
     }
   }
-  const { kind } = asked
+  const { kind } = request
   const last = useMemo(() => readLastList(kind, list), [kind, list])
   const first = useQuery({
     ...page(START),
     initialData: last?.page,
     // Never taken for new: it is read again at once.
     initialDataUpdatedAt: 0,
-    placeholderData: keepPreviousData,
+    // Where nobody is asked, the last answer isn't one to wait with.
+    placeholderData: asked.length > 0 ? keepPreviousData : undefined,
     refetchInterval: ({ state }) =>
       visible && state.data ? mergeLists([state.data]).refreshAfterMs : false,
     refetchOnWindowFocus: true,
@@ -122,12 +124,12 @@ export function useItemList(
   const lastFailed = !!lastPage && isUnread(lastPage.data)
   const next =
     first.data && !first.isPlaceholderData && !lastPage?.isPending
-      ? cursorsAfter(lastPage?.data ?? first.data, workers)
+      ? cursorsAfter(lastPage?.data ?? first.data, asked)
       : undefined
   return {
     ...merged,
     pages,
-    isPending: first.isPending,
+    isPending: asked.length > 0 && first.isPending,
     isPlaceholderData: first.isPlaceholderData,
     refetch: first.refetch,
     isLoadingMore:

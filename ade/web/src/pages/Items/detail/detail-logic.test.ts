@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Item, ItemAnswer } from '../types'
+import type { Check, Item, ItemAnswer } from '../types'
 import { menuGroups, primaryOf, waitLabel } from './allowed-actions'
+import { summarizeChecks } from './checks'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { joinTalk, putBefore } from './earlier-talk'
 import { missingWords, noticesOf } from './notice-words'
@@ -381,6 +382,74 @@ describe('what became of a write', () => {
       }).became
     expect(opened(item())).toBe('done')
     expect(opened(item(true))).toBe('unsure')
+  })
+
+  it.each(['resolved', 'resolve'])(
+    'never takes a refused “Resolve” for done: %s',
+    (field) => {
+      const refused = { code: 'forbidden', message: 'No.' }
+      const item = (resolved: boolean) =>
+        answerWith({ talk: [said('a', { kind: 'thread', resolved })] })
+      const became = (after: ReturnType<typeof answerWith>) =>
+        outcomeOf({
+          action: act('resolve', { input: { [field]: true } }),
+          extra: {},
+          before: beforeOf(item(false)),
+          after,
+          failure: refused,
+          about: 'a',
+        }).became
+      expect(became(item(false))).toBe('refused')
+      expect(became(item(true))).toBe('done')
+    },
+  )
+
+  it.each(['body', 'description'])(
+    'looks for a saved text by the service’s own name for it: %s',
+    (field) => {
+      const needs = ['title', field].map((name) => ({
+        field: name,
+        name,
+        required: false,
+      }))
+      const became = (value: string) =>
+        outcomeOf({
+          action: act('edit', { needs }),
+          extra: { [field]: 'New words' },
+          before: beforeOf(answerWith()),
+          after: answerWith({ body: { markup: 'markdown', value } }),
+          failure: lost,
+        }).became
+      expect(became('New words')).toBe('done')
+      expect(became('Old words')).toBe('unsure')
+    },
+  )
+
+  it('doesn’t say that all checks passed where some couldn’t be read', () => {
+    const checks: Check[] = [{ id: '1', name: 'Build', state: 'passed' }]
+    expect(summarizeChecks(checks, [])).toMatchObject({ tone: 'passed' })
+    const part = summarizeChecks(checks, ['checks'])
+    expect(part).toEqual({
+      tone: 'waiting',
+      text: 'Not all checks could be read',
+    })
+    const failed: Check = { id: '2', name: 'Test', state: 'failed' }
+    expect(summarizeChecks([...checks, failed], ['checks']).text).toBe(
+      '1 failed of 2 read',
+    )
+  })
+
+  it('merges at once only when the checks are known', () => {
+    const does = (more: Parameters<typeof answerWith>[0]) => {
+      const can = [act('merge', METHOD), act('auto_merge', METHOD)]
+      const primary = primaryOf(answerWith({ can, ...more }))
+      return primary?.kind === 'merge' ? primary.does : primary
+    }
+    const checks: Check[] = [{ id: '1', name: 'Build', state: 'passed' }]
+    expect(does({ checks })).toBe('merge')
+    expect(does({ checks: [] })).toBe('merge')
+    expect(does({ checks, unread: ['checks'] })).toBe('turn-on-auto-merge')
+    expect(does({ checks: [], unread: ['checks'] })).toBe('turn-on-auto-merge')
   })
 
   it('says how a merge ended, which can be a queue', () => {

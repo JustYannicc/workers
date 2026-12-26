@@ -1,11 +1,7 @@
+import { type Place, placeKey } from '../api/places'
 import type { ChoicesAnswer, ItemRow, Person } from '../types'
 
 export type Choice = ChoicesAnswer['choices'][number]
-
-export interface Place {
-  scope: string
-  host: string
-}
 
 /**
  * What the rows so far have named. Kept while the filters change: a list of
@@ -51,7 +47,7 @@ export function remember(seen: Seen, rows: readonly ItemRow[]): Seen {
     places: added(
       seen.places,
       rows.map(({ scope, host }) => ({ scope, host })),
-      ({ scope, host }) => `${scope}\n${host}`.toLowerCase(),
+      placeKey,
     ),
     author: added(
       seen.author,

@@ -219,6 +219,22 @@ const changed = () =>
     new Error('invocation_failed: changed: It is not what `was` says.'),
   )
 
+it('saves a description under the name the service has for it', async () => {
+  const needs = ['title', 'description'].map((name) => ({
+    field: name,
+    name,
+    required: false,
+  }))
+  await open(answerWith({ can: [act('edit', { needs })] }))
+  await press('Edit the description')
+  await type('It reads the plan twice.')
+  await press('Save')
+  await wait()
+  expect(calls.runAction.mock.lastCall?.[1]).toEqual({
+    description: 'It reads the plan twice.',
+  })
+})
+
 it('keeps what was typed when somebody else changed the description', async () => {
   await open(says('It reads the plan.'))
   await press('Edit the description')
@@ -709,6 +725,30 @@ it('holds back pictures from elsewhere, and leads relative links there', async (
   expect(document.querySelector('a[href$="docs/plan.md"]')).toHaveProperty(
     'href',
     `${base_url}docs/plan.md`,
+  )
+})
+
+it('finds files somebody uploaded, where the service keeps them apart', async () => {
+  const link = (name: string) =>
+    document.querySelector<HTMLAnchorElement>(`a[href$="${name}"]`)?.href
+  const value =
+    '[log](/uploads/ab12/log.txt) [plan](/docs/plan.md) [far](//far.example/x.md)'
+  const base_url = 'https://code.example/harbor/ferry/-/blob/main/'
+  const uploads_url = 'https://code.example/harbor/ferry'
+  const body = { markup: 'markdown', value, base_url }
+  await open(answerWith({ body: { ...body, uploads_url } }))
+  expect(link('log.txt')).toBe(`${uploads_url}/uploads/ab12/log.txt`)
+  expect(link('plan.md')).toBe(`${base_url}docs/plan.md`)
+  expect(link('x.md')).toBe('https://far.example/x.md')
+})
+
+it('starts from the host where nothing is said of uploads', async () => {
+  const base_url = 'https://code.example/harbor/ferry/blob/main/'
+  const value = '[plan](/docs/plan.md)'
+  await open(answerWith({ body: { markup: 'markdown', value, base_url } }))
+  expect(document.querySelector('a[href$="docs/plan.md"]')).toHaveProperty(
+    'href',
+    'https://code.example/docs/plan.md',
   )
 })
 

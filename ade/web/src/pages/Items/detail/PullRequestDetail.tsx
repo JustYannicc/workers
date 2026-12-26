@@ -130,7 +130,7 @@ export function PullRequestDetail({
             {tab === 'timeline' ? (
               <OrderButton order={order} onChange={setOrder} />
             ) : tab === 'summary' && checks?.length ? (
-              <ChecksPopover checks={checks} />
+              <ChecksPopover checks={checks} unread={answer.unread} />
             ) : null}
           </div>
         </header>
@@ -152,7 +152,7 @@ export function PullRequestDetail({
                 title={`Checks (${checks?.length ?? 0})`}
                 defaultOpen={false}
               >
-                {checks ? (
+                {checks?.length ? (
                   <ChecksList checks={checks} />
                 ) : (
                   <p className="text-xs text-ink-faint">

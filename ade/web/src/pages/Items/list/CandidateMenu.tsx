@@ -11,6 +11,7 @@ import {
   DropdownMenuSubTrigger,
 } from '@/components/ui/DropdownMenu'
 import { callWorker } from '../api/calls'
+import type { Asked } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type { ChoicesAnswer, ChoicesRequest, ItemKind } from '../types'
 import { abilityNote, MenuSearch, MenuText } from './MenuParts'
@@ -26,18 +27,24 @@ const MOST_PLACES = 10
  * and the names of the loaded rows stand in for it.
  */
 function useChoices(
-  workers: readonly string[],
-  request: ChoicesRequest,
+  workers: readonly Asked[],
+  request: Omit<ChoicesRequest, 'places'>,
   open: boolean,
 ) {
   return useQueries({
-    queries: workers.map((worker) => ({
-      queryKey: ['items', 'choices', worker, request],
-      queryFn: () => callWorker<ChoicesAnswer>(worker, 'choices', request),
-      enabled: open,
-      staleTime: 5 * 60_000,
-      retry: false,
-    })),
+    queries: workers.map(({ worker, places }) => {
+      const question: ChoicesRequest = {
+        ...request,
+        ...(places ? { places: places.slice(0, MOST_PLACES) } : {}),
+      }
+      return {
+        queryKey: ['items', 'choices', worker, question],
+        queryFn: () => callWorker<ChoicesAnswer>(worker, 'choices', question),
+        enabled: open,
+        staleTime: 5 * 60_000,
+        retry: false,
+      }
+    }),
     combine: (results) => ({
       choices: results.flatMap(({ data }) => data?.choices ?? []),
       more: results.some(({ data }) => data?.more),
@@ -75,7 +82,6 @@ export function CandidateMenu({
   seen,
   workers,
   sources,
-  places,
   onChange,
 }: {
   kind: ItemKind
@@ -88,9 +94,8 @@ export function CandidateMenu({
   several?: boolean
   /** From the rows loaded so far. */
   seen: readonly Choice[]
-  workers: readonly string[]
+  workers: readonly Asked[]
   sources: readonly WorkerSource[]
-  places: readonly string[]
   onChange: (chosen: string[]) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -101,7 +106,6 @@ export function CandidateMenu({
     {
       kind,
       field,
-      ...(places.length > 0 ? { places: places.slice(0, MOST_PLACES) } : {}),
       ...(search ? { search } : {}),
     },
     open,

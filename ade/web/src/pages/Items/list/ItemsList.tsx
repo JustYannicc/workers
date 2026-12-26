@@ -1,14 +1,17 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
+import { lookAgain } from '../api/fresh'
+import { askedFor, isOn } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import { useItemList } from '../api/use-item-list'
 import type { ItemKind, ItemRow, Problem } from '../types'
 import { itemAt, type OpenItem } from './address'
 import { EmptyList, ListGhost } from './EmptyList'
-import { placeNames } from './FiltersMenu'
+import { placesToChoose } from './FiltersMenu'
 import { ItemGroups } from './ItemGroups'
 import { useKeptView } from './kept'
 import { ListToolbar } from './ListToolbar'
@@ -46,6 +49,7 @@ export function ItemsList({
   workers,
   sources,
   sourceProblems,
+  readsSources = false,
   visible,
   selectedId,
   onSelect,
@@ -55,10 +59,13 @@ export function ItemsList({
   sources: readonly WorkerSource[]
   /** The workers whose accounts couldn't be read. */
   sourceProblems: readonly (Problem & { worker: string })[]
+  /** The accounts aren't all here yet. */
+  readsSources?: boolean
   visible: boolean
   selectedId: string | null
   onSelect: (item: OpenItem) => void
 }) {
+  const queries = useQueryClient()
   const [view, setView] = useKeptView(kind)
   const typed = parseQuery(view.query)
   const { source } = view
@@ -67,7 +74,15 @@ export function ItemsList({
         ({ worker, id }) => worker === source.worker && id === source.id,
       )
     : sources
-  const askedWorkers = source ? [source.worker] : workers
+  const askedWorkers = askedFor(
+    source ? [source.worker] : workers,
+    asked,
+    view.places,
+  )
+  const waitsForSources = readsSources && view.places.length > 0
+  const notAsked = readsSources
+    ? []
+    : view.places.filter((place) => !asked.some((one) => isOn(one, place)))
 
   // The rows at hand are narrowed while somebody types; the services are
   // asked once the words stand still.
@@ -97,6 +112,11 @@ export function ItemsList({
   ]
   const lines = problemLines(asked, { problems, late: list.late }, now)
   const left = [
+    ...(notAsked.length > 0
+      ? [
+          `Not looked at: ${notAsked.map(({ host, scope }) => `${scope} (${host})`).join(', ')}. None of the accounts asked is there.`,
+        ]
+      : []),
     ...unsupportedLines(list.unsupported, sources),
     ...(typed.dropped.length > 0
       ? [`Not used, this list has no filter for it: ${typed.dropped.join(' ')}`]
@@ -174,7 +194,7 @@ export function ItemsList({
         {choosesPlaces ? (
           <PlacePicker
             kind={kind}
-            places={placeNames(remembered, [])}
+            places={placesToChoose(remembered, asked, [])}
             onChoose={(places) => setView({ ...view, places })}
             onBack={() => setView({ ...view, mine: 'any' })}
           />
@@ -215,7 +235,7 @@ export function ItemsList({
               </div>
             ) : null}
           </>
-        ) : list.isPending || !isAnswered ? (
+        ) : waitsForSources || list.isPending || !isAnswered ? (
           <ListGhost
             caption={
               typed.text
@@ -226,11 +246,18 @@ export function ItemsList({
         ) : (
           <EmptyList
             kind={kind}
-            reason={emptyReason(pages, lines.length, isNarrowed(view))}
+            reason={emptyReason(
+              pages,
+              lines.length + notAsked.length,
+              isNarrowed(view),
+            )}
             query={typed.text}
             onClear={clear}
             onLoadMore={hasMore && !isLoadingMore ? loadMore : undefined}
-            onRetry={() => void list.refetch()}
+            onRetry={() => {
+              void lookAgain(queries, ['items', 'sources'])
+              void list.refetch()
+            }}
           />
         )}
       </div>

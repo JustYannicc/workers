@@ -11,7 +11,7 @@ export interface Folds {
 export const NO_FOLDS: Folds = { all: null, own: new Map() }
 
 export const isLong = ({ additions, deletions }: ChangedFile) =>
-  additions + deletions > MANY_LINES
+  (additions ?? 0) + (deletions ?? 0) > MANY_LINES
 
 export function isFolded(
   folds: Folds,
