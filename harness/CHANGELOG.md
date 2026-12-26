@@ -15,7 +15,10 @@
   stack: after it was linked, after a turn of the chat ended, and when somebody
   opens the chat's context and the last reading is older than two minutes. Only
   what changed is stored. Any worker can offer that function. An item takes a
-  `stack` `{ id, size, position? }`, also from `harness::link`.
+  `stack` `{ id, size, position? }`, also from `harness::link`. An agent is told
+  title, state, checks and stack only when it could call that function itself
+  without a person; the same goes for the state of a pull request in
+  `harness::context-items` and `github::exec`.
 - **A pull request the agent opens is linked by itself.** From
   `github::pr::create` and its like on other services, and from `gh pr create`
   or `glab mr create` in a shell, of iii's agents, their sub-agents and other

@@ -162,7 +162,7 @@ fn start(deps: &Deps, session_id: &str, fresh: Duration) {
 
 /// The reader of `provider`. A stored item can say anything there: what is no
 /// worker's name has none.
-fn reader_of(provider: &str) -> Option<String> {
+pub(super) fn reader_of(provider: &str) -> Option<String> {
     let slug = item::slug("provider", Some(provider)).ok().flatten()?;
     (slug == provider).then(|| format!("{provider}{READER}"))
 }
@@ -355,22 +355,25 @@ fn agreed<T>(
     .ok()
 }
 
+/// What a reader is asked for `items`.
+pub(super) fn request<'a>(items: impl IntoIterator<Item = &'a LinkedItem>) -> Value {
+    let items = items.into_iter().map(|item| {
+        json!({ "id": item.id, "kind": item.kind, "host": item.host,
+                "scope": item.scope, "key": item.key })
+    });
+    json!({ "items": items.collect::<Vec<_>>() })
+}
+
 async fn ask(
     deps: &Deps,
     reader: &str,
     items: &[LinkedItem],
     faults: &mut Vec<String>,
 ) -> Result<Vec<Answer>, String> {
-    let items: Vec<Value> = items
-        .iter()
-        .map(|item| {
-            json!({ "id": item.id, "kind": item.kind, "host": item.host,
-                    "scope": item.scope, "key": item.key })
-        })
-        .collect();
+    let asked = request(items);
     let request = CallRequest {
         function_id: reader.to_string(),
-        payload: json!({ "items": items }),
+        payload: asked.clone(),
         action: None,
         timeout_ms: Some(READ_TIMEOUT_MS),
     };
@@ -379,7 +382,8 @@ async fn ask(
         .call(request)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(taken(&response, &items, faults))
+    let asked = asked["items"].as_array().map_or(&[][..], Vec::as_slice);
+    Ok(taken(&response, asked, faults))
 }
 
 /// The answers in `response` that are as agreed; any other counts as left out

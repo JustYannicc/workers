@@ -1996,6 +1996,27 @@ pub(crate) async fn approval_allows_unattended(
     }
 }
 
+/// How long [`could_call_unattended`] waits for the approval gate.
+const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the agent of `session_id` could call `target` itself, without a
+/// person: its policy and the approval gate both allow it. A gate that doesn't
+/// answer in time counts as no.
+pub(crate) async fn could_call_unattended(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &str,
+    session_id: &str,
+    arguments: &Value,
+) -> bool {
+    if validate_call_target(target, policy).is_err() {
+        return false;
+    }
+    let verdict = approval_verdict(deps, target, session_id, arguments);
+    let verdict = tokio::time::timeout(PROBE_BUDGET, verdict).await;
+    matches!(verdict, Ok(Ok(Verdict::Allow)))
+}
+
 /// What the approval gate would decide, without a pending record.
 enum Verdict {
     /// `allow`, or no approval gate on the bus.
