@@ -255,6 +255,8 @@ struct Swept {
 #[derive(Deserialize)]
 struct Unused {
     path: String,
+    #[serde(default)]
+    branch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -311,7 +313,7 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
         for kept in &swept.kept {
             report.keep(&kept.why);
         }
-        for Unused { path } in &swept.removed {
+        for Unused { path, branch } in &swept.removed {
             // Taken out of the archive since, say.
             let chats = in_use(deps, &mut turns, now, Some(path)).await?;
             if chats.union(&folders).any(|used| is_inside(used, path)) {
@@ -322,7 +324,12 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
                 return Ok(());
             }
             match call(deps, REMOVE_FN, json!({ "path": path }), REMOVE_TIMEOUT_MS).await {
-                Ok(_) => report.removed += 1,
+                Ok(_) => {
+                    // At once: whoever misses it finds it here, whatever comes next.
+                    let branch = branch.as_deref().unwrap_or_default();
+                    tracing::info!(%path, %branch, unused_days = days, "old worktrees: removed one");
+                    report.removed += 1;
+                }
                 Err(error) => match would_lose(&error) {
                     Some(why) => report.keep(why),
                     None => report.fail(reason(&error)),
