@@ -2841,13 +2841,15 @@ export function ChatView({
         return
       }
 
-      // The folder picked for a new chat is gone, or not ours to open: its
-      // first message does not run in another one behind the person's back.
+      // The folder picked for a new chat is gone, or not ours to open, or the
+      // one its project was to bring is not there: its first message does not
+      // run in another one behind the person's back.
       let workingDirForSend = conversation.workingDir ?? null
       const picked =
         workingDirEnabled &&
         conversation.draft &&
-        !conversation.workingDirPrefilled
+        (!conversation.workingDirPrefilled ||
+          conversation.workingDirAwaits !== undefined)
       while (picked && workingDirForSend) {
         const check = await validateWorkspaceDir(workingDirForSend)
         // One picked while this one was looked at is the one that counts.
@@ -3721,6 +3723,7 @@ export function ChatView({
       conversation.draft,
       conversation.workingDir,
       conversation.workingDirPrefilled,
+      conversation.workingDirAwaits,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
