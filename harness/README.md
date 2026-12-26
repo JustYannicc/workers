@@ -462,9 +462,11 @@ are held when they arrive (for ten minutes). A message that had already reached
 the harness needs no naming when it was sent to a running turn: a Stop from
 another tab or device holds it too. It answers `{ stopping, held }`; `held` is
 false when the queue could not be held, and what waited then stands in the
-transcript without an answer. A plain `harness::stop` is unchanged. Send the option only from a client that shows held
-messages and can release them; without it a message goes on after a restart by
-itself, as before.
+transcript without an answer. A plain `harness::stop` is unchanged in iii's own
+chats; in a chat [another harness runs](#harnesses) it holds all that waits, with
+or without the option. Send the option only from a client that shows held messages
+and can release them; without it a message goes on after a restart by itself, as
+before.
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
