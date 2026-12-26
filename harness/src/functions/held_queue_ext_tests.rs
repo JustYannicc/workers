@@ -525,3 +525,55 @@ async fn a_message_from_before_a_stop_waits_with_a_held_clear() {
     assert_eq!(given(&stack), ["e_idem_k0"]);
     assert_eq!(held(&stack).await, 2);
 }
+
+// Prevents: paused messages left behind when the person's next one is typed in the agent's
+// own terminal while a turn runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_typed_in_the_agents_terminal_takes_them_along_too() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    let caller = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("provider-claude-code".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+
+    let typed = json!({ "session_id": "s1", "message": "second", "idempotency_key": "cc_typed" });
+    let typed = crate::functions::send::handle_call(&stack.deps, request(typed));
+    let typed = iii_sdk::scope(caller, Box::pin(typed)).await.unwrap();
+
+    assert_eq!(typed.queued, Some(true));
+    assert_eq!(held(&stack).await, 0);
+}
+
+// Prevents: a paused message left behind when the ones after it wait for an account and
+// then go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_behind_a_refused_one_takes_them_along_too() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    stack.data.lock().unwrap().tmux = json!("down");
+    write(&stack, "second", "k2").await;
+    assert!(holds_queue(&stack.record("s1").await));
+    assert_eq!(held(&stack).await, 1);
+
+    assert_eq!(write(&stack, "third", "k3").await.queued, Some(true));
+
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let rows = rows.await.unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| (&*row.entry_id, row.held)).collect();
+    assert_eq!(ids, [("e_idem_k1", false), ("e_idem_k3", false)]);
+}

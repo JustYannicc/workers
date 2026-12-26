@@ -632,8 +632,8 @@ pub async fn send(
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
     // The person's own words, typed: what was held goes on with them.
-    let typed_at = written_at.filter(|_| !own_worker && options.voice.is_none());
-    let behind_held = match last.as_ref().filter(|_| typed_at.is_some()) {
+    let typed_at = written_at.filter(|_| options.voice.is_none());
+    let behind_held = match last.as_ref().filter(|_| typed_at.is_some() && !own_worker) {
         Some(record) => goes_behind_held(deps, record, &message).await,
         None => false,
     };
@@ -770,8 +770,9 @@ async fn is_behind_alone(deps: &Deps, last: Option<&ExtTurnRecord>) -> Result<bo
 }
 
 /// Release what goes on with the person's `message`, written at `at`, which is about to
-/// wait in the queue of `last`'s session: all that is held when a turn runs, or when one of
-/// the queue stands alone. The rest follows the message ([`crate::held_queue::follow`]).
+/// wait in the queue of `last`'s session: all that is held when a turn runs or holds the
+/// queue, or when one of the queue stands alone. Else the message starts at once, and what
+/// is held follows it ([`crate::held_queue::follow`]).
 async fn release_before(
     deps: &Deps,
     last: Option<&ExtTurnRecord>,
@@ -789,8 +790,8 @@ async fn release_before(
     {
         return Ok(Vec::new());
     }
-    let runs = last.status == TurnStatus::Running;
-    if !runs && !crate::stands_alone::is_among(deps, session_id).await {
+    let waits = last.status == TurnStatus::Running || holds_queue(last);
+    if !waits && !crate::stands_alone::is_among(deps, session_id).await {
         return Ok(Vec::new());
     }
     crate::held_queue::release_before(deps, session_id, at, None).await
