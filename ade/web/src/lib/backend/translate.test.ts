@@ -82,6 +82,26 @@ describe('translateTurnSource — approvals', () => {
     expect(translated).toHaveProperty('needsHuman', 'It goes to a customer')
   })
 
+  it('carries what the worker says the call does, and nothing if it says nothing', () => {
+    const described = (over: Partial<PendingApprovalRecord>) =>
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord(over),
+      })[0]
+    const summary = 'send to "general"'
+    expect(described({ summary, account: 'Acme' })).toHaveProperty(
+      'described',
+      { summary, account: 'Acme' },
+    )
+    expect(described({ summary, account: null })).toHaveProperty('described', {
+      summary,
+      account: undefined,
+    })
+    for (const over of [{}, { summary: null }, { summary: '', account: 'A' }]) {
+      expect(described(over)).not.toHaveProperty('described')
+    }
+  })
+
   it('maps a filesystem_access record to fcall-start carrying filesystemAccess', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

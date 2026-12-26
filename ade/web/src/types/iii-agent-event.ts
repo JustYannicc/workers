@@ -102,6 +102,10 @@ export interface PendingApprovalRecord {
   /** Why the agent asked for a person to allow this call, in its own words;
    * empty when it gave no reason, absent when it did not ask. */
   needs_human?: string | null
+  /** One line from the function's worker saying what the call does, and the
+   * account it names. Absent from a gate that sends none. */
+  summary?: string | null
+  account?: string | null
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

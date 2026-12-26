@@ -622,6 +622,18 @@ function argsPreview(input: unknown): string | null {
   return entries.map(([k, v]) => `${k}: ${fmt(v)}`).join(', ')
 }
 
+/**
+ * What an agent or a worker wrote. The bar beside it shows where it ends: a
+ * quotation mark could be part of the text.
+ */
+function TheirWords({ children }: { children: string }) {
+  return (
+    <blockquote className="border-l-2 border-ink-faint pl-2 text-ink [overflow-wrap:anywhere]">
+      <bdi>{children}</bdi>
+    </blockquote>
+  )
+}
+
 export function FunctionCallCard({
   message,
   defaultOpen,
@@ -684,6 +696,7 @@ export function FunctionCallCard({
       ? (rawInput as { _streaming: string })._streaming
       : undefined
   const filesystemAccess = pending ? message.filesystemAccess : undefined
+  const described = pending && !filesystemAccess ? message.described : undefined
   const [open, setOpen] = useState(!!defaultOpen || pending)
   const [loadFailed, setLoadFailed] = useState(false)
   // Once per open, not per parent render (the parent hands over a fresh
@@ -955,6 +968,22 @@ export function FunctionCallCard({
         </Pressable>
       </div>
 
+      {described ? (
+        <div
+          className="chat-tool-row__body flex flex-col gap-1 px-3 py-2.5 font-inter text-body text-ink-faint [overflow-wrap:anywhere]"
+          data-described=""
+        >
+          <p>How the worker of {message.functionId} describes this call:</p>
+          <TheirWords>{described.summary}</TheirWords>
+          {described.account ? (
+            <>
+              <p>Account it names:</p>
+              <TheirWords>{described.account}</TheirWords>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
       {open && unloaded ? (
         <div className="chat-tool-row__body">
           {loadFailed ? (
@@ -1077,19 +1106,19 @@ export function FunctionCallCard({
       ) : pending ? (
         <div className="flex flex-col gap-2 border-t border-edge px-3 py-2.5">
           {message.needsHuman !== undefined ? (
-            <p
-              className="font-inter text-body text-ink [overflow-wrap:anywhere]"
+            <div
+              className="flex flex-col gap-1 font-inter text-body text-ink"
               data-needs-human=""
             >
               {message.needsHuman ? (
                 <>
-                  The agent asks you to decide. In its words: “
-                  <bdi>{message.needsHuman}</bdi>”
+                  <p>The agent asks you to decide. In its words:</p>
+                  <TheirWords>{message.needsHuman}</TheirWords>
                 </>
               ) : (
-                'The agent asks you to decide. It gave no reason.'
+                <p>The agent asks you to decide. It gave no reason.</p>
               )}
-            </p>
+            </div>
           ) : null}
           <p className="font-inter text-body text-ink-faint">
             {message.namespace

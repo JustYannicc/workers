@@ -2122,6 +2122,7 @@ describe('applyEntryUpsert', () => {
       functionCallId: 'fc-1',
       sessionId: 'sess-a',
       needsHuman: 'It goes to a customer',
+      described: { summary: 'send to a customer' },
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2139,6 +2140,7 @@ describe('applyEntryUpsert', () => {
       id: 'e-a:0',
       pendingApproval: true,
       needsHuman: 'It goes to a customer',
+      described: { summary: 'send to a customer' },
     })
   })
 

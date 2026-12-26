@@ -260,6 +260,13 @@ export interface ThoughtMessage extends BaseMessage {
   startedAt?: number
 }
 
+/** What a function's worker says a held call does. Its words, not checked. */
+export interface CallDescription {
+  summary: string
+  /** The account the call acts in. */
+  account?: string
+}
+
 export interface FunctionCallMessage extends BaseMessage {
   role: 'function-call'
   functionId: string
@@ -296,6 +303,8 @@ export interface FunctionCallMessage extends BaseMessage {
   namespace?: string
   /** Why the agent asked for a person to allow this call — shown in the prompt. */
   needsHuman?: string
+  /** What the function's worker says this held call does — shown in the prompt. */
+  described?: CallDescription
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -572,6 +581,7 @@ export interface MessagePatch {
   sessionId?: string
   namespace?: string
   needsHuman?: string
+  described?: CallDescription
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

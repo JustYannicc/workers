@@ -65,6 +65,14 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           ...(typeof record.needs_human === 'string'
             ? { needsHuman: record.needs_human }
             : {}),
+          ...(record.summary
+            ? {
+                described: {
+                  summary: record.summary,
+                  account: record.account || undefined,
+                },
+              }
+            : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {

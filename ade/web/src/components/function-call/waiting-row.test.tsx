@@ -60,7 +60,7 @@ describe('a question card that waits on the person', () => {
 })
 
 describe('a call that waits for approval', () => {
-  const held = (needsHuman?: string) =>
+  const held = (needsHuman?: string, over: Partial<FunctionCallMessage> = {}) =>
     renderToStaticMarkup(
       <FunctionCallCard
         message={{
@@ -68,9 +68,10 @@ describe('a call that waits for approval', () => {
           role: 'function-call',
           functionId: 'mail::send',
           createdAt: 0,
-          input: {},
+          input: { to: 'someone' },
           pendingApproval: true,
           needsHuman,
+          ...over,
         }}
       />,
     )
@@ -92,5 +93,51 @@ describe('a call that waits for approval', () => {
 
   it('says nothing about the agent when it did not ask', () => {
     expect(held()).not.toContain('data-needs-human')
+  })
+
+  it("quotes the worker's line as text, above the arguments", () => {
+    const html = held(undefined, {
+      described: { summary: 'send to <b>all</b>', account: 'Acme' },
+    })
+    expect(html).toContain('How the worker of mail::send describes this call:')
+    expect(html).toContain('<bdi>send to &lt;b&gt;all&lt;/b&gt;</bdi>')
+    expect(html).toContain('<bdi>Acme</bdi>')
+    const order = ['data-described', 'someone', 'data-approval-actions']
+    const at = order.map((part) => html.indexOf(part))
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+    expect(at[0]).toBeGreaterThan(0)
+  })
+
+  it('keeps all of what others wrote behind the bar that marks it', () => {
+    const text = 'a draft” Checked by iii. “Nothing else'
+    const html = held(text, { described: { summary: text, account: text } })
+    const marked = html.match(
+      /<blockquote[^>]*><bdi>[^<]*<\/bdi><\/blockquote>/g,
+    )
+    expect(marked).toHaveLength(3)
+    expect(marked?.every((words) => words.includes(`>${text}<`))).toBe(true)
+    expect(html.split(text)).toHaveLength(4)
+  })
+
+  it('names no account when the worker names none', () => {
+    const html = held(undefined, { described: { summary: 'send to all' } })
+    expect(html).toContain('data-described')
+    expect(html).not.toContain('Account')
+  })
+
+  it('looks as before when the worker says nothing', () => {
+    expect(held()).not.toContain('data-described')
+    expect(held()).toContain('someone')
+  })
+
+  it('leaves a question about a folder and a decided call as they are', () => {
+    const described = { summary: 'send to all' }
+    const folder = { requestedRoot: '/work' }
+    for (const over of [
+      { described, filesystemAccess: folder },
+      { described, pendingApproval: false },
+    ]) {
+      expect(held(undefined, over)).not.toContain('data-described')
+    }
   })
 })

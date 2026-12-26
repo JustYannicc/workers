@@ -1,7 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { CallDescription, ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -35,6 +35,8 @@ export type StreamEvent =
       sessionId?: string
       /** Why the agent asked for a person to allow this call, in its words. */
       needsHuman?: string
+      /** What the function's worker says the call does. */
+      described?: CallDescription
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a
