@@ -173,6 +173,30 @@ async fn an_answer_that_is_not_as_agreed_is_told_once_an_hour_for_each_chat_and_
     );
 }
 
+#[tokio::test]
+async fn what_the_workers_login_may_not_see_keeps_what_it_had_and_is_told_once_an_hour() {
+    let unseen = |id: &str| json!({ "id": id, "reason": "saml", "message": "Sign in\nto acme." });
+    let answer =
+        json!({ "items": [], "withheld": [unseen("issue:kanban#1"), unseen(&open(1).id)] });
+    // One that nobody asked for is not counted, and an older worker has none.
+    let asked = [json!({ "id": open(1).id })];
+    assert_eq!(
+        refresh::withheld(&answer, &asked),
+        [format!("{}: saml: Sign in to acme.", open(1).id)]
+    );
+    assert!(refresh::withheld(&json!({ "items": [] }), &asked).is_empty());
+
+    let fixture = chat(vec![open(1)], vec![(GITHUB, Reply::Answer(answer))]).await;
+    let before = fixture.items();
+    let asked = Instant::now();
+    fixture.read_at(asked, Duration::ZERO).await;
+    assert_eq!(fixture.items(), before);
+    let readings = &fixture.deps.linked_readings;
+    let key = refresh::key("s", GITHUB);
+    assert!(!readings.tells(&key, asked + MINUTE), "the reading did");
+    assert!(readings.tells(&key, asked + 60 * MINUTE), "an hour later");
+}
+
 #[test]
 fn what_is_wrong_is_told_without_what_the_worker_said() {
     let secret = "https://user:token@ci.example.com/runs/7";

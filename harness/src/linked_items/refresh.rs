@@ -1,7 +1,8 @@
 //! How a chat's linked items stand now, asked of the worker each belongs to:
 //! `<provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }`,
 //! 50 at most, answers `{ items: [{ id, title, state, checks?, stack? }] }`.
-//! Any worker may offer it. What it leaves out it could not read. The cases in
+//! Any worker may offer it. What it leaves out it could not read, and it may
+//! say why in `withheld: [{ id, reason, message }]`. The cases in
 //! `tests/golden/linked-items-read.json` are what both sides agree on.
 //!
 //! Read in the background after items were linked, after a turn of the chat's
@@ -36,6 +37,7 @@ const READ_TIMEOUT_MS: u64 = 25_000;
 const TOLD_FOR: Duration = Duration::from_secs(3_600);
 const NOT_AS_AGREED: &str =
     "what a worker says about linked items is not as agreed, and that part is not taken";
+const WITHHELD: &str = "a worker's login may not see all of the linked items";
 
 // ── when ──
 
@@ -55,7 +57,8 @@ struct Reading {
     begun: Instant,
     /// The items a worker said are merged or closed, by id, and when.
     finished: HashMap<String, Instant>,
-    /// When the log last said that an answer was not as agreed.
+    /// When the log last said that an answer was not as agreed, or that the
+    /// worker's login may not see an item.
     told: Option<Instant>,
 }
 
@@ -237,8 +240,9 @@ async fn read_with(
         .collect();
     let mut news = Vec::new();
     let mut faults = Vec::new();
+    let mut unseen = Vec::new();
     for part in items.chunks(MAX_PER_CALL) {
-        let answers = match ask(deps, reader, part, &mut faults).await {
+        let answers = match ask(deps, reader, part, &mut faults, &mut unseen).await {
             Ok(answers) => answers,
             Err(error) => {
                 tracing::debug!(session_id = %chat, %reader, %error, "could not read linked items");
@@ -257,13 +261,17 @@ async fn read_with(
             }
         }
     }
-    // The log tells the worker's author what is not taken; nothing else would.
-    if let Some(first) = faults.first() {
-        let (count, first) = (faults.len(), one_line(first, 300));
-        if deps.linked_readings.tells(&key, asked) {
-            tracing::warn!(session_id = %chat, %reader, count, %first, "{NOT_AS_AGREED}");
+    // The log tells what is not taken, and what the login may not see; nothing
+    // else would.
+    let tells =
+        !(faults.is_empty() && unseen.is_empty()) && deps.linked_readings.tells(&key, asked);
+    for (said, what) in [(&faults, NOT_AS_AGREED), (&unseen, WITHHELD)] {
+        let Some(first) = said.first() else { continue };
+        let (count, first) = (said.len(), one_line(first, 300));
+        if tells {
+            tracing::warn!(session_id = %chat, %reader, count, %first, "{what}");
         } else {
-            tracing::debug!(session_id = %chat, %reader, count, %first, "{NOT_AS_AGREED}");
+            tracing::debug!(session_id = %chat, %reader, count, %first, "{what}");
         }
     }
     if news.is_empty() {
@@ -369,6 +377,7 @@ async fn ask(
     reader: &str,
     items: &[LinkedItem],
     faults: &mut Vec<String>,
+    unseen: &mut Vec<String>,
 ) -> Result<Vec<Answer>, String> {
     let asked = request(items);
     let request = CallRequest {
@@ -383,7 +392,25 @@ async fn ask(
         .await
         .map_err(|error| error.to_string())?;
     let asked = asked["items"].as_array().map_or(&[][..], Vec::as_slice);
+    unseen.extend(withheld(&response, asked));
     Ok(taken(&response, asked, faults))
+}
+
+/// Which of the items `asked` for the worker's login may not see, or not
+/// wholly, each with the worker's reason. An older worker says nothing of it.
+pub(super) fn withheld(response: &Value, asked: &[Value]) -> Vec<String> {
+    let said = response["withheld"].as_array().into_iter().flatten();
+    said.filter(|one| asked.iter().any(|item| item["id"] == one["id"]))
+        .map(|one| {
+            let of = |field: &str, max| one_line(one[field].as_str().unwrap_or_default(), max);
+            format!(
+                "{}: {}: {}",
+                of("id", 100),
+                of("reason", 40),
+                of("message", 200)
+            )
+        })
+        .collect()
 }
 
 /// The answers in `response` that are as agreed; any other counts as left out
