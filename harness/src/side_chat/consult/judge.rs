@@ -432,6 +432,7 @@ async fn open_card(
                     .to_string(),
             }),
             recommended: false,
+            preview: None,
         })
         .collect();
     let request = AskRequest {
@@ -449,6 +450,8 @@ async fn open_card(
         },
         expires_in_min: None,
         on_expiry: Default::default(),
+        keep_working: false,
+        takes_files: false,
     };
     let card = CardObjects {
         permission: Some(card),
