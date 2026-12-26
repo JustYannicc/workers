@@ -1310,7 +1310,8 @@ that worker is there and has a function of this name:
 
 ```
 <provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }
-→ { items: [{ id, title, state: { category, name? }, checks?, stack? }] }
+→ { items: [{ id, title, state: { category, name? }, checks?, stack? }],
+    withheld?: [{ id, reason, message }] }
 ```
 
 It gets 1 to 50 items a call and leaves out those it can't read; they keep what
@@ -1323,6 +1324,10 @@ were linked, after a turn of the chat's tree ended, and when
 ago or earlier. Merged and closed items are read again after an hour. No timer
 reads a chat nobody uses. What is not as agreed is not taken. The harness's log
 says so once an hour for each chat and worker, with how many and why the first.
+`withheld` names the items that the worker's login may not see: `reason` is
+`saml`, `missing_scope` or `forbidden`, and `message` says it in a sentence. One
+that is in `items` too was read but for a part, such as its checks. The log says
+it in the same way; no answer of the harness has it.
 [linked-items-read.json](tests/golden/linked-items-read.json) has a request and
 the cases of an answer, each with what the harness makes of it: the harness's own
 tests run them, and a worker's can. What changed is stored with one quiet write for each
