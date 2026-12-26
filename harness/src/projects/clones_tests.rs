@@ -90,3 +90,20 @@ async fn only_the_observed_event_counts() {
         assert_eq!(deps.clones.last("clone-1").is_some(), heard);
     }
 }
+
+#[test]
+fn a_silence_is_over_when_something_was_heard() {
+    let clones = Clones::default();
+    let asked = Instant::now();
+    clones.unanswered(asked);
+    assert!(clones.is_quiet());
+    std::thread::sleep(Duration::from_millis(5));
+    clones.heard();
+    assert!(!clones.is_quiet());
+    // Asked before, and given up on after.
+    clones.unanswered(asked);
+    assert!(!clones.is_quiet());
+    std::thread::sleep(Duration::from_millis(5));
+    clones.unanswered(Instant::now());
+    assert!(clones.is_quiet());
+}

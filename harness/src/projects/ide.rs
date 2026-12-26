@@ -129,6 +129,14 @@ pub enum IdeError {
 }
 
 impl IdeError {
+    /// What it says to a text that is no address, for one it need not see.
+    pub fn no_address() -> Self {
+        Self::Refused {
+            code: "S210".into(),
+            message: "that is not the address of a repository".into(),
+        }
+    }
+
     pub fn is(&self, wanted: &str) -> bool {
         matches!(self, Self::Refused { code, .. } if code == wanted)
     }

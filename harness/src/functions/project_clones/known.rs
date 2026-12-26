@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::time::Instant;
 
 use crate::error::HarnessError;
 use crate::projects::Project;
@@ -18,13 +19,14 @@ const SEARCH: Duration = Duration::from_secs(2);
 pub async fn having(stored: &[Project], address: &Address, goal: &str) -> Option<Project> {
     let is_there = |project: &&Project| project.folders.iter().any(|folder| folder == goal);
     let (there, others): (Vec<&Project>, Vec<&Project>) = stored.iter().partition(is_there);
+    let until = Instant::now() + SEARCH;
     for projects in [there, others] {
         let known = projects.iter().find(|project| is_from(project, address));
         if let Some(project) = known {
             return Some((*project).clone());
         }
         let projects = projects.into_iter().cloned().collect();
-        if let Some(project) = with_origin(projects, address.clone()).await {
+        if let Some(project) = with_origin(projects, address.clone(), until).await {
             return Some(project);
         }
     }
@@ -42,7 +44,7 @@ fn is_from(project: &Project, address: &Address) -> bool {
 }
 
 /// By the settings of the repositories in the projects' folders.
-async fn with_origin(projects: Vec<Project>, address: Address) -> Option<Project> {
+async fn with_origin(projects: Vec<Project>, address: Address, until: Instant) -> Option<Project> {
     // Off the async threads, and not for long: a folder can be on a drive that
     // does not answer.
     let search = tokio::task::spawn_blocking(move || {
@@ -52,7 +54,7 @@ async fn with_origin(projects: Vec<Project>, address: Address) -> Option<Project
             })
         })
     });
-    let found = tokio::time::timeout(SEARCH, search).await;
+    let found = tokio::time::timeout_at(until, search).await;
     found.ok().and_then(Result::ok).flatten()
 }
 

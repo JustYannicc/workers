@@ -80,7 +80,17 @@ fn a_name_is_what_people_read() {
     );
     assert_eq!(read("git@example.com:acme/größe").name(), "größe");
     // Decoded, these would be another folder than one of that name.
-    for part in ["a%2Fb", "%2e%2e", "a%5Cb", "%01", "%FF"] {
+    let odd = ["a%2Fb", "%2e%2e", "a%5Cb", "%01", "%FF"];
+    // And these would look like another one.
+    let unseen = [
+        "web%E2%80%8B",
+        "web%E2%80%AE",
+        "a%E2%80%A8b",
+        "%EF%BB%BFweb",
+        "web%20",
+        "%C2%A0web",
+    ];
+    for part in odd.into_iter().chain(unseen) {
         assert_eq!(read(&format!("git@example.com:acme/{part}")).name(), part);
     }
 }
@@ -185,4 +195,39 @@ fn only_a_plain_file_is_read_and_nothing_is_waited_for() {
     });
     let none = answer.recv_timeout(Duration::from_secs(5));
     assert!(none.expect("a pipe is not waited for"));
+}
+
+#[test]
+fn what_nobody_sees_is_written_out_also_when_it_was_typed() {
+    let typed = read("git@example.com:acme/web\u{200b}");
+    assert_eq!(typed.names(), ["web%E2%80%8B", "acme/web%E2%80%8B"]);
+    let spaced = read("https://example.com/acme/my%20web");
+    assert_eq!(spaced.name(), "my web", "a space inside is seen");
+}
+
+/// The digits read like a port, and the rest like a path.
+#[test]
+fn half_a_login_is_no_address() {
+    for text in [
+        "https://octocat:123/hunter2@github.com/acme/web",
+        "https://octocat:123/a/hunter2@github.com/acme/web",
+        "https://octocat:123/ab#hunter2@github.com/acme/web",
+        "https://octocat:123?hunter2@github.com/acme/web",
+        "https://octocat/hunter2@github.com/acme/web",
+        "https://example.com/hunter2@github.com",
+        "ssh://octocat:123/hunter2@github.com/acme/web",
+        "ssh://octocat:123/ab#hunter2@github.com/acme/web",
+    ] {
+        assert!(Address::read(text).is_none(), "{text}");
+    }
+    let web = read("acme/web");
+    for text in [
+        "https://github.com/acme/web/blob/main/@types/a.ts",
+        "https://github.com/acme/web#me@example.com",
+        "https://octocat:123@github.com/acme/web",
+        "ssh://git@github.com:22/acme/web",
+    ] {
+        assert!(read(text).same_as(&web), "{text}");
+    }
+    assert_eq!(read("ssh://git@example.com/acme/a@b").name(), "a@b");
 }

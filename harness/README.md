@@ -1460,8 +1460,11 @@ worker clones it in the background (`shell::repository::clone`); the project is
 stored at once, and stays when the clone fails.
 
 - **Where:** `path` is the whole folder. Without it, a folder of the
-  repository's name in the Chat setting `projects_folder` (default: the home
-  folder).
+  repository's name, without dots in front, in the Chat setting
+  `projects_folder` (default: the home folder).
+- **The address:** `https://…`, `ssh://…`, `git@host:path`, a page of the
+  repository, or `owner/name` for GitHub. One with an `@` where only a login
+  has it is refused here (`ide_refused`, `ide_code: S210`) and goes nowhere.
 - **Its name:** `name`, else the repository's; when a project has that,
   `owner/name`, then a number. A `name` that is taken is refused
   (`name_taken`) before anything begins.
@@ -1489,7 +1492,8 @@ stored. The harness hears of it by `shell::repository::on-changed`, and asks at
 its start, when a worker comes or goes, every 30 seconds while one is under way,
 and when somebody looks at what it has not heard of for two seconds. Listing
 waits about a second for that at most, and not at all for five seconds after a
-question that had no answer.
+question that had no answer; the harness then asks once more by itself, with more
+time.
 
 Once it is done, `clone` is gone and `repository` says what the person has to
 know: `{ url, login_removed?, submodules?, submodule_count?, placeholders?, renamed_to? }`: that the

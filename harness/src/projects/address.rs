@@ -1,19 +1,21 @@
 //! Which repository an address leads to, for names and to find one that is
 //! here already. It is read as the `ide` worker reads it
 //! (`ide/src/repository/address.rs`), so that both mean the same repository.
-//! Whether it is refused, and in which words, is that worker's to say.
+//! Whether it can be cloned, and why not, is that worker's to say.
 
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use percent_encoding::percent_decode_str;
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use url::Url;
 
 /// These have a repository at `<owner>/<name>`, and its pages below that.
 const OWNER_AND_NAME: [&str; 3] = ["github.com", "bitbucket.org", "codeberg.org"];
 /// Settings of a repository longer than this are not read.
 const MOST_CONFIG: u64 = 1024 * 1024;
+/// What is written as `%…` in a part that is not decoded.
+const NOT_PLAIN: &AsciiSet = &CONTROLS.add(b'\\');
 
 /// A repository, whichever way it is reached. Not `Debug`: nobody checked its
 /// path yet.
@@ -50,6 +52,9 @@ impl Address {
             return None;
         }
         if let Some((scheme, rest)) = text.split_once("://") {
+            if is_half_a_login(rest) {
+                return None;
+            }
             return match lower(scheme).as_str() {
                 "https" => Self::https(rest),
                 "ssh" => Self::ssh(rest),
@@ -97,7 +102,12 @@ impl Address {
             }
             parts.truncate(2);
         }
-        Self::checked(host, &parts.join("/"), login)
+        let path = parts.join("/");
+        // No path of a repository on the web has an `@`.
+        if path.contains('@') {
+            return None;
+        }
+        Self::checked(host, &path, login)
     }
 
     fn ssh(rest: &str) -> Option<Self> {
@@ -175,19 +185,39 @@ impl Address {
     }
 }
 
+/// `octocat:123/ab#c@host`: a login that reads like a host with a port, as it
+/// has a `/`, `?` or `#` in it. `rest` is what follows `://`, as it was typed.
+fn is_half_a_login(rest: &str) -> bool {
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (front, after) = rest.split_at(end);
+    let is_a_host = front.contains('.') && !front.contains(':');
+    !front.contains('@') && after.contains('@') && !is_a_host
+}
+
+/// Characters nobody sees, or that turn the text around them the other way.
+/// As in the `ide` worker (`ide/src/repository/text.rs`).
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
 fn lower(text: &str) -> String {
     text.to_ascii_lowercase()
 }
 
-/// `part` of an address without its `%C3%BC`, unless it would be more than one
-/// part, or none, then.
+/// `part` of an address without its `%C3%BC`. It keeps them when it would be
+/// more than one part then, or none, or not what it looks like.
 fn readable(part: &str) -> String {
-    let odd = |c: char| c.is_control() || matches!(c, '/' | '\\');
+    let odd = |c: char| c.is_control() || is_unseen(c) || matches!(c, '/' | '\\');
+    let plain = |text: &str| !text.contains(odd) && text.trim() == text;
     percent_decode_str(part)
         .decode_utf8()
         .ok()
-        .filter(|text| !text.contains(odd) && !matches!(text.trim(), "" | "." | ".."))
-        .map_or_else(|| part.to_string(), |text| text.into_owned())
+        .filter(|text| plain(text) && !matches!(&**text, "" | "." | ".."))
+        .map_or_else(
+            || utf8_percent_encode(part, NOT_PLAIN).to_string(),
+            |text| text.into_owned(),
+        )
 }
 
 /// Where the repository in `folder` came from, by its own settings. Only the
@@ -198,7 +228,8 @@ pub fn origin_of(folder: &Path) -> Option<Address> {
 }
 
 /// The text of the plain file at `path`, when it is no longer than `most`
-/// bytes. Nothing else is read, and no link is followed.
+/// bytes. Nothing else is read, on Unix also not through a link at `path`; a
+/// folder above it can be one.
 fn plain_text(path: &Path, most: u64) -> Option<String> {
     let mut how = fs::OpenOptions::new();
     how.read(true);

@@ -35,6 +35,8 @@ struct Ide {
     late: Option<(usize, Vec<Value>)>,
     /// A clone is done before its first answer.
     quick: bool,
+    /// So many answers to `retry` go out together.
+    together: usize,
     /// What `create` says of the first commit.
     commit_failure: Value,
     calls: Vec<(String, Value)>,
@@ -186,6 +188,7 @@ impl Fake {
             socket.send(hello).await.unwrap();
             let _ = ready.send(());
             let mut revision = 0_u64;
+            let mut held: Vec<Value> = Vec::new();
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
@@ -222,9 +225,19 @@ impl Fake {
                 } else {
                     continue;
                 };
-                let reply = Frame::Text(reply.to_string().into());
-                if socket.send(reply).await.is_err() {
-                    break;
+                let mut replies = vec![reply];
+                if replies[0]["function_id"] == ide::RETRY_FN {
+                    held.append(&mut replies);
+                    if held.len() < shared.lock().unwrap().together {
+                        continue;
+                    }
+                    replies = std::mem::take(&mut held);
+                }
+                for reply in replies {
+                    let reply = Frame::Text(reply.to_string().into());
+                    if socket.send(reply).await.is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -837,10 +850,14 @@ async fn two_at_once_who_try_again_both_get_the_clone() {
     let fake = Fake::new().await;
     let project = fake.clone("k1").await;
     fake.stop(&project.id).await.unwrap();
-    // Both see it stopped, whoever asks first.
+    // Both see it stopped, whoever asks first, and neither has an answer before
+    // the other one has tried.
     let stopped = fake.ide().clones.values().cloned().collect();
     fake.ide().late = Some((2, stopped));
-    let (one, two) = tokio::join!(fake.retry(&project.id), fake.retry(&project.id));
+    fake.ide().together = 2;
+    let both = async { tokio::join!(fake.retry(&project.id), fake.retry(&project.id)) };
+    let both = tokio::time::timeout(Duration::from_secs(20), both).await;
+    let (one, two) = both.expect("both try");
     assert_eq!(
         (one.unwrap().id, two.unwrap().id),
         (project.id.clone(), project.id)
@@ -931,6 +948,31 @@ async fn a_silent_ide_worker_slows_one_list_and_not_each() {
     assert_eq!(fake.calls(ide::STATUS_FN).len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_silence_the_watch_asks_soon_and_once() {
+    let fake = Fake::new().await;
+    fake.clone("k1").await;
+    let deps = Deps {
+        clones: Default::default(),
+        kicks: Default::default(),
+        ..fake.deps.clone()
+    };
+    let projects = stored(&fake.deps).await.unwrap();
+    let kicked = || async {
+        let kick = deps.kicks.clones.notified();
+        tokio::time::timeout(Duration::from_millis(50), kick)
+            .await
+            .is_ok()
+    };
+    fake.ide().silent = true;
+    assert!(clones::look(&deps, &projects).await);
+    assert!(kicked().await);
+    // Nobody asked, so nothing is new; nor does the watch call itself.
+    assert!(!clones::look(&deps, &projects).await);
+    assert!(settle(&deps).await.silent);
+    assert!(!kicked().await);
+}
+
 /// Its end is heard of while the question for it gets no answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_shows_what_was_heard_while_it_waited() {
@@ -1011,4 +1053,69 @@ async fn without_a_setting_projects_go_to_the_home_folder() {
     let request = serde_json::from_value(json!({ "name": "New" })).unwrap();
     create_new(&fake.deps, request).await.unwrap();
     assert_eq!(fake.calls(ide::CREATE_FN)[0]["parent"], home);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_project_of_the_target_folder_comes_first() {
+    let fake = Fake::new().await;
+    let elsewhere = json!({ "url": "acme/web", "key": "k1", "path": "/x/web" });
+    let elsewhere = fake.ask(elsewhere).await.unwrap();
+    let folder = fake.dir.path().join("web");
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    let config = format!("[remote \"origin\"]\n\turl = {ACME}\n");
+    std::fs::write(folder.join(".git/config"), config).unwrap();
+    let path = folder.to_string_lossy().into_owned();
+    // The other one has the repository in its record, this one in its folder.
+    let there = fake.plain("there", &path).await;
+    let ask = json!({ "url": "acme/web", "key": "k2", "path": path });
+    assert_eq!(fake.ask(ask).await.unwrap().id, there.id);
+    let refused = fake.ask(json!({ "url": "acme/web", "key": "k3" })).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains(&elsewhere.id), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_address_with_half_a_login_goes_nowhere() {
+    let fake = Fake::new().await;
+    for url in [
+        "https://octocat:123/hunter2@github.com/acme/web",
+        "ssh://octocat:123/hunter2@github.com/acme/web",
+        "octocat:hunter2@github.com/acme/web",
+    ] {
+        let refused = fake
+            .ask(json!({ "url": url, "key": "k" }))
+            .await
+            .unwrap_err();
+        let wire: Value = serde_json::from_str(&refused.to_string()).unwrap();
+        assert_eq!(
+            (&wire["code"], &wire["ide_code"]),
+            (&json!("ide_refused"), &json!("S210"))
+        );
+        assert!(!refused.to_string().contains("hunter2"), "{refused}");
+    }
+    assert!(fake.calls(ide::CLONE_FN).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_nobody_named_is_one_that_people_see() {
+    let fake = Fake::new().await;
+    for (url, name, folder) in [
+        ("acme/.github", ".github", "/w/github"),
+        ("https://example.com/acme/%2Essh", ".ssh", "/w/ssh"),
+        ("https://example.com/acme/..x", "..x", "/w/x"),
+        ("https://example.com/acme/...", "...", "/w/repository"),
+    ] {
+        let project = fake.ask(json!({ "url": url, "key": url })).await.unwrap();
+        assert_eq!(
+            (project.name.as_str(), &project.folders[..]),
+            (name, &[folder.to_string()][..])
+        );
+        // Of another repository, for the next one.
+        fake.delete(&project.id).await;
+    }
+    fake.ide().full.insert("/w/github".into());
+    let second = json!({ "url": "acme/.github", "key": "k", "second_copy": true });
+    assert_eq!(fake.ask(second).await.unwrap().folders, ["/w/github-2"]);
+    let named = json!({ "url": "acme/.vim", "key": "k2", "path": "/w/.vim" });
+    assert_eq!(fake.ask(named).await.unwrap().folders, ["/w/.vim"]);
 }

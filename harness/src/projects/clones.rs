@@ -52,9 +52,16 @@ struct Inner {
     known: Mutex<HashMap<String, Known>>,
     /// By the project's id.
     told: Mutex<HashMap<String, Told>>,
-    /// When the `ide` worker last left a question unanswered, unless it was
-    /// heard since.
-    silent: Mutex<Option<Instant>>,
+    answers: Mutex<Answers>,
+}
+
+/// Whether the `ide` worker answers at all.
+#[derive(Clone, Copy, Default)]
+struct Answers {
+    heard: Option<Instant>,
+    /// When it last left a question unanswered, unless it was heard since that
+    /// was asked.
+    silent: Option<Instant>,
 }
 
 #[derive(Clone, Default)]
@@ -69,12 +76,31 @@ impl Clones {
         self.0.told.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn silent(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.0.silent.lock().unwrap_or_else(PoisonError::into_inner)
+    fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.0
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn heard(&self) {
+        *self.answers() = Answers {
+            heard: Some(Instant::now()),
+            silent: None,
+        };
+    }
+
+    /// The question of `asked` got no answer.
+    fn unanswered(&self, asked: Instant) {
+        let mut answers = self.answers();
+        if answers.heard.is_none_or(|heard| heard < asked) {
+            answers.silent = Some(Instant::now());
+        }
     }
 
     fn is_quiet(&self) -> bool {
-        self.silent().is_some_and(|since| since.elapsed() < QUIET)
+        let silent = self.answers().silent;
+        silent.is_some_and(|since| since.elapsed() < QUIET)
     }
 
     /// Takes what the `ide` worker said, unless something newer was heard.
@@ -173,7 +199,7 @@ pub async fn learn(
     status: CloneStatus,
     asked: Option<Instant>,
 ) -> bool {
-    *deps.clones.silent() = None;
+    deps.clones.heard();
     if status.is_done() {
         return finish(deps, waiting, status.extra.get("found")).await;
     }
@@ -286,7 +312,7 @@ async fn ask(deps: &Deps, waiting: &[Unfinished], timeout_ms: u64) -> Result<boo
         Ok(statuses) => statuses,
         Err(error) => {
             if error == IdeError::Silent {
-                *deps.clones.silent() = Some(Instant::now());
+                deps.clones.unanswered(asked);
             }
             doubt(deps, waiting, asked);
             return Err(error);
@@ -326,7 +352,10 @@ pub async fn look(deps: &Deps, projects: &[Project]) -> bool {
         doubt(deps, &waiting, Instant::now());
         return false;
     }
-    let _ = ask(deps, &waiting, MOMENT_MS).await;
+    if ask(deps, &waiting, MOMENT_MS).await == Err(IdeError::Silent) {
+        // It can be slow: the watch asks at once, and has more time.
+        deps.kicks.clones.notify_one();
+    }
     true
 }
 

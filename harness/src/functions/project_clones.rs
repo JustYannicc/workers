@@ -39,6 +39,10 @@ pub async fn clone(
     let home = home.as_deref();
     let stored = stored(deps).await?;
     let address = Address::read(&request.url);
+    // Part of it can be a login: it goes nowhere.
+    if address.is_none() && request.url.contains('@') {
+        return Err(IdeError::no_address().told(CLONING));
+    }
     if let Some(project) = with_key(&stored, key) {
         check_same_repository(project, address.as_ref())?;
         return answered(deps, project.clone()).await;
@@ -55,7 +59,7 @@ pub async fn clone(
         Some(path) => (projects::normalize_folder(path, home)?, None),
         None => {
             let parent = projects_folder(deps, home).await?;
-            (inside(&parent, called), Some(parent))
+            (inside(&parent, folder_name(called)), Some(parent))
         }
     };
     if let Some(address) = &address
@@ -397,6 +401,12 @@ async fn projects_folder(deps: &Deps, home: Option<&str>) -> Result<String, Harn
 
 fn inside(parent: &str, name: &str) -> String {
     format!("{}/{name}", parent.trim_end_matches('/'))
+}
+
+/// `name` as a folder that people see: one with a dot in front is hidden.
+fn folder_name(name: &str) -> &str {
+    let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    if name.is_empty() { "repository" } else { name }
 }
 
 /// The name a person chose: refused when it is taken, before anything begins.
