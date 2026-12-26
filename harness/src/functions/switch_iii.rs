@@ -261,16 +261,16 @@ async fn is_limited(deps: &Deps, functions: Option<&FunctionPolicy>) -> Result<b
     if !policy.allow.iter().any(|pattern| pattern == "*") {
         return Ok(true);
     }
-    let mut own = policy
+    let own: Vec<&String> = policy
         .deny
         .iter()
         .filter(|pattern| !CLIENTS_DENY.contains(&pattern.as_str()))
-        .peekable();
-    if own.peek().is_none() {
+        .collect();
+    if own.is_empty() {
         return Ok(false);
     }
     let deployment = deployment_denies(deps).await?;
-    Ok(own.any(|pattern| !deployment.contains(pattern)))
+    Ok(own.iter().any(|pattern| !deployment.contains(pattern)))
 }
 
 /// The approval gate's configuration entry, when the gate is not there to name
