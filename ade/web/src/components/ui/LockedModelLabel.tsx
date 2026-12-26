@@ -5,6 +5,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/shadcn/popover'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { cn } from '@/lib/utils'
 
 /**
@@ -12,7 +17,8 @@ import { cn } from '@/lib/utils'
  * (chat-projects §2.3.2): a lock, "Claude Opus 5.5 · High", no chevron. A
  * tap says why it cannot change instead of opening a picker. Also a
  * permission mode this console may not change: with an `icon` of its own the
- * lock stands where a picker has its chevron, and folds as that does.
+ * lock stands where a picker has its chevron. In a narrow row only the word
+ * goes, so it still doesn't look like a picker, and a tooltip has the reason.
  */
 export function LockedModelLabel({
   label,
@@ -31,35 +37,39 @@ export function LockedModelLabel({
   onOpen?: () => void
   className?: string
 }) {
+  const trigger = (
+    <PopoverTrigger
+      data-locked-model=""
+      aria-label={`${name ? `${name}: ` : ''}${label}, locked`}
+      className={cn(
+        'flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 font-inter text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11',
+        className,
+      )}
+    >
+      {Icon ? (
+        <Icon aria-hidden className="size-4 shrink-0" />
+      ) : (
+        <Lock aria-hidden className="size-4 shrink-0" />
+      )}
+      <span
+        data-slot={Icon ? 'select-label' : undefined}
+        className="min-w-0 truncate"
+      >
+        {label}
+      </span>
+      {Icon ? <Lock aria-hidden className="size-3 shrink-0" /> : null}
+    </PopoverTrigger>
+  )
   return (
     <Popover onOpenChange={(open) => open && onOpen?.()}>
-      <PopoverTrigger
-        data-locked-model=""
-        aria-label={`${name ? `${name}: ` : ''}${label}, locked`}
-        className={cn(
-          'flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 font-inter text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11',
-          className,
-        )}
-      >
-        {Icon ? (
-          <Icon aria-hidden className="size-4 shrink-0" />
-        ) : (
-          <Lock aria-hidden className="size-4 shrink-0" />
-        )}
-        <span
-          data-slot={Icon ? 'select-label' : undefined}
-          className="min-w-0 truncate"
-        >
-          {label}
-        </span>
-        {Icon ? (
-          <Lock
-            aria-hidden
-            data-slot="select-chevron"
-            className="size-3 shrink-0"
-          />
-        ) : null}
-      </PopoverTrigger>
+      {Icon ? (
+        <Tooltip>
+          <TooltipTrigger render={trigger} />
+          <TooltipContent side="top">{hint}</TooltipContent>
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <PopoverContent
         side="top"
         align="start"

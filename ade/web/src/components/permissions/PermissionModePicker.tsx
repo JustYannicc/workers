@@ -74,8 +74,9 @@ export function PermissionModePicker({
   const boxRef = useRef<HTMLSpanElement>(null)
   const focusedRef = useRef(false)
   const isLocked = Boolean(lockedReason)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when they change places
   useLayoutEffect(() => {
+    // Asked before the lock came, the question doesn't come back after it.
+    if (isLocked) setPendingFull(false)
     if (focusedRef.current && document.activeElement === document.body)
       boxRef.current?.querySelector('button')?.focus()
   }, [isLocked])

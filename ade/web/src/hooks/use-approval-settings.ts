@@ -54,11 +54,15 @@ export function useApprovalSettings(
   const activeRef = useRef(sessionId)
   /** Counts the changes of the mode: only the last one's answer shows. */
   const changeRef = useRef(0)
+  /** The reads of the gate, and the newest that answered: an older one that
+      comes later says nothing any more. */
+  const readsRef = useRef({ asked: 0, answered: 0 })
   /** The settings the gate last answered with. */
   const heldRef = useRef(DEFAULT_APPROVAL_SETTINGS)
 
   useEffect(() => {
     activeRef.current = sessionId
+    readsRef.current.answered = ++readsRef.current.asked
     setModeError(null)
     setLockedReason(null)
     if (!enabled) {
@@ -126,10 +130,14 @@ export function useApprovalSettings(
 
   const readAgain = useCallback(async () => {
     const change = changeRef.current
+    const reads = readsRef.current
+    const mine = ++reads.asked
     const read = await getApprovalSettings(sessionId, READ_AGAIN).catch(
       () => null,
     )
     if (!read || activeRef.current !== sessionId) return
+    if (mine < reads.answered) return
+    reads.answered = mine
     // A change made meanwhile brings its own answer.
     if (changeRef.current !== change) return
     heldRef.current = read.settings
