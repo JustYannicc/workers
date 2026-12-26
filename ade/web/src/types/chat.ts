@@ -659,6 +659,14 @@ export interface AgentProfileChangeOptions {
 
 export interface Conversation {
   /**
+   * The chat reads `working` only because this message was just sent; what
+   * it read before. Gone once the server reports a status.
+   */
+  awaitedTurn?: { messageId: string } & Pick<
+    Conversation,
+    'status' | 'statusReason'
+  >
+  /**
    * The engine session_id (`console-<uuid>` for console-created chats).
    * Conversations are backed by the session-manager worker; this id is used
    * verbatim in `session::*` calls and event filters and `harness::send`.
@@ -722,6 +730,11 @@ export interface Conversation {
    * one. Picking another folder clears it.
    */
   keepFolder?: boolean
+  /**
+   * `workingDir` was only filled in for this unsent chat. Absent once
+   * somebody picked it, so nothing moves the chat away from their pick.
+   */
+  workingDirPrefilled?: boolean
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every

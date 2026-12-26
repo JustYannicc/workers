@@ -37,6 +37,7 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
+import { requestChatDialog } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -57,7 +58,6 @@ import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { formatRelative } from '@/lib/relative-age'
 import { searchSessions } from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
@@ -180,14 +180,8 @@ export function PaletteHost({
   initialQuery,
 }: PaletteHostProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
-  const {
-    conversations,
-    select,
-    createNew,
-    active,
-    backend,
-    presentProviders,
-  } = useConversationsCtx()
+  const { conversations, select, active, backend, presentProviders } =
+    useConversationsCtx()
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -380,11 +374,7 @@ export function PaletteHost({
     // offers that is not installed opens the Models dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
-      <ProviderIcon
-        iconSvg={iconSvg ?? bundledProviderMark(id)}
-        label={label}
-        providerId={id}
-      />
+      <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
     )
     const installedProviderRows: PaletteEntry[] = presentProviders.map(
       (provider) => {
@@ -442,8 +432,8 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
-          createNew()
           openScreen('chat')
+          requestChatDialog('new-chat')
         },
       },
       {
@@ -547,7 +537,6 @@ export function PaletteHost({
     open,
     conversations,
     openChat,
-    createNew,
     openScreen,
     onOpenSettings,
     onOpenShortcuts,

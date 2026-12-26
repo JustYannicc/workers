@@ -18,6 +18,7 @@ import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
+import type { HarnessEntry } from '@/lib/harnesses'
 import { cn } from '@/lib/utils'
 import type { ReorderHandlers } from './ConversationSidebar'
 import { FolderHoverCard } from './FolderHoverCard'
@@ -46,14 +47,17 @@ interface ConversationGroupHeaderProps {
   chatProject?: ChatProject
   /** Start a chat in one of the chat project's folders. */
   onCreateIn?: (folder: string) => void
+  /** Start one in the folder last used there. */
+  onCreateInLast?: () => void
   /** The project's "⋯" menu. */
   menu?: ReactNode
   /** The Archived section, or a project filed in it. */
   archived?: boolean
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
-  /** A harness's section (Group by Harness): its logo leads the label. */
-  harnessId?: string
+  /** A harness's section (Group by Harness): its whole catalogue row, so an
+   *  agent the console doesn't know shows the logo it brings. */
+  harness?: HarnessEntry
 }
 
 /**
@@ -73,10 +77,11 @@ export function ConversationGroupHeader({
   onCreate,
   chatProject,
   onCreateIn,
+  onCreateInLast,
   menu,
   archived = false,
   reorder,
-  harnessId,
+  harness,
 }: ConversationGroupHeaderProps) {
   if (chatProject) {
     return (
@@ -89,6 +94,7 @@ export function ConversationGroupHeader({
         onToggle={onToggle}
         narrow={narrow}
         onCreateIn={onCreateIn}
+        onCreateInLast={onCreateInLast}
         menu={menu}
       />
     )
@@ -109,20 +115,20 @@ export function ConversationGroupHeader({
       />
     )
   }
-  if (harnessId) {
+  if (harness) {
     // A harness's section: its logo in the rows' glyph column, so it sits
     // right above the chats' state dots, then its name in full ink.
     return (
       <Pressable
         aria-expanded={!collapsed}
         onClick={onToggle}
-        data-harness-section={harnessId}
+        data-harness-section={harness.id}
         className={cn(
           'conversation-group-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center gap-2.5 rounded-sm border-0 bg-transparent pr-3 pl-3 text-left font-inter text-sm font-medium text-ink transition-colors hover:bg-surface-hover',
           narrow ? 'min-h-11' : 'min-h-8',
         )}
       >
-        <HarnessMark harness={{ id: harnessId, name: label }} />
+        <HarnessMark harness={harness} />
         <span className="truncate">{label}</span>
         <ChevronRight
           aria-hidden
@@ -182,6 +188,7 @@ function ChatProjectHeader({
   onToggle,
   narrow,
   onCreateIn,
+  onCreateInLast,
   menu,
   reorder,
   archived,
@@ -194,6 +201,7 @@ function ChatProjectHeader({
   onToggle: () => void
   narrow: boolean
   onCreateIn?: (folder: string) => void
+  onCreateInLast?: () => void
   menu?: ReactNode
 }) {
   const folders = project.folders.length
@@ -264,7 +272,7 @@ function ChatProjectHeader({
                 data-project-new=""
                 size={narrow ? 'icon-touch' : 'icon-sm'}
                 aria-label={plusLabel}
-                onClick={() => onCreateIn(project.folders[0])}
+                onClick={onCreateInLast}
               >
                 <Plus className="size-4" aria-hidden />
               </Button>

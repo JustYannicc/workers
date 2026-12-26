@@ -154,9 +154,8 @@ export function saveLastSpeed(speed: string): void {
 
 const NEW_CHAT_NO_PROJECT_KEY = 'iii-chat-new-no-project'
 
-/** The person's last pick for a new chat's folder was "No project": the
-    next new chat starts unscoped too, instead of in the last project, until
-    a folder is picked again. */
+/** The person's last pick for a new chat was "No project": the next new chat
+    that asks has it marked. It decides nothing by itself. */
 export function loadNewChatNoProject(): boolean {
   try {
     return localStorage.getItem(NEW_CHAT_NO_PROJECT_KEY) === '1'
@@ -175,6 +174,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
 }
 
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
+const NEW_CHAT_DRAFT_NO_PROJECT_KEY = 'iii-chat-new-draft-no-project'
 
 /** What was typed in the new chat: a local draft with no session yet, so
     nothing on the server holds it. Kept here to outlive the browser; once
@@ -187,12 +187,27 @@ export function loadNewChatDraft(): string {
   }
 }
 
-export function saveNewChatDraft(text: string): void {
+/** `noProject`: that chat was set to "No project", and still is when its text
+    comes back. */
+export function saveNewChatDraft(text: string, noProject = false): void {
   try {
     if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
     else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
+    if (text)
+      localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '0')
+    else localStorage.removeItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
   } catch {
     /* best-effort */
+  }
+}
+
+export function loadNewChatDraftNoProject(): boolean {
+  try {
+    const saved = localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
+    // A text saved before this key existed went by the last pick.
+    return saved === null ? loadNewChatNoProject() : saved === '1'
+  } catch {
+    return false
   }
 }
 
