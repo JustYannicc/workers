@@ -464,9 +464,10 @@ another tab or device holds it too. It answers `{ stopping, held }`; `held` is
 false when the queue could not be held, and what waited then stands in the
 transcript without an answer. A plain `harness::stop` holds those messages too, in
 the whole tree it stops, unless the turn only compacts at its end; it cannot name
-what is on its way, and does not say whether the queue is held. Send the option
-only from a client that shows held messages and can release them; without it a message goes on after a restart by
-itself, as before.
+what is on its way, and does not say whether the queue is held. In a chat [another
+harness runs](#harnesses) every stop holds all that waits, with or without the
+option. Send the option only from a client that shows held messages and can release
+them; without it a message goes on after a restart by itself, as before.
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
