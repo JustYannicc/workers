@@ -207,7 +207,7 @@ pub fn started(words: &str, most: usize) -> (String, bool) {
             None => break,
         }
     }
-    if let Some(link) = split_link(words, end) {
+    if let Some(link) = split_link(words, end).or_else(|| split_host(words, end)) {
         pieces.retain(|(at, _)| *at < link);
     }
     let start: String = pieces.into_iter().map(|(_, piece)| piece).collect();
@@ -227,6 +227,29 @@ fn split_link(words: &str, end: usize) -> Option<usize> {
         let before = words[..sign].trim_end_matches(|c: char| c.is_ascii_alphanumeric());
         (before.len() < end && end < host_ends).then_some(before.len())
     })
+}
+
+/// The same for an address without its `https://`, which Slack makes a link of too:
+/// anything with a dot between its words, and more than a number at its end. Longer
+/// than a host can be, it is none.
+fn split_host(words: &str, end: usize) -> Option<usize> {
+    const LONGEST: usize = 254;
+    // The other three part a host too.
+    let is_dot = |c: char| ".\u{3002}\u{ff0e}\u{ff61}".contains(c);
+    // Not the writing that has no spaces between its words: a whole text is no host.
+    let has_spaces = |c: char| c < '\u{e00}' || ('\u{1e00}'..'\u{2000}').contains(&c);
+    let in_host =
+        |c: char| (c.is_alphanumeric() && has_spaces(c)) || is_dot(c) || "-_@".contains(c);
+    let begins = words[..end].trim_end_matches(in_host).len();
+    let rest = &words[begins..];
+    let near = rest.char_indices().take(LONGEST + 1);
+    let host = near.take_while(|(_, c)| in_host(*c));
+    let (long, ends) = host.fold((0, 0), |(long, _), (at, c)| (long + 1, at + c.len_utf8()));
+    let host = rest[..ends].trim_end_matches(is_dot);
+    let mut parts = host.rsplit(is_dot).filter(|part| !part.is_empty());
+    let is_name = |part: &str| part.contains(|c: char| !c.is_ascii_digit());
+    let is_host = long <= LONGEST && parts.next().is_some_and(is_name) && parts.next().is_some();
+    (is_host && begins < end && end < begins + host.len()).then_some(begins)
 }
 
 /// A text, and how long it is when it is cut.
@@ -347,6 +370,35 @@ mod tests {
             );
         }
         assert!(started(text, 40).0.contains("evil.test/"));
+    }
+
+    #[test]
+    fn so_is_one_without_its_scheme() {
+        for host in [
+            "login.example.com.attacker.example",
+            "login.example.com@attacker.example",
+            "login-example.com.attacker.example",
+            "логин.example.com.attacker.example",
+            "login.example.com。attacker．example",
+        ] {
+            for text in [format!("See {host}/login now"), format!("({host}). Bye")] {
+                for most in 5..60 {
+                    let (line, _) = started(&text, most);
+                    let begins = host.chars().next().unwrap();
+                    assert!(!line.contains(begins) || line.contains(host), "{line}");
+                }
+            }
+        }
+        // Other words are cut as before, with a dot at their end or none.
+        assert_eq!(started("It is done. Goodbye", 17).0, "\"It is done. Go…\"");
+        assert_eq!(started("It is done.", 12).0, "\"It is don…\"");
+        assert_eq!(started("It costs 1234.50 now", 16).0, "\"It costs 1234…\"");
+        assert_eq!(started("Version 2.14.1", 14).0, "\"Version 2.1…\"");
+        // A text without spaces is no host, and nothing longer than one is.
+        let text = "版本2.0发布了".repeat(20);
+        assert_eq!(started(&text, 12).0.chars().count(), 12);
+        let text = "a.".repeat(200);
+        assert_eq!(started(&text, 12).0, "\"a.a.a.a.a…\"");
     }
 
     #[test]
