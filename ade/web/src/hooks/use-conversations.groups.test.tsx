@@ -8,6 +8,7 @@ import {
 } from '@/lib/chat-capabilities'
 import type { ChatGroup } from '@/lib/chat-groups'
 import { getIiiClient } from '@/lib/iii-client'
+import { tellListFailure } from '@/lib/list-failure'
 import {
   assignChatGroup,
   deleteChatGroup,
@@ -32,6 +33,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   deleteChatGroup: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(async () => ({ items: [], hasMore: false })),
+}))
+vi.mock('@/lib/list-failure', () => ({
+  tellListFailure: vi.fn(),
+  tellStayed: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
@@ -187,6 +192,33 @@ describe('the groups the engine keeps', () => {
     expect(getSession).not.toHaveBeenCalled()
   })
 
+  it('hand on a refusal also when no chat at hand is in the group', async () => {
+    await boot()
+    const conflict = { code: 'session/conflict', message: 'at revision 0' }
+    vi.mocked(saveChatGroup).mockRejectedValue(conflict)
+    const gone = { ...red, id: 'gone' }
+    let result: unknown
+    await act(async () => {
+      result = await api.grouping.save(gone, [], gone)
+    })
+    expect(result).toEqual({ error: conflict })
+  })
+
+  it('say who was taken out when ending one failed halfway', async () => {
+    await boot()
+    vi.mocked(deleteChatGroup).mockRejectedValue(new Error('offline'))
+    vi.mocked(listChatGroups).mockResolvedValue([
+      { ...red, session_ids: ['b', 'far'] },
+    ])
+    let result: { error?: unknown; members?: string[] } = {}
+    await act(async () => {
+      result = await api.grouping.remove(red)
+    })
+    expect(result.error).toBeInstanceOf(Error)
+    expect(result.members).toEqual(['a'])
+    expect(groupOf('b')).toEqual(red)
+  })
+
   it('go back when a move is refused', async () => {
     await boot()
     vi.mocked(assignChatGroup).mockRejectedValue(new Error('offline'))
@@ -324,6 +356,25 @@ describe('a new chat in a group', () => {
     expect(assignChatGroup).toHaveBeenCalledExactlyOnceWith([id], 'g1')
     expect(groupOf(id)).toEqual(red)
     expect(api.draftGroups.of.size).toBe(0)
+  })
+
+  it('is sent without one when the group ended before, and says so', async () => {
+    await boot()
+    vi.mocked(assignChatGroup).mockRejectedValue({
+      code: 'session/not_found',
+      message: 'g1',
+    })
+    vi.mocked(listChatGroups).mockResolvedValue([])
+    let id = ''
+    await act(async () => {
+      id = api.createNew()
+      api.draftGroups.set(id, red)
+    })
+    await sent(id)
+    expect(tellListFailure).toHaveBeenCalledExactlyOnceWith(
+      'The new chat is in no group: “Red” ended before it was sent.',
+    )
+    expect(groupOf(id)).toBeUndefined()
   })
 
   it('is a chat without one when "New chat" takes the blank one', async () => {

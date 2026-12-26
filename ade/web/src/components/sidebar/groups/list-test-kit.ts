@@ -1,6 +1,6 @@
 import { act } from 'react'
 import type { ChatGrouping } from '@/hooks/use-chat-grouping'
-import type { ChatGroup } from '@/lib/chat-groups'
+import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
 import type { Conversation } from '@/types/chat'
 
 /** For the list's tests: what it shows, what was asked, and what to answer. */
@@ -14,9 +14,20 @@ export const engine = {
   refusesJoin: undefined as unknown,
   /** Set, putting a chat into a group or out of it waits for this. */
   wait: undefined as Promise<void> | undefined,
-  /** Groups that have no chat in the list. */
+  /** What the engine knows beside the list: groups of chats that are not in it,
+   *  or a newer look of one that is. */
   others: [] as ChatGroup[],
 }
+
+const refusal = (code: string, message: string) => ({
+  error: { code: `session/${code}`, message },
+})
+/** The group as the engine has it. */
+const there = (id: string) =>
+  chatGroupsOf([
+    ...engine.shown,
+    ...engine.others.map((chatGroup) => ({ chatGroup })),
+  ]).find((g) => g.id === id)
 
 /** An engine that keeps the groups on the chats that are engine.shown. */
 export const grouping: ChatGrouping = {
@@ -24,6 +35,9 @@ export const grouping: ChatGrouping = {
   save: async (saved, joining, over) => {
     engine.calls.push(`save ${saved.name} ${joining.join()}`.trim())
     if (engine.refuses) return { error: engine.refuses }
+    const now = engine.refusesJoin ? 0 : (there(saved.id)?.revision ?? 0)
+    if (over && over.revision !== now)
+      return refusal('conflict', `group ${saved.id} is at revision ${now}`)
     const next = { ...saved, revision: (over?.revision ?? 0) + 1 }
     engine.show(
       engine.shown.map((c) =>
@@ -39,6 +53,7 @@ export const grouping: ChatGrouping = {
     await engine.wait
     const refused = (to && engine.refusesJoin) || engine.refuses
     if (refused) return { error: refused }
+    if (to && !there(to.id)) return refusal('not_found', to.id)
     engine.show(
       engine.shown.map((c) =>
         ids.includes(c.id) ? { ...c, chatGroup: to } : c,
@@ -59,7 +74,11 @@ export const grouping: ChatGrouping = {
     )
     return { members }
   },
-  list: async () => engine.others.map((g) => ({ ...g, session_ids: [] })),
+  list: async () =>
+    chatGroupsOf([
+      ...engine.shown,
+      ...engine.others.map((chatGroup) => ({ chatGroup })),
+    ]).map((g) => ({ ...g, session_ids: [] })),
 }
 
 export const settle = () =>

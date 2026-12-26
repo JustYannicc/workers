@@ -880,9 +880,10 @@ export interface Conversation {
   asksBelow?: number
   /**
    * It stands at its usage limit and goes on by itself (`harness::limits::list`).
-   * Joined onto the list by the chat panel; absent when it doesn't.
+   * Joined onto the list by the chat panel; absent when it doesn't, and without
+   * a time for the moment before the harness has said it.
    */
-  carriesOn?: CarriesOn
+  carriesOn?: Partial<CarriesOn>
   /**
    * The person put it to sleep (`session::snooze`), also once its time has
    * come. Joined onto the list; absent on an engine without snooze.

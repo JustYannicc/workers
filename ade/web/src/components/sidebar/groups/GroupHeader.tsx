@@ -70,6 +70,7 @@ export function GroupHeader({
   pinned,
   folders,
   reorder,
+  touch = false,
   actions,
 }: {
   group: ChatGroup
@@ -85,6 +86,8 @@ export function GroupHeader({
   /** The folders its chats run in, for a new one. */
   folders: readonly string[]
   reorder?: ReorderHandlers
+  /** With a finger a long press opens the menu, so it drags nothing. */
+  touch?: boolean
   actions: GroupHeaderActions
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -96,6 +99,7 @@ export function GroupHeader({
     <div
       data-chat-group-header={group.id}
       {...dragProps(reorder)}
+      draggable={(reorder && !touch) || undefined}
       onContextMenu={(event) => {
         // A portaled menu's events bubble here too; only the line's own count.
         if (!event.currentTarget.contains(event.target as Node)) return

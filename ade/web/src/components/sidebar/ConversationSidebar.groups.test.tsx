@@ -37,6 +37,8 @@ let host: HTMLElement
 let failure: string | null
 let newChats: [string, string | undefined][]
 let snoozed: [readonly string[], object][]
+/** Nothing that hovers: a phone or a tablet. */
+let finger: boolean
 
 function List({
   available,
@@ -94,8 +96,9 @@ function render(
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('matchMedia', () => ({
-    matches: true,
+  finger = false
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('reduced-motion') || finger,
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
@@ -193,6 +196,35 @@ describe('groups in the list', () => {
     expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[Red2]'])
   })
 
+  it('come out of a folded Pinned when one of their chats needs the person', async () => {
+    localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["b1"]')
+    const with2 = (extra: Partial<Conversation>) => [
+      ...chats,
+      chat('b2', { chatGroup: blue, ...extra }),
+    ]
+    render(with2({ status: 'working' }))
+    await click(host.querySelector('.conversation-group-header'))
+    expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[Red2]'])
+    act(() => engine.show(with2({ needsYou: 'approval' })))
+    expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[BlueApproval]'])
+    const button = () => heading('Blue')?.querySelector('button')
+    expect(button()?.getAttribute('aria-expanded')).toBe('false')
+    // It opens Pinned, where the group stands.
+    await click(button())
+    expect(outline().slice(0, 4)).toEqual(['[Pinned2]', '[Blue2]', 'b1', 'b2'])
+    expect(button()?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('stand folded under a folded Pinned with the open chat', async () => {
+    localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["b1"]')
+    render([...chats, chat('b2', { chatGroup: blue })], { activeId: 'b2' })
+    await click(host.querySelector('.conversation-group-header'))
+    expect(outline().slice(0, 3)).toEqual(['[Pinned2]', '[Blue2]', 'b2'])
+    expect(
+      heading('Blue')?.querySelector('button')?.getAttribute('aria-expanded'),
+    ).toBe('false')
+  })
+
   it('are nowhere on an engine without them', async () => {
     render([chat('a')], { available: false })
     await menuOf(row('a'))
@@ -230,8 +262,8 @@ describe('into a group and out of it', () => {
     expect(dialog()?.textContent).not.toContain('Red')
     await write(nameField(), 'old')
     await click(button('Move to group'))
-    // It has no chat in the list, so it comes with all it is.
-    expect(engine.calls.at(-1)).toBe('save Old a')
+    // Made only if it were gone; it is there, and joined as it is.
+    expect(engine.calls.slice(1)).toEqual(['save Old a', 'assign a Old'])
   })
 
   it('stays open with the reason when the engine refuses', async () => {
@@ -242,7 +274,7 @@ describe('into a group and out of it', () => {
     await write(nameField(), 'New')
     await click(button('Create group'))
     expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe(
-      'a name on one line',
+      'A name on one line.',
     )
     expect(currentUndo()).toBeNull()
   })
@@ -314,6 +346,56 @@ describe('into a group and out of it', () => {
     await act(async () => engine.show([...engine.shown, chat('plain')]))
     await drag(row('b'), row('plain'))
     expect(engine.calls.at(-1)).toBe('assign b -')
+  })
+
+  it('by drag, and not out of it in the gap between two of its chats', async () => {
+    render([
+      chat('r1', { chatGroup: red }),
+      chat('r2', { chatGroup: red }),
+      chat('l', { chatGroup: blue }),
+      chat('a'),
+    ])
+    const at = (el: Element | null | undefined) =>
+      el?.closest('[data-flip-key]') ?? null
+    let around: (Element | null)[] = []
+    document.elementFromPoint = vi.fn(
+      () =>
+        around[
+          Number(
+            vi.mocked(document.elementFromPoint).mock.calls.length % 2 === 0,
+          )
+        ],
+    )
+    const tree = host.querySelector('.conversation-tree')
+    around = [at(row('r1')), at(row('r2'))]
+    await drag(row('r1'), row('r2'), tree)
+    expect(engine.calls).toEqual([])
+    // At the end of a part what held before still does.
+    around = [at(row('r2')), at(heading('Blue'))]
+    await drag(row('r1'), heading('Blue') ?? null, tree)
+    expect(engine.calls).toEqual(['assign r1 Blue'])
+    // Below everything is outside.
+    around = [at(row('a')), null]
+    await drag(row('r1'), tree)
+    expect(engine.calls.at(-1)).toBe('assign r1 -')
+  })
+
+  it('by drag only where there is a group, and never by finger', async () => {
+    const drags = (title: string) => row(title)?.getAttribute('draggable')
+    render([chat('a')])
+    expect(drags('a')).toBeNull()
+    act(() => engine.show([chat('a'), chat('r', { chatGroup: red })]))
+    expect(drags('a')).toBe('true')
+    act(() => root.unmount())
+    root = createRoot(host)
+    finger = true
+    render([
+      chat('a'),
+      chat('r', { chatGroup: red }),
+      chat('b', { chatGroup: blue }),
+    ])
+    expect(drags('a')).toBeNull()
+    expect(heading('Red')?.getAttribute('draggable')).toBeNull()
   })
 
   it('moves no pin when a pinned chat is dropped on a group', async () => {
@@ -411,6 +493,13 @@ describe('the heading’s menu', () => {
     await click(line('Archive group'))
     expect(archive.set.mock.calls).toEqual([['r1', true]])
     expect(failure).toBe('Not archived: “r2” still works')
+    archive.set.mockResolvedValue({
+      archived: false,
+      error: new Error('offline'),
+    } as never)
+    await menuOf(heading('Red'))
+    await click(line('Archive group'))
+    expect(failure).toBe('Not archived: “r2” still works, “r1” (offline)')
   })
 
   it('starts a chat in the folder they share, or asks which', async () => {
@@ -499,5 +588,33 @@ describe('editing a group', () => {
     await click(button('Save'))
     expect(engine.calls).toEqual(['save Mine'])
     expect(engine.shown[0].chatGroup?.revision).toBe(3)
+  })
+
+  it('says so when the engine knew before the list did', async () => {
+    await edit([chat('r', { chatGroup: red })])
+    await write(nameField(), 'Mine')
+    engine.others = [{ ...red, name: 'Theirs', revision: 2 }]
+    await click(button('Save'))
+    expect(engine.calls).toEqual(['save Mine'])
+    expect(dialog()?.textContent).toContain('it is “Theirs” now')
+    expect(nameField()?.value).toBe('Mine')
+    await click(button('Save'))
+    expect(engine.shown[0].chatGroup).toMatchObject({
+      name: 'Mine',
+      revision: 3,
+    })
+    expect(dialog()).toBeNull()
+  })
+
+  it('says that the group is gone, and keeps what was typed', async () => {
+    await edit([chat('r', { chatGroup: red })])
+    await write(nameField(), 'Mine')
+    act(() => engine.show([chat('r')]))
+    await click(button('Save'))
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(
+      '“Red” is gone',
+    )
+    expect(nameField()?.value).toBe('Mine')
+    expect(engine.shown[0].chatGroup).toBeUndefined()
   })
 })

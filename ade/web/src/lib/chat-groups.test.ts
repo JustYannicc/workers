@@ -6,6 +6,7 @@ import {
   chatGroupName,
   chatGroupPlaces,
   chatGroupsOf,
+  groupErrorText,
   groupNamed,
 } from './chat-groups'
 
@@ -92,4 +93,17 @@ describe('moving a group', () => {
     const tight = [group('a', 1), group('b', 1), group('c', 9)]
     expect(moved(tight, 'c', 'b', 'before').order).toEqual(['a', 'c', 'b'])
   })
+})
+
+it('says why the engine refused without its ids', () => {
+  const refused = (code: string, message: string) =>
+    groupErrorText({ code: `session/${code}`, message })
+  expect(refused('conflict', 'group grp_1 is at revision 3')).toBe(
+    'it was changed on another device meanwhile',
+  )
+  expect(refused('not_found', 'grp_1')).toBe('it is not there any more')
+  expect(
+    refused('invalid_request', 'there is a group with this name: grp_1'),
+  ).toBe('there is already a group with this name')
+  expect(groupErrorText(new Error('offline'))).toBe('offline')
 })

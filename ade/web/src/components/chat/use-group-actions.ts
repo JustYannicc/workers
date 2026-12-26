@@ -1,14 +1,15 @@
-import { errorCode } from '@iii-dev/console-ui/format'
 import { useEffect, useMemo, useRef } from 'react'
-import type { ChatGrouping } from '@/hooks/use-chat-grouping'
+import { type ChatGrouping, NOT_THERE } from '@/hooks/use-chat-grouping'
 import {
   type ChatGroup,
   type ChatGroupLook,
   chatGroupPlaces,
   chatGroupsOf,
+  groupErrorText,
+  isGroupChanged,
+  isGroupGone,
 } from '@/lib/chat-groups'
-import { errText } from '@/lib/errors'
-import { tellListFailure } from '@/lib/list-failure'
+import { tellListFailure, tellStayed } from '@/lib/list-failure'
 import { mintId } from '@/lib/session-id'
 import { offerUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
@@ -32,8 +33,11 @@ export interface GroupActions {
 const chats = (count: number, done: string) =>
   count === 1 ? `Chat ${done}` : `${count} chats ${done}`
 
-const isGone = (error: unknown) =>
-  errorCode(error)?.toLowerCase().endsWith('not_found') === true
+const whereNow = (group: ChatGroup | undefined) =>
+  group ? `it is in “${group.name}” by now` : 'it is in no group by now'
+
+/** What one call takes. */
+const AT_ONCE = 500
 
 export function useGroupActions(
   grouping: ChatGrouping,
@@ -49,17 +53,47 @@ export function useGroupActions(
     const groupOf = (id: string) =>
       latest.current.find((c) => c.id === id)?.chatGroup
 
-    /** Into the group as it is now; one that ended meanwhile comes back whole. */
-    const bringInto = async (id: string, group: ChatGroup) => {
-      if (known().some((other) => other.id === group.id)) {
-        const result = await grouping.assign([id], group)
-        if (!isGone(result.error)) return result
+    /**
+     * Into the group as it is now, however it looks; one that ended comes back
+     * whole. Neither writes over what another device made of it.
+     */
+    const bringInto = async (
+      ids: readonly string[],
+      group: ChatGroup,
+    ): Promise<{ error?: unknown }> => {
+      const first = ids.slice(0, AT_ONCE)
+      const join = () => {
+        const now = known().find((other) => other.id === group.id)
+        return grouping.assign(first, now ?? group)
       }
-      return grouping.save(group, [id])
+      const make = () => grouping.save(group, first, NOT_THERE)
+      let result: { error?: unknown }
+      if (known().some((other) => other.id === group.id)) {
+        result = await join()
+        if (isGroupGone(result.error)) result = await make()
+      } else {
+        result = await make()
+        if (isGroupChanged(result.error)) result = await join()
+      }
+      for (
+        let at = AT_ONCE;
+        at < ids.length && result.error === undefined;
+        at += AT_ONCE
+      )
+        result = await grouping.assign(ids.slice(at, at + AT_ONCE), group)
+      return result
     }
-    /** Do it, offer the way back, and take the offer away if it fails. */
+    const notUndone = ({ error }: { error?: unknown }) => {
+      if (error !== undefined)
+        tellListFailure(`That could not be undone: ${groupErrorText(error)}`)
+    }
+    /**
+     * Do it, offer the way back, and take the offer away if it fails. `to` is
+     * where the chat is after it: an undo goes back only from there.
+     */
     const move = async (
       id: string,
+      to: string | undefined,
       kind: string,
       done: string,
       focus: boolean | undefined,
@@ -67,17 +101,24 @@ export function useGroupActions(
     ) => {
       tellListFailure(null)
       const before = groupOf(id)
+      const undo = () => {
+        const chat = latest.current.find((c) => c.id === id)
+        const now = chat?.chatGroup
+        // Gone, or back already.
+        if (!chat || now?.id === before?.id) return
+        if (now?.id !== to) {
+          tellStayed(chat.title, whereNow(now))
+          return
+        }
+        void (
+          before ? bringInto([id], before) : grouping.assign([id], undefined)
+        ).then(notUndone)
+      }
       const takeBack = offerUndo({
         kind,
         focus,
         summary: (count) => chats(count, done),
-        undo: () =>
-          void (
-            before ? bringInto(id, before) : grouping.assign([id], undefined)
-          ).then(({ error }) => {
-            if (error !== undefined)
-              tellListFailure(`That could not be undone: ${errText(error)}`)
-          }),
+        undo,
       })
       const result = await run()
       if (result.error !== undefined) takeBack()
@@ -90,10 +131,11 @@ export function useGroupActions(
       join: (id, group) =>
         move(
           id,
+          group.id,
           `join-group:${group.id}`,
           `added to “${group.name}”`,
           false,
-          () => bringInto(id, group),
+          () => bringInto([id], group),
         ),
       create: (id, look) => {
         // A new group goes on top, as the engine would put it.
@@ -101,19 +143,25 @@ export function useGroupActions(
         const group = { ...look, id: mintId('grp_'), position, revision: 0 }
         return move(
           id,
+          group.id,
           `join-group:${group.id}`,
           `added to “${look.name}”`,
           false,
-          () => grouping.save(group, [id]),
+          () => grouping.save(group, [id], NOT_THERE),
         )
       },
       leave: (id, keyboard) =>
-        void move(id, 'leave-group', 'taken out of the group', keyboard, () =>
-          grouping.assign([id], undefined),
+        void move(
+          id,
+          undefined,
+          'leave-group',
+          'taken out of the group',
+          keyboard,
+          () => grouping.assign([id], undefined),
         ).then(({ error }) => {
           if (error !== undefined)
             tellListFailure(
-              `The chat was not taken out of its group: ${errText(error)}`,
+              `The chat was not taken out of its group: ${groupErrorText(error)}`,
             )
         }),
       edit: (over, { name, icon, color }) => {
@@ -144,7 +192,7 @@ export function useGroupActions(
             .then(({ error }) => {
               if (error !== undefined)
                 tellListFailure(
-                  `“${group.name}” was not moved: ${errText(error)}`,
+                  `“${group.name}” was not moved: ${groupErrorText(error)}`,
                 )
             })
       },
@@ -155,22 +203,28 @@ export function useGroupActions(
           kind: `ungroup:${group.id}`,
           focus: keyboard,
           summary: () => `“${group.name}” ungrouped`,
-          // Whole: its members are known once it is gone.
+          // Whole: its members are known once it is gone, or some of them when
+          // that failed halfway.
           undo: () =>
-            void removed.then(async ({ members, error }) => {
-              if (error !== undefined || members.length === 0) return
-              const back = await grouping.save(group, members)
-              if (back.error !== undefined)
-                tellListFailure(
-                  `That could not be undone: ${errText(back.error)}`,
-                )
+            void removed.then(({ members }) => {
+              const back = members.filter((id) => {
+                const chat = latest.current.find((c) => c.id === id)
+                if (!chat?.chatGroup) return true
+                if (chat.chatGroup.id !== group.id)
+                  tellStayed(chat.title, whereNow(chat.chatGroup))
+                return false
+              })
+              if (back.length > 0) void bringInto(back, group).then(notUndone)
             }),
         })
-        void removed.then(({ error }) => {
-          if (error === undefined) return
-          takeBack()
+        void removed.then(({ error, members }) => {
+          // Another device did it first.
+          if (error === undefined || isGroupGone(error)) return
+          if (members.length === 0) takeBack()
           tellListFailure(
-            `“${group.name}” was not ungrouped: ${errText(error)}`,
+            members.length === 0
+              ? `“${group.name}” was not ungrouped: ${groupErrorText(error)}`
+              : `“${group.name}” still has some of its chats: ${groupErrorText(error)}`,
           )
         })
       },

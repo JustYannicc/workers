@@ -1,10 +1,11 @@
 import { type ReactNode, useMemo, useState } from 'react'
 import type { ArchiveHold } from '@/lib/archive-hold'
-import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
+import { type ChatGroup, chatGroupsOf, groupErrorText } from '@/lib/chat-groups'
 import {
   type ConversationGroup,
   normalizeProjectPath,
 } from '@/lib/conversation-groups'
+import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { GroupActions } from '../../chat/use-group-actions'
@@ -43,7 +44,8 @@ export function useListGroups({
   archiveHolds: ReadonlyMap<string, ArchiveHold>
   /** Pin or unpin a chat, archive one, each with its undo. */
   onPin: (id: string) => void
-  onArchive: (id: string) => void
+  /** `refused`: called with why it was not, in place of saying so. */
+  onArchive: (id: string, refused: (error: unknown) => void) => void
   onNewChat: ((group: ChatGroup, folder?: string) => void) | undefined
   awakeOrder: () => readonly string[]
   onDragOverGroup: () => void
@@ -71,7 +73,9 @@ export function useListGroups({
       if (!group) return
       void actions?.join(id, group).then(({ error }) => {
         if (error !== undefined)
-          tellListFailure(`The chat did not join “${group.name}”.`)
+          tellListFailure(
+            `The chat did not join “${group.name}”: ${groupErrorText(error)}`,
+          )
       })
     },
     leave: (id) => actions?.leave(id),
@@ -100,19 +104,19 @@ export function useListGroups({
         : undefined,
       onArchive: () => {
         // One that works or asks stays, and is named; the rest goes.
-        const held = chats.filter((c) => archiveHolds.has(c.id))
-        for (const chat of chats)
-          if (!archiveHolds.has(chat.id) && !archivedIds.has(chat.id))
-            onArchive(chat.id)
-        if (held.length > 0)
-          tellListFailure(
-            `Not archived: ${held
-              .map(
-                (c) =>
-                  `“${c.title}” ${archiveHolds.get(c.id) === 'work' ? 'still works' : 'waits for you'}`,
-              )
-              .join(', ')}`,
-          )
+        const stay = new Map<string, string>()
+        const tell = (id: string, title: string, why: string) => {
+          stay.set(id, `“${title}” ${why}`)
+          tellListFailure(`Not archived: ${[...stay.values()].join(', ')}`)
+        }
+        for (const { id, title } of chats)
+          if (!archiveHolds.has(id) && !archivedIds.has(id))
+            onArchive(id, (error) => tell(id, title, `(${errText(error)})`))
+        for (const { id, title } of chats) {
+          const hold = archiveHolds.get(id)
+          if (hold)
+            tell(id, title, hold === 'work' ? 'still works' : 'waits for you')
+        }
       },
       onEdit: () => ask({ kind: 'edit', group: chatGroup }),
       onUngroup: (keyboard) => actions?.ungroup(chatGroup, keyboard),

@@ -57,6 +57,7 @@
 - **A chat at its usage limit says when it carries on.** Where it goes on by itself once the limit is
   back, its row says "Waits until 23:00" in grey instead of "Limited", and resting on the row says it in
   full. It counts as a chat at work for the Working section, and a snooze holds, since nobody is needed.
+  Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
   "Carry on after a usage limit" in Settings › Chat turns that on or off. Needs a harness with
   `harness::limits::list`; with an older one the row says "Limited", or "Failed", as before.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
@@ -77,12 +78,14 @@
 - **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
   own, whatever its project; a chat is in one group at most, and neither its folder nor its account
   changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take
-  it out. A group has a name, letters or an emoji, and a colour. Groups lead the list in the order you
-  give them, by drag or in their menu, on every device, and don't move when their chats work. Folded, a
-  heading shows what is most urgent inside. Its menu starts a new chat in the group, pins, snoozes or
-  archives the chats under it, and ungroups them. One pinned chat brings its group under Pinned.
-  Leaving, ungrouping and the last chat's leaving can be undone. Two devices never write over each
-  other: the second one sees what changed first. Needs a session-manager with `session::groups`.
+  it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
+  lead the list in the order you give them, by drag or in their menu, on every device, and don't move
+  when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
+  in the group, pins, snoozes or archives the chats under it, and ungroups them. One pinned chat brings
+  its group under Pinned, and its heading stays in sight there while one of its chats needs you.
+  Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
+  elsewhere since stays there. Two devices never write over each other: the second one sees what
+  changed first, or that the group is gone. Needs a session-manager with `session::groups`.
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.

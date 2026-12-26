@@ -733,7 +733,11 @@ export function ChatPanel({
   const limitWaits = useLimitWaits(joinsState)
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(
-      useConversationsWithLimitWaits(conversations, limitWaits),
+      useConversationsWithLimitWaits(
+        conversations,
+        limitWaits,
+        chatSettings.carryOn === true,
+      ),
       observerWaiting,
     ),
     needs,

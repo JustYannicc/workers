@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ChatGroup } from '@/lib/chat-groups'
-import { errText } from '@/lib/errors'
+import { type ChatGroup, groupErrorText, isGroupGone } from '@/lib/chat-groups'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { ChatGrouping } from './use-chat-grouping'
@@ -43,7 +42,9 @@ export function useDraftGroups(
       void assign([id], group).then(({ error }) => {
         if (error !== undefined)
           tellListFailure(
-            `The new chat did not join “${group.name}”: ${errText(error)}`,
+            isGroupGone(error)
+              ? `The new chat is in no group: “${group.name}” ended before it was sent.`
+              : `The new chat did not join “${group.name}”: ${groupErrorText(error)}`,
           )
       })
     }

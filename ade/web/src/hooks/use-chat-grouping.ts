@@ -30,23 +30,28 @@ export interface ChatGrouping {
   /**
    * Make `group`, or change it, and take `joining` in. `over` is the group as
    * it stood when the change was made: another device's change since then
-   * refuses this one. All of it shows at once and is taken back on a refusal.
+   * refuses this one, and `NOT_THERE` refuses it when there is such a group.
+   * All of it shows at once and is taken back on a refusal.
    */
   save: (
     group: ChatGroup,
     joining: readonly string[],
-    over?: ChatGroup,
+    over?: Pick<ChatGroup, 'revision'>,
   ) => Promise<MarkResult>
   /** Move chats into a group, or out of theirs. */
   assign: (
     ids: readonly string[],
     group: ChatGroup | undefined,
   ) => Promise<MarkResult>
-  /** Take the group off its members. `members`: who had it, once it is done. */
+  /** Take the group off its members. `members`: who had it and has it no more,
+   *  also when it failed halfway. */
   remove: (group: ChatGroup) => Promise<MarkResult & { members: string[] }>
   /** Every group there is, also one whose chats are all archived. */
   list: () => Promise<ChatGroupMembers[]>
 }
+
+/** For making a group: only where there is none with its id. */
+export const NOT_THERE: Pick<ChatGroup, 'revision'> = { revision: 0 }
 
 /** An engine that keeps none. */
 export const NO_GROUPING: ChatGrouping = {
@@ -166,7 +171,8 @@ export function useChatGrouping({
         )
       },
       async remove(group) {
-        let members = membersOf(group.id)
+        const before = membersOf(group.id)
+        let members = before
         const result = await ask(
           new Map(members.map((member) => [member, undefined])),
           () =>
@@ -178,6 +184,8 @@ export function useChatGrouping({
               ])
             }),
         )
+        if (result.error !== undefined)
+          members = before.filter((id) => groups.known(id)?.id !== group.id)
         return { ...result, members }
       },
       list: listChatGroups,

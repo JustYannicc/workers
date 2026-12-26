@@ -21,15 +21,11 @@ const RANK: Readonly<Record<RowStatus, number>> = {
   done: 6,
 }
 
-/**
- * The chat a folded group speaks for: the one whose status is most urgent, its
- * sub-agents counted. `undefined` when none has one, and the count stays.
- */
-export function mostUrgentChat(
+function mostUrgent(
   nodes: readonly ConvNode[],
   finishedUnseen: ReadonlySet<string> | undefined,
   seenFailures: ReadonlySet<string> | undefined,
-): Conversation | undefined {
+): { chat: Conversation; rank: number } | undefined {
   let best: { chat: Conversation; rank: number } | undefined
   const look = (node: ConvNode) => {
     const chat = node.conversation
@@ -45,5 +41,22 @@ export function mostUrgentChat(
     node.children.forEach(look)
   }
   nodes.forEach(look)
-  return best?.chat
+  return best
+}
+
+/**
+ * The chat a folded group speaks for: the one whose status is most urgent, its
+ * sub-agents counted. `undefined` when none has one, and the count stays.
+ */
+export const mostUrgentChat = (
+  ...of: Parameters<typeof mostUrgent>
+): Conversation | undefined => mostUrgent(...of)?.chat
+
+/** Whether one of them stopped and waits for the person. */
+export function someNeedPerson(
+  nodes: readonly ConvNode[],
+  seenFailures: ReadonlySet<string> | undefined,
+): boolean {
+  const most = mostUrgent(nodes, undefined, seenFailures)
+  return most !== undefined && most.rank <= RANK.failed
 }

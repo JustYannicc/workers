@@ -34,9 +34,10 @@ import {
   type ChatGroupLook,
   chatGroupIcon,
   chatGroupName,
+  groupErrorText,
   groupNamed,
+  NAME_TAKEN,
 } from '@/lib/chat-groups'
-import { errText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import type { GroupActions } from '../../chat/use-group-actions'
 import { undoButton } from '../UndoNotice'
@@ -185,7 +186,7 @@ export function AddToGroupDialog({
     setError(null)
     const { error: failed } = await done
     setBusy(false)
-    if (failed !== undefined) return setError(errText(failed))
+    if (failed !== undefined) return setError(sentence(groupErrorText(failed)))
     toUndo.current = keyboard
     onClose()
   }
@@ -259,10 +260,6 @@ export function EditGroupDialog({
   const [color, setColor] = useState(group.color)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const latest = useRef(groups)
-  useEffect(() => {
-    latest.current = groups
-  })
   const wanted = chatGroupName(name)
   const mark = chatGroupIcon(icon)
   const save = async () => {
@@ -273,11 +270,12 @@ export function EditGroupDialog({
         wanted,
       )
     ) {
-      setError('There is already a group with this name.')
+      setError(sentence(NAME_TAKEN))
       return
     }
     const now = groups.find((g) => g.id === group.id)
-    if (now && now.revision !== over.revision) {
+    // An older one is only the list that lags behind.
+    if (now && now.revision > over.revision) {
       setOver(now)
       setError(changedText(now))
       return
@@ -286,14 +284,19 @@ export function EditGroupDialog({
     setBusy(true)
     setError(null)
     const { error: failed } = await actions.edit(over, look)
+    if (failed === undefined) {
+      setBusy(false)
+      return onClose()
+    }
+    // The engine knows best what is there now: the list may not show it.
+    const all = await actions.list().catch(() => null)
     setBusy(false)
-    if (failed === undefined) return onClose()
-    // Refused for somebody else's change: what is there now has been read.
-    const read = latest.current.find((g) => g.id === group.id)
-    if (read && read.revision !== over.revision) {
+    const read = all?.find((g) => g.id === group.id)
+    if (all && !read) setError(goneText(over))
+    else if (read && read.revision !== over.revision) {
       setOver(read)
       setError(changedText(read))
-    } else setError(errText(failed))
+    } else setError(sentence(groupErrorText(failed)))
   }
   const field = (change: () => void) => {
     change()
@@ -388,6 +391,12 @@ export function EditGroupDialog({
     </GroupForm>
   )
 }
+
+const sentence = (text: string) =>
+  `${text[0]?.toUpperCase() ?? ''}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`
+
+const goneText = ({ name }: ChatGroup) =>
+  `“${name}” is gone: another device ended it, or took its last chat out. Nothing was saved. “Add to group…” in a chat’s menu makes a new one.`
 
 const changedText = (now: ChatGroup) =>
   `This group was changed on another device: it is “${now.name}” now. Save again to use yours.`

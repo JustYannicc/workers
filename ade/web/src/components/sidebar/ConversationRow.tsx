@@ -109,7 +109,8 @@ export interface ConversationRowProps {
     grouped: boolean
     onAsk: () => void
     onLeave: (keyboard: boolean) => void
-    onDragStart: (event: DragEvent<HTMLDivElement>) => void
+    /** Absent where there is no group to drag it to, or no pointer. */
+    onDragStart?: (event: DragEvent<HTMLDivElement>) => void
   }
   /** When it wakes, while it is asleep; absent: not by itself. */
   wakesAt?: number
@@ -446,9 +447,9 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: reorder || group ? !renaming : undefined,
+          draggable: reorder || group?.onDragStart ? !renaming : undefined,
           onDragStart: (event) => {
-            group?.onDragStart(event)
+            group?.onDragStart?.(event)
             reorder?.onDragStart(event)
           },
           // Coming in counts as moving: after it a pointer can rest, and let go.

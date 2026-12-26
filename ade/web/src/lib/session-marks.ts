@@ -165,7 +165,9 @@ export function createSessionMarks<Mark>({
             () => true,
             () => false,
           )
-          if (!read || !ids.every(reached)) result.error = error
+          // About no session at hand, nothing here says that it went through.
+          if (!read || ids.length === 0 || !ids.every(reached))
+            result.error = error
         }
         for (const id of ids) {
           const left = wishes.get(id)?.filter((wish) => wish.by !== by) ?? []

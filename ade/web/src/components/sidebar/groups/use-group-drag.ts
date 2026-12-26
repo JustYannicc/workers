@@ -3,6 +3,33 @@ import { type DragEvent, useCallback, useEffect, useState } from 'react'
 /** Over no group, for a chat that is in one: letting go takes it out. */
 const OUT = ''
 
+/** Farther than the gap between two rows. */
+const GAP_PX = 3
+
+const itemOf = (el: Element | null) =>
+  el?.closest<HTMLElement>('[data-flip-key]')
+
+/**
+ * The group the pointer is over, or `null` for none. Between two items, or in
+ * the list's margin beside them, it is the one they are both in, and
+ * `undefined` where one part of the list ends: what held before still does.
+ */
+function groupAt({
+  target,
+  currentTarget,
+  clientY,
+}: DragEvent): string | null | undefined {
+  const item = itemOf(target as Element)
+  if (item) return item.dataset.chatGroup ?? null
+  const { left, width } = currentTarget.getBoundingClientRect()
+  const [above, below] = [-GAP_PX, GAP_PX].map((by) =>
+    itemOf(document.elementFromPoint(left + width / 2, clientY + by)),
+  )
+  if (!above || !below) return null
+  const { chatGroup } = above.dataset
+  return chatGroup === below.dataset.chatGroup ? (chatGroup ?? null) : undefined
+}
+
 /**
  * Dragging a chat into a group, onto its heading or between its chats, and out
  * of one, anywhere else. The items say which group they stand in
@@ -51,9 +78,8 @@ export function useGroupDrag({
     /** For the list, on the way down: a row may keep the event for itself. */
     track(event: DragEvent) {
       if (!drag) return
-      const group = (event.target as Element).closest<HTMLElement>(
-        '[data-chat-group]',
-      )?.dataset.chatGroup
+      const group = groupAt(event)
+      if (group === undefined) return
       const next = group
         ? group === drag.from
           ? null

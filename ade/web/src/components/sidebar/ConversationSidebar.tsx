@@ -107,6 +107,7 @@ import {
 import { FiledHereLine } from './FiledHereLine'
 import { GroupHeader } from './groups/GroupHeader'
 import { groupStatus } from './groups/GroupStatus'
+import { someNeedPerson } from './groups/group-status'
 import { groupFolders, useListGroups } from './groups/use-list-groups'
 import {
   type ConversationRowActions,
@@ -898,12 +899,14 @@ export function ConversationSidebar({
         archiveFailed,
       )
         // An archived project shows only inside an opened Archived section, a
-        // group with a pin only under an open Pinned one, or with the open chat.
+        // group with a pin only under an open Pinned one, or with the open chat,
+        // or while one of its chats needs the person.
         .filter(
           (group) =>
             !group.lifted ||
             !isFolded({ key: PINNED_GROUP_KEY }) ||
-            openRows(group.roots, activeId).length > 0,
+            openRows(group.roots, activeId).length > 0 ||
+            someNeedPerson(group.roots, seenFailures),
         )
         .filter(
           (group) =>
@@ -926,6 +929,7 @@ export function ConversationSidebar({
               : { shown: group.roots, hidden: 0 }
           return {
             group,
+            folded,
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
@@ -963,8 +967,10 @@ export function ConversationSidebar({
       inactiveShown,
       activeId,
       pinned,
+      seenFailures,
     ],
   )
+  const hasGroups = sections.some(({ group }) => group.chatGroup)
   /* The flat list has one section and no header to collapse it by — unless
  pins, groups or what stands aside split it, when every part needs naming. */
   const headers =
@@ -1034,13 +1040,12 @@ export function ConversationSidebar({
         draft,
         last: index === unsent.length - 1,
       })),
-      ...sections.flatMap(({ group, count, rows, hidden }) => {
+      ...sections.flatMap(({ group, folded, count, rows, hidden }) => {
         // A project folder heads its own chats; date buckets stay labels.
         const project =
           Boolean(group.chatProject) ||
           (group.key.startsWith('project:') &&
             group.key !== NO_PROJECT_GROUP_KEY)
-        const folded = isFolded(group)
         const expanded = projectsExpanded.has(group.key)
         return [
           ...(headers
@@ -1049,6 +1054,7 @@ export function ConversationSidebar({
                   kind: 'header' as const,
                   key: `header:${group.key}`,
                   group,
+                  folded,
                   count,
                   project,
                 },
@@ -1138,7 +1144,6 @@ export function ConversationSidebar({
       unsent,
       sections,
       headers,
-      isFolded,
       projectsExpanded,
       rowViewOf,
       runningSubagents,
@@ -1342,8 +1347,18 @@ export function ConversationSidebar({
       dropFiles,
       snooze: canSnooze,
       group: canGroup,
+      dragToGroup: hasGroups && !touch,
     }),
-    [saveDetails, moveToProject, discardDraft, dropFiles, canSnooze, canGroup],
+    [
+      saveDetails,
+      moveToProject,
+      discardDraft,
+      dropFiles,
+      canSnooze,
+      canGroup,
+      hasGroups,
+      touch,
+    ],
   )
 
   const renderRow = ({
@@ -1435,7 +1450,7 @@ export function ConversationSidebar({
   const renderHeader = (
     item: Extract<(typeof items)[number], { kind: 'header' }>,
   ) => {
-    const { group } = item
+    const { group, folded } = item
     if (group.chatGroup) {
       const { chatGroup, lifted } = group
       // Its place among the headings of the same part of the list.
@@ -1446,11 +1461,18 @@ export function ConversationSidebar({
         <GroupHeader
           group={chatGroup}
           count={item.count}
-          collapsed={isFolded(group)}
-          onToggle={() => toggleGroup(group.key)}
+          collapsed={folded}
+          onToggle={() => {
+            // Folded with Pinned: that opens, and the group with it.
+            if (folded && lifted && isFolded({ key: PINNED_GROUP_KEY })) {
+              toggleGroup(PINNED_GROUP_KEY)
+              if (isFolded(group)) toggleGroup(group.key)
+            } else toggleGroup(group.key)
+          }}
           narrow={narrow}
+          touch={touch}
           status={
-            isFolded(group)
+            folded
               ? groupStatus({
                   roots: group.roots,
                   finishedUnseen,

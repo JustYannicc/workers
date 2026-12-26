@@ -38,7 +38,8 @@ interface ListedConversationRowProps {
       | 'discardDraft'
       | 'dropFiles'
       | 'snooze'
-      | 'group',
+      | 'group'
+      | 'dragToGroup',
       boolean
     >
   >
@@ -151,7 +152,9 @@ export const ListedConversationRow = memo(function ListedConversationRow({
               grouped,
               onAsk: () => actions.askGroup(id),
               onLeave: (keyboard) => actions.leaveGroup(id, keyboard),
-              onDragStart: (event) => actions.dragStart(id, event),
+              onDragStart: can.dragToGroup
+                ? (event) => actions.dragStart(id, event)
+                : undefined,
             }
           : undefined
       }

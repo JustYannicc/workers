@@ -175,6 +175,11 @@ describe('ConversationRow row actions', () => {
       carriesOn: { untilMs: 1 },
     })
     expect(past).toContain('Waits to carry on')
+    // For the moment before the harness has named a time.
+    const soon = renderRow('Port the tests', { ...limited, carriesOn: {} })
+    expect(soon).toContain('data-status="waiting"')
+    expect(soon).toContain('waiting: usage limit reached. carries on by itself')
+    expect(soon).not.toContain('Limited')
   })
 
   it('exposes a named menu trigger, and on a card a pin shortcut', () => {

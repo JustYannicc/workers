@@ -10,8 +10,10 @@
  * Changed for iii: a group has a place and a revision from the engine, so the
  * newest copy is the group and its order is the same on every device.
  */
+import { errorCode } from '@iii-dev/console-ui/format'
 import type { Conversation } from '@/types/chat'
 import { isProjectColor, type ProjectColor } from './backend/projects'
+import { errText } from './errors'
 
 /** `metadata.chat_group` of a member. */
 export interface ChatGroup {
@@ -116,6 +118,25 @@ export function chatGroupIcon(text: string): string | undefined | null {
   const fits =
     signs.length <= 2 && [...icon].length <= 16 && !/[\s<\p{Cc}]/u.test(icon)
   return fits ? icon.toUpperCase() : null
+}
+
+const hasCode = (error: unknown, code: string) =>
+  errorCode(error)?.toLowerCase().endsWith(code) === true
+
+/** No chat is in the group any more. */
+export const isGroupGone = (error: unknown) => hasCode(error, 'not_found')
+
+/** The group is not as the change expected it. */
+export const isGroupChanged = (error: unknown) => hasCode(error, 'conflict')
+
+export const NAME_TAKEN = 'there is already a group with this name'
+
+/** Why the engine refused, without its ids and revisions. */
+export function groupErrorText(error: unknown): string {
+  if (isGroupGone(error)) return 'it is not there any more'
+  if (isGroupChanged(error)) return 'it was changed on another device meanwhile'
+  const text = errText(error)
+  return /is a group with this name/.test(text) ? NAME_TAKEN : text
 }
 
 export function chatGroupColor(
