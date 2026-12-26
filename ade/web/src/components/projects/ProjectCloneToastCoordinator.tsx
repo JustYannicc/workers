@@ -76,12 +76,12 @@ export function ProjectCloneToastCoordinator({
   const running = projects.some(
     ({ clone }) => clone && projectClonePhase(clone) === 'running',
   )
-  const now = useCloneClock(running)
+  const tick = useCloneClock(running)
   const toasts = useRef(new Map<string, TrackedToast>())
   const openProject = useRef(onOpenProject)
   openProject.current = onOpenProject
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `rules` changes when a chat of the project comes on screen or leaves it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `rules` changes when a chat of the project comes on screen or leaves it, `tick` as time passes without news.
   useEffect(() => {
     if (!loaded) return
 
@@ -136,7 +136,7 @@ export function ProjectCloneToastCoordinator({
       }
       const description =
         phase === 'running'
-          ? projectCloneProgressSummary(clone, cloneQuietMs(clone, now))
+          ? projectCloneProgressSummary(clone, cloneQuietMs(clone))
           : phase === 'cancelled'
             ? tildePath(clone.path)
             : projectCloneError(clone)
@@ -255,7 +255,7 @@ export function ProjectCloneToastCoordinator({
     }
     for (const projectId of [...toasts.current.keys()])
       if (!seen.has(projectId)) closeToast(projectId)
-  }, [projects, loaded, now, rules, removeClonedProject])
+  }, [projects, loaded, tick, rules, removeClonedProject])
 
   useEffect(() => {
     const tracked = toasts.current

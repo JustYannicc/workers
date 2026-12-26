@@ -17,7 +17,7 @@ export interface ProjectClone {
   path: string
   /** `waiting`, `running`, `failed`, `stopped`, `interrupted`, `unknown`. */
   state: string
-  /** Goes up whenever this clone moves on. */
+  /** The `ide` worker's: goes up whenever this clone moves on. */
   revision: number
   stage?: string
   percent?: number
@@ -100,8 +100,24 @@ export function parseProjectRepository(
 }
 
 /**
- * Of two statuses of a project's clone, the one that says more: an answer that
- * was under way can be older than what an event told meanwhile.
+ * Whether `held` is later than `next`, in the harness's own order: another
+ * attempt starts later, within one nothing follows its end, and only then does
+ * the revision count. After a crash the `ide` worker counts on from an older one.
+ */
+function isLater(held: ProjectClone, next: ProjectClone): boolean {
+  if (held.started_at !== next.started_at)
+    return held.started_at > next.started_at
+  const goesOn = ({ state }: ProjectClone) =>
+    state === 'waiting' || state === 'running'
+  if (goesOn(held) !== goesOn(next)) return goesOn(next)
+  return held.revision > next.revision
+}
+
+/**
+ * Of two statuses of a project's clone, the newer one: an answer that was
+ * under way can be older than what an event told meanwhile. The worker counts
+ * from 1. Without a revision a status is the harness's own (the worker doesn't
+ * answer, or has lost the clone): it stands until something else is said.
  */
 export function newerClone(
   held: ProjectClone | undefined,
@@ -110,8 +126,9 @@ export function newerClone(
   return held &&
     next &&
     held.id === next.id &&
-    held.started_at === next.started_at &&
-    held.revision > next.revision
+    held.revision > 0 &&
+    next.revision > 0 &&
+    isLater(held, next)
     ? held
     : next
 }
@@ -135,7 +152,7 @@ const PROJECT_CLONE_STAGE_LABELS: Record<string, string> = {
 }
 
 /** After this long without a word from git, its last speed is none any more. */
-const CLONE_STALLED_AFTER_MS = 20_000
+export const CLONE_STALLED_AFTER_MS = 20_000
 
 /** `quietMs`: since when this window has heard nothing new of it. */
 export function projectCloneProgressSummary(

@@ -27,14 +27,14 @@ export function projectOfChat(
 /* ── since when nothing was heard ── */
 
 /** By this window's clock: the engine's can be another one. */
-const heard = new Map<string, { mark: string; at: number }>()
+const heard = new Map<string, { revision: number; at: number }>()
 
-export function cloneQuietMs(clone: ProjectClone, now = Date.now()): number {
+/** Since it began to run, or since this window last heard something new. */
+export function cloneQuietMs(clone: ProjectClone): number {
   if (clone.state !== 'running') return 0
-  const mark = `${clone.started_at}:${clone.heard_at}:${clone.stage}:${clone.percent}`
   const held = heard.get(clone.id)
-  if (held?.mark === mark) return now - held.at
-  heard.set(clone.id, { mark, at: now })
+  if (held?.revision === clone.revision) return Date.now() - held.at
+  heard.set(clone.id, { revision: clone.revision, at: Date.now() })
   return 0
 }
 
@@ -42,13 +42,13 @@ const TICK_MS = 5_000
 
 /** Draws again every few seconds while `running`: silence has no event. */
 export function useCloneClock(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
+  const [tick, setTick] = useState(0)
   useEffect(() => {
     if (!running) return
-    const timer = window.setInterval(() => setNow(Date.now()), TICK_MS)
+    const timer = window.setInterval(() => setTick((n) => n + 1), TICK_MS)
     return () => window.clearInterval(timer)
   }, [running])
-  return now
+  return tick
 }
 
 /* ── the corner ── */

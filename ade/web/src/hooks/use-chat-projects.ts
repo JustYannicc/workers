@@ -10,10 +10,16 @@
  * and keeps a list only when its revision is not older than the one held.
  *
  * How far a clone is comes with the event itself, up to twice a second. That
- * goes into the project held here, and nothing is listed again for it.
+ * goes into the project held here, and nothing is listed again for it. What
+ * was told while the connection was away went past, so the list is read when it
+ * is back, and once when a clone has gone quiet.
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import { newerClone } from '@/lib/backend/project-clone-status'
+import {
+  CLONE_STALLED_AFTER_MS,
+  newerClone,
+  projectClonePhase,
+} from '@/lib/backend/project-clone-status'
 import {
   type ChatProject,
   listProjects,
@@ -49,8 +55,34 @@ let settle: ReturnType<typeof setTimeout> | null = null
 let seq = 0
 const listeners = new Set<() => void>()
 
+/** What was last heard of the clones that run, and the timer since then. */
+let heardOfClones = ''
+let quiet: ReturnType<typeof setTimeout> | null = null
+
 function emit(): void {
+  watchQuietClones()
   for (const listener of listeners) listener()
+}
+
+/** One more look after a silence, not one after the other. */
+function watchQuietClones(): void {
+  const heard = state.projects
+    .flatMap(({ id, clone }) =>
+      clone && projectClonePhase(clone) === 'running'
+        ? [`${id}:${clone.id}:${clone.started_at}:${clone.revision}`]
+        : [],
+    )
+    .join()
+  if (heard === heardOfClones) return
+  heardOfClones = heard
+  if (quiet) clearTimeout(quiet)
+  quiet =
+    active && heard
+      ? setTimeout(() => {
+          quiet = null
+          void refreshChatProjects()
+        }, CLONE_STALLED_AFTER_MS)
+      : null
 }
 
 /** Keep `list` unless the store already holds a newer revision. */
@@ -72,12 +104,19 @@ export function applyProjectList(list: ProjectList): void {
 /**
  * Put one project in the store: what a write answered, so that whoever opens
  * it next finds it here. The event of the same write brings the whole list.
+ * Of its clone the newer status stays, and one that is done stays done.
  */
 export function applyProject(project: ChatProject): void {
   const at = state.projects.findIndex((held) => held.id === project.id)
   const projects = [...state.projects]
   if (at === -1) projects.push(project)
-  else projects[at] = project
+  else {
+    const held = projects[at].clone
+    projects[at] = {
+      ...project,
+      clone: held && newerClone(held, project.clone),
+    }
+  }
   state = { ...state, projects }
   emit()
 }
@@ -147,6 +186,13 @@ function start(): void {
           PROJECTS_CHANGED_FUNCTION_ID,
           `${localFnId}::${client.browserId}`,
         ),
+      )
+      let wasConnected = true
+      off.push(
+        client.addConnectionStateListener((connection) => {
+          if (connection === 'connected' && !wasConnected) scheduleRefresh()
+          wasConnected = connection === 'connected'
+        }),
       )
     } catch {
       // The list still answered (or will on the next start).

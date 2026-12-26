@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(),
   call: vi.fn(),
   observers: [] as ((event: unknown) => void)[],
+  connection: (_state: string) => {},
 }))
 vi.mock('@/components/ui/Toast', () => ({
   toastManager: { add: mocks.add, update: mocks.update, close: mocks.close },
@@ -23,6 +24,10 @@ vi.mock('@/lib/iii-client', () => ({
       return () => {}
     },
     observe: () => () => {},
+    addConnectionStateListener: (heard: (state: string) => void) => {
+      mocks.connection = heard
+      return () => {}
+    },
   }),
 }))
 
@@ -182,6 +187,67 @@ describe('a clone', () => {
     expect(mocks.update.mock.lastCall?.[1].description).toBe(
       'Receiving objects · 10% · Stalled',
     )
+  })
+
+  it('counts the silence from when it began, not from when the window was opened', async () => {
+    list = { revision: 1, projects: [] }
+    await show()
+    await wait(60_000)
+    list = { revision: 2, projects: [web({ clone: clone() })] }
+    await tell({ revision: 2 })
+    await wait(6_000)
+    const said = [
+      ...mocks.add.mock.calls.map(([options]) => options),
+      ...mocks.update.mock.calls.map(([, options]) => options),
+    ].map((options) => options.description)
+    expect(said).toEqual(['Receiving objects · 10%'])
+  })
+
+  it('that ended while the connection was away is done once it is back', async () => {
+    await show(true)
+    expect(banner().dataset.blocked).toBe('Cloning repository')
+    list = { revision: 2, projects: [web()] }
+    await act(async () => mocks.connection('reconnecting'))
+    await act(async () => mocks.connection('connected'))
+    await wait(200)
+    expect(banner().dataset.blocked).toBe('')
+  })
+
+  it('is looked at once more after a silence, and only once', async () => {
+    await show(true)
+    const before = listed()
+    await wait(120_000)
+    expect(listed()).toBe(before + 1)
+    list = { revision: 2, projects: [web()] }
+    await tell({ clone: clone({ revision: 2, stage: 'finishing' }) })
+    await wait(21_000)
+    expect(banner().dataset.blocked).toBe('')
+  })
+
+  it('tried again is not taken back by an older answer', async () => {
+    const failed = clone({ revision: 4, state: 'failed' })
+    list = { revision: 1, projects: [web({ clone: failed })] }
+    await show(true)
+    let answer: (value: unknown) => void = () => {}
+    mocks.call.mockImplementation((id: string) =>
+      id === 'harness::projects::retry-clone'
+        ? new Promise((resolve) => {
+            answer = resolve
+          })
+        : Promise.resolve(list),
+    )
+    const retry = [...banner().querySelectorAll('button')].find(
+      (each) => each.textContent === 'Retry',
+    )
+    await act(async () => retry?.click())
+    await tell({ clone: clone({ revision: 6, started_at: 9 }) })
+    expect(banner().dataset.blocked).toBe('Cloning repository')
+    // Another attempt's time doesn't make it newer.
+    await tell({ clone: failed })
+    await act(async () =>
+      answer({ revision: 1, project: web({ clone: failed }) }),
+    )
+    expect(banner().dataset.blocked).toBe('Cloning repository')
   })
 
   it('that failed says why, and can be tried again or removed', async () => {

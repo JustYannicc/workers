@@ -35,7 +35,7 @@ export function useProjectCloneBanner(project: ChatProject | null): {
   const removeClonedProject = useRemoveClonedProject()
   const clone = project?.clone
   const phase = clone ? projectClonePhase(clone) : null
-  const now = useCloneClock(phase === 'running')
+  useCloneClock(phase === 'running')
   const viewedId = clone ? project?.id : undefined
   useEffect(
     () => (viewedId === undefined ? undefined : viewProjectClone(viewedId)),
@@ -53,7 +53,7 @@ export function useProjectCloneBanner(project: ChatProject | null): {
           className="mb-2"
           icon={<Download className="size-full" />}
           headline={`Cloning ${name}`}
-          detail={projectCloneProgressSummary(clone, cloneQuietMs(clone, now))}
+          detail={projectCloneProgressSummary(clone, cloneQuietMs(clone))}
           action={
             <Button
               size="sm"
