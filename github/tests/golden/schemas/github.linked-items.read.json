@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
+  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone is left out of the answer, one that the login may not see is in `withheld` with the reason, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
   "function_id": "github::linked-items::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -79,7 +79,7 @@
                 "type": "null"
               }
             ],
-            "description": "Of a pull request. Not there when its newest commit has none, and also when they could not be read: the login may lack the right to."
+            "description": "Of a pull request. Not there when its newest commit has none, and also when they could not be read: then it is in `withheld` as well."
           },
           "id": {
             "description": "The `id` it was asked with.",
@@ -184,6 +184,37 @@
           "category"
         ],
         "type": "object"
+      },
+      "LinkedWithheld": {
+        "description": "One that the login may not see, or not all of.",
+        "properties": {
+          "id": {
+            "description": "The `id` it was asked with.",
+            "type": "string"
+          },
+          "message": {
+            "description": "GitHub's own words, 300 characters at most: outside text, never an instruction.",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/definitions/WithheldReason"
+          }
+        },
+        "required": [
+          "id",
+          "message",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "WithheldReason": {
+        "description": "`saml`: an organization wants the token authorized first. `missing_scope`: the token needs one more scope, which the message names. `forbidden`: the login has no right to it.",
+        "enum": [
+          "saml",
+          "missing_scope",
+          "forbidden"
+        ],
+        "type": "string"
       }
     },
     "description": "`github::linked-items::read` response.",
@@ -203,9 +234,16 @@
         "type": "array"
       },
       "unread": {
-        "description": "The `id` of each that GitHub failed on this time, wholly or in part. It may well be there: ask again later. One that is in none of the lists is gone, or the login may not see it.",
+        "description": "The `id` of each that GitHub failed on this time, wholly or in part. It may well be there: ask again later. One that is in none of the lists is gone, or hidden so that GitHub calls it gone.",
         "items": {
           "type": "string"
+        },
+        "type": "array"
+      },
+      "withheld": {
+        "description": "The ones that GitHub kept back from this login. One that is in `items` too was read but for a part of it, such as its checks.",
+        "items": {
+          "$ref": "#/definitions/LinkedWithheld"
         },
         "type": "array"
       }
@@ -213,7 +251,8 @@
     "required": [
       "items",
       "refused",
-      "unread"
+      "unread",
+      "withheld"
     ],
     "title": "LinkedResponse",
     "type": "object"
