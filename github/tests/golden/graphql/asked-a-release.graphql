@@ -1,8 +1,8 @@
-query($owner: String!, $name: String!, $branch: String!, $tag: String!, $commit: GitObjectID!, $released: String!, $head: String!) {
+query($owner: String!, $name: String!, $branch: String!, $tag: String!, $commit: GitObjectID!, $released: String!, $head: String!, $of: String!) {
   r0: repository(owner: $owner, name: $name) {
     id nameWithOwner
-    branch: ref(qualifiedName: $branch) { target { ... on Commit { oid } } }
-    tag: ref(qualifiedName: $tag) { target { ... on Commit { oid } ... on Tag { target { ... on Commit { oid } ... on Tag { target { ... on Commit { oid } } } } } } }
+    branch: ref(qualifiedName: $branch) { id target { ... on Commit { oid } } }
+    tag: ref(qualifiedName: $tag) { id target { ... on Commit { oid } ... on Tag { target { ... on Commit { oid } ... on Tag { target { ... on Commit { oid } } } } } } }
     at: object(oid: $commit) { ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
@@ -11,6 +11,14 @@ query($owner: String!, $name: String!, $branch: String!, $tag: String!, $commit:
       }
     } }
     release(tagName: $released) { isDraft }
+    default: object(expression: "HEAD") { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } }
     defaultBranchRef { compare(headRef: $head) { status } }
+    of: ref(qualifiedName: $of) { compare(headRef: $head) { status } }
   }
 }

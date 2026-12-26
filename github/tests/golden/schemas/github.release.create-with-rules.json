@@ -4,6 +4,13 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "branch": {
+        "description": "For a new tag: the branch that has the commit, when it is another than the default one. Without that it is refused (`not_in_branch`), since GitHub also finds the commits of strangers' forks.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "commit": {
         "description": "The commit that is released, by its whole id: github::ref::view gives it for a branch or a tag. It has to be named, and a tag that is there has to be at this one (`tag_moved`).",
         "type": [
@@ -53,6 +60,13 @@
       "tag": {
         "description": "Tag to release. One that is not there yet is made at `commit`.",
         "type": "string"
+      },
+      "target": {
+        "description": "Not taken here: name the commit in `commit`.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "title": {
         "description": "Release title.",

@@ -109,6 +109,7 @@ an address: another host is refused unless a person listed it in
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
 - Which commit a branch or a tag is at: `github::ref::view`. Where `workflow::run`
   asks for `ref` and `head_sha`, or `release::create` for `commit`, take it from there.
+  A new tag at a commit that the default branch does not have needs its `branch` too.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
 - Anything gh does that has no typed function → `github::exec { args: [...] }`.

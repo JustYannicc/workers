@@ -666,10 +666,22 @@ person has to read, and has a describer, `…::describe`:
 
 | Function | It takes, beside what it took | Its line says |
 |---|---|---|
-| `github::workflow::run` | `ref`, which has to be named, and `head_sha`, the commit that it is at | the workflow and its file, the branch or the tag, the commit, the inputs of the call, those that the file sets by default, and which environment it deploys to. Without a sign of one: that it may publish or deploy |
-| `github::release::create` | `commit` in place of `target`, and `latest` (true when omitted, but for a draft and a prerelease) | whether everybody sees it, whether it is the latest, whether its tag is there or made, at which commit, whether that may be a stranger's, and the workflows that start with it |
-| `github::pr::revert` | nothing | which pull request goes back out of which branch, and that a workflow may start with the new one, unless none listens |
-| `github::pr::dismiss-review` | `author` and `state` (`approved` or `changes_requested`) | whose review it is and what it says. That the pull request needs another approval then, may be free to merge, or may be merged by auto-merge, where GitHub says so. Then that a workflow may start with it, unless none listens |
+| `github::workflow::run` | `ref`, which has to be named, and `head_sha`, the commit that it is at | the workflow and its file, the branch or the tag, the commit, the inputs of the call, those that the file sets by default, and which environment it deploys to. That it may publish beside that, when a job has no environment or another workflow follows it. Without any environment: that it may publish or deploy |
+| `github::release::create` | `commit` in place of `target`, `branch` for a new tag at a commit that the default branch does not have, and `latest` (true when omitted, but for a draft and a prerelease) | whether everybody sees it, whether it is the latest, whether its tag is there or made, at which commit, of which branch when it is named, and the workflows that start with it or follow one of those |
+| `github::pr::revert` | nothing | which pull request goes back out of which branch, and that a workflow may start with the new one, unless none listens and the old one changed nothing under `.github` |
+| `github::pr::dismiss-review` | `author`, an app with its `[bot]`, and `state` (`approved` or `changes_requested`) | whose review it is and what it says. That the pull request may need another approval then, may be free to merge, or may be merged by auto-merge. Then that a workflow may start with it, unless none listens |
+
+**What could not be looked up is said, or the worst is.** GitHub can be down, too slow for
+the line, or keep a part of its answer back. Then the line has words such as "branch or
+tag", "defaults unknown" or "maybe making its tag", and every warning that could apply.
+While a part is kept back, nothing is written either (`github_error`).
+
+**A new tag is made only at a commit that a branch of the repository has,** a draft's too,
+which comes with publishing it. GitHub makes it at any commit that it finds, also at one
+of a stranger's fork. So the default branch has to have it, or the one that the call
+names in `branch`, and that is looked at. Without that it is refused with
+`not_in_branch`. For a commit that is in no branch any more, make one first. For a tag
+that is there already `branch` is refused (`has_tag`).
 
 `github::ref::view { repo, ref }` gives the commit of a branch or a tag. It reads
 alone, and is there without the flag too.
@@ -678,8 +690,9 @@ Right before it writes, each looks whether that is still so, and does nothing wh
 isn't: `head_moved` and `tag_moved` for another commit, `review_changed` for another
 author or state. A name that a branch and a tag have is refused with `ambiguous_ref`.
 A workflow that the commit does not have, that does not start by hand or is switched
-off, an input that it does not have (`unknown_input`) or that it needs
-(`input_missing`), a release that is there and a pull request that is not merged are
+off, an input that it does not have (`unknown_input`), that it needs
+(`input_missing`) or that is there twice in other capitals (`input_twice`), a tag that
+leads to no commit, a release that is there and a pull request that is not merged are
 refused as well. The describer says so too, before anybody answers. On `refuse` all
 four write nothing (`takes_none`), and `ask` changes nothing for them.
 
@@ -708,7 +721,9 @@ approval gate is in between.
   `github::setup::*` and `github::webhooks::*`.
   The lists don't count for them.
 - GitHub starts a workflow on a branch or a tag, and takes no commit. What is pushed in
-  the moment between the last look and the start runs instead.
+  the moment between the last look and the start runs instead. A new tag of a release
+  has the same gap: when somebody makes it elsewhere in that moment, the release is of
+  that one.
 - GitHub's own notes of a release (`generate_notes`) are written after the yes, and
   can name people. The line says that they come, and not what is in them.
 - Not said of a merge: workflows that listen to an issue which it closes, and those of

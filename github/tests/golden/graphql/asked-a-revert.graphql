@@ -13,6 +13,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       ... on Issue { title repository { id nameWithOwner } }
       ... on PullRequest {
         number title state baseRefName headRefName repository { id nameWithOwner }
+        files(first: 100) { totalCount nodes { path changeType } }
         baseRef { target { ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }

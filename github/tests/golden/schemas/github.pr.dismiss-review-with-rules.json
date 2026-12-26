@@ -14,7 +14,7 @@
     },
     "properties": {
       "author": {
-        "description": "Whose review it is, by their login. It has to be named.",
+        "description": "Whose review it is, by their login, and an app with its `[bot]`. It has to be named.",
         "type": [
           "string",
           "null"

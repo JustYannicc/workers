@@ -6,6 +6,9 @@
 //! Before it writes, it looks whether that is still so: a branch or a tag is where
 //! the call says, and a review is of whom and what it says. `refuse` holds for all
 //! of them, and `ask` changes nothing.
+//!
+//! What could not be looked up is said in the line, or the worst is. Nothing is left out
+//! in silence.
 
 mod dismiss;
 mod release;
@@ -21,7 +24,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 
-use super::super::line::Held;
+use super::super::line::{Held, LINE};
 use super::super::strict::Strict;
 use super::super::{FunctionSpec, OK, TextResponse, expect_ok, rules, spec};
 use super::merging::around::has_type;
@@ -31,7 +34,7 @@ use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh;
-use crate::reads::gh::failure;
+use crate::reads::gh::{failure, graphql};
 use crate::reads::{refs, who};
 use crate::repo::Repo;
 
@@ -74,6 +77,28 @@ trait Asked: DeserializeOwned + JsonSchema + Send + Sync + 'static {
     /// `seen`: null for what nobody knows.
     fn line(&self, seen: &Value) -> String;
     fn args(&self, seen: &Value) -> Vec<String>;
+}
+
+/// An answer with all of its parts. What GitHub keeps back looks as if it were not
+/// there, so half an answer is none: nothing is written then, and the line says the
+/// worst.
+async fn all_of(
+    cfg: &Config,
+    host: Option<&str>,
+    query: &str,
+    vars: Value,
+) -> Result<Value, Error> {
+    let found = graphql(cfg, host, query, vars).await?;
+    match found.problems.first() {
+        None => Ok(found.data),
+        Some(kept) => {
+            let why = format!(
+                "{NOTHING} GitHub keeps a part of the answer back: {}",
+                kept.message
+            );
+            Err(failure("github_error", why))
+        }
+    }
 }
 
 /// The part of a look that a former one has: the workflows of a commit.
@@ -131,13 +156,20 @@ async fn write<W: Asked>(iii: &IIIClient, cfg: &Config, call: W) -> Result<TextR
     Ok(TextResponse::of(&done))
 }
 
+/// The end is what matters: a reason that is too long gives way to it.
+fn refusal(id: &str, why: &str) -> String {
+    const END: &str = " It is refused, whatever you answer.";
+    let start = format!("GitHub: {id}. ");
+    let room = LINE.saturating_sub(start.chars().count() + END.chars().count());
+    if why.chars().count() <= room {
+        return format!("{start}{why}{END}");
+    }
+    let part: String = why.chars().take(room.saturating_sub(1)).collect();
+    format!("{start}{part}\u{2026}{END}")
+}
+
 async fn describe<W: Asked>(iii: &IIIClient, cfg: &Config, held: Held) -> String {
-    let refused = |why: &str| {
-        format!(
-            "GitHub: {}. {why} It is refused, whatever you answer.",
-            W::ID
-        )
-    };
+    let refused = |why: &str| refusal(W::ID, why);
     let within = Duration::from_millis(held.within_ms.unwrap_or(WITHIN_MS).min(4_000));
     let until = tokio::time::Instant::now() + within;
     let Ok(Strict(call)) = serde_json::from_value::<Strict<W>>(held.arguments) else {
@@ -176,6 +208,7 @@ pub(super) fn documents() -> Vec<(&'static str, String)> {
     vec![
         ("asked, a run", run::query()),
         ("asked, a release", release::query()),
+        ("asked, a commit", release::COMMIT_QUERY.into()),
         ("asked, a revert", revert::query()),
         ("asked, a review", dismiss::query()),
     ]
@@ -242,4 +275,22 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
     register_one::<release::Request>(iii, cell, emitter);
     register_one::<revert::Request>(iii, cell, emitter);
     register_one::<dismiss::Request>(iii, cell, emitter);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_reason_leaves_room_for_what_comes_of_it() {
+        let end = " It is refused, whatever you answer.";
+        assert_eq!(refusal("a::b", "No."), format!("GitHub: a::b. No.{end}"));
+        for length in 150..400 {
+            let line = refusal(run::ID, &"\u{e9}".repeat(length));
+            assert!(
+                line.chars().count() <= LINE && line.ends_with(end),
+                "{line}"
+            );
+        }
+    }
 }

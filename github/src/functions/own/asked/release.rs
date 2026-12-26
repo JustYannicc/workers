@@ -10,15 +10,15 @@ use serde_yaml_ng::Value as Yaml;
 use super::super::super::line::{Heard, STARTS, Said, quoted, short, whole};
 use super::super::branches::takes_tag;
 use super::super::merging::around::switched;
-use super::super::merging::deploys::{is_foreign, name_of};
+use super::super::merging::deploys::{is_foreign, name_of, names};
 use super::super::workflows::{self, OF_COMMIT, on};
-use super::{Asked, Problem, SEE_REF, has_kind};
+use super::{Asked, Problem, SEE_REF, all_of, has_kind};
 use crate::config::Config;
 use crate::functions::writes::whole_commit;
 use crate::functions::{argv, push_opt};
-use crate::reads::gh::{graphql, rest};
+use crate::reads::gh::rest;
 use crate::reads::refs::{self, peeled};
-use crate::repo::{Repo, Word};
+use crate::repo::{Branch, Repo, Word};
 
 pub(super) const ID: &str = crate::functions::release::CREATE_ID;
 
@@ -32,6 +32,12 @@ pub(super) struct Request {
     /// branch or a tag. It has to be named, and a tag that is there has to be at this
     /// one (`tag_moved`).
     pub commit: Option<String>,
+    /// For a new tag: the branch that has the commit, when it is another than the
+    /// default one. Without that it is refused (`not_in_branch`), since GitHub also
+    /// finds the commits of strangers' forks.
+    pub branch: Option<Branch>,
+    /// Not taken here: name the commit in `commit`.
+    pub target: Option<String>,
     /// Release title.
     pub title: Option<String>,
     /// Release notes body (markdown).
@@ -49,18 +55,26 @@ pub(super) struct Request {
 
 pub(super) fn query() -> String {
     format!(
-        "query($owner: String!, $name: String!, $branch: String!, $tag: String!, $commit: GitObjectID!, $released: String!, $head: String!) {{
+        "query($owner: String!, $name: String!, $branch: String!, $tag: String!, $commit: GitObjectID!, $released: String!, $head: String!, $of: String!) {{
   r0: repository(owner: $owner, name: $name) {{
     id nameWithOwner
     {}
     at: object(oid: $commit) {OF_COMMIT}
     release(tagName: $released) {{ isDraft }}
+    default: object(expression: \"HEAD\") {OF_COMMIT}
     defaultBranchRef {{ compare(headRef: $head) {{ status }} }}
+    of: ref(qualifiedName: $of) {{ compare(headRef: $head) {{ status }} }}
   }}
 }}",
         refs::asks("{ ... on Commit { oid } }")
     )
 }
+
+/// Whether the commit is there at all.
+pub(super) const COMMIT_QUERY: &str =
+    "query($owner: String!, $name: String!, $commit: GitObjectID!) {
+  r0: repository(owner: $owner, name: $name) { id nameWithOwner at: object(oid: $commit) { oid } }
+}";
 
 impl Request {
     fn sha(&self) -> String {
@@ -84,7 +98,13 @@ impl Request {
         peeled(&seen["r0"]["tag"]["target"])["oid"].as_str()
     }
 
-    /// The names of the workflows that it starts: none when nobody can tell.
+    /// Whether there is a tag of that name, wherever it leads.
+    fn is_there(seen: &Value) -> bool {
+        seen["r0"]["tag"].is_object()
+    }
+
+    /// The names of the workflows that it starts, and of those that follow them: none
+    /// when nobody can tell.
     fn starts(&self, seen: &Value) -> Option<Vec<String>> {
         if self.is_draft() {
             return Some(Vec::new());
@@ -92,19 +112,22 @@ impl Request {
         let there = &seen["r0"];
         // Without that nobody knows whether the tag is new.
         there["id"].as_str()?;
-        let is_new = self.tagged(seen).is_none();
+        let is_new = !Self::is_there(seen);
         let on_now = switched(&seen["switches"]);
         let kinds: &[&str] = match self.is_pre() {
             true => &["published", "created", "prereleased"],
             false => &["published", "created", "released"],
         };
-        let mut names = Vec::new();
-        for (file, flow) in workflows::read(&there["at"])? {
-            let flow = flow?;
+        let is_out = |file: &str, flow: &Yaml| {
             let is_off = on_now
                 .as_ref()
                 .is_some_and(|on| on.get(file) == Some(&false));
-            if is_off || is_foreign(&flow, there["nameWithOwner"].as_str()) {
+            is_off || is_foreign(flow, there["nameWithOwner"].as_str())
+        };
+        let mut all = Vec::new();
+        for (file, flow) in workflows::read(&there["at"])? {
+            let flow = flow?;
+            if is_out(file, &flow) {
                 continue;
             }
             let by_release = on(&flow, "release").map(|more| has_kind(more, kinds));
@@ -114,17 +137,40 @@ impl Request {
             let by_ref = on(&flow, "create")
                 .filter(|_| is_new)
                 .map(|_: &Yaml| Some(true));
-            let all = [by_release, by_tag, by_ref];
             // One that nobody can tell starts, as far as anybody knows.
-            if all
+            if [by_release, by_tag, by_ref]
                 .into_iter()
                 .flatten()
                 .any(|starts| starts != Some(false))
             {
-                names.push(name_of(file, &flow).to_string());
+                all.push(name_of(file, &flow).to_string());
             }
         }
-        Some(names)
+        // Those that follow another one are the ones of the default branch.
+        let mut others = Vec::new();
+        for (file, flow) in workflows::read(&there["default"])? {
+            others.push((file, flow?));
+        }
+        others.retain(|(file, flow)| !is_out(file, flow));
+        let mut n = 0;
+        while let Some(before) = all.get(n).cloned() {
+            for (file, flow) in &others {
+                let name = name_of(file, flow);
+                let follows = on(flow, "workflow_run").is_some_and(|after| names(after, &before));
+                if follows && !all.iter().any(|one| one == name) {
+                    all.push(name.to_string());
+                }
+            }
+            n += 1;
+        }
+        Some(all)
+    }
+
+    /// `"9f2c…" of "release/1.x"`: the commit, and the branch that the call names.
+    fn at(&self) -> String {
+        let of = self.branch.as_ref();
+        let of = of.map(|of| format!(" of {}", whole(of.as_str())));
+        format!("{}{}", short(&self.sha()), of.unwrap_or_default())
     }
 
     fn said(&self, how: String) -> Said {
@@ -163,10 +209,9 @@ impl Request {
     }
 }
 
-/// Of a new tag at a commit that is not in the default branch: GitHub also finds those
-/// of a stranger's fork.
-const STRANGER: &str = ", maybe a stranger's commit";
 const MAKING: &str = ", making its tag at ";
+/// Nobody knows whether it is there.
+const MAYBE_MAKING: &str = ", maybe making its tag at ";
 const LATER: &str = ", whose tag comes with publishing it, at ";
 
 impl Asked for Request {
@@ -182,6 +227,10 @@ impl Asked for Request {
     }
 
     fn lacks(&self) -> Option<Problem> {
+        if self.target.is_some() {
+            let why = format!("It takes no target: name the commit in `commit`. {SEE_REF}.");
+            return Some(("no_target", why));
+        }
         let sha = whole_commit("commit", self.commit.as_deref());
         if !matches!(sha, Ok(Some(_))) {
             let why =
@@ -202,15 +251,31 @@ impl Asked for Request {
         let tag = self.tag.as_str();
         let [branch, full] = refs::values(&format!("refs/tags/{tag}"));
         let sha = self.sha();
+        let of = self
+            .branch
+            .as_ref()
+            .map(|of| format!("refs/heads/{}", of.as_str()));
+        let of = of.unwrap_or_else(|| refs::NO_NAME.into());
         let vars = json!({
             "owner": owner, "name": name, "branch": branch, "tag": full,
-            "commit": sha, "released": tag, "head": sha,
+            "commit": sha, "released": tag, "head": sha, "of": of,
         });
         let path = format!("repos/{owner}/{name}/actions/workflows?per_page=100");
         let query = query();
         let (found, switches) =
-            tokio::join!(graphql(cfg, host, &query, vars), rest(cfg, host, &path));
-        let mut seen = found?.data;
+            tokio::join!(all_of(cfg, host, &query, vars), rest(cfg, host, &path));
+        let mut seen = match found {
+            Ok(seen) => seen,
+            Err(error) => {
+                // GitHub fails as a whole where it has no such commit to compare.
+                let vars = json!({ "owner": owner, "name": name, "commit": self.sha() });
+                let there = all_of(cfg, host, COMMIT_QUERY, vars).await?;
+                if !there["r0"]["id"].is_string() || !there["r0"]["at"].is_null() {
+                    return Err(error);
+                }
+                there
+            }
+        };
         // One that is switched off is only said too often without this.
         seen["switches"] = switches.unwrap_or_default();
         Ok(seen)
@@ -230,43 +295,57 @@ impl Asked for Request {
         if !seen["r0"]["release"].is_null() {
             return Some(("already_released", format!("There is a release {tag}.")));
         }
-        let now = self
-            .tagged(seen)
-            .filter(|now| !now.eq_ignore_ascii_case(&self.sha()))?;
-        Some((
-            "tag_moved",
-            format!("The tag {tag} is at {now}, and not at {}.", self.sha()),
-        ))
+        if Self::is_there(seen) {
+            let Some(now) = self.tagged(seen) else {
+                let why =
+                    format!("The tag {tag} is there, and leads to no commit that can be read.");
+                return Some(("tag_unread", why));
+            };
+            if !now.eq_ignore_ascii_case(&self.sha()) {
+                let why = format!("The tag {tag} is at {now}, and not at {}.", self.sha());
+                return Some(("tag_moved", why));
+            }
+            return self.branch.is_some().then(|| {
+                let why = format!("It has its tag {tag} already: leave branch out.");
+                ("has_tag", why)
+            });
+        }
+        // GitHub makes the tag at any commit that it finds, and it also finds those of
+        // strangers' forks.
+        let (of, name) = match &self.branch {
+            Some(branch) => (
+                &seen["r0"]["of"],
+                format!("The branch {}", whole(branch.as_str())),
+            ),
+            None => (&seen["r0"]["defaultBranchRef"], "The default branch".into()),
+        };
+        let has_it =
+            ["BEHIND", "IDENTICAL"].contains(&of["compare"]["status"].as_str().unwrap_or_default());
+        (!has_it).then(|| {
+            let why = format!(
+                "{name} does not have the commit {}. Name the branch of this repository that has it in `branch`, or make one first: GitHub also finds commits of strangers' forks.",
+                self.sha()
+            );
+            ("not_in_branch", why)
+        })
     }
 
     fn fits(&self) -> bool {
-        let at = if self.is_draft() { LATER } else { MAKING };
-        let how = format!(
-            "{}{at}{}{STRANGER}, which {STARTS}",
-            self.is(),
-            short(&self.sha())
-        );
+        let at = if self.is_draft() { LATER } else { MAYBE_MAKING };
+        let how = format!("{}{at}{}, which {STARTS}", self.is(), self.at());
         self.said(how).line(&Heard::default()).is_some()
     }
 
     fn line(&self, seen: &Value) -> String {
         let there = &seen["r0"];
         let is_known = there["id"].is_string();
-        let tagged = self.tagged(seen);
-        let at = match (is_known, tagged.is_some(), self.is_draft()) {
-            (_, false, true) => LATER,
-            (false, ..) => ", at ",
+        let at = match (is_known, Self::is_there(seen), self.is_draft()) {
             (true, true, _) => ", for its tag at ",
+            (_, _, true) => LATER,
             (true, false, false) => MAKING,
+            (false, ..) => MAYBE_MAKING,
         };
-        let compared = there["defaultBranchRef"]["compare"]["status"].as_str();
-        let is_ours = ["BEHIND", "IDENTICAL"].map(Some).contains(&compared);
-        let stranger = if is_known && tagged.is_none() && !is_ours {
-            STRANGER
-        } else {
-            ""
-        };
-        let start = format!("{}{at}{}{stranger}", self.is(), short(&self.sha()));
+        let start = format!("{}{at}{}", self.is(), self.at());
         let names = self.starts(seen);
         let mut ways = Vec::new();
         match names.as_deref() {
@@ -316,9 +395,10 @@ impl Asked for Request {
         if !self.is_draft() {
             args.push(format!("--latest={}", self.is_latest()));
         }
-        match self.tagged(seen) {
-            Some(_) => args.push("--verify-tag".into()),
-            None => push_opt(&mut args, "--target", Some(self.sha())),
+        if Self::is_there(seen) {
+            args.push("--verify-tag".into());
+        } else {
+            push_opt(&mut args, "--target", Some(self.sha()));
         }
         args
     }
@@ -343,7 +423,7 @@ mod tests {
         let at = commit(SHA, flows);
         json!({
             "r0": {
-                "id": "R", "nameWithOwner": "acme/shop", "at": at, "release": null,
+                "id": "R", "nameWithOwner": "acme/shop", "at": at, "default": at, "release": null,
                 "tag": tag.map(|oid| json!({ "target": { "target": { "oid": oid } } })),
                 "defaultBranchRef": { "compare": { "status": "BEHIND" } }
             },
@@ -408,15 +488,29 @@ mod tests {
         // Nobody knows.
         assert_eq!(
             call(json!({})).line(&Value::Null),
-            format!("{start}, as the latest, at {at}, which {STARTS}{texts}")
+            format!("{start}, as the latest, maybe making its tag at {at}, which {STARTS}{texts}")
         );
         let odd = call(json!({})).line(&seen(&[("a.yml", "on: 7")], None));
         assert!(odd.contains(STARTS), "{odd}");
-        // A commit that is in no branch that counts here.
-        let mut away = seen(&FLOWS[..1], None);
-        away["r0"]["defaultBranchRef"]["compare"]["status"] = json!("DIVERGED");
-        let line = call(json!({})).line(&away);
-        assert!(line.contains(&format!("{at}{STRANGER}, which")), "{line}");
+        // Also where the default branch has none that nobody can read.
+        let mut odd = seen(&[("a.yml", "on: 7")], None);
+        odd["r0"]["default"] = commit("d", &FLOWS[..1]);
+        let odd = call(json!({})).line(&odd);
+        assert!(odd.contains(STARTS), "{odd}");
+        // By the branch that the call names.
+        let of = json!({ "branch": "release/1.x" });
+        let line = call(of.clone()).line(&seen(&FLOWS[..1], None));
+        assert!(
+            line.contains(&format!("making its tag at {at} of \"release/1.x\", which")),
+            "{line}"
+        );
+        let line = call(of).line(&Value::Null);
+        assert!(
+            line.contains(&format!(
+                "maybe making its tag at {at} of \"release/1.x\", which"
+            )),
+            "{line}"
+        );
         let named = call(json!({ "notes": "By @mira" })).line(&Value::Null);
         assert!(named.contains("naming @mira"), "{named}");
         let own = json!({ "generate_notes": true, "notes": null });
@@ -428,11 +522,101 @@ mod tests {
     }
 
     #[test]
+    fn what_follows_a_workflow_is_said_too() {
+        let after = |what: &str| {
+            format!("name: {what} after\non: {{ workflow_run: {{ workflows: [{what}] }} }}")
+        };
+        let (first, second, other) = (after("Publish"), after("Publish after"), after("CI"));
+        let mut seen = seen(&FLOWS, Some(SHA));
+        let flows = [
+            ("a.yml", first.as_str()),
+            ("b.yml", second.as_str()),
+            ("c.yml", other.as_str()),
+            ("off.yml", first.as_str()),
+        ];
+        seen["r0"]["default"] = commit("d", &flows);
+        let line = call(json!({})).line(&seen);
+        let wants = ", which starts \"Publish\", \"Publish after\", \"Publish after after\": ";
+        assert!(line.contains(wants), "{line}");
+        // Nobody can tell what follows.
+        for flows in [&[("a.yml", "on: 7")][..], &[]] {
+            seen["r0"]["default"] = if flows.is_empty() {
+                Value::Null
+            } else {
+                commit("d", flows)
+            };
+            let line = call(json!({})).line(&seen);
+            assert!(line.contains(STARTS), "{line}");
+        }
+    }
+
+    /// GitHub makes a tag at whatever commit it finds, also a stranger's.
+    #[test]
+    fn a_new_tag_needs_a_branch_that_has_the_commit() {
+        let code = |more: Value, default: &str, of: Value, tag: Option<&str>| {
+            let mut seen = seen(&FLOWS, tag);
+            seen["r0"]["defaultBranchRef"]["compare"]["status"] = json!(default);
+            seen["r0"]["of"] = of;
+            call(more).problem(&seen, true).map(|(code, _)| code)
+        };
+        let is = |status: &str| json!({ "compare": { "status": status } });
+        let named = json!({ "branch": "release/1.x" });
+        let no = Some("not_in_branch");
+        for draft in [json!({}), json!({ "draft": true })] {
+            for (status, wants) in [
+                ("BEHIND", None),
+                ("IDENTICAL", None),
+                ("AHEAD", no),
+                ("DIVERGED", no),
+                ("x", no),
+            ] {
+                assert_eq!(
+                    code(draft.clone(), status, Value::Null, None),
+                    wants,
+                    "{status}"
+                );
+                let mut more = named.clone();
+                more["draft"] = draft["draft"].clone();
+                // The named one alone counts, whatever the default one has.
+                assert_eq!(
+                    code(more.clone(), "DIVERGED", is(status), None),
+                    wants,
+                    "{status}"
+                );
+                assert_eq!(code(more, "BEHIND", is(status), None), wants, "{status}");
+            }
+            // There is no such branch.
+            assert_eq!(code(named.clone(), "BEHIND", Value::Null, None), no);
+        }
+        // A tag that is there stays where it is.
+        assert_eq!(code(json!({}), "DIVERGED", Value::Null, Some(SHA)), None);
+        assert_eq!(
+            code(named, "BEHIND", is("BEHIND"), Some(SHA)),
+            Some("has_tag")
+        );
+    }
+
+    #[test]
     fn what_is_not_as_it_was_read_is_refused() {
         let code = |seen: &Value| call(json!({})).problem(seen, true).map(|(code, _)| code);
         assert_eq!(code(&seen(&FLOWS, None)), None);
         assert_eq!(code(&seen(&FLOWS, Some(SHA))), None);
         assert_eq!(code(&seen(&FLOWS, Some("a7733e1"))), Some("tag_moved"));
+        // It is there, and nobody can say where.
+        let mut far = seen(&FLOWS, None);
+        for target in [
+            json!({ "target": { "target": { "target": {} } } }),
+            json!({}),
+            Value::Null,
+        ] {
+            far["r0"]["tag"] = json!({ "id": "T", "target": target });
+            assert_eq!(code(&far), Some("tag_unread"));
+            assert!(
+                call(json!({}))
+                    .args(&far)
+                    .contains(&"--verify-tag".to_string())
+            );
+        }
         let mut gone = seen(&FLOWS, None);
         gone["r0"]["at"] = Value::Null;
         assert_eq!(code(&gone), Some("no_such_commit"));
@@ -443,6 +627,7 @@ mod tests {
         assert_eq!(lacks(json!({})), None);
         assert_eq!(lacks(json!({ "commit": null })), Some("no_commit"));
         assert_eq!(lacks(json!({ "commit": "main" })), Some("no_commit"));
+        assert_eq!(lacks(json!({ "target": "main" })), Some("no_target"));
         for kind in ["draft", "prerelease"] {
             assert_eq!(
                 lacks(json!({ kind: true, "latest": true })),

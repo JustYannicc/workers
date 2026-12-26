@@ -133,11 +133,16 @@ async fn the_person_reads_what_it_does() {
             r#"GitHub: draft release "v2.4.0" in "acme/shop", whose tag comes with publishing it, at "1111111111111111", which starts nothing{texts}"#
         )
     );
-    let away = call(RELEASE, json!({ "commit": HEAD, "prerelease": true }));
-    let line = day.line(&start, nothing, RELEASE, &away).await;
-    assert!(
-        line.contains(r#", as a prerelease, making its tag at "9f2c1ab000000000", maybe a stranger's commit, which starts "Docs""#),
-        "{line}"
+    // By the branch that has it, where the default one does not.
+    let away = json!({ "commit": HEAD, "branch": "warehouse-backoff", "prerelease": true });
+    let line = day
+        .line(&start, nothing, RELEASE, &call(RELEASE, away))
+        .await;
+    assert_eq!(
+        line,
+        format!(
+            r#"{new}, as a prerelease, making its tag at "9f2c1ab000000000" of "warehouse-backoff", which starts "Docs", "Publish"{texts}"#
+        )
     );
     let title = the(&mut start.clone(), 475)["title"]
         .as_str()
@@ -228,6 +233,11 @@ async fn after_a_yes_it_does_what_the_line_said() {
         };
         assert!(ran.contains(wants), "{ran}");
     }
+    let away = json!({ "commit": HEAD, "branch": "warehouse-backoff" });
+    day.runs_it(&start, |_| {}, RELEASE, &call(RELEASE, away))
+        .await;
+    let ran = day.runs().pop().unwrap().to_string();
+    assert!(ran.contains(&format!(r#""--target","{HEAD}""#)), "{ran}");
     let tagged = |s: &mut Value| s["tags"] = json!({ "v2.4.0": TIP });
     let old = call(RELEASE, json!({ "latest": false }));
     day.runs_it(&start, tagged, RELEASE, &old).await;
@@ -291,6 +301,75 @@ async fn what_is_not_as_the_person_read_it_is_refused() {
             "already_released",
         ),
         (
+            RUN,
+            |s| s["tags"] = json!({ "odd": [null] }),
+            json!({ "ref": "odd" }),
+            "no_such_commit",
+        ),
+        (
+            RUN,
+            nothing,
+            json!({ "inputs": { "version": "1", "Version": "2" } }),
+            "input_twice",
+        ),
+        (
+            RELEASE,
+            |s| s["tags"] = json!({ "v2.4.0": [null] }),
+            json!({}),
+            "tag_unread",
+        ),
+        (RELEASE, nothing, json!({ "commit": HEAD }), "not_in_branch"),
+        (
+            RELEASE,
+            nothing,
+            json!({ "commit": HEAD, "draft": true }),
+            "not_in_branch",
+        ),
+        (
+            RELEASE,
+            nothing,
+            json!({ "commit": HEAD, "branch": "main" }),
+            "not_in_branch",
+        ),
+        (
+            RELEASE,
+            nothing,
+            json!({ "branch": "warehouse-backoff" }),
+            "not_in_branch",
+        ),
+        (
+            RELEASE,
+            nothing,
+            json!({ "branch": "no/such" }),
+            "not_in_branch",
+        ),
+        (
+            RELEASE,
+            |s| s["tags"] = json!({ "v1": TIP }),
+            json!({ "branch": "v1" }),
+            "not_in_branch",
+        ),
+        (
+            RELEASE,
+            nothing,
+            json!({ "branch": "refs/pull/482/head" }),
+            "not_in_branch",
+        ),
+        (
+            RELEASE,
+            |s| s["tags"] = json!({ "v2.4.0": TIP }),
+            json!({ "branch": "main" }),
+            "has_tag",
+        ),
+        // GitHub answers nothing at all when it has no such commit to compare.
+        (
+            RELEASE,
+            nothing,
+            json!({ "commit": "e".repeat(40), "branch": "main" }),
+            "no_such_commit",
+        ),
+        (RELEASE, nothing, json!({ "target": "main" }), "no_target"),
+        (
             RELEASE,
             nothing,
             json!({ "commit": "e".repeat(40) }),
@@ -349,10 +428,10 @@ async fn what_is_not_as_the_person_read_it_is_refused() {
         let line = day.line(&start, with, id, &call).await;
         assert!(line.contains(REFUSED), "{wants}: {line}");
     }
-    // A field that it does not take with the rules.
+    // It says what to do instead.
     let branch = call(RELEASE, json!({ "target": "main" }));
-    let (ended, wrote) = day.tried(&start, nothing, RELEASE, &branch).await;
-    assert!(ended.unwrap_err().contains("not taken") && !wrote);
+    let (ended, _) = day.tried(&start, nothing, RELEASE, &branch).await;
+    assert!(ended.unwrap_err().contains("name the commit in `commit`"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -394,6 +473,102 @@ async fn nothing_is_written_where_the_lists_refuse_it_or_nobody_knows_where() {
     }
 }
 
+/// GitHub is down, too slow, or keeps a part back: the line says the worst, or that
+/// nobody knows, and leaves nothing out in silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_nobody_could_look_up_is_said() {
+    let (day, mut start) = a_day(free()).await;
+    // All that a look could take back.
+    start["workflows"] = json!({ "release.yml": BY_HAND });
+    let rows: [(&str, Value, &str, &[&str]); 5] = [
+        (
+            RUN,
+            json!({}),
+            r#"GitHub: run workflow release.yml in "acme/shop", on branch or tag "main", at "1111111111111111", with version="2.4.0", defaults unknown, which may publish or deploy with the repository's secrets"#,
+            &["r0.at", "r0.default", "r0.branch"],
+        ),
+        (
+            RELEASE,
+            json!({}),
+            r#"GitHub: publish release "v2.4.0" in "acme/shop", as the latest, maybe making its tag at "1111111111111111", which may start a workflow with the repository's secrets: "Release 2.4", "#,
+            &[
+                "r0.at",
+                "r0.default",
+                "r0.tag",
+                "r0.release",
+                "r0.defaultBranchRef",
+            ],
+        ),
+        (
+            REVERT,
+            json!({}),
+            r#"GitHub: open a pull request in "acme/shop" that takes #475 back out of an unknown branch, which may start a workflow with the repository's secrets"#,
+            &["r0.item.files", "r0.item.baseRef", "r0.default"],
+        ),
+        (
+            DISMISS,
+            json!({}),
+            r#"GitHub: dismiss the approval of "mira" on pull request #482 in "acme/shop", which may need another one then, and may start a workflow with the repository's secrets: "It was for the version before.""#,
+            &["r0.item.reviewDecision", "r0.item.commits", "r0.default"],
+        ),
+        (
+            DISMISS,
+            json!({ "state": "changes_requested" }),
+            r#"GitHub: dismiss the request for changes of "mira" on pull request #482 in "acme/shop", and auto-merge may merge it then, and may start a workflow with the repository's secrets: "It was for the "#,
+            &[
+                "r0.item.autoMergeRequest",
+                "r0.item.mergeStateStatus",
+                "r0.item.latestOpinionatedReviews",
+            ],
+        ),
+    ];
+    for (id, more, wants, parts) in rows {
+        let call = call(id, more);
+        let down = |s: &mut Value| s["fails"] = json!("error connecting to api.github.com");
+        let line = day.line(&start, down, id, &call).await;
+        assert!(line.starts_with(wants), "down: {line}");
+        for part in parts {
+            let half = |s: &mut Value| s["withheld_parts"] = json!([part]);
+            let line = day.line(&start, half, id, &call).await;
+            assert!(line.starts_with(wants), "{part}: {line}");
+            // And nothing is written then.
+            let (ended, wrote) = day.tried(&start, half, id, &call).await;
+            let said = ended.expect_err(id);
+            assert!(said.contains("github_error") && !wrote, "{part}: {said}");
+        }
+        day.change(|s| *s = start.clone());
+        let slow = day.folder.path().join("slow");
+        std::fs::write(&slow, "2").unwrap();
+        let held = json!({ "arguments": call });
+        let said = day.call(&format!("{id}::describe"), held).await;
+        std::fs::remove_file(&slow).unwrap();
+        let line = said["summary"].as_str().unwrap();
+        assert!(line.starts_with(wants), "late: {line}");
+    }
+}
+
+/// Only who can write there holds a pull request back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_review_of_a_passer_by_hides_nothing() {
+    let (day, start) = a_day(free()).await;
+    let changes = call(DISMISS, json!({ "state": "changes_requested" }));
+    for (is_reader, says) in [(false, false), (true, true)] {
+        let both = |s: &mut Value| {
+            let mut other = review(s).clone();
+            review(s)["state"] = json!("CHANGES_REQUESTED");
+            other["state"] = json!("CHANGES_REQUESTED");
+            other["author"] = json!("leo");
+            other["fullDatabaseId"] = json!("9999");
+            the(s, 482)["talk"].as_array_mut().unwrap().push(other);
+            if is_reader {
+                s["readers"] = json!(["leo"]);
+            }
+        };
+        let line = day.line(&start, both, DISMISS, &changes).await;
+        assert_eq!(line.contains("may be free to merge then"), says, "{line}");
+    }
+}
+
 /// The person is asked seconds after the agent looked for the commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_line_has_what_the_look_for_the_commit_saw() {
@@ -403,7 +578,10 @@ async fn the_line_has_what_the_look_for_the_commit_saw() {
     let run = call(RUN, json!({ "head_sha": HEAD.to_uppercase() }));
     let line = day.line(&start, down, RUN, &run).await;
     assert!(line.contains("run workflow release.yml in"), "{line}");
-    assert!(line.contains("which may publish or deploy"), "{line}");
+    assert!(
+        line.contains(", defaults unknown, which may publish or deploy"),
+        "{line}"
+    );
     let bare = day
         .line(&start, down, DISMISS, &call(DISMISS, json!({})))
         .await;
@@ -419,7 +597,7 @@ async fn the_line_has_what_the_look_for_the_commit_saw() {
     assert!(
         line.contains(r#"at "9f2c1ab000000000", "#)
             && line.contains(r#"by default environment="production""#)
-            && line.contains(r#"which deploys to "production""#),
+            && line.contains(r#"which deploys to "production", and may publish with"#),
         "{line}"
     );
     let odd = call(RUN, json!({ "head_sha": HEAD, "inputs": { "stage": "x" } }));
@@ -428,14 +606,16 @@ async fn the_line_has_what_the_look_for_the_commit_saw() {
     // Another commit was not looked at.
     let other = call(RUN, json!({ "head_sha": OLD }));
     let line = day.line(&start, down, RUN, &other).await;
-    assert!(!line.contains("by default"), "{line}");
+    assert!(line.contains(", defaults unknown, "), "{line}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_branch_a_tag_or_a_commit_gives_its_commit() {
     let day = Day::new(json!({})).await;
     day.item(482).await;
-    day.change(|s| s["tags"] = json!({ "v1": OLD, "v2": [OLD], "both": OLD, "cart@1.2.0": OLD }));
+    day.change(|s| {
+        s["tags"] = json!({ "v1": OLD, "v2": [OLD], "both": OLD, "cart@1.2.0": OLD, "odd": [null] })
+    });
     day.change(|s| s["branches"] = json!({ "shop": { "main": TIP, "both": HEAD } }));
     let view = |of: &str| json!({ "repo": "ACME/Shop", "ref": of });
     for (of, kind, commit, is_default) in [
@@ -455,6 +635,7 @@ async fn a_branch_a_tag_or_a_commit_gives_its_commit() {
     for (of, wants) in [
         ("both", "ambiguous_ref"),
         ("no/such", "not_found"),
+        ("odd", "no_commit"),
         ("HEAD", "not_found"),
         ("main:src", "invalid_ref"),
         ("main~1", "invalid_ref"),

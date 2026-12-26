@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 
 use super::super::super::line::{Heard, STARTS, Said, whole};
 use super::super::workflows::OF_COMMIT;
-use super::{Asked, Problem, has_kind, listens};
+use super::{Asked, Problem, all_of, has_kind, listens};
 use crate::config::Config;
 use crate::functions::writes::{self, dismiss_args};
-use crate::reads::gh::{graphql, rest};
+use crate::reads::gh::rest;
 use crate::repo::Repo;
 
 pub(super) const ID: &str = writes::DISMISS_ID;
@@ -30,7 +30,8 @@ pub(super) struct Request {
     pub number: u64,
     /// The review's id, as github::item gives it.
     pub review_id: u64,
-    /// Whose review it is, by their login. It has to be named.
+    /// Whose review it is, by their login, and an app with its `[bot]`. It has to be
+    /// named.
     pub author: Option<String>,
     /// What it says. It has to be named too: with another author or another state by then nothing is done
     /// (`review_changed`).
@@ -51,7 +52,7 @@ pub(super) fn query() -> String {
       ... on PullRequest {{
         title repository {{ id nameWithOwner }} reviewDecision mergeStateStatus
         autoMergeRequest(includeStack: true) {{ enabledAt }}
-        latestOpinionatedReviews(first: 100) {{ totalCount nodes {{ fullDatabaseId state }} }}
+        latestOpinionatedReviews(first: 100, writersOnly: true) {{ totalCount nodes {{ fullDatabaseId state }} }}
         commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }} baseRef {{ target {OF_COMMIT} }}
       }}
     }}
@@ -60,11 +61,9 @@ pub(super) fn query() -> String {
     )
 }
 
-/// gh and GraphQL leave it out of the name of an app.
+/// An app keeps its `[bot]`: without that it reads like a person.
 fn login(name: &str) -> String {
-    name.trim_start_matches('@')
-        .trim_end_matches("[bot]")
-        .to_ascii_lowercase()
+    name.trim_start_matches('@').to_ascii_lowercase()
 }
 
 /// Whether a workflow listens to it: none when nobody can tell. GitHub takes them from
@@ -97,19 +96,11 @@ impl Request {
     fn then(&self, seen: &Value) -> &'static str {
         let item = &seen["r0"]["item"];
         let is_change = self.state == Some(State::ChangesRequested);
-        let reviews = item["latestOpinionatedReviews"]["nodes"].as_array();
-        let own = self.review_id.to_string();
-        let is_other = |one: &&Value| {
-            let id = &one["fullDatabaseId"];
-            *id != own.as_str() && *id != self.review_id
-        };
-        let others = |state: &str| {
-            let mut others = reviews.into_iter().flatten().filter(is_other);
-            others.any(|one| one["state"] == state)
-        };
         if !is_change {
-            let is_last = item["reviewDecision"] == "APPROVED" && !others("APPROVED");
-            return if is_last { ANOTHER } else { "" };
+            // Without a rule about reviews nothing waits for one. How many of them the
+            // rule wants is not told.
+            let is_free = item["title"].is_string() && item["reviewDecision"].is_null();
+            return if is_free { "" } else { ANOTHER };
         }
         if item
             .get("autoMergeRequest")
@@ -117,17 +108,27 @@ impl Request {
         {
             return AUTO;
         }
-        // Only where a review is what holds it back, and no other one does.
-        let is_held =
-            item["reviewDecision"] == "CHANGES_REQUESTED" && item["mergeStateStatus"] == "BLOCKED";
-        if is_held && !others("CHANGES_REQUESTED") {
+        // Only where a review is what holds it back, and nobody else's does. GitHub may
+        // still be working that out.
+        let state = item["mergeStateStatus"].as_str();
+        let is_held = item["reviewDecision"] == "CHANGES_REQUESTED"
+            && matches!(state, Some("BLOCKED" | "UNKNOWN"));
+        let own = self.review_id.to_string();
+        let holds = |one: &Value| {
+            let id = &one["fullDatabaseId"];
+            let is_own = *id == own.as_str() || *id == self.review_id;
+            one["state"] == "CHANGES_REQUESTED" && !is_own
+        };
+        let reviews = item["latestOpinionatedReviews"]["nodes"].as_array();
+        if is_held && !reviews.into_iter().flatten().any(holds) {
             FREE
         } else {
             ""
         }
     }
 
-    fn said(&self, then: &str) -> Said {
+    /// `author`: as GitHub has it, when it said so.
+    fn said(&self, author: Option<&str>, then: &str) -> Said {
         let what = match self.state {
             Some(State::ChangesRequested) => "the request for changes",
             _ => "the approval",
@@ -135,7 +136,7 @@ impl Request {
         Said {
             does: format!(
                 "dismiss {what} of {} on pull request #{}",
-                whole(self.author()),
+                whole(author.unwrap_or(self.author())),
                 self.number
             ),
             how: format!(" in {}{then}", whole(self.repo.as_str())),
@@ -176,14 +177,13 @@ impl Asked for Request {
             self.number, self.review_id
         );
         let query = query();
-        let (found, review) =
-            tokio::join!(graphql(cfg, host, &query, vars), rest(cfg, host, &path));
+        let (found, review) = tokio::join!(all_of(cfg, host, &query, vars), rest(cfg, host, &path));
         let review = match review {
             Ok(review) => json!({ "author": review["user"]["login"], "state": review["state"] }),
             Err(Error::Remote { code, .. }) if code == "not_found" => Value::Null,
             Err(error) => return Err(error),
         };
-        let mut seen = found?.data;
+        let mut seen = found?;
         seen["review"] = review;
         Ok(seen)
     }
@@ -222,7 +222,7 @@ impl Asked for Request {
     }
 
     fn fits(&self) -> bool {
-        self.said(&format!("{AUTO}, and {STARTS_ONE}"))
+        self.said(None, &format!("{AUTO}, and {STARTS_ONE}"))
             .line(&Heard::default())
             .is_some()
     }
@@ -232,6 +232,7 @@ impl Asked for Request {
             title: seen["r0"]["item"]["title"].as_str().map(str::to_string),
             ..Heard::default()
         };
+        let author = seen["review"]["author"].as_str();
         let then = self.then(seen);
         let first = if then.is_empty() { ", which" } else { ", and" };
         let ways = match starts(seen) {
@@ -241,7 +242,9 @@ impl Asked for Request {
                 format!("{then}{first} {STARTS_ONE}"),
             ],
         };
-        let mut lines = ways.iter().filter_map(|then| self.said(then).line(&heard));
+        let mut lines = ways
+            .iter()
+            .filter_map(|then| self.said(author, then).line(&heard));
         lines.next().unwrap_or_default()
     }
 
@@ -279,7 +282,7 @@ mod tests {
         let at = commit("a", &[("ci.yml", "on: pull_request")]);
         item["commits"] = json!({ "nodes": [{ "commit": at }] });
         item["baseRef"] = json!({ "target": at });
-        json!({ "r0": { "id": "R", "default": at, "item": item }, "review": { "author": "Mira", "state": "CHANGES_REQUESTED" } })
+        json!({ "r0": { "id": "R", "default": at, "item": item }, "review": { "author": "mira", "state": "CHANGES_REQUESTED" } })
     }
 
     #[test]
@@ -313,8 +316,24 @@ mod tests {
         assert!(approval(last).contains(ANOTHER));
         let two = json!({ "nodes": [{ "fullDatabaseId": "7", "state": "APPROVED" }, { "fullDatabaseId": "8", "state": "APPROVED" }] });
         let more = json!({ "reviewDecision": "APPROVED", "latestOpinionatedReviews": two });
-        assert!(!approval(more).contains("which"));
+        // How many it takes is not told: also one of two can be missed.
+        assert!(approval(more).contains(ANOTHER));
         assert!(!approval(json!({ "reviewDecision": null })).contains("which"));
+        let unknown = call(json!({ "state": "approved" })).line(&Value::Null);
+        assert!(
+            unknown.contains(&format!("{ANOTHER}, and {STARTS}: ")),
+            "{unknown}"
+        );
+        // GitHub is still working it out.
+        assert_eq!(
+            line(json!({ "mergeStateStatus": "UNKNOWN" })),
+            format!("{start}{FREE}{end}")
+        );
+        // An app by the name that GitHub has for it.
+        let mut by_app = seen(json!({}));
+        by_app["review"]["author"] = json!("mira[bot]");
+        let said = call(json!({})).line(&by_app);
+        assert!(said.contains("changes of \"mira[bot]\" on"), "{said}");
     }
 
     #[test]
@@ -395,13 +414,14 @@ mod tests {
         let changes = "CHANGES_REQUESTED";
         assert_eq!(code(json!({}), "mira", changes), None);
         assert_eq!(code(json!({ "author": "@Mira" }), "mira", changes), None);
+        // An app is no person of that name.
+        let app = "review-bot[bot]";
+        for (author, wants) in [(app, None), ("review-bot", Some("review_changed"))] {
+            assert_eq!(code(json!({ "author": author }), app, changes), wants);
+        }
         assert_eq!(
-            code(
-                json!({ "author": "review-bot" }),
-                "review-bot[bot]",
-                changes
-            ),
-            None
+            code(json!({ "author": app }), "review-bot", changes),
+            Some("review_changed")
         );
         for (author, state) in [
             ("leo", changes),

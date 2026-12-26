@@ -486,6 +486,10 @@ export function PostcodeField({ onStreet }) {
 
 # ---- the state as GitHub's graph ----
 
+class Broken(Exception):
+    """GitHub's own side fails over the question."""
+
+
 class Missing(Exception):
     pass
 
@@ -678,8 +682,11 @@ class Graph:
     def pulls(self, repo, wanted):
         return [self.item(i) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and wanted(i)] + self.upstream()
 
-    def compare(self, repo, commit):
-        at = self.branches(repo)['main']
+    def compare(self, repo, commit, at=None):
+        # GitHub answers nothing at all when that commit is not there.
+        if at and commit not in self.s.get('history', []) and self.ends(repo, commit) is None:
+            raise Broken
+        at = at or self.branches(repo)['main']
         return {'status': 'IDENTICAL' if commit == at else 'BEHIND' if commit in self.s.get('history', []) else 'DIVERGED'}
 
     def at(self, commit):
@@ -719,10 +726,10 @@ class Graph:
         if name.startswith('refs/tags/'):
             # One in a list is annotated: a tag of its own stands before the commit.
             at = self.s.get('tags', {}).get(name.removeprefix('refs/tags/'))
-            to = {'__typename': 'Ref', '__call__': True, 'target': lambda: self.ends(repo, at)}
+            to = {'__typename': 'Ref', '__call__': True, 'id': f'TAG_{repo}_{name}', 'target': lambda: self.ends(repo, at)}
             return at and (to if isinstance(at, str) else {**to, 'target': {'__typename': 'Tag', 'target': self.ends(repo, at[0])}})
         at = self.branches(repo).get(name.removeprefix('refs/heads/'))
-        return at and {'__typename': 'Ref', 'name': name.removeprefix('refs/heads/'), 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': lambda: self.ends(repo, at),
+        return at and {'__typename': 'Ref', '__call__': True, 'compare': lambda headRef: self.compare(repo, headRef, at), 'name': name.removeprefix('refs/heads/'), 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': lambda: self.ends(repo, at),
                       'associatedPullRequests': lambda: self.pulls(repo, lambda i: i['head'] == name.removeprefix('refs/heads/'))}
 
     def ends(self, repo, expression):
@@ -893,6 +900,8 @@ def carry_out(graph, query, variables):
             rows = sorted(rows, key=lambda r: r['updatedAt'], reverse=True)
         if name == 'closedByPullRequestsReferences' and args.get('includeClosedPrs') is False:
             rows = [r for r in rows if r['state'] == 'OPEN']
+        if args.get('writersOnly'):
+            rows = [r for r in rows if r['author']['login'] not in graph.s.get('readers', [])]
         total, runs = len(rows), {}
         for r in rows if name == 'contexts' else ():
             state = r['conclusion'] or r['status']
@@ -1285,7 +1294,10 @@ def command(state, graph, now, argv, stdin):
         return
     if verb == 'api graphql':
         given = json.loads(stdin)
-        answer = carry_out(graph, given['query'], given.get('variables', {}))
+        try:
+            answer = carry_out(graph, given['query'], given.get('variables', {}))
+        except Broken:
+            answer = {'errors': [{'message': 'Something went wrong while executing your query.'}]}
         if '--include' in args:
             print('HTTP/2.0 200 OK\r')
             if not state.get('clockless'):

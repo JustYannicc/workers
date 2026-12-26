@@ -10,13 +10,13 @@ use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 
 use super::super::super::line::{LINE, quoted, short, whole};
-use super::super::merging::deploys::{Is, Looks, environment, escaped, is_preview, name_of};
+use super::super::merging::deploys::{Is, Looks, environment, escaped, is_preview, name_of, names};
 use super::super::workflows::{self, OF_COMMIT, on};
-use super::{Asked, Problem, SEE_REF};
+use super::{Asked, Problem, SEE_REF, all_of};
 use crate::config::Config;
 use crate::functions::writes::whole_commit;
 use crate::functions::{argv, push_opt};
-use crate::reads::gh::{graphql, rest};
+use crate::reads::gh::rest;
 use crate::reads::refs::{self, Kind, Tip};
 use crate::repo::{Repo, Word};
 
@@ -46,6 +46,7 @@ pub(super) fn query() -> String {
     id nameWithOwner
     {}
     at: object(oid: $commit) {OF_COMMIT}
+    default: object(expression: \"HEAD\") {OF_COMMIT}
   }}
 }}",
         refs::asks("{ ... on Commit { oid } }")
@@ -54,6 +55,16 @@ pub(super) fn query() -> String {
 
 const MAY: &str = ", which may publish or deploy with the repository's secrets";
 const DEPLOYS: &str = ", which deploys";
+/// The same for what has no environment, beside what has one.
+const MORE: [&str; 2] = [
+    ", and may publish with the repository's secrets",
+    ", and may publish",
+];
+/// So much room is always kept for that: also for the start of a name.
+const OF_DEPLOYS: usize = 60;
+const NO_DEFAULTS: &str = ", defaults unknown";
+/// Of a name that can be the one or the other: in one word where there is no room.
+const EITHER: [&str; 2] = ["branch or tag ", "ref "];
 /// GitHub takes no more inputs than these.
 const MANY: usize = 25;
 
@@ -112,10 +123,11 @@ impl Request {
 
     /// The workflows at that commit that can be read, and which of them it is: none in
     /// the first when nobody knows, and in the second when it can't be read.
-    fn flows<'a>(&self, seen: &'a Value) -> Option<(Vec<(&'a str, Yaml)>, Found)> {
+    fn flows<'a>(&self, seen: &'a Value) -> Option<Flows<'a>> {
         let read = workflows::read(&seen["r0"]["at"])?;
         let file = self.file(seen)?;
         let is_there = read.iter().any(|(name, _)| *name == file);
+        let many = read.len();
         let flows: Vec<_> = read
             .into_iter()
             .filter_map(|(name, flow)| Some((name, flow?)))
@@ -125,7 +137,11 @@ impl Request {
             None if is_there => Found::Unread,
             None => Found::Nowhere,
         };
-        Some((flows, found))
+        Some(Flows {
+            is_all: flows.len() == many,
+            all: flows,
+            found,
+        })
     }
 
     fn given(&self) -> impl Iterator<Item = (&String, &String)> {
@@ -148,39 +164,68 @@ impl Request {
     }
 
     /// Where it deploys to, by the environments of its jobs. `None` for one whose name
-    /// only the run knows.
-    fn deploys(&self, flows: &[(&str, Yaml)], n: usize) -> Vec<Option<String>> {
+    /// only the run knows. And whether a job of it has none: that one may publish as well.
+    fn deploys(&self, flows: &Flows, n: usize) -> (Vec<Option<String>>, bool) {
+        let (flows, is_all) = (&flows.all, flows.is_all);
         let inputs = inputs(&flows[n].1).flatten().unwrap_or_default();
-        let jobs = flows[n].1.get("jobs").and_then(Yaml::as_mapping);
-        let mut all = Vec::new();
-        for (_, job) in jobs.into_iter().flatten() {
-            let to = job.get("environment");
-            let Some(to) = to.and_then(|to| to.as_str().or_else(|| to.get("name")?.as_str()))
-            else {
+        let (mut all, mut has_others) = (Vec::new(), false);
+        for job in jobs_of(&flows[n].1) {
+            let Some(to) = environment_of(job) else {
+                has_others = true;
                 continue;
             };
             let name = match (to.contains("${{"), input_in(to)) {
                 (false, _) => Some(to.to_string()),
                 (true, Some(input)) => match self.value(&inputs, input) {
                     // An empty one is none.
-                    Some(value) if value.is_empty() => continue,
+                    Some(value) if value.is_empty() => {
+                        has_others = true;
+                        continue;
+                    }
                     value => value,
                 },
                 (true, None) => None,
             };
             let is_look = name.as_deref().is_some_and(is_preview);
+            has_others |= is_look;
             if !is_look && !all.contains(&name) {
                 all.push(name);
             }
         }
         // A file that it calls can have one: what its name is there nobody follows here.
         let called = environment(&without_own(flows, n), n, Looks::Real, &mut Vec::new());
-        let is_more = called == Is::Yes || (called == Is::Maybe && !all.is_empty());
+        // One that can't be read can have one too.
+        let is_unread = !is_all && jobs_of(&flows[n].1).any(|job| job.get("uses").is_some());
+        let is_maybe = called == Is::Maybe || is_unread;
+        let is_more = called == Is::Yes || (is_maybe && !all.is_empty());
         if is_more && !all.contains(&None) {
             all.push(None);
         }
-        all
+        (all, has_others)
     }
+}
+
+fn jobs_of(flow: &Yaml) -> impl Iterator<Item = &Yaml> {
+    let jobs = flow.get("jobs").and_then(Yaml::as_mapping);
+    jobs.into_iter().flatten().map(|(_, job)| job)
+}
+
+fn environment_of(job: &Yaml) -> Option<&str> {
+    let to = job.get("environment")?;
+    let name = to.as_str().or_else(|| to.get("name")?.as_str());
+    name.filter(|name| !name.is_empty())
+}
+
+/// Whether another workflow follows it, which may publish too. Those are the ones of the
+/// default branch.
+fn is_followed(seen: &Value, (file, flow): &(&str, Yaml)) -> bool {
+    let follows = |(_, other): &(&str, Option<Yaml>)| {
+        let Some(other) = other else { return true };
+        let after = on(other, "workflow_run");
+        after.is_some_and(|after| names(after, name_of(file, flow)))
+    };
+    let others = workflows::read(&seen["r0"]["default"]);
+    others.is_none_or(|others| others.iter().any(follows))
 }
 
 /// The same workflows, where the jobs of this one have no environment themselves.
@@ -203,6 +248,13 @@ fn input_in(text: &str) -> Option<&str> {
         .or_else(|| inside.strip_prefix("github.event.inputs."))?;
     let is_name = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     name.chars().all(is_name).then_some(name)
+}
+
+struct Flows<'a> {
+    all: Vec<(&'a str, Yaml)>,
+    /// None of them was left out, since it can't be read.
+    is_all: bool,
+    found: Found,
 }
 
 enum Found {
@@ -272,7 +324,18 @@ impl Asked for Request {
                 format!("It needs head_sha, the whole id of the commit that ref is at: {SEE_REF}.");
             return Some(("no_commit", why));
         }
-        None
+        // GitHub takes them for the same one.
+        let mut seen = std::collections::BTreeSet::new();
+        let twice = self
+            .given()
+            .find(|(name, _)| !seen.insert(name.to_lowercase()));
+        twice.map(|(name, _)| {
+            let why = format!(
+                "The input {} is there twice, in other capitals.",
+                quoted(name, 60)
+            );
+            ("input_twice", why)
+        })
     }
 
     async fn look(&self, cfg: &Config) -> Result<Value, Error> {
@@ -284,13 +347,13 @@ impl Asked for Request {
             escaped(self.workflow.as_str())
         );
         let query = query();
-        let (found, file) = tokio::join!(graphql(cfg, host, &query, vars), rest(cfg, host, &path));
+        let (found, file) = tokio::join!(all_of(cfg, host, &query, vars), rest(cfg, host, &path));
         let file = match file {
             Ok(file) => file,
             Err(Error::Remote { code, .. }) if code == "not_found" => Value::Null,
             Err(error) => return Err(error),
         };
-        let mut seen = found?.data;
+        let mut seen = found?;
         seen["file"] = file;
         Ok(seen)
     }
@@ -305,6 +368,10 @@ impl Asked for Request {
                         "There is a branch and a tag {on}: write refs/heads/{of} or refs/tags/{of}."
                     );
                     return Some(("ambiguous_ref", why));
+                }
+                Tip::Lost => {
+                    let why = format!("{on} is there, and leads to no commit that can be read.");
+                    return Some(("no_such_commit", why));
                 }
                 Tip::Neither => {
                     return Some(("no_such_ref", format!("There is no branch or tag {on}.")));
@@ -342,12 +409,12 @@ impl Asked for Request {
                 ));
             }
         }
-        let Some((flows, found)) = self.flows(seen) else {
+        let Some(flows) = self.flows(seen) else {
             let why = "GitHub does not say which workflows that commit has. Try again later.";
             return is_all.then(|| ("github_error", why.into()));
         };
-        let flow = match found {
-            Found::At(n) => &flows[n].1,
+        let flow = match flows.found {
+            Found::At(n) => &flows.all[n].1,
             // Nobody knows what it takes. GitHub refuses what does not fit.
             Found::Unread => return None,
             Found::Nowhere => {
@@ -394,33 +461,47 @@ impl Asked for Request {
     fn line(&self, seen: &Value) -> String {
         let flows = self.flows(seen);
         let at = match &flows {
-            Some((flows, Found::At(n))) => Some((flows, *n)),
-            _ => None,
+            Some(flows) => match flows.found {
+                Found::At(n) => Some((flows, n)),
+                _ => None,
+            },
+            None => None,
         };
-        let is_tag = matches!(refs::tip(&seen["r0"]), Tip::At(Kind::Tag, _));
+        let kind = match refs::tip(&seen["r0"]) {
+            // A whole name says it itself.
+            Tip::At(Kind::Tag, _) if self.is_either() => "tag ",
+            Tip::At(..) => "",
+            _ if self.is_either() => {
+                let spare = LINE.saturating_sub(self.fixed());
+                EITHER[usize::from(spare < long(EITHER[0]) - long(EITHER[1]))]
+            }
+            _ => "",
+        };
         let given = shown(self.workflow.as_str());
         let of_it = self.file(seen).map(shown);
         // The call can have its number, and a person reads the file.
         let file = of_it.filter(|file| long(file) <= long(&given).max(OF_AN_ID));
         let file = &file.unwrap_or(given);
-        let start = self.start(file, is_tag);
-        let mut left = LINE.saturating_sub(self.fixed());
+        let start = self.start(file, kind);
+        // The start of the call as it was counted, and as it is now.
+        let of_kind = if self.is_either() { long(EITHER[1]) } else { 0 };
+        let mut left = (LINE + of_kind).saturating_sub(self.fixed() + long(kind));
         // What the shortest words for the deploy leave of their room.
-        let to = at
+        let (to, has_others) = at
             .map(|(flows, n)| self.deploys(flows, n))
             .unwrap_or_default();
-        let deploys = deploys(&to, long(MAY) + left);
-        left = (left + long(MAY)).saturating_sub(long(&deploys));
+        let is_more = has_others || at.is_none_or(|(flows, n)| is_followed(seen, &flows.all[n]));
+        let deploys = deploys(&to, is_more, OF_DEPLOYS + left);
+        left = (left + OF_DEPLOYS).saturating_sub(long(&deploys));
         let given: Vec<_> = self
             .given()
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         let with = list("with", &given, least(given.len()) + left);
         left = (left + least(given.len())).saturating_sub(long(&with));
-        let inputs = at
-            .and_then(|(flows, n)| inputs(&flows[n].1))
-            .flatten()
-            .unwrap_or_default();
+        let known = at.and_then(|(flows, n)| inputs(&flows.all[n].1));
+        let is_known = known.is_some();
+        let inputs = known.flatten().unwrap_or_default();
         let is_left_out = |one: &Input| {
             !self
                 .given()
@@ -430,11 +511,15 @@ impl Asked for Request {
         let own: Vec<_> = own
             .filter_map(|one| Some((one.name, one.default?)))
             .collect();
-        let own = list("by default", &own, OWN + left);
+        let own = if is_known {
+            list("by default", &own, OWN + left)
+        } else {
+            NO_DEFAULTS.into()
+        };
         left = (left + OWN).saturating_sub(long(&own));
         // The name gives way to all of that: the file is what runs.
         let name = at
-            .map(|(flows, n)| name_of(flows[n].0, &flows[n].1))
+            .map(|(flows, n)| name_of(flows.all[n].0, &flows.all[n].1))
             .filter(|name| *name != file.as_str());
         let name = name
             .map(|name| quoted(name, 60))
@@ -490,30 +575,48 @@ fn least(many: usize) -> usize {
     }
 }
 
-/// Where it deploys to, in at most so many letters.
-fn deploys(to: &[Option<String>], most: usize) -> String {
+/// Where it deploys to, in at most so many letters: at least the start of one name, and
+/// how many more there are. `is_more`: something else of it may publish too.
+fn deploys(to: &[Option<String>], is_more: bool, most: usize) -> String {
     let named: Vec<&str> = to.iter().flatten().map(String::as_str).collect();
-    let is_all = named.len() == to.len();
-    let with = |shown: usize| {
-        let names: Vec<String> = named[..shown].iter().map(|name| quoted(name, 40)).collect();
-        let more = match named.len() - shown {
-            0 if is_all => String::new(),
-            0 => " and more".into(),
-            more => format!(" and {more} more"),
-        };
-        format!("{DEPLOYS} to {}{more}", names.join(", "))
-    };
     if to.is_empty() {
         return MAY.into();
     }
-    let mut ways = (1..=named.len()).rev().map(with);
-    ways.find(|way| long(way) <= most)
-        .unwrap_or_else(|| DEPLOYS.into())
+    let tails = if is_more { MORE } else { [""; 2] };
+    let short = tails[1];
+    let rest = |shown: usize| match named.len() - shown {
+        0 if named.len() == to.len() => String::new(),
+        0 => " and more".into(),
+        more => format!(" and {more} more"),
+    };
+    let with = |shown: usize, tail: &str| {
+        let names: Vec<String> = named[..shown].iter().map(|name| quoted(name, 40)).collect();
+        format!("{DEPLOYS} to {}{}{tail}", names.join(", "), rest(shown))
+    };
+    let Some(first) = named.first() else {
+        let ways = tails.map(|tail| format!("{DEPLOYS}{tail}"));
+        let mut ways = ways.into_iter();
+        return ways
+            .find(|way| long(way) <= most)
+            .unwrap_or_else(|| format!("{DEPLOYS}{short}"));
+    };
+    let all = tails.iter().map(|tail| with(named.len(), tail));
+    let fewer = (1..named.len()).rev().map(|shown| with(shown, short));
+    let mut ways = all.chain(fewer);
+    ways.find(|way| long(way) <= most).unwrap_or_else(|| {
+        let around = long(DEPLOYS) + long(" to ") + long(&rest(1)) + long(short);
+        let name = quoted(first, most.saturating_sub(around));
+        format!("{DEPLOYS} to {name}{}{short}", rest(1))
+    })
 }
 
 impl Request {
-    fn start(&self, file: &str, is_tag: bool) -> String {
-        let kind = if is_tag { "tag " } else { "" };
+    /// Nobody knows which of the two it is, unless the call says so.
+    fn is_either(&self) -> bool {
+        matches!(refs::names(self.on()), [Some(_), Some(_)])
+    }
+
+    fn start(&self, file: &str, kind: &str) -> String {
         format!(
             "{file} in {}, on {kind}{}, at {}",
             whole(self.repo.as_str()),
@@ -534,10 +637,10 @@ impl Request {
         };
         long("GitHub: run workflow ")
             + more
-            + long(&self.start(&given, true))
+            + long(&self.start(&given, if self.is_either() { EITHER[1] } else { "" }))
             + least(many)
             + OWN
-            + long(MAY)
+            + OF_DEPLOYS
     }
 }
 
@@ -559,6 +662,7 @@ mod tests {
     /// All that GitHub says, and nothing is wrong.
     fn seen(flows: &[(&str, &str)]) -> Value {
         let mut seen = known(commit(SHA, flows));
+        seen["r0"]["default"] = seen["r0"]["at"].clone();
         seen["r0"]["branch"] = json!({ "target": { "oid": SHA } });
         seen["file"] = json!({ "path": ".github/workflows/release.yml", "state": "active" });
         seen
@@ -608,7 +712,7 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
         assert_eq!(
             call(json!({})).line(&Value::Null),
             format!(
-                "GitHub: run workflow release.yml in \"acme/shop\", on \"main\", at \"9f2c1ab000000000\"{MAY}"
+                "GitHub: run workflow release.yml in \"acme/shop\", on branch or tag \"main\", at \"9f2c1ab000000000\", defaults unknown{MAY}"
             )
         );
         // The workflows of that commit alone, which were looked at before.
@@ -667,18 +771,105 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
             ("environment: pr-preview", &MAY[8..]),
             ("runs-on: x", &MAY[8..]),
         ] {
-            assert_eq!(of(job, json!({})), says, "{job}");
+            let more = if says.starts_with("deploys") {
+                MORE[0]
+            } else {
+                ""
+            };
+            assert_eq!(of(job, json!({})), format!("{says}{more}"), "{job}");
         }
         let to = of(
             "environment: \"${{ inputs.stage }}\"",
             json!({ "inputs": { "stage": "next" } }),
         );
-        assert_eq!(to, "deploys to \"next\"");
+        assert_eq!(to, format!("deploys to \"next\"{}", MORE[0]));
         let none = of(
             "environment: \"${{ inputs.stage }}\"",
             json!({ "inputs": { "stage": "" } }),
         );
         assert_eq!(none, MAY[8..]);
+    }
+
+    /// An environment says nothing about what has none.
+    #[test]
+    fn what_else_of_it_may_publish_is_said() {
+        let of = |jobs: &str, others: &[(&str, &str)]| {
+            let flow = format!("name: Release\non: workflow_dispatch\njobs: {{ {jobs} }}");
+            let seen = seen(&[&[("release.yml", flow.as_str())][..], others].concat());
+            let line = call(json!({})).line(&seen);
+            line.split_once(", which ").unwrap().1.to_string()
+        };
+        let (live, more) = ("a: { environment: live }", MORE[0]);
+        assert_eq!(of(live, &[]), "deploys to \"live\"");
+        for beside in [
+            "b: { runs-on: x }",
+            "b: { environment: preview }",
+            "b: { environment: '' }",
+        ] {
+            assert_eq!(
+                of(&format!("{live}, {beside}"), &[]),
+                format!("deploys to \"live\"{more}"),
+                "{beside}"
+            );
+        }
+        // One that follows it, or that nobody can read.
+        let after = "on: { workflow_run: { workflows: [Release] } }";
+        for other in [after, "on: 7"] {
+            assert_eq!(
+                of(live, &[("z.yml", other)]),
+                format!("deploys to \"live\"{more}"),
+                "{other}"
+            );
+        }
+        assert_eq!(of(live, &[("z.yml", "on: push")]), "deploys to \"live\"");
+        // A file that it calls, and that nobody can read.
+        let calls = format!("{live}, b: {{ uses: ./.github/workflows/z.yml }}");
+        assert_eq!(
+            of(&calls, &[("z.yml", "on: 7")]),
+            format!("deploys to \"live\" and more{more}")
+        );
+        // Nobody looked at the default branch.
+        let mut seen = seen(&[("release.yml", RELEASE)]);
+        seen["r0"]["default"] = Value::Null;
+        let line = call(json!({})).line(&seen);
+        assert!(
+            line.ends_with(&format!("deploys to \"production\"{more}")),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_name_of_an_environment_is_never_left_out() {
+        let names = |all: &[&str]| -> Vec<Option<String>> {
+            all.iter().map(|n| Some(n.to_string())).collect()
+        };
+        let long_one = "e".repeat(41);
+        for to in [
+            names(&[&long_one]),
+            names(&[&long_one, "live"]),
+            [names(&[&long_one]), vec![None]].concat(),
+        ] {
+            for is_more in [false, true] {
+                for most in OF_DEPLOYS..256 {
+                    let said = deploys(&to, is_more, most);
+                    assert!(long(&said) <= most, "{most}: {said}");
+                    assert!(said.contains(" to \"eeeeeeeee"), "{said}");
+                    assert_eq!(said.contains(MORE[1]), is_more, "{said}");
+                    assert_eq!(
+                        said.contains(" and more")
+                            || said.contains(" and 1 more")
+                            || said.contains("live"),
+                        to.len() > 1,
+                        "{said}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            [OF_DEPLOYS, 100].map(|most| deploys(&[None], true, most)),
+            [MORE[1], MORE[0]].map(|more| format!("{DEPLOYS}{more}"))
+        );
+        assert!(OF_DEPLOYS >= long(MAY) && OWN >= long(NO_DEFAULTS));
     }
 
     #[test]
@@ -706,6 +897,9 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
         let mut both = good.clone();
         both["r0"]["tag"] = json!({ "target": { "target": { "oid": SHA } } });
         assert_eq!(code(&call(version.clone()), &both), Some("ambiguous_ref"));
+        let mut lost = good.clone();
+        lost["r0"]["branch"] = json!({ "id": "B", "target": {} });
+        assert_eq!(code(&call(version.clone()), &lost), Some("no_such_commit"));
         for (flow, wants) in [
             ("on: push\njobs: {}", Some("not_by_hand")),
             // Nobody knows what it takes.
@@ -739,6 +933,8 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
     fn it_needs_a_branch_and_its_commit() {
         let code = |more: Value| call(more).lacks().map(|(code, _)| code);
         assert_eq!(code(json!({})), None);
+        let twice = json!({ "inputs": { "env": "staging", "ENV": "live" } });
+        assert_eq!(code(twice), Some("input_twice"));
         assert_eq!(code(json!({ "ref": null })), Some("no_ref"));
         assert_eq!(code(json!({ "ref": " " })), Some("no_ref"));
         assert_eq!(code(json!({ "head_sha": null })), Some("no_commit"));
@@ -794,7 +990,8 @@ jobs: { a: { environment: \"${{ inputs.environment }}\" } }";
         let long = call(json!({ "ref": "b".repeat(70), "inputs": { "input_1": "v".repeat(30) } }));
         let line = long.line(&seen(&[("release.yml", &flow("Release of all"))]));
         assert!(
-            line.contains("run workflow release.yml in") && line.contains(" more"),
+            line.contains("run workflow release.yml in")
+                && line.contains(", by default 24 inputs, "),
             "{line}"
         );
     }

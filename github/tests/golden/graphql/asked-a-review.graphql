@@ -14,7 +14,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       ... on PullRequest {
         title repository { id nameWithOwner } reviewDecision mergeStateStatus
         autoMergeRequest(includeStack: true) { enabledAt }
-        latestOpinionatedReviews(first: 100) { totalCount nodes { fullDatabaseId state } }
+        latestOpinionatedReviews(first: 100, writersOnly: true) { totalCount nodes { fullDatabaseId state } }
         commits(last: 1) { nodes { commit { ... on Commit {
       oid message tree { entries { name } }
       github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }

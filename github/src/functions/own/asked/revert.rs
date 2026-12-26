@@ -7,10 +7,9 @@ use super::super::super::line::{Heard, STARTS, Said, whole};
 use super::super::branches::takes;
 use super::super::merging::around::has_type;
 use super::super::workflows::OF_COMMIT;
-use super::{Asked, Problem, listens};
+use super::{Asked, Problem, all_of, listens};
 use crate::config::Config;
 use crate::functions::writes::{self, revert_args};
-use crate::reads::gh::graphql;
 use crate::repo::Repo;
 
 pub(super) const ID: &str = writes::REVERT_ID;
@@ -27,6 +26,7 @@ pub(super) fn query() -> String {
       ... on Issue {{ title repository {{ id nameWithOwner }} }}
       ... on PullRequest {{
         number title state baseRefName headRefName repository {{ id nameWithOwner }}
+        files(first: 100) {{ totalCount nodes {{ path changeType }} }}
         baseRef {{ target {OF_COMMIT} }}
       }}
     }}
@@ -35,11 +35,29 @@ pub(super) fn query() -> String {
     )
 }
 
+/// Whether the merged one may have changed what GitHub runs by itself. GitHub does not
+/// say here what a renamed file was called before.
+fn touches_github(files: &Value) -> bool {
+    let nodes = files["nodes"].as_array();
+    let Some(all) = nodes.filter(|all| files["totalCount"] == all.len()) else {
+        return true;
+    };
+    all.iter().any(|file| {
+        let path = file["path"].as_str().unwrap_or(".github");
+        let first = path.split('/').next().unwrap_or_default();
+        first.eq_ignore_ascii_case(".github") || file["changeType"] == "RENAMED"
+    })
+}
+
 /// Whether a workflow starts with a pull request into that branch, or with the new
 /// branch that it comes from: none when nobody can tell. Which files it changes is not
 /// looked at.
 fn starts(seen: &Value) -> Option<bool> {
     let item = &seen["r0"]["item"];
+    if touches_github(&item["files"]) {
+        // What it took away or changed comes back, and starts as it was.
+        return None;
+    }
     let into = item["baseRefName"].as_str()?;
     // As gh and GitHub name it.
     let number = item["number"].as_u64()?;
@@ -81,6 +99,11 @@ fn said(call: &Request, how: String) -> Said {
     }
 }
 
+/// For a branch that nobody could look up, or that has no room: a part of its name
+/// could be the name of another one.
+const NOT_KNOWN: &str = " of an unknown branch";
+const NOT_SHOWN: &str = " of a branch too long to show";
+
 impl Asked for Request {
     const ID: &'static str = ID;
     const DESCRIBE: &'static str = "github::pr::revert::describe";
@@ -96,7 +119,7 @@ impl Asked for Request {
     async fn look(&self, cfg: &Config) -> Result<Value, Error> {
         let (host, owner, name) = self.repo.parts();
         let vars = json!({ "owner": owner, "name": name, "number": self.number });
-        Ok(graphql(cfg, host, &query(), vars).await?.data)
+        all_of(cfg, host, &query(), vars).await
     }
 
     fn problem(&self, seen: &Value, is_all: bool) -> Option<Problem> {
@@ -116,8 +139,7 @@ impl Asked for Request {
     }
 
     fn fits(&self) -> bool {
-        // A branch that nobody can read whole is left out, and never what starts.
-        let how = format!(" back out, which {STARTS}");
+        let how = format!(" back out{NOT_SHOWN}, which {STARTS}");
         said(self, how).line(&Heard::default()).is_some()
     }
 
@@ -131,12 +153,14 @@ impl Asked for Request {
             title: item["title"].as_str().map(str::to_string),
             ..Heard::default()
         };
-        let into = item["baseRefName"]
-            .as_str()
-            .map(|into| format!(" of {}", whole(into)));
-        let ways = [into, Some(String::new())].into_iter().flatten();
-        let mut lines =
-            ways.filter_map(|into| said(self, format!(" back out{into}{starts}")).line(&heard));
+        let into = item["baseRefName"].as_str();
+        let ways = match into {
+            Some(into) => vec![format!(" of {}", whole(into)), NOT_SHOWN.to_string()],
+            None => vec![NOT_KNOWN.to_string()],
+        };
+        let mut lines = ways
+            .iter()
+            .filter_map(|into| said(self, format!(" back out{into}{starts}")).line(&heard));
         lines.next().unwrap_or_default()
     }
 
@@ -164,7 +188,8 @@ mod tests {
         let at = commit("b", &[("ci.yml", flow)]);
         json!({ "r0": { "id": "R", "default": at, "item": {
             "__typename": "PullRequest", "number": 482, "title": "Retry warehouse-api with backoff", "state": "MERGED", "headRefName": "backoff",
-            "baseRefName": into, "baseRef": { "target": at }
+            "baseRefName": into, "baseRef": { "target": at },
+            "files": { "totalCount": 1, "nodes": [{ "path": "src/retry.ts", "changeType": "MODIFIED" }] }
         } } })
     }
 
@@ -193,7 +218,7 @@ mod tests {
         }
         assert_eq!(
             call(json!({})).line(&Value::Null),
-            format!("{start} back out, which {STARTS}")
+            format!("{start} back out of an unknown branch, which {STARTS}")
         );
         let own = json!({ "title": "Take the retries out", "body": "They made it worse, @mira", "draft": true });
         let line = call(own).line(&seen(QUIET, "main"));
@@ -207,7 +232,39 @@ mod tests {
         );
         // Not a part of a branch's name.
         let far = call(json!({})).line(&seen(QUIET, &"b".repeat(240)));
-        assert!(far.ends_with(" back out") && far.contains("Retry"), "{far}");
+        assert!(far.ends_with(NOT_SHOWN) && far.contains("Retry"), "{far}");
+    }
+
+    /// What it took away or changed there comes back.
+    #[test]
+    fn a_workflow_that_comes_back_is_said() {
+        let line = |files: Value| {
+            let mut seen = seen(QUIET, "main");
+            seen["r0"]["item"]["files"] = files;
+            call(json!({})).line(&seen)
+        };
+        let file = |path: &str, change: &str| json!({ "totalCount": 1, "nodes": [{ "path": path, "changeType": change }] });
+        for files in [
+            file(".github/workflows/old.yml", "DELETED"),
+            file(".GitHub/actions/x/action.yml", "MODIFIED"),
+            // Nobody knows from where.
+            file("docs/old.yml", "RENAMED"),
+            // There are more of them.
+            json!({ "totalCount": 101, "nodes": [{ "path": "a", "changeType": "ADDED" }] }),
+            Value::Null,
+        ] {
+            let said = line(files.clone());
+            assert!(
+                said.ends_with(&format!("out of \"main\", which {STARTS}")),
+                "{files}: {said}"
+            );
+        }
+        for path in ["src/.github/x", "github/a.yml"] {
+            assert!(
+                line(file(path, "MODIFIED")).ends_with("out of \"main\""),
+                "{path}"
+            );
+        }
     }
 
     #[test]

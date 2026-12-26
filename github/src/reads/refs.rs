@@ -61,7 +61,7 @@ pub(crate) fn names(of: &str) -> [Option<String>; 2] {
 }
 
 /// For a name that nothing has: GitHub takes no empty one.
-const NO_NAME: &str = "refs/heads/..";
+pub(crate) const NO_NAME: &str = "refs/heads/..";
 
 /// The values for [`asks`].
 pub(crate) fn values(of: &str) -> [String; 2] {
@@ -78,8 +78,8 @@ pub(crate) fn asks(more: &str) -> String {
     let more = more.unwrap_or("... on Commit { oid }");
     // A tag can stand for another one.
     format!(
-        "branch: ref(qualifiedName: $branch) {{ target {{ {more} }} }}
-    tag: ref(qualifiedName: $tag) {{ target {{ {more} ... on Tag {{ target {{ {more} ... on Tag {{ target {{ {more} }} }} }} }} }} }}"
+        "branch: ref(qualifiedName: $branch) {{ id target {{ {more} }} }}
+    tag: ref(qualifiedName: $tag) {{ id target {{ {more} ... on Tag {{ target {{ {more} ... on Tag {{ target {{ {more} }} }} }} }} }} }}"
     )
 }
 
@@ -88,6 +88,9 @@ pub(crate) fn asks(more: &str) -> String {
 pub(crate) enum Tip<'a> {
     At(Kind, &'a Value),
     Both,
+    /// It is there, and leads to no commit: a tag can also name a file, or a tag of a
+    /// tag of a tag.
+    Lost,
     Neither,
 }
 
@@ -101,15 +104,18 @@ pub(crate) fn peeled(target: &Value) -> &Value {
 }
 
 pub(crate) fn tip(there: &Value) -> Tip<'_> {
-    let found = |of: &'static str| {
-        let at = peeled(&there[of]["target"]);
-        at["oid"].is_string().then_some(at)
+    let is_there = |of: &str| there[of].is_object();
+    let (of, kind) = match (is_there("branch"), is_there("tag")) {
+        (true, true) => return Tip::Both,
+        (false, false) => return Tip::Neither,
+        (true, false) => ("branch", Kind::Branch),
+        (false, true) => ("tag", Kind::Tag),
     };
-    match (found("branch"), found("tag")) {
-        (Some(_), Some(_)) => Tip::Both,
-        (Some(at), None) => Tip::At(Kind::Branch, at),
-        (None, Some(at)) => Tip::At(Kind::Tag, at),
-        (None, None) => Tip::Neither,
+    let at = peeled(&there[of]["target"]);
+    if at["oid"].is_string() {
+        Tip::At(kind, at)
+    } else {
+        Tip::Lost
     }
 }
 
@@ -148,6 +154,10 @@ pub async fn view(cfg: &Config, r: &RefRequest) -> Result<RefResponse, Error> {
                 r.repo.as_str()
             );
             return Err(failure("ambiguous_ref", why));
+        }
+        Tip::Lost => {
+            let why = format!("{of} is there, and leads to no commit that can be read.");
+            return Err(failure("no_commit", why));
         }
         Tip::Neither => (Kind::Commit, &there["commit"]),
     };
@@ -240,7 +250,8 @@ mod tests {
         assert_eq!(of(Value::Null, tag(at("t"))), "Tag t");
         assert_eq!(of(Value::Null, tag(tag(tag(at("t"))))), "Tag t");
         assert_eq!(of(tag(at("b")), tag(at("t"))), "Both");
-        assert_eq!(of(Value::Null, tag(json!({}))), "Neither");
+        assert_eq!(of(Value::Null, tag(json!({}))), "Lost");
+        assert_eq!(of(tag(at("b")), tag(json!({}))), "Both");
         assert_eq!(of(Value::Null, Value::Null), "Neither");
     }
 

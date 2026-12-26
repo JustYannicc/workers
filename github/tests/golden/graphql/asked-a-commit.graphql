@@ -1,0 +1,3 @@
+query($owner: String!, $name: String!, $commit: GitObjectID!) {
+  r0: repository(owner: $owner, name: $name) { id nameWithOwner at: object(oid: $commit) { oid } }
+}

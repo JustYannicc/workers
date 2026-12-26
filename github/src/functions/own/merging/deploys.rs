@@ -173,7 +173,7 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
 }
 
 /// Whether `workflow_run` is about a workflow of that name.
-pub(super) fn names(event: &Yaml, name: &str) -> bool {
+pub(in super::super) fn names(event: &Yaml, name: &str) -> bool {
     match event.get("workflows") {
         Some(Yaml::String(one)) => one == name,
         Some(Yaml::Sequence(all)) => all.iter().any(|one| one.as_str() == Some(name)),
