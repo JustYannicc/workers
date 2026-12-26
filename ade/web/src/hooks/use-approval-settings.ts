@@ -27,6 +27,29 @@ const watched = new Map<
   { until: number; asked: PermissionMode | null }
 >()
 
+/** Reads the gate once. While it doesn't answer, what may still come is watched
+    for longer: a gate that hung works off what it was asked meanwhile. */
+async function askGate(sessionId: string): Promise<ApprovalSettingsRead> {
+  const mayCome = watched.get(sessionId)
+  const isWatched = mayCome && Date.now() < mayCome.until
+  try {
+    return await getApprovalSettings(sessionId)
+  } catch (err) {
+    if (isWatched) mayCome.until = Date.now() + WATCH_FOR_MS
+    throw err
+  }
+}
+
+/** What the gate answers to a change of a list. Its mode can be from before a
+    pick that was made meanwhile. */
+const butTheMode =
+  (next: ApprovalSettings) =>
+  (s: ApprovalSettings): ApprovalSettings => ({
+    ...next,
+    mode: s.mode,
+    mode_set_at: s.mode_set_at,
+  })
+
 const retryAfter = (tries: number) =>
   RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]
 
@@ -93,7 +116,7 @@ export function useApprovalSettings(
   const readOnce = useCallback(async () => {
     const reads = readsRef.current
     const mine = ++reads.asked
-    const read = await getApprovalSettings(sessionId)
+    const read = await askGate(sessionId)
     if (mine < reads.answered) return null
     reads.answered = mine
     return read
@@ -104,6 +127,20 @@ export function useApprovalSettings(
     setLockedReason(read.lockedReason)
     setLoaded(true)
   }, [])
+
+  /** A read that no pick waits for: says so when the mode has changed. */
+  const showAgain = useCallback(
+    (read: ApprovalSettingsRead) => {
+      const { mode } = read.settings
+      const mayCome = watched.get(sessionId)
+      if (mayCome?.asked === mode) mayCome.asked = null
+      if (!mayCome?.asked)
+        setModeNotice((n) => (n?.kind === 'unanswered' ? null : n))
+      if (mode !== shownRef.current) setModeNotice({ kind: 'late', mode })
+      show(read)
+    },
+    [sessionId, show],
+  )
 
   /** What the gate holds once it answers; null when nobody waits any more. */
   const readUntilAnswered = useCallback(
@@ -139,7 +176,7 @@ export function useApprovalSettings(
     let cancelled = false
     const load = async (tries: number) => {
       try {
-        const read = await getApprovalSettings(sessionId)
+        const read = await askGate(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
         const fetched = read.settings
         setLockedReason(read.lockedReason)
@@ -226,13 +263,7 @@ export function useApprovalSettings(
           setLoaded(false)
           continue
         }
-        const { mode } = read.settings
-        const mayCome = watched.get(sessionId)
-        if (mayCome?.asked === mode) mayCome.asked = null
-        if (!mayCome?.asked)
-          setModeNotice((n) => (n?.kind === 'unanswered' ? null : n))
-        if (mode !== shownRef.current) setModeNotice({ kind: 'late', mode })
-        show(read)
+        showAgain(read)
       }
       if (stopped) return
       watched.delete(sessionId)
@@ -241,15 +272,15 @@ export function useApprovalSettings(
     return () => {
       stopped = true
     }
-  }, [sessionId, enabled, watches, readOnce, show])
+  }, [sessionId, enabled, watches, readOnce, showAgain])
 
   const readAgain = useCallback(async () => {
     const pick = picksRef.current
     const read = await readOnce().catch(() => null)
     if (!read || activeRef.current !== sessionId) return
     // A pick made meanwhile brings its own outcome.
-    if (picksRef.current === pick && pendingRef.current === 0) show(read)
-  }, [sessionId, readOnce, show])
+    if (picksRef.current === pick && pendingRef.current === 0) showAgain(read)
+  }, [sessionId, readOnce, showAgain])
 
   const setMode = useCallback(
     async (mode: PermissionMode) => {
@@ -322,9 +353,9 @@ export function useApprovalSettings(
 
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
-      let previous: ApprovalSettings | null = null
+      let previous: ApprovalSettings['always_allow'] | null = null
       setSettings((s) => {
-        previous = s
+        previous = s.always_allow
         if (s.always_allow.some((e) => e.function_id === functionId)) return s
         return {
           ...s,
@@ -340,11 +371,12 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcAddAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) setSettings(butTheMode(next))
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
+        const list = previous
+        if (activeRef.current === sessionId && list) {
+          setSettings((s) => ({ ...s, always_allow: list }))
         }
       }
     },
@@ -353,9 +385,9 @@ export function useApprovalSettings(
 
   const removeAlwaysAllow = useCallback(
     async (functionId: string) => {
-      let previous: ApprovalSettings | null = null
+      let previous: ApprovalSettings['always_allow'] | null = null
       setSettings((s) => {
-        previous = s
+        previous = s.always_allow
         return {
           ...s,
           always_allow: s.always_allow.filter(
@@ -365,11 +397,12 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcRemoveAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) setSettings(butTheMode(next))
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
+        const list = previous
+        if (activeRef.current === sessionId && list) {
+          setSettings((s) => ({ ...s, always_allow: list }))
         }
       }
     },
@@ -378,9 +411,9 @@ export function useApprovalSettings(
 
   const approveAlways = useCallback(
     async (functionId: string, namespace?: string) => {
-      let previous: ApprovalSettings | null = null
+      let previous: ApprovalSettings['approved_always'] | null = null
       setSettings((s) => {
-        previous = s
+        previous = s.approved_always
         if (
           s.approved_always.some(
             (e) =>
@@ -404,11 +437,12 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcApproveAlways(sessionId, functionId, namespace)
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) setSettings(butTheMode(next))
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
+        const list = previous
+        if (activeRef.current === sessionId && list) {
+          setSettings((s) => ({ ...s, approved_always: list }))
         }
       }
     },
