@@ -219,8 +219,8 @@ impl Data {
                     0,
                 );
                 created["harness"] = p["harness"].clone();
-                self.sessions.insert(new_id.clone(), created);
-                json!({ "session_id": new_id })
+                self.sessions.insert(new_id.clone(), created.clone());
+                json!({ "session_id": new_id, "meta": created })
             }
             "session::set-active-leaf" => {
                 let entries = self.entries.get_mut(&sid).unwrap();

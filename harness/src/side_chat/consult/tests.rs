@@ -174,6 +174,11 @@ async fn it_is_started_by_who_opens_it() {
         data.down_scope = Some(scope);
     }
     let there = fake.data.lock().unwrap().sessions.len();
+    let records = |fake: &Fake| {
+        let writes = fake.calls_to("harness::state::set");
+        writes.iter().filter(|call| call["scope"] == SCOPE).count()
+    };
+    assert_eq!(records(&fake), 1);
     let request = crate::side_chat::SideChatOpenRequest {
         session_id: MAIN.into(),
         entry_id: None,
@@ -182,6 +187,7 @@ async fn it_is_started_by_who_opens_it() {
     assert!(open_side_chat(&fake.deps, request).await.is_err());
     assert_eq!(fake.calls_to("session::create").len(), 2);
     assert_eq!(fake.data.lock().unwrap().sessions.len(), there);
+    assert_eq!(records(&fake), 1, "no record of a side chat that is gone");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
