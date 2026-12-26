@@ -61,11 +61,15 @@ pub fn validate_worktree(value: &Value) -> Result<Value, HarnessError> {
 }
 
 fn text(field: &str, what: &str, raw: &str, max: usize) -> Result<String, HarnessError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > max || trimmed.contains('\0') {
+    verbatim(field, what, raw.trim(), max)
+}
+
+/// `raw` as it is, spaces at its ends too: a shell can need them.
+fn verbatim(field: &str, what: &str, raw: &str, max: usize) -> Result<String, HarnessError> {
+    if raw.trim().is_empty() || raw.chars().count() > max || raw.contains('\0') {
         return Err(refuse(field, format!("{what} has 1 to {max} characters.")));
     }
-    Ok(trimmed.to_string())
+    Ok(raw.to_string())
 }
 
 /// The scripts as stored: at most [`MAX_SCRIPTS`], ids unique, at most one
@@ -95,10 +99,8 @@ fn validate_script(script: &Value, ids: &mut BTreeSet<String>) -> Result<Value, 
     let object = script
         .as_object()
         .ok_or_else(|| bad("A script is { id, name, command, ... }.".into()))?;
-    let required = |key: &str, what: &str, max: usize| {
-        let raw = object.get(key).and_then(Value::as_str).unwrap_or_default();
-        text("scripts", what, raw, max)
-    };
+    let raw = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or_default();
+    let required = |key: &str, what: &str, max: usize| text("scripts", what, raw(key), max);
     let id = required("id", "A script's id", MAX_NAME_CHARS)?;
     let mut stored = Map::from_iter([
         ("id".to_string(), json!(id)),
@@ -108,9 +110,10 @@ fn validate_script(script: &Value, ids: &mut BTreeSet<String>) -> Result<Value, 
         ),
         (
             "command".to_string(),
-            json!(required(
-                "command",
+            json!(verbatim(
+                "scripts",
                 "A script's command",
+                raw("command"),
                 MAX_COMMAND_CHARS
             )?),
         ),
@@ -173,6 +176,10 @@ mod tests {
         let stored = validate_scripts(&[setup.clone(), check.clone()]).unwrap();
         assert_eq!(stored[0]["name"], "Setup");
         assert_eq!(stored[1], check);
+        // The space at its end is a part of what it prints.
+        let spaces = json!({ "id": "c", "name": "C", "command": " printf '<%s>' foo\\ " });
+        let stored = validate_scripts(std::slice::from_ref(&spaces)).unwrap();
+        assert_eq!(stored, [spaces]);
         let second = json!({ "id": "b", "name": "B", "command": "b", "on_worktree_create": true });
         for bad in [
             vec![check.clone(), check.clone()],
