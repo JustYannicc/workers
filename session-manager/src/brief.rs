@@ -66,7 +66,12 @@ pub(crate) fn of(entry: &SessionEntry, functions: &[String]) -> Option<ResultBri
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     let bytes = size(&content, &details);
-    if bytes <= WHOLE_UP_TO || failed(&details) {
+    // Also when a part of it does, as in `{ job: { exit_code: 1 } }`.
+    let parts = details.as_object();
+    if bytes <= WHOLE_UP_TO
+        || failed(&details)
+        || parts.is_some_and(|parts| parts.values().any(failed))
+    {
         return None;
     }
     let content: Vec<Value> = content.iter().map(|block| cut(block, 0)).collect();
@@ -94,13 +99,15 @@ fn failed(value: &Value) -> bool {
         Value::String(text) => !text.is_empty(),
         _ => true,
     });
-    let code = value.get("exit_code").and_then(Value::as_i64);
+    // Killed, or not over: there is no exit code.
+    let code = value.get("exit_code").or_else(|| value.get("exitCode"));
     let status = value.get("status").and_then(Value::as_str);
     error
         || is("is_error", true)
         || is("success", false)
         || is("ok", false)
-        || code.is_some_and(|code| code != 0)
+        || is("timed_out", true)
+        || code.is_some_and(|code| code.as_i64() != Some(0))
         || matches!(status, Some("failed" | "error" | "timeout" | "denied"))
 }
 
@@ -215,6 +222,8 @@ mod tests {
             json!({ "error": { "message": "no" } }),
             json!({ "success": false }),
             json!({ "status": "failed" }),
+            json!({ "exit_code": null, "timed_out": true }),
+            json!({ "job": { "exitCode": 2 } }),
         ] {
             assert_eq!(brief(result(text(&long), details)), None);
         }
