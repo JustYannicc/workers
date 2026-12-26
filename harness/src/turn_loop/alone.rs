@@ -45,13 +45,16 @@ pub(super) fn go_on<'a>(
                 continue;
             };
             if row.alone.is_some() {
-                crate::stands_alone::begin(deps, None, &row).await?;
+                let done = crate::stands_alone::begin(deps, None, &row).await?;
                 // The fresh session changed the stored turn.
                 match crate::state::get_turn(&deps.iii, &record.session_id, timeout).await? {
                     Some(stored) if stored.turn_id == record.turn_id => *record = stored,
                     _ => return Ok(()),
                 }
-                if !record.queue_next {
+                // Let go after a Stop: so is what follows, and that Stop is not about it.
+                let written = row.written_at.filter(|_| done).max(record.written_at);
+                if !record.queue_next || written > record.written_at {
+                    record.written_at = written;
                     record.queue_next = true;
                     record.continues = true;
                     record.owes_completion = false;

@@ -153,7 +153,7 @@ async fn a_stop_right_after_a_message_keeps_the_others_held() {
             .stopping
     );
 
-    crate::held_queue::follow(&stack.deps, "s1", "new", false, written_at)
+    crate::held_queue::follow(&stack.deps, "s1", "new", written_at)
         .await
         .unwrap();
 
@@ -161,7 +161,7 @@ async fn a_stop_right_after_a_message_keeps_the_others_held() {
     assert_eq!(given(&stack), ["e_idem_k0"]);
     // One written after the Stop takes them along.
     let later = stack.deps.cancels.tick(None);
-    crate::held_queue::follow(&stack.deps, "s1", "new", false, later)
+    crate::held_queue::follow(&stack.deps, "s1", "new", later)
         .await
         .unwrap();
     assert_eq!(held(&stack).await, 0);
@@ -472,4 +472,22 @@ async fn a_message_goes_behind_a_held_clear_after_a_failed_turn_too() {
 
     assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: words said aloud that wait behind a held `/clear`, where nothing starts them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spoken_message_does_not_wait_behind_a_held_clear() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+
+    let spoken = json!({ "session_id": "s1", "message": "And the weather?",
+        "idempotency_key": "k1", "options": { "voice": {} } });
+    crate::functions::send::handle_call(&stack.deps, request(spoken))
+        .await
+        .unwrap();
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(held(&stack).await, 1);
 }

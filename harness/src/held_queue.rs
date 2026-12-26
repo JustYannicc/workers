@@ -256,9 +256,11 @@ pub(crate) fn release<'a>(
             if !row.held {
                 continue;
             }
+            // What stands alone gives the stamp to what follows it, whoever sent it.
+            let stamped = row.written_at.is_some() || row.alone.is_some();
             let next = QueuedMessage {
                 held: false,
-                written_at: row.written_at.map(|_| at),
+                written_at: stamped.then_some(at),
                 ..row.clone()
             };
             match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
@@ -274,6 +276,28 @@ pub(crate) fn release<'a>(
         }
         announce(deps, &released).await;
         Ok(released)
+    })
+}
+
+/// [`release`] for a message the person wrote at `at`, before it takes its place in the
+/// queue: a turn that ends in between starts the queue from its front. None when they
+/// stopped the session since. `stopped_at` is the last turn's.
+pub(crate) fn release_before<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    at: i64,
+    stopped_at: Option<i64>,
+) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
+    Box::pin(async move {
+        if stopped_since(deps, session_id, at) {
+            return Ok(Vec::new());
+        }
+        let stamp = deps.cancels.later_than(at, stopped_at);
+        let released = release(deps, session_id, stamp).await?;
+        match held_by_a_stop(deps, session_id, at, &released).await? {
+            true => Ok(Vec::new()),
+            false => Ok(released),
+        }
     })
 }
 
@@ -308,7 +332,7 @@ pub(crate) fn hold_again<'a>(deps: &'a Deps, released: Vec<QueuedMessage>) -> Bo
 /// Take out what is in the transcript already and only had to be deleted when
 /// the last run died: the turn that went on reads it, or the one that was
 /// promised for it ([`answer`]).
-async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let session = deps.session().await;
     for row in list_queued(&deps.iii, session_id, timeout).await? {
@@ -421,13 +445,12 @@ async fn write(
 
 /// The person wrote into a session another harness runs, which takes one
 /// message per turn: the held ones follow the turn the new one started. When
-/// a turn was running and the new one waits too (`waits`), they keep their place before
+/// a turn was running and the new one waits too, they keep their place before
 /// it. They stay held when it could not start.
 pub(crate) fn follow<'a>(
     deps: &'a Deps,
     session_id: &'a str,
     text: &'a str,
-    waits: bool,
     at: i64,
 ) -> BoxFuture<'a, Result<(), HarnessError>> {
     Box::pin(async move {
@@ -440,7 +463,7 @@ pub(crate) fn follow<'a>(
             return Ok(());
         }
         match ext_turn::get_record(deps, session_id).await? {
-            Some(record) if waits || record.status != TurnStatus::Failed => {
+            Some(record) if record.status != TurnStatus::Failed => {
                 resume_foreign(deps, record, at).await.map(|_| ())
             }
             _ => Ok(()),

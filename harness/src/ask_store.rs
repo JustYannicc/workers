@@ -1368,6 +1368,24 @@ pub(crate) async fn answers_open_card(deps: &Deps, session_id: &str, text: &str)
     })
 }
 
+/// Whether the message with the entry id `entry_id` answers a card of `session_id`: the
+/// harness delivers a card's answer, or the person's words have the form of one.
+pub(crate) async fn is_answer(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: Option<&str>,
+    message: &AgentMessage,
+) -> bool {
+    if entry_id.is_some_and(is_ask_delivery) {
+        return true;
+    }
+    let AgentMessage::User(user) = message else {
+        return false;
+    };
+    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    answers_open_card(deps, session_id, &text).await
+}
+
 /// `entry` closed as answered by the person's message `text`: no answers
 /// rows (the message is free text), `by.channel` `message`.
 fn closed_by_message(entry: &Entry, text: &str) -> Entry {

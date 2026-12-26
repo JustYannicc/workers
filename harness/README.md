@@ -2709,7 +2709,8 @@ While a turn runs or messages wait, the command takes its place in the queue
 past it: what stands before it runs in the old session, and when that turn has
 ended, the fresh session starts and what stands behind it follows. A held
 message before it holds it too, and so does a Stop. Refused when its turn comes,
-it is held with all behind it, and a notice in the chat says why.
+it is held with all behind it, and a notice in the chat says why. The answer to
+a card is for the session that asked, so it goes before the command.
 
 Refused with `clear_refused { reason, session_id }`, with nothing written:
 

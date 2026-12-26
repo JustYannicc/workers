@@ -330,3 +330,118 @@ async fn an_edit_that_came_first_wins() {
     let last = data.messages["s"].last().unwrap();
     assert_eq!(last["message"]["content"][0]["text"], "Do this instead");
 }
+
+// Prevents: the person's next message read in the old session, ahead of a `/clear` that is
+// not held itself but waits behind a message that is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_behind_one_that_waits_behind_a_held_message() {
+    let stack = waiting(&[("before", "a")]).await;
+    let ending = stack.deps.locks.guard("s").await;
+    // Its client knows nothing of held messages.
+    let clear = request("s", "/clear", Some("clear"), None);
+    Box::pin(handle_call(&stack.deps, clear)).await.unwrap();
+    ended_unseen(&stack).await;
+    let held = crate::held_queue::hold_at_boot(&stack.deps).await;
+    assert_eq!(held.unwrap().len(), 1);
+    drop(ending);
+    assert_eq!(queue(&stack).await, ["[a]", "clear"]);
+
+    write(&stack, "New topic", "b").await;
+
+    assert_eq!(transcript(&stack), ["old", "a"]);
+    assert_eq!(queue(&stack).await, ["clear", "b"]);
+}
+
+// Prevents: a sub-agent's queue that stands still for good, behind a `/clear` its chat
+// always refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_queue_takes_none() {
+    let stack = waiting(&[("before", "a")]).await;
+    stack.data.lock().unwrap().metadata = json!({ "parent_session_id": "p" });
+
+    let sent = request("s", "/clear", Some("clear"), None);
+    let sent = Box::pin(handle_call(&stack.deps, sent)).await.unwrap_err();
+    let edit = json!({ "session_id": "s", "entry_id": "e_idem_a", "message": "/clear" });
+    let edited = edit_queued(&stack.deps, serde_json::from_value(edit).unwrap()).await;
+
+    for error in [sent, edited.unwrap_err()] {
+        assert!(error.to_string().contains("not_clearable"), "{error}");
+    }
+    assert_eq!(queue(&stack).await, ["a"]);
+    assert_eq!(rows(&stack).await[0].alone, None);
+}
+
+// Prevents: a chat cleared after a Stop, by a `/clear` from another tab that was on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_sent_before_a_stop_that_comes_after_it_is_held() {
+    let stack = waiting(&[]).await;
+    let sent_at = stack.deps.cancels.tick(None);
+    let stop = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+    assert!(stop_and_hold(&stack.deps, stop).await.unwrap().held);
+
+    let late = request("s", "/clear", Some("clear"), None);
+    let late = clear(&stack.deps, late, None, false, Some(sent_at)).await;
+    assert_eq!(late.unwrap().queued, Some(true));
+    step(&stack, after_a_stop::FIRST).await;
+
+    assert_eq!(queue(&stack).await, ["[clear]"]);
+    assert!(!transcript(&stack).contains(&"clear".to_string()));
+}
+
+// Prevents: a notification behind a held `/clear` that nobody answers after Resume, because
+// the Stop before it counts for its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_follows_it_after_resume_gets_its_turn() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    let clear = rows(&stack).await.remove(0);
+    let note = QueuedMessage {
+        id: "note".into(),
+        entry_id: "note".into(),
+        message: AgentMessage::user_text("[notification] done"),
+        channel: Some(DeliveryChannel::Notification),
+        written_at: None,
+        alone: None,
+        queued_at: clear.queued_at + 1,
+        ..clear
+    };
+    crate::state::enqueue_message(&stack.deps.iii, &note, 1000)
+        .await
+        .unwrap();
+    assert!(after_a_stop::stop(&stack).await);
+    step(&stack, after_a_stop::FIRST).await;
+    assert_eq!(queue(&stack).await, ["[clear]", "[note]"]);
+
+    resumed(&stack).await;
+
+    let said = transcript(&stack);
+    assert_eq!(said[said.len() - 2..], ["clear", "note"], "{said:?}");
+    let next = turn(&stack).await;
+    assert_eq!(next.status, TurnStatus::Running);
+    assert!(!next.abort);
+}
+
+// Prevents: a fresh session that is given the answer to a question it never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cards_answer_goes_to_the_session_that_asked() {
+    for waits_for_a_function in [false, true] {
+        let stack = waiting(&[]).await;
+        if waits_for_a_function {
+            after_a_stop::waits_for_a_function(&stack).await;
+        }
+        write(&stack, "/clear", "clear").await;
+
+        let answer = json!({ "session_id": "s", "message": "Tree: Pear",
+            "idempotency_key": "ask:s/q1", "options": { "require_existing_session": true } });
+        let answer = serde_json::from_value(answer).unwrap();
+        Box::pin(handle_ask(&stack.deps, answer)).await.unwrap();
+
+        let is_answer = |id: &String| id.starts_with("ask");
+        if waits_for_a_function {
+            assert!(transcript(&stack).last().is_some_and(is_answer));
+            assert_eq!(queue(&stack).await, ["clear"]);
+        } else {
+            let queue = queue(&stack).await;
+            assert!(is_answer(&queue[0]) && queue[1..] == ["clear"], "{queue:?}");
+        }
+    }
+}

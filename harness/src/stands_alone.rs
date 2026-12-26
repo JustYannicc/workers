@@ -4,7 +4,8 @@
 //! everything else that waits. One that starts a fresh session ([`crate::fresh`]) can't:
 //! what stands before it belongs to the old session, what stands behind it to the new
 //! one. So no turn reads past it. When the turn before it has ended, the fresh session
-//! starts, and only then does the queue go on.
+//! starts, and only then does the queue go on. The answer to a card is for the session
+//! that asked, so it goes before ([`place_of_answer`]).
 //!
 //! It is held like any other message, and one held message before it is enough: the
 //! queue waits for the person as a whole. When a fresh session is refused (a card is
@@ -18,6 +19,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
 use crate::state::{QueuedMessage, claim_queued, delete_queued, enqueue_message, list_queued};
+use crate::types::message::AgentMessage;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Alone {
@@ -82,6 +84,35 @@ pub(crate) fn waits<'a>(
     })
 }
 
+/// The first message of the queue that stands alone, held or not. An unreadable queue
+/// answers none, as [`crate::held_queue::going_along`] does.
+async fn first(deps: &Deps, session_id: &str) -> Option<QueuedMessage> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = list_queued(&deps.iii, session_id, timeout).await.ok()?;
+    rows.into_iter().find(|row| row.alone.is_some())
+}
+
+/// Whether any message of the queue stands alone, held or not.
+pub(crate) fn is_among<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, bool> {
+    Box::pin(async move { first(deps, session_id).await.is_some() })
+}
+
+/// The place in the queue (`queued_at`) of the answer to a card: before the first message
+/// that stands alone, because it is for the session that asked. `None` for any other
+/// message, and when nothing stands alone.
+pub(crate) fn place_of_answer<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: Option<&'a str>,
+    message: &'a AgentMessage,
+) -> BoxFuture<'a, Option<i64>> {
+    Box::pin(async move {
+        let first = first(deps, session_id).await?;
+        let answers = crate::ask_store::is_answer(deps, session_id, entry_id, message).await;
+        answers.then_some(first.queued_at - 1)
+    })
+}
+
 /// Looks at the queue again once the step that runs is over: a turn that is just ending
 /// can have looked at it before the message was there. `foreign`: another harness runs
 /// the chat.
@@ -132,7 +163,7 @@ pub(crate) async fn begin(
     {
         drop(claimed);
         crate::held_queue::hold_from(deps, row).await?;
-        // A release stamps the person's message anew, so each try has its own number.
+        // A release stamps it anew, so each try has its own number.
         let attempt = row.written_at.unwrap_or(row.queued_at);
         crate::fresh::say_refused(deps, session_id, &row.entry_id, attempt, &error).await?;
         return Ok(false);

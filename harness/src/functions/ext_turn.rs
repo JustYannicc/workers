@@ -631,10 +631,9 @@ pub async fn send(
                 && deps.expected_held.came_before(session_id, written_at))
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
-    let behind_held = match last
-        .as_ref()
-        .filter(|_| written_at.is_some() && !own_worker)
-    {
+    // The person's own words, typed: what was held goes on with them.
+    let typed_at = written_at.filter(|_| !own_worker && options.voice.is_none());
+    let behind_held = match last.as_ref().filter(|_| typed_at.is_some()) {
         Some(record) => goes_behind_held(deps, record, &message).await,
         None => false,
     };
@@ -668,6 +667,14 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| ids::queued_entry_id(&id));
+            // Before the new one is there: it would pass them if the turn ended in between.
+            let released = match typed_at.filter(|_| !arrives_held) {
+                Some(at) => release_before(deps, last.as_ref(), &message, at).await?,
+                None => Vec::new(),
+            };
+            let place =
+                crate::stands_alone::place_of_answer(deps, &session_id, Some(&entry_id), &message)
+                    .await;
             let row = QueuedMessage {
                 alone: None,
                 id,
@@ -681,17 +688,28 @@ pub async fn send(
                 voice: None,
                 hold_on_restart: options.hold_on_restart,
                 held: arrives_held,
-                queued_at: AgentMessage::now_ms(),
+                queued_at: place.unwrap_or_else(AgentMessage::now_ms),
             };
-            crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+            let timeout = cfg.session_timeout_ms;
+            if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, timeout).await {
+                crate::held_queue::hold_again(deps, released).await;
+                return Err(error);
+            }
             // The Stop may have come while the row was written.
             if !arrives_held && expected_held(&session_id) {
-                crate::held_queue::hold_again(deps, vec![row.clone()]).await;
+                let mut late = released.clone();
+                late.push(row.clone());
+                crate::held_queue::hold_again(deps, late).await;
             }
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
-            if behind_alone {
+            if behind_held {
+                if let Err(error) = start_idle(deps, &session_id).await {
+                    tracing::warn!(%session_id, %error, "could not go on with the held messages");
+                    crate::held_queue::hold_again(deps, released).await;
+                }
+            } else if behind_alone {
                 crate::stands_alone::go_on_later(deps, &session_id, true);
             }
             let mut response = accepted(session_id.clone(), live_turn_id);
@@ -739,9 +757,35 @@ async fn is_behind_alone(deps: &Deps, last: Option<&ExtTurnRecord>) -> Result<bo
     }
 }
 
+/// Release what goes on with the person's `message`, written at `at`, which is about to
+/// wait in the queue of `last`'s session: all that is held when a turn runs, or when one of
+/// the queue stands alone. The rest follows the message ([`crate::held_queue::follow`]).
+async fn release_before(
+    deps: &Deps,
+    last: Option<&ExtTurnRecord>,
+    message: &AgentMessage,
+    at: i64,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let (Some(last), AgentMessage::User(user)) = (last, message) else {
+        return Ok(Vec::new());
+    };
+    let session_id = last.session_id.as_str();
+    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    if crate::held_queue::going_along(deps, session_id, &text)
+        .await
+        .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let runs = last.status == TurnStatus::Running;
+    if !runs && !crate::stands_alone::is_among(deps, session_id).await {
+        return Ok(Vec::new());
+    }
+    crate::held_queue::release_before(deps, session_id, at, None).await
+}
+
 /// Whether the person's `message` in the idle session of `last` belongs behind what is
-/// held there: so when one of that stands alone, as in iii's own loop.
-/// [`crate::held_queue::follow`] then starts the queue.
+/// held there: so when one of the queue stands alone, as in iii's own loop.
 async fn goes_behind_held(deps: &Deps, last: &ExtTurnRecord, message: &AgentMessage) -> bool {
     let AgentMessage::User(user) = message else {
         return false;
@@ -752,7 +796,7 @@ async fn goes_behind_held(deps: &Deps, last: &ExtTurnRecord, message: &AgentMess
     }
     let text = crate::types::content::ContentBlock::join_text(&user.content);
     let held = crate::held_queue::going_along(deps, &last.session_id, &text).await;
-    held.iter().any(|row| row.alone.is_some())
+    !held.is_empty() && crate::stands_alone::is_among(deps, &last.session_id).await
 }
 
 /// A notification (from an observer, or a harness notice) for a session
