@@ -67,6 +67,13 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
         ));
         asks.push_str(" owner { __typename id } defaultBranchRef { name }");
     }
+    if about == About::Asked {
+        // For the answer: which workflows were skipped.
+        item.push_str(&format!(
+            " commits(last: 1) {{ nodes {{ commit {{ oid {} }} }} }}",
+            checks::of_suites()
+        ));
+    }
     if about == About::Merge {
         asks.push_str(&format!(" autoMergeAllowed {}", owner::OF_OTHERS));
     }

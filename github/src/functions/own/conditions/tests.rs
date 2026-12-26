@@ -436,3 +436,19 @@ fn a_key_can_name_the_push() {
     let quiet = json!({ "${{ github.sha }}": "yes" });
     assert!(!asks(quiet, json!({ "runs-on": "ubuntu-latest" })));
 }
+
+#[test]
+fn a_workflow_of_the_same_repository_is_read_itself() {
+    for (uses, is_quiet) in [
+        ("./.github/workflows/b.yml", true),
+        ("$/.github/workflows/b.yml", true),
+        ("$/x/../.github/workflows/b.yml", true),
+        ("mira/tools/.github/workflows/b.yml@v1", false),
+        ("./../x/.github/workflows/b.yml", false),
+    ] {
+        let flow = format!("on: push\njobs: {{ a: {{ uses: {uses} }} }}");
+        let flow = serde_yaml_ng::from_str(&flow).unwrap();
+        let why = picks(&flow, "fix/it", Some("Fix it"), false);
+        assert_eq!(why.is_none(), is_quiet, "{uses}: {why:?}");
+    }
+}

@@ -16,6 +16,7 @@ use serde_yaml_ng::Value as Yaml;
 
 use super::super::super::line::Deploys;
 use super::super::branches::takes;
+use super::super::local::path_in;
 use super::super::skipped::never_runs;
 use super::super::workflows::{self, on};
 use super::around::Around;
@@ -255,7 +256,11 @@ pub(super) fn environment(
         let Some(called) = job.get("uses").and_then(Yaml::as_str) else {
             continue;
         };
-        let is = match called.strip_prefix("./.github/workflows/") {
+        let path = path_in(called).flatten();
+        let is = match path
+            .as_deref()
+            .and_then(|path| path.strip_prefix(".github/workflows/"))
+        {
             None => Is::Maybe,
             Some(called) => {
                 let at = flows.iter().position(|(file, _)| *file == called);
@@ -479,6 +484,18 @@ mod tests {
 
     #[test]
     fn a_job_in_another_file_counts() {
+        // As GitHub recommends it, too.
+        for at in ["./", "$/", "$/x/../"] {
+            let main = format!(
+                "name: Main\non: push\njobs: {{ a: {{ uses: {at}.github/workflows/x.yml }} }}"
+            );
+            for (job, wants) in [("environment: live", 1), ("runs-on: x", 0)] {
+                let called = format!("on: workflow_call\njobs: {{ a: {{ {job} }} }}");
+                let got = told(&[("a.yml", &main), ("x.yml", &called)], &["a"]);
+                assert_eq!(got.len(), wants, "{at} {job}");
+                assert!(got.iter().all(|(_, is_sure)| *is_sure), "{at}");
+            }
+        }
         let calls = |file: &str| {
             format!("name: Main\non: push\njobs: {{ a: {{ uses: ./.github/workflows/{file} }} }}")
         };

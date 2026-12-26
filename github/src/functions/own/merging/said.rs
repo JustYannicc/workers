@@ -204,10 +204,16 @@ pub(super) fn line(
         how.push_str(UNCHECKED);
         left -= long(UNCHECKED);
     }
-    let skipped = skipped(&heard.skipped);
-    if left >= long(&skipped) {
-        how.push_str(&skipped);
-        left -= long(&skipped);
+    // By their names, or that there was one.
+    let short = match heard.skipped.len() {
+        0 => "",
+        1 => ", a check was skipped",
+        _ => ", checks were skipped",
+    };
+    let ways = [skipped(&heard.skipped), short.to_string()];
+    if let Some(skipped) = ways.iter().find(|way| long(way) <= left) {
+        how.push_str(skipped);
+        left -= long(skipped);
     }
     let along = match keeps_commits || heard.queue == Some(true) {
         true => beside_it(heard.along.as_deref(), (of_along + left).min(60)),

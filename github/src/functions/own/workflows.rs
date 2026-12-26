@@ -9,6 +9,7 @@
 use serde_json::Value;
 use serde_yaml_ng::Value as Yaml;
 
+use super::local::is_unread;
 use super::{branches, conditions};
 
 /// What is asked of a commit: its workflows, and what tells "none" from "not
@@ -344,13 +345,7 @@ fn search(value: &Yaml) -> Option<&'static str> {
         }
         Yaml::Sequence(all) => all.iter().find_map(search),
         Yaml::Mapping(all) => all.iter().find_map(|(key, value)| {
-            let elsewhere = key == "uses"
-                && value.as_str().is_some_and(|used| {
-                    let is_workflow = used.contains(".github/workflows/");
-                    // Those of this folder are read themselves.
-                    is_workflow != used.starts_with("./")
-                });
-            if elsewhere {
+            if key == "uses" && value.as_str().is_some_and(is_unread) {
                 return Some("runs a file that is not read here");
             }
             search(key).or_else(|| search(value))
@@ -396,6 +391,8 @@ mod tests {
             "'on': { issues: { types: [opened, closed] } }",
             "on: { pull_request: }",
             "on: push\njobs: { a: { uses: ./.github/workflows/b.yml } }",
+            "on: push\njobs: { a: { uses: $/.github/workflows/b.yml } }",
+            "on: push\njobs: { a: { steps: [{ uses: actions/checkout@v5 }] } }",
         ] {
             assert_eq!(looks(quiet, &LABELS, None), None, "{quiet}");
         }
@@ -431,6 +428,14 @@ mod tests {
             ),
             (
                 "on: push\njobs: { a: { steps: [{ uses: ./.github/actions/a }] } }",
+                "runs a file that is not read here",
+            ),
+            (
+                "on: push\njobs: { a: { steps: [{ uses: $/.github/actions/a }] } }",
+                "runs a file that is not read here",
+            ),
+            (
+                "on: push\njobs: { a: { steps: [{ uses: ./../a }] } }",
                 "runs a file that is not read here",
             ),
             ("jobs: {}", "does not say what starts it"),

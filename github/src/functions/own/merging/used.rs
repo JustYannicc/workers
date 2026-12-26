@@ -5,6 +5,7 @@
 
 use serde_yaml_ng::Value as Yaml;
 
+use super::super::local::in_order;
 use super::super::workflows;
 use super::around::Around;
 use super::edits::runs;
@@ -90,17 +91,7 @@ fn path_of(folder: &str, path: &str) -> Option<String> {
     if folder.contains('$') || path.starts_with('/') {
         return None;
     }
-    let mut parts: Vec<&str> = Vec::new();
-    for part in folder.split('/').chain(path.split('/')) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    in_order([folder, path]).filter(|path| !path.is_empty())
 }
 
 #[cfg(test)]

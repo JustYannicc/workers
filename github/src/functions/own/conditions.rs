@@ -8,6 +8,8 @@
 
 use serde_yaml_ng::Value as Yaml;
 
+use super::local::is_workflow_elsewhere;
+
 const MESSAGE: &str = "github.event.head_commit.message";
 const DEFAULT: &str = "github.event.repository.default_branch";
 const BRANCHES: [&str; 4] = [
@@ -75,8 +77,7 @@ pub(super) fn picks(
     find(workflow, &mut |key, value| {
         used.extend(value.as_str().filter(|_| key == "uses"));
     });
-    let is_elsewhere = |used: &str| used.contains(".github/workflows/") && !used.starts_with("./");
-    let is_there = used.into_iter().any(is_elsewhere);
+    let is_there = used.into_iter().any(is_workflow_elsewhere);
     is_there.then_some("runs a workflow that is not read here")
 }
 

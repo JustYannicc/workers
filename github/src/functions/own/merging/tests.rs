@@ -1430,6 +1430,22 @@ fn a_workflow_that_was_skipped_as_a_whole_is_said() {
         "{said}"
     );
     assert_eq!(sets_off(&one).unwrap(), "\"ci.yml\" was skipped");
+    // Without a name where there is no room for it.
+    let repo = format!("a/{}", "r".repeat(82));
+    let tight = call(json!({ "repo": repo, "number": 12345, "head_sha": HEAD, "base": "main" }));
+    for (files, short) in [
+        (
+            &["a-very-long-name-of-a-workflow-that-checks-each-one-of-them-all.yml"][..],
+            ", a check was skipped",
+        ),
+        (
+            &["a-very-long-name-of-a-workflow.yml", "and-another-one.yml"],
+            ", checks were skipped",
+        ),
+    ] {
+        let said = line(&tight, &heard(files), Some(false), Which::Any).unwrap();
+        assert!(said.contains(short), "{said}");
+    }
     let two = sets_off(&heard(&["a.yml", "b.yml"])).unwrap();
     assert_eq!(two, "\"a.yml\", \"b.yml\" were skipped");
 }

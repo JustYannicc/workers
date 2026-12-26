@@ -7,7 +7,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       ... on Issue { title repository { id nameWithOwner } }
       ... on PullRequest {
         title repository { id nameWithOwner } state isDraft headRefOid headRefName baseRefName mergeStateStatus isMergeQueueEnabled
-        body closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } } stack { id }
+        body closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } } stack { id } commits(last: 1) { nodes { commit { oid checkSuites(first: 100) { totalCount pageInfo { endCursor } nodes { id status conclusion app { databaseId } branch { name } workflowRun { event file { path } } checkRuns { totalCount } } } } } }
       }
     }
   }

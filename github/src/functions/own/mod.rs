@@ -17,6 +17,7 @@
 mod branches;
 mod calls;
 mod conditions;
+mod local;
 mod memory;
 mod merging;
 mod skipped;
@@ -929,23 +930,29 @@ async fn describe<W: Write>(iii: &IIIClient, cfg: &Config, held: Held) -> (Strin
     };
     let said = says(&call);
     let to = call.repo().clone();
-    if row.is_refused() {
-        let refused = tokio::time::timeout(within, rules::refused_by_name(iii, &to));
-        if let Some(why) = refused.await.ok().flatten() {
-            let line = format!(
-                "GitHub: {}. {why} It is refused, whatever you answer.",
-                row.any
-            );
-            return (line, false);
+    let refused = async {
+        if !row.is_refused() {
+            return None;
         }
-    }
+        let refused = tokio::time::timeout(within, rules::refused_by_name(iii, &to));
+        refused.await.ok().flatten()
+    };
     let needs = call.needs();
     let bots = async {
         needs.bot?;
         let bots = tokio::time::timeout(within, rules::bots_by_name(iii, &to)).await;
         bots.ok()?
     };
-    let (mut heard, bots) = tokio::join!(hear(cfg, &to, row.id, &needs, within), bots);
+    // The gate waits once, and not for one after the other.
+    let hears = hear(cfg, &to, row.id, &needs, within);
+    let (mut heard, bots, refused) = tokio::join!(hears, bots, refused);
+    if let Some(why) = refused {
+        let line = format!(
+            "GitHub: {}. {why} It is refused, whatever you answer.",
+            row.any
+        );
+        return (line, false);
+    }
     let told = needs.bot;
     heard.bot = told.and_then(|told| told.tells(bots.as_deref(), heard.labels.as_deref()));
     let changes_workflows = row.id == commits::COMMIT_ID && needs.asks.is_some();

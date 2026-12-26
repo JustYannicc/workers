@@ -35,6 +35,11 @@ pub(super) fn of_commit() -> String {
     )
 }
 
+/// Its suites alone.
+pub(super) fn of_suites() -> String {
+    format!("checkSuites(first: 100) {SUITES}")
+}
+
 /// Where the two lists are in a commit, and what asks for more of each.
 fn lists() -> [(&'static str, String); 2] {
     [

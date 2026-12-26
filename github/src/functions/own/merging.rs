@@ -331,9 +331,10 @@ async fn merge(
         }
         let looks = around::look(cfg, to, call.number);
         let most = if asked { AROUND } else { RESTS };
-        let looked = tokio::time::timeout(most, looks).await;
+        let looks = tokio::time::timeout(most, looks);
+        let listed = tokio::time::timeout(AROUND, rules::deploys(iii, to));
+        let (looked, listed) = tokio::join!(looks, listed);
         let around = looked.ok().and_then(Result::ok);
-        let listed = tokio::time::timeout(AROUND, rules::deploys(iii, to)).await;
         let listed = listed.ok().flatten();
         let deploys = deploys::look(cfg, to, around.as_ref(), listed, AROUND).await;
         (around, Some(deploys))
@@ -484,8 +485,10 @@ async fn hear(
     };
     let around = async {
         let look = around::look(cfg, to, call.number);
-        let around = tokio::time::timeout_at(until, look).await.ok()?.ok()?;
-        let listed = tokio::time::timeout_at(until, rules::deploys(iii, to)).await;
+        let look = tokio::time::timeout_at(until, look);
+        let listed = tokio::time::timeout_at(until, rules::deploys(iii, to));
+        let (around, listed) = tokio::join!(look, listed);
+        let around = around.ok()?.ok()?;
         let listed = listed.ok().flatten();
         let left = until.saturating_duration_since(tokio::time::Instant::now());
         let deploys = deploys::look(cfg, to, Some(&around), listed, left).await;

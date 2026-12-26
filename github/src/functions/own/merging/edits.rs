@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_yaml_ng::Value as Yaml;
 
 use super::super::super::line::quoted;
+use super::super::local::{is_workflow_elsewhere, path_in};
 use super::super::workflows;
 use super::around::Around;
 
@@ -25,6 +26,8 @@ pub(super) struct Runs {
     /// Their folders, from the root.
     actions: Vec<String>,
     is_unread: bool,
+    /// It runs a workflow of another repository, which can run an action of this one.
+    is_elsewhere: bool,
 }
 
 /// Why a person is asked: none when it changes none of these.
@@ -94,7 +97,8 @@ fn is_manifest(path: &str) -> bool {
 fn is_in_action(path: &str, runs: &Runs) -> bool {
     let is_in = |folder: &String| {
         let rest = path.strip_prefix(folder.as_str());
-        !folder.is_empty() && rest.is_some_and(|rest| rest.starts_with('/'))
+        // The folder itself is a link, or a repository of its own.
+        !folder.is_empty() && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
     !runs.actions.is_empty()
         && (is_manifest(path) || path.starts_with(ACTIONS) || runs.actions.iter().any(is_in))
@@ -106,13 +110,15 @@ fn may_change(around: &Around, runs: &Runs) -> bool {
     let github = |commit: &Value| commit["github"]["oid"].as_str().map(str::to_string);
     let (now, there) = (github(around.newest()), github(around.into()));
     let is_same = now.is_some() && now == there && runs.actions.iter().all(is_here);
-    let is_open = runs.is_unread || !runs.actions.is_empty();
+    let is_open = runs.is_unread || runs.is_elsewhere || !runs.actions.is_empty();
     match around.are_all {
         _ if is_same || !is_open => false,
         false => true,
         true => {
             let counts = |path: &String| path.starts_with(".github/") || is_manifest(path);
-            runs.is_unread && around.names().any(counts)
+            let is_action = |path: &String| path.starts_with(ACTIONS);
+            (runs.is_unread && around.names().any(counts))
+                || (runs.is_elsewhere && around.names().any(is_action))
         }
     }
 }
@@ -134,12 +140,17 @@ pub(super) fn runs(file: &str, flows: &Flows) -> Runs {
         };
         for used in uses(flow) {
             // What another repository has is not changed here.
-            let Some(path) = used.strip_prefix("./") else {
+            found.is_elsewhere |= is_workflow_elsewhere(used);
+            let Some(path) = path_in(used) else {
                 continue;
             };
-            match path.strip_prefix(WORKFLOWS) {
-                Some(other) => open.push(other.to_string()),
-                None => found.actions.push(path.trim_matches('/').to_string()),
+            match path
+                .as_deref()
+                .map(|path| (path, path.strip_prefix(WORKFLOWS)))
+            {
+                Some((_, Some(other))) => open.push(other.to_string()),
+                Some((folder, None)) => found.actions.push(folder.to_string()),
+                None => found.is_unread = true,
             }
         }
         seen.push(one);
@@ -265,6 +276,45 @@ mod tests {
         let root = [("ci.yml", "on: push\njobs: { a: { steps: [{ uses: ./ }] } }")];
         assert_eq!(of(&root, &root, &["src/index.js"]), None);
         says(of(&root, &root, &["action.yml"]), "\"action.yml\"");
+    }
+
+    /// Both ways to name what is in the same repository.
+    #[test]
+    fn a_reference_to_the_repository_itself_counts() {
+        let flow = |uses: &str| format!("on: pull_request\njobs: {{ a: {{ uses: {uses} }} }}");
+        let step = |on: &str, uses: &str| {
+            format!("on: {on}\njobs: {{ a: {{ steps: [{{ uses: {uses} }}] }} }}")
+        };
+        for at in ["./", "$/", "$//", "$/x/../"] {
+            // A workflow, an action, and one behind the other.
+            let test = flow(&format!("{at}.github/workflows/test.yml"));
+            let lint = step("pull_request", &format!("{at}tools/lint"));
+            let called = step("workflow_call", &format!("{at}tools/deep"));
+            let plain = "on: workflow_call\njobs: {}";
+            for (ci, called, path) in [
+                (&test, plain, ".github/workflows/test.yml"),
+                (&lint, plain, "tools/lint/index.js"),
+                (&test, called.as_str(), "tools/deep/index.js"),
+                // The folder can be a link itself.
+                (&lint, plain, "tools/lint"),
+            ] {
+                let all = [("ci.yml", ci.as_str()), ("test.yml", called)];
+                says(of(&all, &all, &[path]), "\"ci.yml\" runs to check it");
+                assert_eq!(of(&all, &all, &["tools/linter.js"]), None, "{at}");
+            }
+        }
+        // One that leads out of the repository: nobody can tell what it is.
+        let out = step("pull_request", "$/../x");
+        let all = [("ci.yml", out.as_str())];
+        says(of(&all, &all, &[".github/x.sh"]), "may change what");
+        // A workflow of another repository can run an action of this one.
+        let away = flow("mira/tools/.github/workflows/x.yml@v1");
+        let all = [("ci.yml", away.as_str())];
+        says(
+            of(&all, &all, &[".github/actions/x/run.sh"]),
+            "may change what",
+        );
+        assert_eq!(of(&all, &all, &[".github/dependabot.yml"]), None);
     }
 
     #[test]

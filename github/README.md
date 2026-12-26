@@ -383,7 +383,9 @@ of `refuse` says nothing, neither function merges anything (`rules_unreadable`).
 The list `merge` of earlier versions is not read any more: while it is there, the
 worker says so once in its log.
 
-All of this has to hold, looked at right before the merge. What GitHub does not
+All of this has to hold, looked at shortly before the merge: its state, its newest
+commit and the checks once more right before it, and who can write there, its title
+and what it closes some seconds earlier. What GitHub does not
 say counts as missing:
 
 - The repository is the signed-in account's alone. The pull request is its own too,
@@ -402,7 +404,8 @@ say counts as missing:
   that is missing, for example after `[skip ci]` in a message. The error names its
   file. A run by `pull_request_target`, which takes the code of the default branch,
   says nothing about a `push` or a `pull_request` of the same file. One that was
-  skipped by its own `if:` has run, and that is said. One that starts only when a
+  skipped by its own `if:` has run. That is said, but not of one whose name or
+  environment sounds like a deploy, a preview or a clean-up. One that starts only when a
   pull request is opened (`types: [opened]`) says nothing about a later commit: it
   can be the one that passed, and is not missed.
 - Those checks are its own: the branch never had another pull request, and this one
@@ -410,7 +413,11 @@ say counts as missing:
 - It was opened, opened again or made ready for review more than a minute ago.
 - **It changes no workflow that checks it.** One that changes, renames or deletes
   such a workflow of the branch it goes into asks, and so does one that changes a
-  workflow or an action of the same repository which that one runs. A first
+  workflow or an action of the same repository which that one runs (`./` or `$/`).
+  To an action belong all files in its folder, of one in the root its manifest alone,
+  and to each of them every manifest and all under `.github/actions/`, which it can
+  run in turn. While it runs a workflow of another repository, a change under
+  `.github/actions/` asks too. A first
   `ci.yml`, and any other change under `.github`, asks nobody.
 - **Where no workflow listens to it, no check is needed,** nor does it matter then
   where it was sent before. The worker reads the workflows at its newest commit, at the
@@ -551,7 +558,7 @@ there.
 | Function | Runs without a question |
 |---|---|
 | `github::branch::create` | in the account's own repositories. From a commit id only when that commit is in the history of the default branch: GitHub also finds those of a stranger's fork |
-| `github::commit::create` | in its own, but for any path under `.github/`. A pull request elsewhere that comes from the branch asks when it goes into a repository on one of the lists |
+| `github::commit::create` | in its own, but for any path under `.github/`, and by where the pull requests of the branch go, as above |
 | `github::pr::edit` | in its own, and on a pull request it opened elsewhere. Takes no labels |
 | `github::pr::label`, `github::issue::label` | in its own |
 | `github::pr::disable-auto-merge`, `github::run::cancel` | in its own |
@@ -672,12 +679,12 @@ approval gate is in between.
   `github::api`, `github::exec`,
   `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
   `github::setup::*` and `github::webhooks::*`.
-- Of these `github::pr::revert` opens nothing in a repository on `refuse`. The lists
-  don't count for the others, nor `ask` for this one.
+- Of these `github::pr::revert` opens nothing in a repository on `refuse`. For the
+  others the lists don't count, and for this one `ask` doesn't.
 - Not said of a merge: workflows that listen to an issue which it closes, and those of
   `closed` for the pull requests that are merged along, by the files of these.
 - **A commit can change a script that a workflow runs,** and the worker does not
-  look for that. Only `.github/` asks, and with a merge it is said. What a merge
+  look for that. Only a commit under `.github/` asks. What a merge
   brings runs in later workflows.
 - The scripts that the CI runs are part of the pull request, and nobody looks at
   whether they still test anything.

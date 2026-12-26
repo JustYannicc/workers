@@ -365,7 +365,12 @@ async fn another_workflow_is_no_stand_in_for_the_one_that_never_ran() {
     let done = day
         .tried(&start, with(target, json!([])), OPEN, &call)
         .await;
-    // It ran, and did nothing: that is said.
+    // It ran, and did nothing: that is said, also after a yes.
+    assert_eq!(done.0.unwrap()["sets_off"], "\"ci.yml\" was skipped");
+    let asked = read_as(json!({}));
+    let done = day
+        .tried(&start, with(target, json!([])), ANY, &asked)
+        .await;
     assert_eq!(done.0.unwrap()["sets_off"], "\"ci.yml\" was skipped");
     for (event, never, words) in [
         (target, json!(["ci.yml"]), "has no run of its newest commit"),
