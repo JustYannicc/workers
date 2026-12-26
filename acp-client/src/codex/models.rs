@@ -14,9 +14,15 @@ const MAX_PAGES: usize = 20;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
+    /// What a chat's options name it by, as Codex's ACP adapter does; empty
+    /// for one that has only its `model`.
+    #[serde(default)]
+    id: String,
     /// What a turn names; `id` can differ from it.
     pub model: String,
     pub display_name: String,
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub is_default: bool,
     #[serde(default)]
@@ -54,6 +60,13 @@ pub struct Speed {
 }
 
 impl Model {
+    pub fn id(&self) -> &str {
+        match self.id.is_empty() {
+            true => &self.model,
+            false => &self.id,
+        }
+    }
+
     pub fn takes_images(&self) -> bool {
         self.input_modalities.iter().any(|kind| kind == "image")
     }
@@ -159,6 +172,39 @@ pub(super) mod tests {
         // Another model has fewer.
         let last = models.last().unwrap();
         assert_eq!((last.model.as_str(), last.efforts.len()), ("gpt-5.5", 4));
+    }
+
+    /// A newer Codex brings new ones, as it brought `persistent`.
+    #[tokio::test]
+    async fn efforts_this_worker_does_not_know_stay_with_their_words_and_their_place() {
+        let effort = |name: &str, says: &str| json!({"reasoningEffort": name, "description": says});
+        let row = json!({
+            "model": "m", "displayName": "M", "defaultReasoningEffort": "galactic",
+            "supportedReasoningEfforts": [
+                effort("ultra", "Delegates"),
+                effort("galactic", "Not made yet"),
+                effort("low", "Quick"),
+            ],
+        });
+        let (models, _) = listed(vec![json!({"data": [row]})]).await;
+        let efforts: Vec<(&str, &str)> = (models[0].efforts.iter())
+            .map(|effort| {
+                (
+                    effort.reasoning_effort.as_str(),
+                    effort.description.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                ("ultra", "Delegates"),
+                ("galactic", "Not made yet"),
+                ("low", "Quick")
+            ]
+        );
+        let default = models[0].default_reasoning_effort.as_deref();
+        assert_eq!(default, Some("galactic"));
     }
 
     #[tokio::test]

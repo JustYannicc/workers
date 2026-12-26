@@ -74,7 +74,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "auto_allow": "chat",
   "auto_detect": true,
   "login_shell_path": true,
-  "protocol_v2": true
+  "protocol_v2": true,
+  "codex_app_server": false
 }
 ```
 
@@ -96,6 +97,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` speaks version 1 with every agent. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
+| `codex_app_server` | `true` runs the turns of the built-in `codex` through Codex's own app server; see [Codex without the adapter](#codex-without-the-adapter). Default `false`. A value that is not `true` or `false` reads as `false`. |
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on (and, for the built-in `codex`, `CODEX_CONFIG`: see [Codex](#codex)), and, in a conversation's process, `III_SESSION_ID` and `III_HARNESS_ID` (see [iii functions for the agent](#iii-functions-for-the-agent)). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
@@ -365,6 +367,22 @@ Its key `codex` is a [built-in](#built-in-agents): with `codex-acp` on the agent
 - **Codex's accounts.** The built-in `codex` describes `account_family: "codex"`, so the harness gives each of its turns a Codex account: the conversation's choice, else its project's pin, else the default account, as it does for Claude Code. The worker that holds the Codex accounts, provider-openai-codex, names the account's folder (`provider::openai-codex::accounts::home`), and Codex starts with it as its `CODEX_HOME`, over the entry's own. Another account is another Codex process. Codex keeps a session in the folder it ran in and finds none of another's (measured with Codex 0.172: `no rollout found for thread id`), so a conversation that moves to another account starts a new agent session there, which gets the earlier messages as text, and a notice says so; nothing of one account's sessions is copied into another's, where it would count as that account's usage. The account the process runs on is written to the conversation as `metadata.account_in_use` (`session::patch-meta`, `touch: false`), as provider-claude-code does for Claude Code: on Codex's own folder that is the built-in account (`default`), never `global`, so nobody reads the default's name over a Codex on its own sign-in; it is removed only when the entry's own `env` names a `CODEX_HOME`, and when your own `codex` entry takes the built-in's place. Writes land in order: a late one never names the account of a process already replaced. A chosen account whose folder can't be named (gone, its worker refusing or too old) fails the turn in words, and never runs on `~/.codex` instead. The default account runs as before, on Codex's own folder, when the harness found no worker holding the Codex accounts (`account.source: "fallback"`, with its `why`) or provider-openai-codex is too old to name folders, and a notice says so in the conversation; when the harness gave it another account, the turn's reports say which one it ran on (`account {id, why}`), so the harness records that one. A worker that doesn't answer in 5 seconds fails the turn with "Codex's accounts didn't answer in time. Try again." and `failure {code: "harness.accounts_unavailable", retryable: true}`. An added account that isn't signed in fails the turn with that account's name, and leaves Codex's own state as it is; a turn that works on an added account doesn't mark Codex's own sign-in as working either. A turn from an older harness, or with no worker holding the Codex accounts, runs as before. Your own `codex` entry runs on its own `env`, never on an account.
 
 Continuing a session was run live through the built-in entry on ACP version 1 (adapter 2.13.0, sessions made by Codex CLI 0.174): a session from `codex exec` and one from the interactive CLI each answered from what they remembered while their own history file grew; with the session open in the interactive CLI the turn failed with Codex's sentence and kept the session; a second chat for the same session was refused; an archived session got a new session with the notice. Sub-agents were run live as an own entry (see **Which agents** under [Sub-agents](#sub-agents)). The rest of this section comes from the adapter's package and the fake agent's tests.
+
+### Codex without the adapter
+
+With `"codex_app_server": true`, a turn of the built-in `codex` runs the Codex CLI on the agent PATH itself (`codex app-server`) in place of the adapter. It takes Codex 0.156.0 or newer; with an older one, one that doesn't start, or none, the adapter runs the turn as before. A chat keeps its Codex thread either way, so the setting can be switched on and off at any time: it counts from the chat's next message. The chat's permission mode, a picked mode, model and effort, the cards and Stop work as with the adapter. What is different:
+
+- **Every effort and speed** Codex lists for a model can be picked.
+- **A card has the choice for commands that start alike.** A card shows four choices. When Codex offers more, "No, and tell Codex what to do differently" goes first, which does what Stop does; of a question about a host one of each kind stays. Access that a card can't show whole, such as a long list of folders, isn't asked for: Codex is told no, and a notice says so. A long command is asked, with a note that the chat shows all of it.
+- **The lines of a file change** show in the chat, also while a card asks about it.
+- **Stop ends the commands Codex left running,** not only the turn.
+- **A command's whole output** is in the transcript once it ended. While it runs, Codex can miss the first of it.
+- **Each turn is told what it may do.** Your own `sandbox_workspace_write` settings count, `network_access` among them: with that on, Codex uses the network without asking in Workspace access and Auto review.
+- **A chat starts as your own Codex settings have it:** in Auto review only when Codex lets a model approve there, else in Workspace access, or in Read-only when you set that. An `approval_policy` of `untrusted` stays in the modes that ask you.
+- **An archived thread** is taken out of the archive and goes on.
+- **A long sleep** Codex announces doesn't count as silence for `turn_idle_timeout_s`.
+
+Not there yet, so leave the setting off if you need it: Codex's own questions with choices and those of an MCP server (they are told no, and a notice says so), sub-agents in chats of their own and what they ask (told no as well), and Codex's slash commands. The probe, the sign-in, the list of sessions and the copy of a session's earlier messages still go through the adapter, so it has to be installed or run through `npx`.
 
 ### ACP version 2
 

@@ -299,6 +299,11 @@ pub(super) mod tests {
             serde_json::from_str(&line).unwrap()
         }
 
+        /// Waits for the end of this worker's messages.
+        pub(crate) async fn gone(&mut self) {
+            while let Ok(Some(_)) = self.lines.next_line().await {}
+        }
+
         pub(crate) async fn write(&mut self, text: &str) {
             self.out.write_all(text.as_bytes()).await.unwrap();
         }

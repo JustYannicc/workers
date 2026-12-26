@@ -33,6 +33,10 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// The program that speaks Codex's own app server, which can run the
+    /// agent's turns in place of its ACP adapter (the setting
+    /// `codex_app_server`).
+    pub app_server: Option<&'static str>,
 }
 
 /// The variable that names an account's folder, by family.
@@ -179,6 +183,13 @@ pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.moves_sessions)
 }
 
+/// The program of the app server that can run `entry`'s turns, when `entry` is
+/// the built-in of a row that has one.
+pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.and_then(|r| r.app_server)
+}
+
 /// The command line a built-in runs, with its arguments; for an entry of the
 /// person's the command alone, as its arguments may hold a secret.
 pub fn command_line(entry: &AgentEntry) -> String {
@@ -215,6 +226,7 @@ pub const BUILTINS: &[Builtin] = &[
         protocol: 2,
         moves_sessions: true,
         account_family: Some(CODEX_FAMILY),
+        app_server: Some("codex"),
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
@@ -279,6 +291,7 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        app_server: None,
     }
 }
 
@@ -582,6 +595,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            app_server: None,
         },
         Builtin {
             key: "k2",
@@ -593,6 +607,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            app_server: None,
         },
     ];
 
@@ -714,6 +729,7 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    app_server: row.app_server,
                 }
             );
         }
@@ -831,6 +847,7 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    app_server: None,
                 })
                 .collect()
         };
