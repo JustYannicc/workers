@@ -531,7 +531,7 @@ pub struct ProjectsStore {
 impl ProjectsStore {
     /// Held while a project's scripts are written and the yes to the changed
     /// ones is dropped, and while a yes is stored, so that none of them sees
-    /// another half done ([`crate::confirmed_scripts`]).
+    /// another half done in this harness ([`crate::confirmed_scripts`]).
     pub(crate) async fn hold_scripts(&self) -> MutexGuard<'_, ()> {
         self.scripts.lock().await
     }
