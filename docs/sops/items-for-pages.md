@@ -68,6 +68,11 @@ Request: `{ kind, sources?, places?, mine?, state?, filters?, search?, view?, so
   things.
 - `filters` takes `author`, `assignee`, `reviewer`, `labels`, `not_labels`,
   `draft`, `review` and `checks`. `sources` names those that a source has.
+- `places` are scopes, each with or without its host before it:
+  `github.com/acme/shop`. One without a host is on the worker's own host, if it
+  has one, or on the only one that is connected. Where that isn't clear, or the
+  host isn't connected, it is a problem and no host is asked for it: one service
+  must not learn a name from another.
 - `sort` is `updated` (the default), `created` or `oldest`. `limit` is 50 when
   omitted and 100 at most.
 

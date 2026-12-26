@@ -61,7 +61,7 @@
         "$ref": "#/definitions/Kind"
       },
       "places": {
-        "description": "For the filters of a list of these repositories, \"owner/name\", 10 at most. One on another host than gh's own is \"host/owner/name\".",
+        "description": "For the filters of a list of these repositories, \"owner/name\" or \"host/owner/name\", 10 at most. One without a host is on gh's own.",
         "items": {
           "type": "string"
         },

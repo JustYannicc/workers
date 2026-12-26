@@ -243,7 +243,7 @@
         "description": "What concerns the signed-in account."
       },
       "places": {
-        "description": "Only these repositories, \"owner/name\", 100 at most. One on another host than gh's own is \"host/owner/name\", or its host is the one source. Without `places` and `mine` it is what concerns the account: `mine: any`.",
+        "description": "Only these repositories, \"owner/name\" or \"host/owner/name\", 100 at most. One without a host is on gh's own, or on that of the one source. Without `places` and `mine` it is what concerns the account: `mine: any`.",
         "items": {
           "type": "string"
         },

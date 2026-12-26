@@ -18,7 +18,7 @@ use crate::repo;
 const READ_BYTES: usize = 24 * 1024 * 1024;
 
 /// The parts of a repository that a read was asked about. It is only made
-/// from a [`repo::Repo`], which was checked.
+/// from a [`repo::Repo`] or a [`repo::Place`], which were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repo {
     pub host: Option<String>,
@@ -28,16 +28,25 @@ pub(crate) struct Repo {
 
 impl From<&repo::Repo> for Repo {
     fn from(checked: &repo::Repo) -> Self {
-        let (host, owner, name) = checked.parts();
+        Self::of_parts(checked.parts())
+    }
+}
+
+impl Repo {
+    /// Its host may be gh's own, which gh is not to be told: `chosen` of the
+    /// lists takes it out.
+    pub fn of_place(checked: &repo::Place) -> Self {
+        Self::of_parts(checked.parts())
+    }
+
+    fn of_parts((host, owner, name): (Option<&str>, &str, &str)) -> Self {
         Self {
             host: host.map(str::to_string),
             owner: owner.to_string(),
             name: name.to_string(),
         }
     }
-}
 
-impl Repo {
     /// `owner/name`, as the answers write it, with the host of an Enterprise
     /// one so that the name can be sent back.
     pub fn full(&self) -> String {

@@ -183,7 +183,10 @@ impl Host {
 /// gh's own from saying its name. Without it an address on it fits no host.
 pub(super) async fn hosts(cfg: &Config) -> (Vec<Host>, Option<Error>) {
     let (own, unnamed) = match me(cfg, None).await {
-        Ok(me) => (Some(me.host.clone()), None),
+        Ok(me) => {
+            crate::repo::own_host(&me.host);
+            (Some(me.host.clone()), None)
+        }
         Err(e) => (None, Some(e)),
     };
     let mut all = vec![Host {

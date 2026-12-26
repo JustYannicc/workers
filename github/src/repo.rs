@@ -29,6 +29,14 @@ use serde::Deserialize;
 /// it is read, before its handler has the configuration.
 static ALLOWED: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
+/// What gh's own host is called, once its answer said so.
+static OWN: RwLock<Option<String>> = RwLock::new(None);
+
+/// Called when gh's own host said what it is called.
+pub(crate) fn own_host(name: &str) {
+    *OWN.write().unwrap_or_else(PoisonError::into_inner) = Some(name.to_string());
+}
+
 /// Called with each configuration that is put in force. An entry that is no
 /// host lets nothing in; to refuse the whole configuration for it would run gh
 /// with the defaults, and so maybe with another sign-in.
@@ -96,6 +104,23 @@ checked! {
 }
 
 checked! {
+    /// A repository in `places` of a read: as a [`Repo`], or with the host gh
+    /// itself uses, as the rows of a list name it. A page sends every service
+    /// its places that way. It is no [`Repo`], so gh is never handed one: a
+    /// read takes it to the host it belongs to, of those it has.
+    Place,
+    |text| {
+        let mut hosts = ALLOWED.read().unwrap_or_else(PoisonError::into_inner).clone();
+        hosts.push("github.com".into());
+        hosts.extend(OWN.read().unwrap_or_else(PoisonError::into_inner).clone());
+        is_repo(text, &hosts)
+    },
+    "a place must be \"owner/name\", also with the host gh is signed in to before it; for \
+     one on another host, a person lists that host in allowed_hosts of the github \
+     configuration"
+}
+
+checked! {
     /// Whose repositories to list: a login, or `@me`.
     Owner,
     |text| text == "@me" || is_name(text),
@@ -130,11 +155,22 @@ checked! {
 impl Repo {
     /// Host (only when the call named one), owner and name.
     pub fn parts(&self) -> (Option<&str>, &str, &str) {
-        let mut parts = self.0.rsplitn(3, '/');
-        let name = parts.next().unwrap_or_default();
-        let owner = parts.next().unwrap_or_default();
-        (parts.next(), owner, name)
+        parts(&self.0)
     }
+}
+
+impl Place {
+    /// As [`Repo::parts`].
+    pub fn parts(&self) -> (Option<&str>, &str, &str) {
+        parts(&self.0)
+    }
+}
+
+fn parts(checked: &str) -> (Option<&str>, &str, &str) {
+    let mut parts = checked.rsplitn(3, '/');
+    let name = parts.next().unwrap_or_default();
+    let owner = parts.next().unwrap_or_default();
+    (parts.next(), owner, name)
 }
 
 /// The name of an account or of a repository on GitHub, which is also safe as
@@ -253,6 +289,32 @@ mod tests {
                 "{odd}"
             );
             assert!(!is_repo(&format!("{odd}/o/r"), &[odd.to_string()]), "{odd}");
+        }
+    }
+
+    /// The lists look which host it is on; here nothing else gets as far.
+    #[test]
+    fn a_place_can_name_the_host_of_gh_itself() {
+        for text in ["o/r", "github.com/o/r", "GitHub.com/o/r"] {
+            assert_eq!(text.parse::<Place>().unwrap().as_str(), text);
+        }
+        assert!("github.com/o/r".parse::<Repo>().is_err());
+        for text in [
+            "stranger.example/o/r",
+            "github.com.stranger.example/o/r",
+            "github.com:444/o/r",
+            "https://github.com/o/r",
+            "github.com/o/..",
+            "github.com/o",
+            "o/r?x=",
+            "",
+        ] {
+            let refusal = text.parse::<Place>().err();
+            if text == "github.com/o" {
+                assert!(refusal.is_none(), "an owner may be called that");
+            } else {
+                assert!(refusal.unwrap().contains("allowed_hosts"), "{text}");
+            }
         }
     }
 

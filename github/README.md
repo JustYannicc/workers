@@ -963,6 +963,9 @@ const list = await iii.call('github::items::list', {
   `unsupported`, and then there are no items.
 - Up to 100 repositories are one request. One that was renamed has its rows
   under the old name too.
+- A place is `owner/name` or, as a page over several services sends it,
+  `host/owner/name`. The host is gh's own or one of `allowed_hosts`; no other is
+  asked.
 - GitHub's search gives the first 1,000 of what it finds. A list that ends there
   says so in `problems`.
 

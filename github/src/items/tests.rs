@@ -388,6 +388,39 @@ async fn two_hosts_are_one_list_and_each_row_says_where_it_is() {
     assert!(listed(&day, none).await.is_err());
 }
 
+/// A page sends every service its places with the host.
+#[tokio::test]
+async fn a_place_can_have_its_host_before_it() {
+    let mut day = Day::new().await;
+    let ask = |places: Value| json!({ "kind": "pull_request", "places": places });
+    let plain = listed(&day, ask(json!(["acme/shop"]))).await.unwrap();
+    let before = spent(&day);
+    let named = ask(json!(["GitHub.com/acme/shop", "acme/shop"]));
+    let got = listed(&day, named).await.unwrap();
+    assert!(got.problems.is_empty(), "{:?}", got.problems);
+    assert!(!labels(&got).is_empty());
+    assert_eq!(labels(&got), labels(&plain));
+    assert_eq!(spent(&day), before, "it is the same question");
+
+    // Each goes to its own host, and one that is connected and was not chosen
+    // is not asked.
+    day.cfg.allowed_hosts = vec!["ghe.example.com".into()];
+    crate::repo::allow_hosts(&day.cfg.allowed_hosts);
+    let both = json!(["github.com/acme/shop", "ghe.example.com/acme/shop"]);
+    let got = listed(&day, ask(both.clone())).await.unwrap();
+    let hosts: std::collections::BTreeSet<_> = got.items.iter().map(|i| &*i.host).collect();
+    assert_eq!(hosts.len(), 2);
+    let mut one = ask(both);
+    one["sources"] = json!(["github:ghe.example.com"]);
+    let got = listed(&day, one).await.unwrap();
+    assert!(got.items.iter().all(|i| i.host == "ghe.example.com"));
+    assert_eq!(got.problems[0].code, ProblemCode::Invalid);
+    assert_eq!(
+        got.problems[0].place.as_deref(),
+        Some("github.com/acme/shop")
+    );
+}
+
 #[tokio::test]
 async fn a_write_makes_the_next_list_new() {
     let day = Day::new().await;

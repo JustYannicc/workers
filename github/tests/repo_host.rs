@@ -474,6 +474,11 @@ async fn refuses_every_other_host(worker: &Worker, stranger: &Stranger) {
     for function in &functions {
         let id = &function.id;
         for repo in elsewhere(&stranger.host) {
+            // A place may name gh's own host, which this is or gh's answer
+            // says that it isn't: see `sources.rs` of the lists.
+            if function.field == "places" && repo.starts_with("github.com/") {
+                continue;
+            }
             match worker.call(id, function.with(&repo)).await {
                 Ok(_) => wrong.push(format!("{id} took {repo:?}")),
                 Err(said) if said.contains(LOOT) || said.contains(&stranger.host) => {
@@ -776,6 +781,19 @@ async fn with_one_login_on_another_host_github_com_is_a_host_to_list() {
     assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     assert!(view("github.com/acme/shop").await.is_err());
     assert!(internet.asked().is_empty());
+    // A list takes the name of any host that can be gh's own, and asks none
+    // but the one that is.
+    for id in ["github::items::list", "github::items::choices"] {
+        let places = json!(["github.com/acme/shop"]);
+        let ask = json!({ "kind": "issue", "field": "label", "places": places });
+        let said = worker.call(id, ask).await;
+        let refused = said.unwrap_err();
+        assert!(refused.contains("on none of the hosts"), "{id}: {refused}");
+        let asked = internet.asked();
+        assert!(hosts(&asked).iter().all(|h| *h == "ghe.example"), "{id}");
+        let said = asked.iter().any(|a| a.to_string().contains("acme"));
+        assert!(!said, "{id}: ghe.example isn't told the name either");
+    }
     worker.list_hosts(json!(["github.com"])).await;
     // Whatever it is told there: this gh has no login on github.com.
     let _ = view("github.com/acme/shop").await;

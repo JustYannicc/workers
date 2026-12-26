@@ -14,7 +14,7 @@ use super::format::{Kind, ReviewState};
 use super::problems::invalid;
 use crate::reads::gh;
 use crate::reads::who::digest;
-use crate::repo::{Repo, is_name};
+use crate::repo::{self, is_name};
 
 /// Repositories in one search.
 pub(super) const PLACES: usize = 100;
@@ -27,10 +27,10 @@ pub struct ListRequest {
     /// Only these sources, by the `id` of github::items::sources. Omitted:
     /// all of them.
     pub sources: Option<Vec<String>>,
-    /// Only these repositories, "owner/name", 100 at most. One on another
-    /// host than gh's own is "host/owner/name", or its host is the one source.
+    /// Only these repositories, "owner/name" or "host/owner/name", 100 at most.
+    /// One without a host is on gh's own, or on that of the one source.
     /// Without `places` and `mine` it is what concerns the account: `mine: any`.
-    pub places: Option<Vec<Repo>>,
+    pub places: Option<Vec<repo::Place>>,
     /// What concerns the signed-in account.
     pub mine: Option<Mine>,
     /// `open` when omitted, with the drafts.
@@ -382,7 +382,12 @@ mod tests {
 
     fn words(request: Value) -> Vec<String> {
         let request = asked(request);
-        let places: Vec<gh::Repo> = request.places.iter().flatten().map(Into::into).collect();
+        let places: Vec<gh::Repo> = request
+            .places
+            .iter()
+            .flatten()
+            .map(gh::Repo::of_place)
+            .collect();
         let all = request.searches(&places).unwrap();
         all.into_iter().map(|s| s.words).collect()
     }
@@ -395,7 +400,12 @@ mod tests {
         assert!(all[0].starts_with("is:pr is:open sort:updated-desc repo:acme/r0 repo:acme/r1"));
         let more: Vec<String> = (0..101).map(|n| format!("acme/r{n}")).collect();
         let request = asked(json!({ "kind": "pull_request", "places": more }));
-        let places: Vec<gh::Repo> = request.places.iter().flatten().map(Into::into).collect();
+        let places: Vec<gh::Repo> = request
+            .places
+            .iter()
+            .flatten()
+            .map(gh::Repo::of_place)
+            .collect();
         assert!(is_invalid(request.searches(&places)));
     }
 

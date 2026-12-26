@@ -44,9 +44,9 @@ const SEARCH_CHARS: usize = 100;
 pub struct ChoicesRequest {
     pub kind: Kind,
     pub field: ChoiceOf,
-    /// For the filters of a list of these repositories, "owner/name", 10 at
-    /// most. One on another host than gh's own is "host/owner/name".
-    pub places: Option<Vec<repo::Repo>>,
+    /// For the filters of a list of these repositories, "owner/name" or
+    /// "host/owner/name", 10 at most. One without a host is on gh's own.
+    pub places: Option<Vec<repo::Place>>,
     /// For what can be set on this item, by the `id` a list gave it.
     pub id: Option<String>,
     /// A part of the name. Most letters cost nothing: where an answer before

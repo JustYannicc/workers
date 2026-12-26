@@ -101,7 +101,7 @@ pub(super) async fn chosen(
     r: &ListRequest,
     problems: &mut Vec<Problem>,
 ) -> Result<Vec<(Host, Vec<Repo>)>, Error> {
-    let mut all = hosts(cfg).await.0;
+    let (mut all, unnamed) = hosts(cfg).await;
     if let Some(ids) = &r.sources {
         let known: Vec<String> = all.iter().map(Host::source).collect();
         if let Some(other) = ids.iter().find(|id| !known.contains(id)) {
@@ -114,24 +114,36 @@ pub(super) async fn chosen(
     let alone = all.len() == 1;
     let mut sources: Vec<(Host, Vec<Repo>)> =
         all.into_iter().map(|host| (host, Vec::new())).collect();
-    let places: Vec<Repo> = r.places.iter().flatten().map(Into::into).collect();
+    let places: Vec<Repo> = r.places.iter().flatten().map(Repo::of_place).collect();
     if places.is_empty() {
         return Ok(sources);
     }
-    for place in places {
+    for mut place in places {
         let its = sources.iter_mut().find(|(host, _)| match &place.host {
             Some(name) => host.is_called(name),
             None => alone || host.told.is_none(),
         });
+        // gh knows its own host, and isn't told it.
+        if its.as_ref().is_some_and(|(host, _)| host.told.is_none()) {
+            place.host = None;
+        }
         match its {
             Some((_, repos)) if repos.iter().any(|r| r.lower() == place.lower()) => {}
             Some((_, repos)) => repos.push(place),
             None => {
                 let place = place.full();
-                let said = format!("{place} is on none of the hosts that were asked.");
-                problems.push(Problem {
-                    place: Some(place),
-                    ..Problem::plain(ProblemCode::Invalid, said)
+                problems.push(match &unnamed {
+                    // It may be on gh's own host, which did not say its name.
+                    Some(why) if sources.iter().any(|(host, _)| host.told.is_none()) => {
+                        Problem::of(cfg, &Host::unnamed().asked(None), why, Some(&place))
+                    }
+                    _ => {
+                        let said = format!("{place} is on none of the hosts that were asked.");
+                        Problem {
+                            place: Some(place),
+                            ..Problem::plain(ProblemCode::Invalid, said)
+                        }
+                    }
                 });
             }
         }
