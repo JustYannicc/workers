@@ -96,6 +96,7 @@ fn goal() -> Goal {
 fn says(met: Option<bool>, reason: &str) -> Result<Checked, String> {
     Ok(Checked {
         met,
+        asks: false,
         reason: reason.into(),
         cost_micros: 2,
     })
@@ -140,6 +141,35 @@ fn three_checks_with_the_same_reason_pause_it() {
     ] {
         now = now.after_check(&says(Some(false), reason), 5);
         assert_eq!(now.status, GoalStatus::Active, "{reason}");
+    }
+}
+
+#[test]
+fn a_question_waits_for_the_person_unless_the_goal_is_met() {
+    let asks = |met| {
+        let checked = says(met, "It asks which name to use").unwrap();
+        Ok(Checked {
+            asks: true,
+            ..checked
+        })
+    };
+    // Also in the last turn, and when it asks the same for the third time.
+    let last = Goal {
+        turn: 25,
+        same_reason: 2,
+        ..goal()
+    };
+    for now in [goal(), last] {
+        let waits = now.after_check(&asks(Some(false)), 5);
+        assert_eq!(
+            (waits.status, waits.why),
+            (GoalStatus::Waiting, Some(GoalWhy::Question))
+        );
+        assert_eq!(waits.turn, now.turn);
+        assert_eq!(
+            now.after_check(&asks(Some(true)), 5).status,
+            GoalStatus::Met
+        );
     }
 }
 
@@ -972,6 +1002,36 @@ async fn a_question_closed_without_an_answer_pauses_it() {
     stack.data.lock().unwrap().state.insert(row("s1"), waiting);
     unanswered(&stack.deps, "s1");
     settled(&stack, |stack| mirrored(stack)["status"] == "paused").await;
+}
+
+/// Without a card, in the agent's own words: only the check can tell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_in_plain_words_waits_for_what_the_person_writes() {
+    let stack = chat().await;
+    types(&stack, "/goal Rename the project").await.unwrap();
+    will_say(&stack, &[(json!(false), "The package has its old name")]);
+    stack.data.lock().unwrap().checks[0]["asks"] = json!(true);
+    let asked = completes(&stack, "Shall I rename the public package too?").await;
+    turn_ended(&stack.deps, &asked, true).await;
+    let goal = stored(&stack).await;
+    assert_eq!(
+        (goal.status, goal.why),
+        (GoalStatus::Waiting, Some(GoalWhy::Question))
+    );
+    assert_eq!(goal.last_check.unwrap().met, Some(false));
+    assert!(next_messages(&stack).is_empty());
+    assert_eq!(turn(&stack).await.turn_id, asked.turn_id);
+
+    // What the person writes starts a turn, and its end is checked again.
+    let answer = json!({ "session_id": "s1", "message": "Yes, that too", "idempotency_key": "a" });
+    send::handle(&stack.deps, request(answer)).await.unwrap();
+    will_say(&stack, &[(json!(false), "The guide has its old name")]);
+    let answered = completes(&stack, "The package is renamed.").await;
+    assert_ne!(answered.turn_id, asked.turn_id);
+    turn_ended(&stack.deps, &answered, true).await;
+    let goal = stored(&stack).await;
+    assert_eq!((goal.status, goal.turn), (GoalStatus::Active, 2));
+    assert_eq!(next_messages(&stack).len(), 1);
 }
 
 /// It was paused when the turn asked, so no job took that turn's end.

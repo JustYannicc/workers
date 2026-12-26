@@ -13,6 +13,8 @@ pub const MAX_TURNS: u32 = 25;
 const SAME_REASONS: u32 = 3;
 /// Checks in a row that nobody answered.
 const FAILED_CHECKS: u32 = 2;
+/// What a goal says that waits for an answer.
+pub(super) const WAITS_FOR_ANSWER: &str = "The goal waits for your answer.";
 /// How much of a long goal clients get. The record keeps all of it.
 const SHOWN_CHARS: usize = 2_000;
 
@@ -151,6 +153,8 @@ pub struct GoalView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Checked {
     pub met: Option<bool>,
+    /// The agent waits for the person's answer.
+    pub asks: bool,
     pub reason: String,
     pub cost_micros: u64,
 }
@@ -254,6 +258,11 @@ impl Goal {
                 message: Some(format!("The model says the goal is met: {reason}")),
                 ..goal
             };
+        }
+        // The next turn would answer for the person. What they write starts one,
+        // and its end is checked again.
+        if checked.asks {
+            return goal.because(GoalStatus::Waiting, GoalWhy::Question, WAITS_FOR_ANSWER);
         }
         if goal.same_reason >= SAME_REASONS {
             let message = format!(

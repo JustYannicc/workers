@@ -2755,7 +2755,9 @@ the goal's record still names the turn before it. A message the person sends
 meanwhile goes first. What a check cost is added to the conversation's usage.
 
 The goal waits (`waiting`) for an open question or permission, which costs no
-turn. It pauses (`paused`) and says why, in the chat and in `why`:
+turn. It waits too when the check says that the agent asks the person something
+in its reply (`asks`): what the person writes next starts a turn, and the goal
+goes on from its end. It pauses (`paused`) and says why, in the chat and in `why`:
 
 | `why` | |
 |---|---|

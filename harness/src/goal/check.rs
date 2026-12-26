@@ -93,6 +93,8 @@ pub(super) async fn check(
     let cost = usage.and_then(|usage| usage.cost_usd).unwrap_or_default();
     Ok(Checked {
         met,
+        // A `writing` from before this field asks nothing.
+        asks: answer["asks"] == true,
         reason,
         cost_micros: (cost * 1_000_000.0).round().max(0.0) as u64,
     })

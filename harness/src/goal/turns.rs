@@ -10,7 +10,7 @@ use super::check::{check, reply, scope};
 use super::ends::{
     is_from_before_restart, not_started, pause, pause_after_restart, pause_failed, say, stop,
 };
-use super::record::{Goal, GoalStatus, GoalWhy, head, sentence};
+use super::record::{Goal, GoalStatus, GoalWhy, WAITS_FOR_ANSWER, head, sentence};
 use super::store::{Step, mirror, read, update};
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -374,7 +374,7 @@ async fn wait(
 ) -> Result<(), HarnessError> {
     let message = match why {
         GoalWhy::Permission => "The goal waits for your permission.",
-        _ => "The goal waits for your answer.",
+        _ => WAITS_FOR_ANSWER,
     };
     let done = update(deps, &goal.session_id, |now| match now {
         Some(now)
