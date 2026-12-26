@@ -2505,8 +2505,9 @@ export function useConversations(
       draftText: at === 0 ? [text, typed].filter(Boolean).join('\n\n') : text,
     }))
     if (held.length > 0) return held
+    if (!typed) return [draft]
     const noProject = loadNewChatDraftNoProject() || undefined
-    return [typed ? { ...draft, draftText: typed, noProject } : draft]
+    return [{ ...draft, draftText: typed, noProject }]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
