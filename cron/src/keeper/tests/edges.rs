@@ -38,6 +38,28 @@ async fn the_last_fire_runs_also_when_its_claims_answer_was_lost() {
     keeper.shutdown();
 }
 
+/// Prevents: the only time of a schedule being skipped for a run that somebody
+/// asked for by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_time_that_waits_its_turn_comes_after_a_run_by_hand() {
+    let world = World::new();
+    world.serves(SYNC, Duration::from_millis(3500), Ok(Value::Null));
+    let keeper = start(&world).await;
+    let waits = Wanted {
+        overlap: Some(Overlap::Queue),
+        ..wanted(&once_in(2200))
+    };
+    let id = create(&keeper, waits).await;
+    keeper.run_now(&id, None).await.unwrap();
+    until("both ran", || log(&keeper, &id).totals.ok == 2).await;
+    let log = log(&keeper, &id);
+    assert_eq!(
+        (log.fired, log.totals.skipped, log.totals.missed),
+        (1, 0, 0)
+    );
+    keeper.shutdown();
+}
+
 /// A machine that started with its clock ahead, and was put right.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clock_that_was_ahead_stops_nothing() {

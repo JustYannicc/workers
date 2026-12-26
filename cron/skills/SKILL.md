@@ -105,7 +105,8 @@ does an agent whose harness checks it:
 2. `cron::schedules::create`. Write the person's hours in their own `timezone`
    (an IANA name), never converted to UTC: it follows daylight saving. For
    something that happens once, give `at` instead of an expression:
-   `"at": "2026-12-31T16:00"`, on the clock of `timezone`.
+   `"at": "2026-12-31T16:00"`, on the clock of `timezone`. It needs no preview:
+   check `next_at` in the answer.
 
 ```json
 {
