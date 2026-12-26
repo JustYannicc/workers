@@ -128,6 +128,7 @@ pub fn register_kill_signal(id: &str) -> (Arc<JobSignals>, mpsc::UnboundedReceiv
         end,
         asked_to_end: AtomicBool::new(false),
         by_person: AtomicBool::new(false),
+        by_restart: AtomicBool::new(false),
     });
     KILL_SIGNALS
         .lock()
