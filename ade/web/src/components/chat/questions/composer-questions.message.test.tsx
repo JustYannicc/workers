@@ -53,6 +53,7 @@ import {
   show,
   state,
   type,
+  until,
 } from './chat-for-tests'
 
 setUpTestChat(mocks)
@@ -78,16 +79,10 @@ describe('what a page hands over', () => {
       insertIntoComposer('#file(a.ts:1-3)', { inline: true })
       attachToComposer([new File(['x'], 'plan.txt', { type: 'text/plain' })])
     })
-    await settled()
+    await until(() => expect(state.files).toMatchObject([{ name: 'plan.txt' }]))
     half()
     expect(state.draft).toBe(
       'half a thought\nA picked element #file(a.ts:1-3) ',
-    )
-    // It is read from the disk first.
-    await act(async () =>
-      vi.waitFor(() =>
-        expect(state.files).toMatchObject([{ name: 'plan.txt' }]),
-      ),
     )
     expect(panels()[0].textContent).toContain('Your unsent message is kept')
     await closes()

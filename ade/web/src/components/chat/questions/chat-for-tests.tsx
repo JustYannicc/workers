@@ -199,6 +199,11 @@ export const settled = () =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
+/** Once this holds: a file is read from the disk first, however long it takes. */
+export const until = async (holds: () => void) => {
+  await act(async () => vi.waitFor(holds, { timeout: 10_000 }))
+  await settled()
+}
 export const show = async (conversation = chat, views = ['a']) => {
   const testBackend = { ...backend, ...extras }
   await act(async () =>
