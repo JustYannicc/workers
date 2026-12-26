@@ -60,6 +60,10 @@ export interface AskProjectHandle {
    * nothing to ask, or it is not known yet: the dialog has its own picker.
    */
   askForDialog: () => boolean
+  /** A chat was put in this folder without a question: it belongs to that
+      folder's project from now on, and says so when the folder is gone.
+      `orNext`: it takes the project's next folder first. */
+  check: (chatId: string, dir: string, orNext?: boolean) => void
 }
 
 interface Asked {
@@ -128,6 +132,12 @@ export function AskProject({
   const caretIsFree = useRef<(() => boolean) | null>(null)
   const move = (chatId: string, projectId: string) =>
     void onMoveToProject(chatId, projectId).catch(() => undefined)
+  /** A project the chat was put in by name does not go with it. */
+  const leaveProject = (chat: Conversation | undefined, to: NewChatPlace) => {
+    const projectId = to.projectId ?? NO_PROJECT
+    if (chat?.projectId !== undefined && chat.projectId !== projectId)
+      move(chat.id, projectId)
+  }
 
   // The folders are read once the capabilities are known, so this waits for both.
   const settled =
@@ -175,6 +185,13 @@ export function AskProject({
     setOpen(true)
     return true
   }
+  const picked = usePickedProject({
+    chats: conversations,
+    projects,
+    projectsKnown: available && loaded && !error,
+    onWorkingDir,
+    onMoveToProject: move,
+  })
   const request = useAskRequest({
     settled,
     chats: conversations,
@@ -194,15 +211,13 @@ export function AskProject({
       saved.retry()
       return settled && show(null)
     },
+    check: (chatId, dir, orNext = false) => {
+      const to = currentPlace({ workingDir: dir }, projects, [])
+      if (!to) return
+      leaveProject(unsentChat(conversations, chatId), to)
+      picked.pick(chatId, orNext ? to : { ...to, folders: [dir] })
+    },
   }))
-
-  const picked = usePickedProject({
-    chats: conversations,
-    projects,
-    projectsKnown: available && loaded && !error,
-    onWorkingDir,
-    onMoveToProject: move,
-  })
 
   /** Put the chat there. Its own place is where it is already. */
   const place = (chat: Conversation, to: NewChatPlace) => {
@@ -218,8 +233,7 @@ export function AskProject({
       return
     }
     saveNewChatNoProject(to.kind === 'none')
-    if (chat.projectId !== undefined && chat.projectId !== projectId)
-      move(chat.id, projectId)
+    leaveProject(chat, to)
     const [dir] = to.folders
     if (dir === undefined) onNoProject(chat.id)
     else onWorkingDir(chat.id, dir)

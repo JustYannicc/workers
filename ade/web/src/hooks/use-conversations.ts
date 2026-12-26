@@ -335,7 +335,7 @@ export function deriveTitle(text: string): string {
 export function emptyConversation(
   defaultModel: ModelId | null,
   defaultThinkingLevel: ThinkingLevel,
-  draft?: { text: string; title?: string },
+  draft?: { text: string; title?: string; noProject?: boolean },
   defaultSpeed: SpeedLevel = DEFAULT_SPEED,
 ): Conversation {
   const now = Date.now()
@@ -346,6 +346,7 @@ export function emptyConversation(
     ...(draft
       ? { draftText: draft.text, titleManual: Boolean(draft.title?.trim()) }
       : {}),
+    ...(draft?.noProject ? { noProject: true } : {}),
     kind: 'user',
     model: defaultModel,
     thinkingLevel: defaultThinkingLevel,
@@ -1933,7 +1934,11 @@ export interface ConversationsApi {
   retryConversations: () => void
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
-  createNew: (draft?: { text: string; title?: string }) => string
+  createNew: (draft?: {
+    text: string
+    title?: string
+    noProject?: boolean
+  }) => string
   /**
    * Bring back an unsent draft under its own id (a column of the shared layout shows it, but this browser never
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
@@ -2573,8 +2578,9 @@ export function useConversations(
     const owner = loadNewChatDraftOwner()
     const another = typed && !held.some((chat) => chat.id === owner)
     if (held.length > 0 && !another) return held
+    if (!typed) return [draft]
     const noProject = loadNewChatDraftNoProject() || undefined
-    return [typed ? { ...draft, draftText: typed, noProject } : draft, ...held]
+    return [{ ...draft, draftText: typed, noProject }, ...held]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
@@ -2593,12 +2599,13 @@ export function useConversations(
   }, [])
   /** The place of the chat whose text is saved changed. */
   const saveNewChatPlace = useCallback((id: string, noProject: boolean) => {
-    if (newChatDraftOwnerRef.current === id)
-      // Its own text: another window may have saved one since.
-      saveNewChatDraft(draftTextsRef.current.get(id) ?? loadNewChatDraft(), {
-        chatId: id,
-        noProject,
-      })
+    if (newChatDraftOwnerRef.current !== id) return
+    const own =
+      draftTextsRef.current.get(id) ??
+      conversationsRef.current.find((c) => c.id === id)?.draftText
+    // Another window saved its text since: that one keeps its own place.
+    if (own === loadNewChatDraft())
+      saveNewChatDraft(own, { chatId: id, noProject })
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
@@ -3961,7 +3968,7 @@ export function useConversations(
   )
 
   const createNew = useCallback(
-    (draft?: { text: string; title?: string }) => {
+    (draft?: { text: string; title?: string; noProject?: boolean }) => {
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.

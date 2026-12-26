@@ -338,6 +338,18 @@ describe('the new chat across a browser restart', () => {
     ])
   })
 
+  it('knows whose the typed words are after a change of its place', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    await act(async () => api.setDraftText('c-held', 'Go on'))
+    await act(async () => api.chooseNoProject('c-held'))
+    await boot()
+    // Not a second chat with the same words.
+    expect(
+      api.conversations.map((c) => [c.id, api.getDraftText(c.id), c.noProject]),
+    ).toEqual([['c-held', 'Go on', true]])
+  })
+
   it('forgets the words of a held message with the message', async () => {
     hold('c-one', 'First')
     hold('c-two', 'Second')
@@ -601,6 +613,62 @@ describe('the new chat across a browser restart', () => {
     await boot()
     expect(newChat().draftText).toBe('more')
     expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('comes back as an older version left it', async () => {
+    localStorage.setItem('iii-chat-new-draft', 'half a thought')
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // Another chat's pick changes nothing about it any more.
+    localStorage.removeItem('iii-chat-new-no-project')
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    // From here on it goes by its own place, not by the last pick.
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('leaves what another window saved since, text and place', async () => {
+    await boot()
+    await act(async () => api.setDraftText(newChat().id, 'mine'))
+    await boot()
+    localStorage.setItem('iii-chat-new-draft', 'from another window')
+    await act(async () => api.chooseNoProject(newChat().id))
+    await boot()
+    expect(newChat().draftText).toBe('from another window')
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('has its session in the folder it was given while the send began', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setWorkingDir(id, '/w/link'))
+    const { ensureSession: begun } = api
+    await act(async () => api.setWorkingDir(id, '/w/real'))
+    vi.mocked(ensureSession).mockRejectedValue(new Error('stop here'))
+    await act(async () => begun(id, 'hi').catch(() => {}))
+    const sent = JSON.stringify(vi.mocked(ensureSession).mock.calls[0]?.[0])
+    expect(sent).toContain('/w/real')
+    expect(sent).not.toContain('/w/link')
+  })
+
+  it('is made without a project when the draft says so', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: 'pasted', noProject: true })
+      // The last used folder is not filled in behind it.
+      api.prefillWorkingDir(id, '/w/api')
+    })
+    expect(api.conversations.find((c) => c.id === id)).toMatchObject({
+      noProject: true,
+      workingDir: null,
+    })
   })
 
   it('leaves the next new chat its project once that text is gone', async () => {
