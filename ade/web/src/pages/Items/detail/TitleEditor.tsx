@@ -56,10 +56,18 @@ export function TitleEditor() {
           if (event.key !== 'Escape') return
           event.stopPropagation()
           // What was written stays; "Cancel" throws it away.
-          if (typed.text === title) typing.cancel()
+          if (typed.text === typed.from) typing.cancel()
           else event.currentTarget.blur()
         }}
       />
+      {title !== typed.from && title !== next ? (
+        <p
+          role="status"
+          className="w-full text-xs text-warn-strong wrap-anywhere"
+        >
+          The title is “{title}” by now. Saving replaces it.
+        </p>
+      ) : null}
       <Button
         size="sm"
         variant="ghost"
