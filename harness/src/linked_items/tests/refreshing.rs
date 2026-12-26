@@ -144,6 +144,47 @@ async fn an_answer_is_taken_as_the_shared_cases_say() {
 }
 
 #[tokio::test]
+async fn an_answer_that_is_not_as_agreed_is_told_once_an_hour_for_each_chat_and_worker() {
+    let wrong = |item: &LinkedItem| {
+        let mut said = says(item, "Fix", "open");
+        said["checks"] = json!({ "total": 9, "passed": 1, "failed": 0, "running": 0 });
+        said
+    };
+    let fixture = chat(
+        vec![open(1), on_gitlab()],
+        vec![
+            (GITHUB, answer(vec![wrong(&open(1))])),
+            (GITLAB, answer(vec![says(&on_gitlab(), "Slow", "open")])),
+        ],
+    )
+    .await;
+    let asked = Instant::now();
+    fixture.read_at(asked, Duration::ZERO).await;
+    let readings = &fixture.deps.linked_readings;
+    let github = refresh::key("s", GITHUB);
+    assert!(!readings.tells(&github, asked + MINUTE), "the reading did");
+    assert!(
+        readings.tells(&github, asked + 60 * MINUTE),
+        "an hour later"
+    );
+    assert!(
+        readings.tells(&refresh::key("s", GITLAB), asked + MINUTE),
+        "nothing was wrong there, so nothing was told"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_without_items_takes_nothing_away_and_is_told() {
+    let fixture = chat(vec![open(1)], vec![(GITHUB, Reply::Answer(json!({})))]).await;
+    let before = fixture.items();
+    let asked = Instant::now();
+    fixture.read_at(asked, Duration::ZERO).await;
+    assert_eq!(fixture.items(), before);
+    let key = refresh::key("s", GITHUB);
+    assert!(!fixture.deps.linked_readings.tells(&key, asked + MINUTE));
+}
+
+#[tokio::test]
 async fn what_changed_is_stored_with_one_quiet_write_and_nothing_else_with_none() {
     let mut said = says(&open(1), " Fix\nthe till ", "open");
     said["state"]["name"] = json!("In\nreview");

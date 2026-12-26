@@ -1,5 +1,5 @@
 {
-  "about": "Which pull request, issue or ticket an address names. `page` is its own page, `id` and `label` are how the harness calls it; `none` name no item. The harness and the console read addresses each by itself, and both run these cases.",
+  "about": "Which pull request, issue or ticket an address names. `page` is its own page, `id` and `label` are how the harness calls it; `none` name no item. The harness's tests run these cases, and whoever else reads addresses can.",
   "items": [
     {
       "address": "https://github.com/Acme/Shop/pull/482/files#diff-1",

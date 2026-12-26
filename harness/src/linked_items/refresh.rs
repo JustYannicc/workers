@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::item::{self, ItemChecks, ItemStack, ItemState, LinkedItem, StateCategory};
 use super::{Links, MAX_PER_CALL, change, holder};
 use crate::deps::Deps;
+use crate::description::one_line;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 
@@ -30,6 +31,9 @@ const FRESH: Duration = Duration::from_secs(110);
 /// A merged or closed item is read again after this long.
 const FINISHED_FOR: Duration = Duration::from_secs(3_600);
 const READ_TIMEOUT_MS: u64 = 25_000;
+/// The log says once in this long that a worker's answers about a chat are not
+/// as agreed: a chat is read after each turn.
+const TOLD_FOR: Duration = Duration::from_secs(3_600);
 
 // ── when ──
 
@@ -41,7 +45,7 @@ pub struct Readings {
 }
 
 /// One reading: a chat's items of one worker.
-fn key(chat: &str, reader: &str) -> String {
+pub(super) fn key(chat: &str, reader: &str) -> String {
     format!("linked-items-read:{reader}:{chat}")
 }
 
@@ -49,6 +53,8 @@ struct Reading {
     begun: Instant,
     /// The items a worker said are merged or closed, by id, and when.
     finished: HashMap<String, Instant>,
+    /// When the log last said that an answer was not as agreed.
+    told: Option<Instant>,
 }
 
 impl Readings {
@@ -72,6 +78,7 @@ impl Readings {
         let one = last.entry(key.to_string()).or_insert_with(|| Reading {
             begun,
             finished: HashMap::new(),
+            told: None,
         });
         one.begun = begun;
         one.finished
@@ -98,6 +105,22 @@ impl Readings {
                 one.finished.remove(&item.id);
             }
         }
+    }
+
+    /// Whether the log says now what was wrong in the reading `key` of
+    /// `asked`: not when it did within [`TOLD_FOR`].
+    pub(super) fn tells(&self, key: &str, asked: Instant) -> bool {
+        let mut last = self.lock();
+        let Some(one) = last.get_mut(key) else {
+            return false;
+        };
+        let tells = one
+            .told
+            .is_none_or(|at| asked.saturating_duration_since(at) >= TOLD_FOR);
+        if tells {
+            one.told = Some(asked);
+        }
+        tells
     }
 }
 
@@ -211,8 +234,9 @@ async fn read_with(
         })
         .collect();
     let mut news = Vec::new();
+    let mut faults = Vec::new();
     for part in items.chunks(MAX_PER_CALL) {
-        let answers = match ask(deps, reader, part).await {
+        let answers = match ask(deps, reader, part, &mut faults).await {
             Ok(answers) => answers,
             Err(error) => {
                 tracing::debug!(session_id = %chat, %reader, %error, "could not read linked items");
@@ -224,12 +248,21 @@ async fn read_with(
             let Some(answer) = answers.iter().find(|answer| answer.id == before.id) else {
                 continue;
             };
-            let now = answer.on(before);
+            let now = answer.on(before, &mut faults);
             deps.linked_readings.note(&key, &now, asked);
             if now != *before {
                 news.push((before.clone(), now));
             }
         }
+    }
+    // The log tells the worker's author what is not taken; nothing else would.
+    if let Some(first) = faults.first()
+        && deps.linked_readings.tells(&key, asked)
+    {
+        tracing::warn!(
+            session_id = %chat, %reader, count = faults.len(), first = %one_line(first, 200),
+            "what a worker says about linked items is not as agreed, and that part is not taken"
+        );
     }
     if news.is_empty() {
         return Ok(());
@@ -261,8 +294,8 @@ fn said<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Value>, D::Error> 
 }
 
 impl Answer {
-    /// `item` as this answer has it.
-    fn on(&self, item: &LinkedItem) -> LinkedItem {
+    /// `item` as this answer has it. What is not as agreed goes to `faults`.
+    fn on(&self, item: &LinkedItem, faults: &mut Vec<String>) -> LinkedItem {
         let mut item = item.clone();
         item.title = item::title_line(Some(self.title.as_str())).or(item.title);
         item.state = Some(self.state.trimmed());
@@ -270,14 +303,14 @@ impl Answer {
         // stored count is of an older: no count is better than a wrong green.
         item.checks = match &self.checks {
             Value::Null => None,
-            said => agreed(&item, "checks", checks(said)),
+            said => agreed(&item, "checks", checks(said), faults),
         };
         item.stack = match &self.stack {
             Some(Value::Null) => None,
             // One nobody can read says nothing, like none at all.
             said => said
                 .as_ref()
-                .and_then(|said| agreed(&item, "stack", stack(said)))
+                .and_then(|said| agreed(&item, "stack", stack(said), faults))
                 .or(item.stack),
         };
         item
@@ -297,16 +330,23 @@ fn stack(said: &Value) -> Result<ItemStack, String> {
     stack.checked().map_err(|error| error.to_string())
 }
 
-/// What was said of one field, when it is as agreed. The log tells the
-/// worker's author why it is not taken; nothing else would.
-fn agreed<T>(item: &LinkedItem, field: &str, said: Result<T, String>) -> Option<T> {
-    said.inspect_err(|error| {
-        tracing::warn!(item = %item.id, field, %error, "a worker's answer about a linked item is not as agreed, this field is not taken");
-    })
-    .ok()
+/// What was said of one field, when it is as agreed.
+fn agreed<T>(
+    item: &LinkedItem,
+    field: &str,
+    said: Result<T, String>,
+    faults: &mut Vec<String>,
+) -> Option<T> {
+    said.inspect_err(|error| faults.push(format!("{}, `{field}`: {error}", item.id)))
+        .ok()
 }
 
-async fn ask(deps: &Deps, reader: &str, items: &[LinkedItem]) -> Result<Vec<Answer>, String> {
+async fn ask(
+    deps: &Deps,
+    reader: &str,
+    items: &[LinkedItem],
+    faults: &mut Vec<String>,
+) -> Result<Vec<Answer>, String> {
     let items: Vec<Value> = items
         .iter()
         .map(|item| {
@@ -325,21 +365,27 @@ async fn ask(deps: &Deps, reader: &str, items: &[LinkedItem]) -> Result<Vec<Answ
         .call(request)
         .await
         .map_err(|error| error.to_string())?;
-    let answers = response["items"]
-        .as_array()
-        .ok_or("the answer has no `items`")?;
+    let Some(answers) = response["items"].as_array() else {
+        faults.push("the answer has no `items`".into());
+        return Ok(Vec::new());
+    };
     // One that is not as agreed counts as left out.
-    Ok(answers
-        .iter()
-        .filter_map(|answer| {
-            Answer::deserialize(answer)
-                .inspect_err(|error| {
-                    let item = answer["id"].as_str();
-                    tracing::warn!(%reader, ?item, %error, "a worker's answer about a linked item is not as agreed, it is not taken");
-                })
-                .ok()
-        })
-        .collect())
+    let mut taken = Vec::new();
+    for answer in answers {
+        if !answer.is_object() {
+            // Not what it is: an address can hold a sign-in.
+            faults.push("one of `items` is no object".into());
+            continue;
+        }
+        match Answer::deserialize(answer) {
+            Ok(answer) => taken.push(answer),
+            Err(error) => {
+                let id = answer["id"].as_str().unwrap_or("one without an `id`");
+                faults.push(format!("{}: {error}", one_line(id, 100)));
+            }
+        }
+    }
+    Ok(taken)
 }
 
 impl Links {
