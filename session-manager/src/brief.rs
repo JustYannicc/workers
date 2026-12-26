@@ -259,4 +259,16 @@ mod tests {
         assert_eq!(brief.content[0]["data"], "");
         assert_eq!(brief.details["copy"], format!("{}…", "👋".repeat(160)));
     }
+
+    /// Worker pages test their rows with the same cut in JavaScript
+    /// (`packages/console-ui/result-brief.mjs`), checked against this file.
+    #[test]
+    fn the_briefs_are_those_the_pages_are_tested_with() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/golden/result-briefs.json")).unwrap();
+        for case in cases {
+            let made = brief(result(case["content"].clone(), case["details"].clone()));
+            assert_eq!(json!(made), case["brief"], "{}", case["name"]);
+        }
+    }
 }

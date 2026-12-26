@@ -315,7 +315,8 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
   -> { messages: TailItem[] /* oldest first */, has_more, oldest_entry_id? }
 
 // session::messages-range — whole entries (elided only where brief_results
-// asks for it) for a span of the active path or a list of ids, in path order, paged by `limit` entries.
+// asks for it) for a span of the active path or a list of ids, in path order,
+// paged by `limit` entries.
 // Exactly one selector. An id nobody wrote => session/entry_not_found; one
 // on another branch => session/invalid_cursor; a reversed span or no/both
 // selectors => session/invalid_request.
