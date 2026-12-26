@@ -2,6 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::fake_router::{Fake, says};
+use crate::router::FUNCTIONS_ID;
 
 fn commit_kind() -> Value {
     json!([{ "function_id": "shell::scm::commit-message", "worker_name": "ide", "metadata": {
@@ -72,13 +73,33 @@ async fn a_kind_nobody_brings_needs_instructions() {
     let error = draft(&router, json!({}), call.clone()).await.unwrap_err();
     assert_eq!(error.code(), "writing/unknown_kind");
     // It may run: the engine only didn't say so.
-    router.lists = false;
+    router.down = vec![FUNCTIONS_ID];
     let error = draft(&router, json!({}), call).await.unwrap_err();
     assert_eq!(error.code(), "writing/no_model");
     // Instructions don't stand in for the rules such a kind may have.
     let call = json!({ "kind": "commit", "text": "diff", "instructions": "Be brief" });
     let error = draft(&router, json!({}), call).await.unwrap_err();
     assert_eq!(error.code(), "writing/no_model");
+    assert!(router.asked.lock().unwrap().is_empty());
+}
+
+/// Prevents a draft without the limit that a worker meant to set.
+#[tokio::test]
+async fn a_misspelled_kind_is_refused_with_its_field() {
+    let mut router = Fake::new([]);
+    router.functions = commit_kind();
+    let declared = &mut router.functions[0]["metadata"]["writing_kind"];
+    declared["max_char"] = json!(72);
+    for instructions in [json!(null), json!("Be brief")] {
+        let call = json!({ "kind": "commit", "text": "diff", "instructions": instructions });
+        let error = draft(&router, json!({}), call).await.unwrap_err();
+        assert_eq!(error.code(), "writing/unknown_kind");
+        let why = format!("{error:?}");
+        assert!(
+            why.contains("shell::scm::commit-message") && why.contains("max_char"),
+            "{why}"
+        );
+    }
     assert!(router.asked.lock().unwrap().is_empty());
 }
 

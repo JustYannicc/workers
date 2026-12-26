@@ -7,7 +7,7 @@ use crate::ask::{self, Ask};
 use crate::config::WritingConfig;
 use crate::draft_prompt::{DraftPrompt, draft_message, read_draft};
 use crate::error::WritingError;
-use crate::kinds::Registry;
+use crate::kinds::{Refused, Registry};
 use crate::router::Router;
 use crate::title;
 use crate::usage::Usage;
@@ -102,6 +102,17 @@ pub async fn write(
         return Err(WritingError::NoModel(
             "the engine didn't list the kinds of text".into(),
         ));
+    }
+    let broken = |row: &&Refused| row.id.as_deref() == Some(&*request.kind);
+    if kind.is_none()
+        && let Some(row) = listed.refused.iter().find(broken)
+    {
+        // Its rules are there, but can't be read. The caller's own
+        // instructions don't stand in for them.
+        return Err(WritingError::UnknownKind(format!(
+            "the writing_kind \"{}\" of {} is invalid: {}",
+            request.kind, row.function, row.problem
+        )));
     }
     if kind.is_none() && !described {
         return Err(WritingError::UnknownKind(format!(
