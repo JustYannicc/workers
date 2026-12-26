@@ -74,8 +74,80 @@ pub struct Message {
     pub file: Option<String>,
     /// Whether it has attachments, previews of links aside.
     pub attached: bool,
+    /// What its blocks hold besides words.
+    pub holds: Holds,
     /// What else is in it, as a digest: blocks and files.
     pub more: [u8; 32],
+}
+
+/// What the blocks of a message hold that its text doesn't show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Holds {
+    pub pictures: usize,
+    pub videos: usize,
+    pub tables: usize,
+    pub buttons: usize,
+    /// Menus, dates and fields.
+    pub fields: usize,
+    /// Blocks of another kind than Slack makes of any text.
+    pub laid_out: bool,
+}
+
+impl Holds {
+    fn of(blocks: &Value) -> Self {
+        let mut holds = Self::default();
+        for block in blocks.as_array().into_iter().flatten() {
+            if block["type"] != "rich_text" {
+                holds.laid_out = true;
+                holds.count(block);
+            }
+        }
+        holds
+    }
+
+    fn count(&mut self, value: &Value) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| self.count(item)),
+            Value::Object(fields) => {
+                match fields.get("type").and_then(Value::as_str) {
+                    Some("image") => self.pictures += 1,
+                    Some("video") => self.videos += 1,
+                    Some("table") => self.tables += 1,
+                    Some("button") => self.buttons += 1,
+                    _ if fields.contains_key("action_id") => self.fields += 1,
+                    _ => {}
+                }
+                fields.values().for_each(|field| self.count(field));
+            }
+            _ => {}
+        }
+    }
+
+    /// `2 pictures and 1 button`, and whether that is more than one thing. None when
+    /// there is nothing but words.
+    pub fn words(&self) -> Option<(String, bool)> {
+        let all = [
+            (self.pictures, "picture"),
+            (self.videos, "video"),
+            (self.tables, "table"),
+            (self.buttons, "button"),
+            (self.fields, "field"),
+        ];
+        let named: Vec<String> = all
+            .iter()
+            .filter(|(many, _)| *many > 0)
+            .map(|(many, what)| match many {
+                1 => format!("1 {what}"),
+                many => format!("{many} {what}s"),
+            })
+            .collect();
+        let many = all.iter().map(|(many, _)| many).sum::<usize>() > 1;
+        match named.split_last() {
+            Some((last, [])) => Some((last.clone(), many)),
+            Some((last, before)) => Some((format!("{} and {last}", before.join(", ")), many)),
+            None => self.laid_out.then(|| ("formatted content".into(), false)),
+        }
+    }
 }
 
 /// What a call names.
@@ -399,6 +471,7 @@ fn message_of(answer: &Value, ts: &str) -> Option<Message> {
         files: files.len(),
         file,
         attached,
+        holds: Holds::of(&row["blocks"]),
         more: Sha256::digest(more).into(),
     })
 }
@@ -549,6 +622,27 @@ mod tests {
                 .unwrap()
                 .outside
         );
+    }
+
+    #[test]
+    fn what_blocks_hold_besides_words_is_counted() {
+        let picture = json!({ "type": "image", "image_url": "https://a.example/x.png" });
+        let button = json!({ "type": "button", "action_id": "a",
+            "text": { "type": "plain_text", "text": "Yes" } });
+        let menu = json!({ "type": "static_select", "action_id": "b", "options": [] });
+        let section = json!({ "type": "section", "text": { "type": "mrkdwn", "text": "Hi" } });
+        let mut beside = section.clone();
+        beside["accessory"] = picture.clone();
+        let words = |blocks: Value| Holds::of(&blocks).words();
+        let said = |words: &str, many| Some((words.to_string(), many));
+        // Slack makes such a block of every text that a person writes.
+        let typed = json!({ "type": "rich_text", "elements": [] });
+        assert_eq!(words(json!([typed])), None);
+        assert_eq!(words(Value::Null), None);
+        assert_eq!(words(json!([picture])), said("1 picture", false));
+        assert_eq!(words(json!([section])), said("formatted content", false));
+        let all = json!([picture, beside, { "type": "actions", "elements": [button, menu] }]);
+        assert_eq!(words(all), said("2 pictures, 1 button and 1 field", true));
     }
 
     #[test]

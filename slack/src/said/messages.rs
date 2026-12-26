@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use super::calls::{Asks, NO_TS, misnamed};
 use super::content::{AS_USER, Content, has_items, hides_the_sender, is_on};
 use super::line::Line;
-use super::look::Wants;
+use super::look::{Facts, Wants};
 use super::say::Say;
 use super::words::{is_person, is_ts};
 use crate::clients::slack::TokenKind;
@@ -184,6 +184,13 @@ impl Asks for UpdateReq {
         wants(&self.channel, Some(&self.ts), self.content().people())
     }
 
+    /// A line for a message that wasn't read had no word of what it holds.
+    fn unsaid(&self, shown: &Facts, now: &Facts) -> Option<&'static str> {
+        let holds = now.message.as_ref()?.holds.words();
+        (shown.message.is_none() && holds.is_some())
+            .then_some("pictures, buttons or other formatted content in the message would go")
+    }
+
     fn line(&self, _: &str, say: &Say) -> Line {
         let line = Line::default().own("change ").and(say.message());
         let line = line.own(format!(" in {}", say.place(&self.channel, false)));
@@ -192,6 +199,7 @@ impl Asks for UpdateReq {
             false => line,
         };
         line.and(say.acting())
+            .own(self.blocks_go(say))
             .own(self.attachments(say))
             .own(self.sign(say))
             .own(", to")
@@ -210,6 +218,20 @@ impl UpdateReq {
             (false, _, Some(true)) => ", its attachments stay",
             // The line says that the message wasn't read.
             (false, _, None) => "",
+        }
+    }
+
+    /// What becomes of the blocks that are there: Slack keeps none of them when a text or
+    /// other blocks are given.
+    fn blocks_go(&self, say: &Say) -> String {
+        let there = say.facts.message.as_ref();
+        let Some((what, many)) = there.and_then(|message| message.holds.words()) else {
+            return String::new();
+        };
+        match (has_items(self.blocks.as_ref()).is_some(), many) {
+            (true, _) => format!(", in place of its {what}"),
+            (false, true) => format!(", its {what} go"),
+            (false, false) => format!(", its {what} goes"),
         }
     }
 
@@ -331,6 +353,44 @@ mod tests {
             line_of::<DeleteReq>("", &facts(), json!({ "channel": "C1", "ts": "1.2" })),
             r#"Slack: delete for good the message "Shall we meet?" by "Ben" in the channel "general", in the workspace "Acme", as "ada""#
         );
+    }
+
+    /// Slack drops the blocks of a message when only a text is given.
+    #[test]
+    fn an_edit_says_which_pictures_and_buttons_go() {
+        let holding = |pictures, buttons| {
+            let mut facts = facts();
+            let message = facts.message.as_mut().unwrap();
+            message.holds.pictures = pictures;
+            message.holds.buttons = buttons;
+            message.holds.laid_out = true;
+            facts
+        };
+        let line = |facts: &Facts, more: Value| {
+            let mut call = json!({ "channel": "C1", "ts": "1.2", "text": "New" });
+            let more = more.as_object().unwrap().clone();
+            call.as_object_mut().unwrap().extend(more);
+            line_of::<UpdateReq>("", facts, call)
+        };
+        let two = line(&holding(2, 3), json!({}));
+        assert!(
+            two.contains(", its 2 pictures and 3 buttons go, to: "),
+            "{two}"
+        );
+        let one = line(&holding(1, 0), json!({ "blocks": [] }));
+        assert!(one.contains(", its 1 picture goes, to: "), "{one}");
+        let words = line(&holding(0, 0), json!({}));
+        assert!(
+            words.contains(", its formatted content goes, to: "),
+            "{words}"
+        );
+        let blocks = json!([{ "type": "section", "text": { "type": "mrkdwn", "text": "B" } }]);
+        let other = line(&holding(1, 1), json!({ "blocks": blocks }));
+        assert!(
+            other.contains(", in place of its 1 picture and 1 button, "),
+            "{other}"
+        );
+        assert!(!line(&facts(), json!({})).contains(" go"));
     }
 
     #[test]

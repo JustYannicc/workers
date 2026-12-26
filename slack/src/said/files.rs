@@ -101,6 +101,8 @@ impl Asks for UploadReq {
     }
 
     fn line(&self, _: &str, say: &Say) -> Line {
+        // A file that came as text can be read in the call.
+        let text = self.content.as_deref().unwrap_or_default().trim();
         let about = match (self.given(), &say.facts.file) {
             (Ok(Given::Handed(_)), Some(seen)) => {
                 format!("{}, {}", seen.about, seen.origin(say.brief))
@@ -109,11 +111,14 @@ impl Asks for UploadReq {
                 let long = usize::try_from(file.size).unwrap_or(usize::MAX);
                 format!("{}, couldn't be looked at", size(long))
             }
-            (Ok(Given::Here(bytes)), _) => match self.content_base64 {
-                Some(_) => what(&self.filename, &bytes, &size(bytes.len())),
-                // What came as text can be read in the call.
-                None => size(bytes.len()),
-            },
+            (Ok(Given::Here(bytes)), _) => {
+                let is_open = self.content.is_some();
+                let about = what(&self.filename, &bytes, &size(bytes.len()), is_open);
+                match say.brief && !text.is_empty() {
+                    true => format!("{about}: open the whole call"),
+                    false => about,
+                }
+            }
             (Err(_), _) => String::new(),
         };
         let file = format!("upload the file {} ({about})", whole(&self.filename));
@@ -131,12 +136,16 @@ impl Asks for UploadReq {
         if !title.is_empty() && title != self.filename {
             line = line.own(", under the title ").start(title, 60);
         }
-        match self.comment() {
+        let line = match self.comment() {
             "" => line,
             comment => say
                 .telling(line, &told(comment, false))
                 .own(", with the message: ")
                 .text(comment),
+        };
+        match text.is_empty() || say.brief {
+            true => line,
+            false => line.own(", in the file: ").text(text),
         }
     }
 }
@@ -174,13 +183,38 @@ mod tests {
         let call = json!({ "filename": "a.txt", "content": "é", "title": "a.txt" });
         assert_eq!(
             line_of::<UploadReq>("", &facts(), call),
-            r#"Slack: upload the file "a.txt" (2 bytes), shared with nobody, in the workspace "Acme", as "ada""#
+            r#"Slack: upload the file "a.txt" (2 bytes), shared with nobody, in the workspace "Acme", as "ada", in the file: "é""#
         );
         let call =
             json!({ "filename": "a.txt", "content": "x", "channel_id": "C1", "thread_ts": "1.2" });
         let line = line_of::<UploadReq>("", &facts(), call);
         let place = r#"as an answer to the message "Shall we meet?" by "Ben" in the channel"#;
         assert!(line.contains(place), "{line}");
+    }
+
+    #[test]
+    fn a_file_that_came_as_text_shows_it() {
+        let line = |name: &str, content: &str, comment: &str| {
+            let call = json!({ "filename": name, "content": content, "channel_id": "C1",
+                "initial_comment": comment });
+            line_of::<UploadReq>("", &facts(), call)
+        };
+        let short = line("plan.pdf", "Hello", "See this");
+        let said = r#""plan.pdf" (NOT A PDF: PLAIN TEXT, 5 bytes) to the channel "general", in the workspace "Acme", as "ada", with the message: "See this", in the file: "Hello""#;
+        assert!(short.ends_with(said), "{short}");
+        let long = "word ".repeat(300);
+        let cut = line("a.txt", &long, "");
+        assert!(cut.contains(r#", in the file: "word word"#), "{cut}");
+        assert!(
+            cut.ends_with("(1,499 characters: open the whole call)"),
+            "{cut}"
+        );
+        // Without room for its start the line still says that there is more to read.
+        let name = format!("{}.txt", "n".repeat(110));
+        let full = line(&name, &long, "");
+        assert!(full.contains("(1.5 KB: open the whole call)"), "{full}");
+        assert!(!full.contains("in the file"), "{full}");
+        assert!(!line("a.txt", " ", "").contains("open"));
     }
 
     /// Nobody can read base64 in a call.

@@ -134,14 +134,19 @@ fn has_macros(archive: &[u8]) -> bool {
 }
 
 /// What a file is, for somebody who can't open it, with `size` in it. In capitals
-/// when it is known to be something else than its name says, and only then.
-pub fn what(filename: &str, bytes: &[u8], size: &str) -> String {
-    const UNREAD: &str = "contents can't be read here";
+/// when it is known to be something else than its name says, and only then. `is_open`:
+/// what is in it can be read in the call.
+pub fn what(filename: &str, bytes: &[u8], size: &str, is_open: bool) -> String {
+    let unread = if is_open {
+        ""
+    } else {
+        ", contents can't be read here"
+    };
     let (is, says) = (Kind::of(bytes), Kind::promised(filename));
     let Some(is) = is else {
         return match says {
-            None => format!("{size}, {UNREAD}"),
-            Some(says) => format!("not recognised as {}, {size}, {UNREAD}", says.name()),
+            None => format!("{size}{unread}"),
+            Some(says) => format!("not recognised as {}, {size}{unread}", says.name()),
         };
     };
     // An Office file is an archive, and an archive may hold an Office file as it is.
@@ -158,8 +163,9 @@ pub fn what(filename: &str, bytes: &[u8], size: &str) -> String {
             let is = format!("{}{more}", is.name()).to_uppercase();
             format!("NOT {}: {is}, {size}", says.name().to_uppercase())
         }
+        (Kind::Text, _) if is_open => size.to_string(),
         // Somebody could read it, if it had come as text.
-        (Kind::Text, _) => format!("{}, {size}, {UNREAD}", is.name()),
+        (Kind::Text, _) => format!("{}, {size}{unread}", is.name()),
         _ => format!("{}{more}, {size}", is.name()),
     }
 }
@@ -280,7 +286,18 @@ mod tests {
             ),
         ];
         for (name, bytes, said) in cases {
-            assert_eq!(what(name, bytes, "1 KB"), *said, "{name}");
+            assert_eq!(what(name, bytes, "1 KB", false), *said, "{name}");
+        }
+        // What can be read in the call is held against its name all the same.
+        for (name, text, said) in [
+            ("a.txt", "Hi", "1 KB"),
+            ("a", "Hi", "1 KB"),
+            ("plan.pdf", "Hi", "NOT A PDF: PLAIN TEXT, 1 KB"),
+            ("a.txt", "#!/bin/sh", "NOT PLAIN TEXT: A PROGRAM, 1 KB"),
+            ("run.sh", "#!/bin/sh", "a program, 1 KB"),
+            ("a.txt", "a\u{1}", "not recognised as plain text, 1 KB"),
+        ] {
+            assert_eq!(what(name, text.as_bytes(), "1 KB", true), said, "{name}");
         }
     }
 }

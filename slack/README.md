@@ -276,8 +276,14 @@ depend on the app it can send as somebody else than the line says.
 
 - **Files and attachments** that lie in the message a call is about. The line says that
   they are in it, not what Slack does with a file when its message is deleted.
-- **An edit:** whether attachments come off or stay, and when Slack puts no "(edited)"
-  on the message, as with `blocks` or for one that an app wrote.
+- **An edit:** which pictures, buttons and other blocks go, since Slack keeps none of them
+  when a new text or new blocks are given: `its 2 pictures and 3 buttons go`. Whether
+  attachments come off or stay, and when Slack puts no "(edited)" on the message, as with
+  `blocks` or for one that an app wrote. When the message couldn't be read for the line
+  and turns out to hold such blocks, the call fails with `changed`.
+- **A file given as `content`:** its text as far as there is room, with its length, and in
+  any case "open the whole call" when it isn't shown whole. When its name says something
+  else than its contents, that stands there too, as for base64.
 - **An invitation:** that somebody can read what was written before. It is left out only
   for full members in a public channel, who can do that already.
 - **A file given as base64,** which nobody can read in the call: what it is by its first

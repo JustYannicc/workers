@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 
 use super::content::{Content, OF_A_MESSAGE, hides_the_sender, is_on};
 use super::line::{Line, whole};
-use super::look::Wants;
+use super::look::{Facts, Wants};
 use super::say::Say;
 use super::words::{is_conversation, is_person, is_ts};
 use crate::clients::slack::Route;
@@ -32,6 +32,10 @@ pub trait Asks: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'stati
     /// when nobody can.
     fn where_to_look(&self, _id: &str) -> &'static str {
         IN_THE_CONVERSATION
+    }
+    /// What the call would do that a line for it didn't say, now that more is known.
+    fn unsaid(&self, _shown: &Facts, _now: &Facts) -> Option<&'static str> {
+        None
     }
     /// Whether Slack may make more than one message of it.
     fn goes_in_parts(&self) -> bool {
