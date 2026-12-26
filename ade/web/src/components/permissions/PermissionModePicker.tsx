@@ -75,13 +75,12 @@ export function PermissionModePicker({
   const focusedRef = useRef(false)
   // Not while the mode is unknown: the lock names it.
   const isLocked = Boolean(lockedReason) && !loading
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a disabled picker loses the keyboard
   useLayoutEffect(() => {
     // Asked before the lock came, the question doesn't come back after it.
     if (isLocked) setPendingFull(false)
     if (focusedRef.current && document.activeElement === document.body)
       boxRef.current?.querySelector('button')?.focus()
-  }, [isLocked, loading])
+  }, [isLocked])
   const box = {
     ref: boxRef,
     onFocus: () => {
