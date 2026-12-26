@@ -19,6 +19,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
+use crate::exec::policy::{STARTED_FROM_KEY, worker_env_refusal};
 
 mod output_buffer;
 mod protocol;
@@ -564,6 +565,17 @@ impl PtyManager {
         }
     }
 
+    /// The pid of every terminal whose program still runs.
+    pub(crate) async fn running(&self) -> Vec<u32> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|session| !session_exited(session).unwrap_or(true))
+            .filter_map(|session| session.pid)
+            .collect()
+    }
+
     async fn session(&self, session_id: &str) -> Result<Arc<PtySession>, String> {
         let sessions = self.sessions.read().await;
         sessions
@@ -850,6 +862,8 @@ fn spawn_process(
     for key in crate::exec::policy::IDENTITY_ENV_KEYS {
         command.env_remove(key);
     }
+    // The chat this worker was started from isn't the terminal's.
+    command.env_remove(STARTED_FROM_KEY);
     // Per-call env last: a caller may override TERM* for its own program, and
     // the dangerous keys are already refused before the spawn.
     for (key, value) in env {
@@ -889,6 +903,9 @@ fn reject_dangerous_env(env: &BTreeMap<String, String>) -> Result<(), String> {
                 "terminal env key '{key}' is not an environment variable name \
                  ([A-Za-z_][A-Za-z0-9_]*); remove it"
             ));
+        }
+        if let Some(refusal) = worker_env_refusal(key) {
+            return Err(format!("terminal {refusal}"));
         }
         if crate::exec::policy::is_dangerous_env_key(key) {
             return Err(format!(
@@ -2561,6 +2578,13 @@ mod tests {
         // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
         unsafe { std::env::remove_var(KEY) };
         let _ = harness.manager.close_all().await;
+    }
+
+    #[test]
+    fn a_terminal_cant_name_the_chat_it_was_started_from() {
+        let env = BTreeMap::from([(STARTED_FROM_KEY.to_string(), "another".to_string())]);
+        let error = reject_dangerous_env(&env).unwrap_err();
+        assert!(error.contains(STARTED_FROM_KEY), "{error}");
     }
 
     #[tokio::test]
