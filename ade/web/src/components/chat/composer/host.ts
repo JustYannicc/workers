@@ -202,9 +202,10 @@ export interface ComposerFilesHost {
   }
 }
 
-/** Why a held send did not go out: what it waited for failed, or the chat came
- *  into a block that does not end by itself. */
-export type HeldDropReason = 'failed' | 'blocked'
+/** Why a held send did not go out: what it waited for failed, the chat came
+ *  into a block that does not end by itself, or another composer took this
+ *  one's place first. */
+export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
 
 /** Sending, stopping, and when neither is possible. */
 export interface ComposerSendHost {
@@ -235,8 +236,9 @@ export interface ComposerSendHost {
    */
   dropHeld: number
   /**
-   * A held send is off, because of `dropHeld` or because the chat came into a
-   * block that `holdSubmit` does not wait for. The chat tells the person.
+   * A held send is off, because of `dropHeld`, because the chat came into a
+   * block that `holdSubmit` does not wait for, or because the composer went
+   * away: the draft is another one's by then. The chat tells the person.
    */
   onHeldDropped: (why: HeldDropReason) => void
   /**

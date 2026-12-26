@@ -59,6 +59,8 @@ interface ComposerQuestionsOptions {
   turnBoundary: unknown
   /** Goes up whenever the chat writes into the unsent message itself. */
   generation: number
+  /** Which composer the chat uses: another one is another box. */
+  composer: string
   /** The chat's element (`data-chat-session-id`). */
   chatRef: RefObject<HTMLElement | null>
   /** A caret brings up a keyboard here. */
@@ -91,6 +93,9 @@ interface ComposerQuestions {
 const TOO_MANY_PICTURES =
   'Not all pictures fit into one answer. The agent gets the rest as files it can open.'
 
+const NOT_YET =
+  'Your answer has not been sent yet, because its box was drawn anew. Send it again.'
+
 const filesStamp = (files: readonly Attachment[] = []) =>
   files.map((file) => file.id).join()
 
@@ -110,7 +115,7 @@ function placeholderFor(question: AskQuestion, sending: boolean): string {
 export function useComposerQuestions(
   options: ComposerQuestionsOptions,
 ): ComposerQuestions {
-  const { host, backend, generation, chatRef } = options
+  const { host, backend, generation, composer, chatRef } = options
   const { sessionId, composerId } = host.chat
   const [opened, setOpened] = useState(!options.loading)
   if (!opened && !options.loading) setOpened(true)
@@ -152,6 +157,12 @@ export function useComposerQuestions(
   }, [offered, sessionId, known])
 
   const [reseeds, setReseeds] = useState(0)
+  // Counted, not named: switched there and back is another box, too.
+  const [drawnIn, setDrawnIn] = useState(composer)
+  if (drawnIn !== composer) {
+    setDrawnIn(composer)
+    setReseeds((count) => count + 1)
+  }
   const { shown, read, waiting } = useShownQuestion({
     entries,
     enabled,
@@ -310,7 +321,7 @@ export function useComposerQuestions(
   })
   const messageFilesChanged = useStableCallback(
     (
-      box: { shown: ShownQuestion; generation: number },
+      box: { shown: ShownQuestion; generation: number; reseeds: number },
       attachments: Attachment[],
       change: DraftAttachmentChange,
     ) => {
@@ -321,6 +332,7 @@ export function useComposerQuestions(
       const isOnScreen =
         isMounted.current &&
         box.generation === generation &&
+        box.reseeds === reseeds &&
         box.shown === read()
       if (change.reason === 'attach' && !isOnScreen) {
         // Read from the disk only now, after the box was replaced. The message
@@ -337,8 +349,8 @@ export function useComposerQuestions(
     ComposerHost['draft']['onAttachmentsChange']
   >(
     (attachments, change) =>
-      messageFilesChanged({ shown, generation }, attachments, change),
-    [messageFilesChanged, shown, generation],
+      messageFilesChanged({ shown, generation, reseeds }, attachments, change),
+    [messageFilesChanged, shown, generation, reseeds],
   )
 
   const takes = useCallback(
@@ -475,6 +487,13 @@ export function useComposerQuestions(
         },
       },
       submit: advance,
+      replaced: () => {
+        // Sent, dismissed or left for another question, the panel shows it.
+        const now = readNow()
+        const isSame =
+          now.questionId === entry.questionId && now.index === index
+        if (isSame && !now.sending) notify(NOT_YET)
+      },
       focus: shown.focus,
       noSends,
       placeholder: placeholderFor(question, sending),

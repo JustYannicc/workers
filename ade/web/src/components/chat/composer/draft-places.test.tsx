@@ -119,6 +119,38 @@ const later = () =>
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 
+/** A copied prompt with two files, pasted at the caret. */
+const pastePrompt = async (
+  Shown: typeof Composer | typeof RichComposerFromProps,
+) => {
+  if (Shown === Composer) {
+    await act(async () => classic().update(() => void $getRoot().selectEnd()))
+  }
+  await act(async () => {
+    const entry = JSON.stringify({
+      v: 1,
+      token: 't',
+      attachments: [7, 20].map((offset) => ({
+        name: 'x.txt',
+        type: 'text/plain',
+        offset,
+      })),
+    })
+    const event = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+    })
+    const getData = (kind: string) =>
+      kind === 'text/plain'
+        ? 'why is  slower than  now'
+        : kind.includes('html') || kind.includes('lexical')
+          ? ''
+          : entry
+    Object.assign(event, { clipboardData: { files: [], types: [], getData } })
+    field().dispatchEvent(event)
+  })
+}
+
 describe.each([
   ['classic', Composer],
   ['rich', RichComposerFromProps],
@@ -129,35 +161,58 @@ describe.each([
       return [file('one'), file('two')]
     })
     await render(Shown, 'hello ', [])
-    if (Shown === Composer) {
-      await act(async () => classic().update(() => void $getRoot().selectEnd()))
-    }
-    await act(async () => {
-      const entry = JSON.stringify({
-        v: 1,
-        token: 't',
-        attachments: [7, 20].map((offset) => ({
-          name: 'x.txt',
-          type: 'text/plain',
-          offset,
-        })),
-      })
-      const event = new ClipboardEvent('paste', {
-        bubbles: true,
-        cancelable: true,
-      })
-      const getData = (kind: string) =>
-        kind === 'text/plain'
-          ? 'why is  slower than  now'
-          : kind.includes('html') || kind.includes('lexical')
-            ? ''
-            : entry
-      Object.assign(event, { clipboardData: { files: [], types: [], getData } })
-      field().dispatchEvent(event)
-    })
+    await pastePrompt(Shown)
     await later()
     expect(saved()).toBe('hello why is [one.txt] slower than [two.txt] now')
   })
+
+  it.each([
+    ['the message', {}],
+    [
+      'a queued message',
+      {
+        queuedForEdit: [{ id: 'q', text: 'queued ', attachments: [file('a')] }],
+        onEditQueued: vi.fn(),
+        onReserveQueued: async () => true,
+        onReleaseQueued: vi.fn(),
+      },
+    ],
+  ])(
+    'replaced with %s, hands its late files over and no more',
+    async (what, queue) => {
+      let arrive = (_: Attachment[]) => {}
+      stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+      const props = {
+        ...queue,
+        onAbandonQueued: vi.fn(),
+        onTextChange: vi.fn(),
+        onAttachmentsChange: vi.fn(),
+      }
+      const edited = what === 'a queued message'
+      // It opens in an empty box only.
+      await render(Shown, edited ? '' : 'hello ', [], props)
+      if (edited) {
+        const editQueuedRequest = { id: 'q', nonce: 1 }
+        await render(Shown, '', [], { ...props, editQueuedRequest })
+        await later()
+      }
+      await pastePrompt(Shown)
+      await act(async () => root.render(null))
+      expect(props.onAbandonQueued).toHaveBeenCalledTimes(edited ? 1 : 0)
+      props.onTextChange.mockClear()
+      props.onAttachmentsChange.mockClear()
+      await act(async () => arrive([file('one'), file('two')]))
+      // The words may have been changed in the next box by now.
+      expect(props.onTextChange).not.toHaveBeenCalled()
+      expect(props.onAttachmentsChange).toHaveBeenCalledExactlyOnceWith(
+        [
+          expect.objectContaining({ name: 'one.txt' }),
+          expect.objectContaining({ name: 'two.txt' }),
+        ],
+        { reason: 'attach' },
+      )
+    },
+  )
 })
 
 describe('the rich composer', () => {

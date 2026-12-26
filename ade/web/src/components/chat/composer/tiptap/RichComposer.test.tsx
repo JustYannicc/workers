@@ -291,6 +291,54 @@ it('does not send what was changed while its files were on their way', async () 
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it.each([
+  ['with a send that waits', true],
+  ['with none', false],
+])(
+  'a box that was replaced only hands its late files over, %s',
+  async (_, sends) => {
+    let arrive = (_: Attachment[]) => {}
+    stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+    const onHeldDropped = vi.fn()
+    await render({ onHeldDropped })
+    await paste('see it here', 4)
+    if (sends) await click('send message')
+    await act(async () => root.render(null))
+    expect(onHeldDropped.mock.calls).toEqual(sends ? [['replaced']] : [])
+    onTextChange.mockClear()
+    onAttachmentsChange.mockClear()
+    await act(async () => arrive([plan]))
+    expect(onSubmit).not.toHaveBeenCalled()
+    // The words may have been changed in the next box by now.
+    expect(onTextChange).not.toHaveBeenCalled()
+    expect(onAttachmentsChange).toHaveBeenCalledExactlyOnceWith(
+      [expect.objectContaining({ name: 'plan.txt' })],
+      { reason: 'attach' },
+    )
+  },
+)
+
+it('leaves it to the queue to say that an edit was not sent', async () => {
+  stored.mockReturnValue(new Promise(() => {}))
+  const onHeldDropped = vi.fn()
+  const onAbandonQueued = vi.fn()
+  await render({
+    onHeldDropped,
+    onAbandonQueued,
+    onEditQueued: vi.fn(),
+    queuedForEdit: [{ id: 'q', text: 'queued', attachments: [] }],
+  })
+  await act(async () => editor().view.focus())
+  await press('ArrowUp')
+  expect(field().textContent).toBe('queued')
+  await paste('see it here', 4)
+  await click('send message')
+  expect(document.querySelector('[role="alert"]')).not.toBeNull()
+  await act(async () => root.render(null))
+  expect(onAbandonQueued).toHaveBeenCalledTimes(1)
+  expect(onHeldDropped).not.toHaveBeenCalled()
+})
+
 it('says that a pasted file is gone instead of sending without it', async () => {
   let arrive = (_: null[]) => {}
   stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))

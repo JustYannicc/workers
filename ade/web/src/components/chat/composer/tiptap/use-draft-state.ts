@@ -177,6 +177,21 @@ export function useDraftState(
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
   const waitsForFiles = useRef<HeldSend | null>(null)
+  // Another box has the draft once this one is gone. What comes late still
+  // joins it through the host, but the words and the send are no longer ours.
+  const gone = useRef(false)
+  useLayoutEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      const waited = waiting.current?.own || waitsForFiles.current !== null
+      waitsForFiles.current = null
+      // Of an edited message of the queue `onAbandon` says it (below).
+      if (waited && browsedRef.current === null) {
+        hostRef.current.send.onHeldDropped('replaced')
+      }
+    }
+  }, [])
   // Closing the send lock takes back a send that waits, also one that was
   // decided before the chat opened.
   useEffect(() => {
@@ -489,7 +504,7 @@ export function useDraftState(
         if (back.length > 0) {
           reportFiles([...filesRef.current, ...back], { reason: 'attach' })
           // The words came before the files and said nothing of their places.
-          if (browsedRef.current === null) {
+          if (browsedRef.current === null && !gone.current) {
             hostRef.current.draft.onTextChange(textRef.current, editor.places())
           }
         }
@@ -649,6 +664,9 @@ export function useDraftState(
         text: textRef.current.trim(),
         attachments: filesRef.current,
       })
+      // A file that comes later joins the draft, alone.
+      browsedRef.current = null
+      filesRef.current = []
     },
     [],
   )

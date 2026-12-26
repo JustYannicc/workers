@@ -20,6 +20,7 @@ const host = {
     holdSubmit: true,
     heldSends: { current: ['waits'] },
     claimDraftSend: () => 'decided',
+    onHeldDropped: vi.fn(),
   },
   queue: { messages: [{ id: 'm1' }] },
   editQueuedRequest: { id: 'm1', nonce: 1 },
@@ -28,6 +29,7 @@ const host = {
 
 it('leaves everything that is about the message out of the answer box', () => {
   const submit = vi.fn()
+  const replaced = vi.fn()
   const answer = answerHost(host, {
     draft: { initialText: 'the answer' } as ComposerHost['draft'],
     focus: undefined,
@@ -37,6 +39,7 @@ it('leaves everything that is about the message out of the answer box', () => {
     takesFiles: false,
     actions: 'Submit',
     submit,
+    replaced,
   })
   expect(answer.draft.initialText).toBe('the answer')
   expect(answer.chat).toMatchObject({
@@ -59,4 +62,8 @@ it('leaves everything that is about the message out of the answer box', () => {
     answerActions: 'Submit',
   })
   expect(answer.send.claimDraftSend()).toBeUndefined()
+  // No message was dropped.
+  answer.send.onHeldDropped('replaced')
+  expect(replaced).toHaveBeenCalledTimes(1)
+  expect(host.send.onHeldDropped).not.toHaveBeenCalled()
 })

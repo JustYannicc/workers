@@ -48,6 +48,8 @@ interface AnswerBox {
   /** Previous, Next question, Submit. */
   actions: ReactNode
   submit: () => void
+  /** This box went while its answer waited to go out. */
+  replaced: () => void
 }
 
 export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
@@ -80,6 +82,8 @@ export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
       ...send,
       ...box.noSends,
       submit: box.submit,
+      onHeldDropped: (why) =>
+        why === 'replaced' ? box.replaced() : send.onHeldDropped(why),
       answerActions: box.actions,
       queueWhileStreaming: true,
       submitBlocked: false,

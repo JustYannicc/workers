@@ -4436,11 +4436,14 @@ export function ChatView({
   )
   const tellNotSent = useCallback(
     (why: HeldDropReason) => {
-      const text = `${
-        why === 'failed'
-          ? 'the switch did not happen'
-          : 'the chat cannot send right now'
-      }, so your message was not sent. It is still in the composer.`
+      const text =
+        why === 'replaced'
+          ? 'Your message was not sent, because its box was replaced first. It is kept as your draft.'
+          : `${
+              why === 'failed'
+                ? 'the switch did not happen'
+                : 'the chat cannot send right now'
+            }, so your message was not sent. It is still in the composer.`
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
     },
@@ -5901,6 +5904,7 @@ export function ChatView({
     loading: sessionHydrating,
     turnBoundary: streamingIndicator,
     generation: composerGeneration,
+    composer: composerChoice,
     chatRef: viewRef,
     seesPictures: () => visionRef.current.supports,
     getMessage: () => ({

@@ -25,6 +25,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -847,9 +848,27 @@ export function Composer({
             }))
           : attachmentsRef.current,
       })
+      // A file that comes later joins the draft, alone.
+      browseIdRef.current = null
+      attachmentsRef.current = []
     },
     [],
   )
+  // Another box has the draft once this one is gone: what comes late still
+  // joins it through the host, but the words and the send are no longer ours.
+  const goneRef = useRef(false)
+  const onHeldDroppedRef = useRef(onHeldDropped)
+  onHeldDroppedRef.current = onHeldDropped
+  useLayoutEffect(() => {
+    goneRef.current = false
+    return () => {
+      goneRef.current = true
+      // Of an edited message of the queue `onAbandonQueued` says it (above).
+      if (pendingSubmitRef.current?.own && browseIdRef.current === null) {
+        onHeldDroppedRef.current?.('replaced')
+      }
+    }
+  }, [])
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
@@ -1373,7 +1392,7 @@ export function Composer({
         reason: 'attach',
       })
       // The words came before the files and said nothing of their places.
-      if (browseIdRef.current === null) {
+      if (browseIdRef.current === null && !goneRef.current) {
         placesRef.current = placesIn(editor)
         onTextChangeRef.current?.(textRef.current, placesRef.current)
       }
