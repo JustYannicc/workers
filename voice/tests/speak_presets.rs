@@ -45,6 +45,7 @@ async fn world() -> (Arc<Bus>, AppState) {
         sessions: Arc::new(sessions),
         steps: Steps::new(iii.clone()),
         calls: Arc::new(Calls::default()),
+        talks: Arc::default(),
         speaker: Arc::new(Speaker::new(emitter.clone())),
         settings: Arc::default(),
         desk: Arc::default(),
