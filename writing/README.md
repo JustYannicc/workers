@@ -69,6 +69,10 @@ The settings are the worker's entry in the `configuration` worker. The ADE has n
 
 The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
 
+## Tests
+
+`tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
+
 ## License
 
 Apache-2.0. The title rules and the fallback order are adapted from T3 Code (MIT); see [NOTICE](https://github.com/iii-hq/workers/blob/main/writing/NOTICE).
