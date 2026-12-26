@@ -13,7 +13,7 @@ use crate::deps::Deps;
 use crate::observed::Delivered;
 use crate::projects::Project;
 use crate::projects::ide::{self, CloneStatus, IdeError};
-use crate::projects::repository::Unfinished;
+use crate::projects::repository::{Unfinished, is_waited_for};
 
 /// The observer target of `shell::repository::on-changed`.
 pub const ON_CLONE_CHANGED_ID: &str = "harness::projects::on-clone-changed";
@@ -35,7 +35,7 @@ async fn drop_clones(deps: &Deps, ids: &[String]) -> bool {
     let mut answered = true;
     let mut dropped = Vec::new();
     for id in ids {
-        match stop_and_forget(deps, id).await {
+        match drop_unwanted(deps, id).await {
             Ok(()) => dropped.push(id.clone()),
             Err(IdeError::Refused { message, .. }) => {
                 tracing::warn!(%message, "a deleted project's clone could not be cleared away");
@@ -55,8 +55,20 @@ async fn drop_clones(deps: &Deps, ids: &[String]) -> bool {
     answered
 }
 
-/// The folder of a clone that is done stays.
-pub async fn stop_and_forget(deps: &Deps, id: &str) -> Result<(), IdeError> {
+/// Stops a clone and clears its leftovers away, unless a project waits for it.
+/// The folder of one that is done stays.
+pub async fn drop_unwanted(deps: &Deps, id: &str) -> Result<(), IdeError> {
+    let file_path = deps.cfg().await.projects_file_path.clone();
+    match deps.projects.list(&file_path).await {
+        Ok(document) if is_waited_for(&document.projects, id) => return Ok(()),
+        Ok(_) => {}
+        Err(error) => {
+            return Err(IdeError::Refused {
+                code: String::new(),
+                message: format!("nobody knows whether a project waits for it: {error}"),
+            });
+        }
+    }
     match ide::stop(deps, id).await {
         Err(error) if error.is(ide::UNKNOWN) => return Ok(()),
         stopped => stopped?,
@@ -133,10 +145,14 @@ pub async fn run(deps: Arc<Deps>) {
     }
 }
 
-/// Only the engine's delivery of the observed event: anybody else could say
-/// that a clone is done.
-fn is_activation() -> bool {
-    iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some())
+/// The target of the observed event. Only the engine's delivery of it counts:
+/// a direct call says nothing about a clone.
+pub(super) async fn on_delivered(deps: &Deps, delivered: Delivered<Value>) {
+    let observed = iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some());
+    let status = delivered.output.filter(|_| observed);
+    if let Some(Ok(status)) = status.map(serde_json::from_value::<CloneStatus>) {
+        on_event(deps, status).await;
+    }
 }
 
 /// Observes the `ide` worker's clones and starts [`run`]. The observer stays
@@ -148,10 +164,7 @@ pub fn register(deps: &Arc<Deps>) {
         RegisterFunction::new_async(move |delivered: Delivered<Value>| {
             let deps = target.clone();
             async move {
-                let status = delivered.output.filter(|_| is_activation());
-                if let Some(Ok(status)) = status.map(serde_json::from_value::<CloneStatus>) {
-                    on_event(&deps, status).await;
-                }
+                on_delivered(&deps, delivered).await;
                 Ok::<_, Error>(json!({ "ok": true }))
             }
         })

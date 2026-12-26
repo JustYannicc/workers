@@ -261,3 +261,32 @@ async fn a_repository_that_cannot_be_read_is_none() {
     assert_eq!(document.projects[0].repository, json!(["later"]));
     assert_eq!(Repository::of(&project("plain", "blue")), None);
 }
+
+/// On its own store, a project with `folder` that waits for `clone-1`, and
+/// its id. The store goes with the first of them.
+pub(crate) async fn waits_for_a_clone(
+    deps: &crate::deps::Deps,
+    folder: &str,
+) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = (*deps.cfg().await).clone();
+    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
+    let file = cfg.projects_file_path.clone();
+    *deps.config.write().await = std::sync::Arc::new(cfg);
+    let repository = Repository {
+        clone_id: Some("clone-1".into()),
+        path: Some(folder.into()),
+        ..Repository::default()
+    };
+    match deps.projects.add(&file, adding(folder, repository)).await {
+        Ok(Added::New(written)) => (dir, written.project.id),
+        _ => panic!("{folder} was not added"),
+    }
+}
+
+/// That clone is done.
+pub(crate) async fn is_cloned(deps: &crate::deps::Deps) {
+    let file = deps.cfg().await.projects_file_path.clone();
+    let done = deps.projects.finish_clone(&file, "clone-1", None).await;
+    assert!(done.unwrap().is_some());
+}

@@ -21,7 +21,7 @@ use super::{METADATA_KEY, Project, project_of};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 
-pub use watch::{ON_CLONE_CHANGED_ID, drop_with, register, settle, stop_and_forget};
+pub use watch::{ON_CLONE_CHANGED_ID, drop_unwanted, drop_with, register, settle};
 
 /// `harness::projects::on-changed` of one project comes at most this often
 /// for its clone.
@@ -30,7 +30,9 @@ const TOLD_EVERY: Duration = Duration::from_millis(500);
 const FRESH: Duration = Duration::from_secs(2);
 /// How long somebody who looks waits for the `ide` worker.
 const MOMENT_MS: u64 = 1_000;
-/// The same for nobody in particular.
+/// Nobody who looks waits again so soon after it did not answer.
+const QUIET: Duration = Duration::from_secs(5);
+/// How long a question for nobody in particular waits.
 const ASK_MS: u64 = 10_000;
 
 struct Known {
@@ -50,6 +52,9 @@ struct Inner {
     known: Mutex<HashMap<String, Known>>,
     /// By the project's id.
     told: Mutex<HashMap<String, Told>>,
+    /// When the `ide` worker last left a question unanswered, unless it was
+    /// heard since.
+    silent: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone, Default)]
@@ -62,6 +67,14 @@ impl Clones {
 
     fn told(&self) -> MutexGuard<'_, HashMap<String, Told>> {
         self.0.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn silent(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.0.silent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_quiet(&self) -> bool {
+        self.silent().is_some_and(|since| since.elapsed() < QUIET)
     }
 
     /// Takes what the `ide` worker said, unless something newer was heard.
@@ -160,6 +173,7 @@ pub async fn learn(
     status: CloneStatus,
     asked: Option<Instant>,
 ) -> bool {
+    *deps.clones.silent() = None;
     if status.is_done() {
         return finish(deps, waiting, status.extra.get("found")).await;
     }
@@ -271,11 +285,10 @@ async fn ask(deps: &Deps, waiting: &[Unfinished], timeout_ms: u64) -> Result<boo
     let mut statuses = match ide::statuses(deps, timeout_ms).await {
         Ok(statuses) => statuses,
         Err(error) => {
-            for waiting in waiting {
-                if deps.clones.doubt(&waiting.clone_id, asked) {
-                    tell(deps, &waiting.project_id);
-                }
+            if error == IdeError::Silent {
+                *deps.clones.silent() = Some(Instant::now());
             }
+            doubt(deps, waiting, asked);
             return Err(error);
         }
     };
@@ -291,15 +304,30 @@ async fn ask(deps: &Deps, waiting: &[Unfinished], timeout_ms: u64) -> Result<boo
     Ok(finished)
 }
 
+/// What was known before `asked` need not be so any more.
+fn doubt(deps: &Deps, waiting: &[Unfinished], asked: Instant) {
+    for waiting in waiting {
+        if deps.clones.doubt(&waiting.clone_id, asked) {
+            tell(deps, &waiting.project_id);
+        }
+    }
+}
+
 /// Before `projects` are shown: asks for what was not heard of lately, and
-/// waits no longer than a moment. Whether one of them is another now.
+/// waits no longer than a moment, or not at all when the last question had no
+/// answer. Whether it waited: the store can be another by then.
 pub async fn look(deps: &Deps, projects: &[Project]) -> bool {
     let mut waiting = unfinished(projects);
     if waiting.iter().all(|w| deps.clones.is_fresh(&w.clone_id)) {
         return false;
     }
     waiting.retain(|w| !deps.clones.is_fresh(&w.clone_id));
-    ask(deps, &waiting, MOMENT_MS).await.unwrap_or(false)
+    if deps.clones.is_quiet() {
+        doubt(deps, &waiting, Instant::now());
+        return false;
+    }
+    let _ = ask(deps, &waiting, MOMENT_MS).await;
+    true
 }
 
 /// How the one clone stands, asked for whatever is known. `None` once it is

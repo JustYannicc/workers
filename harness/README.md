@@ -1468,11 +1468,16 @@ stored at once, and stays when the clone fails.
 - **`key`:** any text. The same key again gives the same project, whatever
   became of it, so a lost answer is no reason for a second clone. With the
   address of another repository it is `key_used`.
-- **Here already:** a project with this repository, by its record or by the
-  `origin` in its folders, is refused as `repository_exists { project_id,
-  project_name }`. `second_copy: true` clones it all the same, without `path`
-  into `web-2`, `web-3`, … A target folder that is a clone of this repository
-  is opened: the answer is its project, made if there is none.
+- **Here already:** which project has this repository is known by its record,
+  and by the `origin` in its folders. If that is the project of the target
+  folder, the answer is that project. If it is another one, the call is refused
+  as `repository_exists { project_id, project_name }`, whatever is in the target
+  folder. If there is none and the target folder is a clone of this repository,
+  the answer is a new project for it, without `clone`.
+- **`second_copy: true`** does not refuse. With `path`, a target folder that is
+  a clone of this repository is opened like that; any other is cloned to.
+  Without `path`, it goes to the first of `web`, `web-2`, `web-3`, … that is
+  free.
 
 While it is not done, every answer with the project has `clone`, the status as
 `shell::repository::status` gives it: `{ id, url, path, state, revision, stage?,
@@ -1483,10 +1488,12 @@ failure? { reason, message }, … }`. `state` is `waiting`, `running`, `failed`,
 stored. The harness hears of it by `shell::repository::on-changed`, and asks at
 its start, when a worker comes or goes, every 30 seconds while one is under way,
 and when somebody looks at what it has not heard of for two seconds. Listing
-waits about a second for that at most.
+waits about a second for that at most, and not at all for five seconds after a
+question that had no answer.
 
 Once it is done, `clone` is gone and `repository` says what the person has to
-know: `{ url, submodules?, submodule_count?, placeholders?, renamed_to? }`: other
+know: `{ url, login_removed?, submodules?, submodule_count?, placeholders?, renamed_to? }`: that the
+address had a login, which was not used (there from the start), other
 repositories inside it that were not fetched, files Git LFS did not download, and
 the repository's new name.
 
@@ -1510,7 +1517,9 @@ is no commit: `no_identity`, `timed_out` or `refused`. The rest is there.
 What the `ide` worker refuses comes with its sentence as `message` and its code as
 `ide_code`: `folder_not_free` (something else is there), `no_room`, `git_needed` or
 `ide_refused`. `ide_needed`: there is none, or one too old for this.
-`ide_unavailable`: it did not answer; try again with the same `key`.
+`ide_unavailable`: it did not answer; try again with the same `key`. Before that,
+`name_taken`, `bad_name`, `bad_color`, `folder_taken`, `folder_not_absolute` and
+`bad_request` (an empty `key`) are as for `create`.
 
 ### Conversations in a project
 

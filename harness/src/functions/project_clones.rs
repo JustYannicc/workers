@@ -5,27 +5,26 @@
 //! project is stored as soon as its clone has begun, and says how far that is
 //! until it is done ([`crate::projects::clones`]).
 
+mod known;
 mod wire;
 
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::json;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::projects::address::{Address, origin_of};
-use crate::projects::ide::{self, IdeError};
+use crate::projects::address::Address;
+use crate::projects::ide::{self, CloneStatus, IdeError};
 use crate::projects::repository::{Added, Adding, Repository, Unfinished, with_key};
 use crate::projects::{self, Project, clones};
 
 use super::projects::{answer, emit_changed};
+use known::{check_same_repository, having};
 pub use wire::*;
 
 /// Folders tried for a second copy: `web`, `web-2`, …
 const COPIES: usize = 50;
-/// How long the projects' folders are searched for a repository.
-const SEARCH: Duration = Duration::from_secs(2);
 
 // ── from an address ──
 
@@ -50,7 +49,8 @@ pub async fn clone(
     let color = color.map(projects::validate_color).transpose()?;
 
     // What names a folder; whether it is an address is for the ide worker.
-    let called = address.as_ref().map_or("repository", Address::name);
+    let called = address.as_ref().map(Address::name);
+    let called = called.as_deref().unwrap_or("repository");
     let (goal, parent) = match request.path.as_deref() {
         Some(path) => (projects::normalize_folder(path, home)?, None),
         None => {
@@ -101,6 +101,7 @@ pub async fn clone(
         folder: String::new(),
         repository: Repository {
             key: Some(key.to_string()),
+            login_removed: address.is_some_and(|address| address.login_removed),
             ..Repository::default()
         },
     };
@@ -129,6 +130,7 @@ pub async fn clone(
     adding.folder = status.path.clone();
     adding.repository = Repository {
         url: Some(status.url.clone()),
+        login_removed: adding.repository.login_removed || status.login_removed,
         clone_id: Some(status.id.clone()),
         path: Some(status.path.clone()),
         older_files_later: request.older_files_later,
@@ -199,59 +201,17 @@ async fn start(
     Err(last.told(CLONING))
 }
 
-/// A clone that no project got: nobody would ever stop it.
+/// A clone this call did not get a project for: nobody would ever stop it.
 fn undo(deps: &Deps, ours: bool, clone_id: &str) {
     if !ours {
         return;
     }
     let (deps, clone_id) = (deps.clone(), clone_id.to_string());
     tokio::spawn(async move {
-        if let Err(error) = clones::stop_and_forget(&deps, &clone_id).await {
+        if let Err(error) = clones::drop_unwanted(&deps, &clone_id).await {
             tracing::warn!(?error, "a clone without a project could not be stopped");
         }
     });
-}
-
-/// The project that has `address` already: the one at `goal` before others.
-async fn having(stored: &[Project], address: &Address, goal: &str) -> Option<Project> {
-    let by_record = |project: &Project| {
-        let repository = Repository::of(project);
-        let known = repository.map(|repository| [repository.url, repository.renamed_to]);
-        known.into_iter().flatten().flatten().any(|url| {
-            let known = Address::read(&url);
-            known.is_some_and(|known| known.same_as(address))
-        })
-    };
-    let mut candidates: Vec<Project> = stored.to_vec();
-    candidates.sort_by_key(|project| !project.folders.iter().any(|folder| folder == goal));
-    if let Some(project) = candidates.iter().find(|project| by_record(project)) {
-        return Some(project.clone());
-    }
-    let address = address.clone();
-    // Off the async threads, and not for long: a folder can be on a drive that
-    // does not answer.
-    let search = tokio::task::spawn_blocking(move || {
-        candidates.into_iter().find(|project| {
-            project.folders.iter().any(|folder| {
-                origin_of(Path::new(folder)).is_some_and(|origin| origin.same_as(&address))
-            })
-        })
-    });
-    let found = tokio::time::timeout(SEARCH, search).await;
-    found.ok().and_then(Result::ok).flatten()
-}
-
-fn check_same_repository(project: &Project, address: Option<&Address>) -> Result<(), HarnessError> {
-    let url = Repository::of(project).and_then(|repository| repository.url);
-    let known = url.as_deref().and_then(Address::read);
-    match (known, address) {
-        (Some(known), Some(address)) if !known.same_as(address) => Err(HarnessError::rejected(
-            "key_used",
-            "This key belongs to the project of another repository.",
-            json!({ "project_id": project.id, "project_name": project.name }),
-        )),
-        _ => Ok(()),
-    }
 }
 
 // ── from nothing ──
@@ -345,6 +305,13 @@ pub async fn retry_clone(
             clones::finish(deps, &waiting, None).await;
         }
         Err(error) if error.is(ide::UNKNOWN) => start_anew(deps, &waiting).await?,
+        Err(refused @ IdeError::Refused { .. }) => {
+            // Another call can have been first.
+            let now = clones::ask_one(deps, &waiting).await;
+            if !now.is_ok_and(|now| now.as_ref().is_none_or(CloneStatus::is_active)) {
+                return Err(refused.told(CLONING));
+            }
+        }
         Err(error) => return Err(error.told(CLONING)),
     }
     deps.kicks.clones.notify_one();
@@ -375,10 +342,7 @@ async fn start_anew(deps: &Deps, waiting: &Unfinished) -> Result<(), HarnessErro
     let replaced = deps.projects.replace_clone(&file_path, old, new).await;
     if !matches!(replaced, Ok(Some(_))) {
         // Deleted meanwhile, or started anew by another call with this key.
-        let stored = stored(deps).await?;
-        let mut waited_for = stored.iter().filter_map(Unfinished::of);
-        let theirs = waited_for.any(|other| other.clone_id == *new);
-        undo(deps, started.created && !theirs, new);
+        undo(deps, started.created, new);
         return replaced.map(|_| ());
     }
     let waiting = Unfinished {

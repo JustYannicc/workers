@@ -408,10 +408,13 @@ pub async fn delete(
         (Some(id), _) => {
             let file_path = deps.cfg().await.projects_file_path.clone();
             let written = deps.projects.delete(&file_path, &id).await?;
-            projects::clones::drop_with(deps, &written.project).await;
-            let released = release(deps, &id).await?;
+            let released = release(deps, &id).await;
             emit_changed(deps, written.revision, &id, "deleted").await;
-            Ok(ProjectDeleteResponse::Project(ProjectDeleted { released }))
+            // Last, as it can take a while.
+            projects::clones::drop_with(deps, &written.project).await;
+            Ok(ProjectDeleteResponse::Project(ProjectDeleted {
+                released: released?,
+            }))
         }
         (None, Some(path)) => {
             warn_deprecated_once("harness::projects::delete { path }");

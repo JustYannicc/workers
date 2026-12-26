@@ -6,7 +6,9 @@ use super::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::functions::projects::{
@@ -29,6 +31,10 @@ struct Ide {
     parents: Option<BTreeSet<String>>,
     /// It never answers.
     silent: bool,
+    /// So many questions are answered with how the clones stood then.
+    late: Option<(usize, Vec<Value>)>,
+    /// A clone is done before its first answer.
+    quick: bool,
     /// What `create` says of the first commit.
     commit_failure: Value,
     calls: Vec<(String, Value)>,
@@ -58,7 +64,15 @@ impl Ide {
         Some(match function {
             ide::CLONE_FN => self.clone(p),
             ide::STATUS_FN => {
-                Ok(json!({ "clones": self.clones.values().cloned().collect::<Vec<_>>() }))
+                let now = self.clones.values().cloned().collect();
+                let clones = match &mut self.late {
+                    Some((left, then)) if *left > 0 => {
+                        *left -= 1;
+                        then.clone()
+                    }
+                    _ => now,
+                };
+                Ok(json!({ "clones": clones }))
             }
             ide::STOP_FN => self.known(id).map(|clone| {
                 if ["waiting", "running"].contains(&clone["state"].as_str().unwrap()) {
@@ -69,11 +83,15 @@ impl Ide {
             }),
             ide::RETRY_FN => {
                 let now = self.tick();
-                self.known(id).map(|clone| {
+                self.known(id).and_then(|clone| {
+                    if ["waiting", "running"].contains(&clone["state"].as_str().unwrap()) {
+                        let only = "only a clone that failed or was stopped starts again";
+                        return Err(("S210", only.to_string()));
+                    }
                     clone["state"] = json!("waiting");
                     clone["started_at"] = json!(now);
                     clone.as_object_mut().unwrap().remove("failure");
-                    clone.clone()
+                    Ok(clone.clone())
                 })
             }
             ide::FORGET_FN => Ok(json!({ "forgotten": self.clones.remove(id).is_some() })),
@@ -122,11 +140,16 @@ impl Ide {
         }
         let now = self.tick();
         let id = format!("clone-{now}");
-        let clone = json!({
-            "id": id, "url": ACME, "login_removed": false, "path": path,
+        let mut clone = json!({
+            "id": id, "url": ACME, "login_removed": p["url"].as_str().unwrap().contains(":hunter2@"),
+            "path": path,
             "older_files_later": p["older_files_later"], "state": "running", "revision": 1,
             "stage": "receiving", "percent": 7, "heard_at": now, "started_at": now,
         });
+        if self.quick {
+            clone["state"] = json!("done");
+            clone["found"] = json!({ "empty": false, "submodules": [], "submodule_count": 0 });
+        }
         self.keys.insert(key.into(), id.clone());
         self.clones.insert(id, clone.clone());
         Ok(json!({ "clone": clone, "created": true }))
@@ -807,4 +830,185 @@ async fn a_project_from_nothing() {
         .unwrap();
     assert_eq!(other.project.folders, ["/x/my-app"]);
     assert_eq!(other.commit_failure, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_at_once_who_try_again_both_get_the_clone() {
+    let fake = Fake::new().await;
+    let project = fake.clone("k1").await;
+    fake.stop(&project.id).await.unwrap();
+    // Both see it stopped, whoever asks first.
+    let stopped = fake.ide().clones.values().cloned().collect();
+    fake.ide().late = Some((2, stopped));
+    let (one, two) = tokio::join!(fake.retry(&project.id), fake.retry(&project.id));
+    assert_eq!(
+        (one.unwrap().id, two.unwrap().id),
+        (project.id.clone(), project.id)
+    );
+    assert_eq!(fake.calls(ide::RETRY_FN).len(), 2, "both got that far");
+    assert_eq!(fake.listed().await.projects[0].clone["state"], "waiting");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_that_a_project_waits_for_is_never_stopped() {
+    let fake = Fake::new().await;
+    let project = fake.clone("k1").await;
+    let id = fake.ide().clones.keys().next().unwrap().clone();
+    clones::drop_unwanted(&fake.deps, &id).await.unwrap();
+    assert!(fake.calls(ide::STOP_FN).is_empty());
+
+    // Deleted while the worker is away, and wanted again before it was stopped.
+    fake.ide().silent = true;
+    fake.delete(&project.id).await;
+    assert_eq!(fake.stored()["dropped_clones"], json!([id]));
+    fake.ide().silent = false;
+    let stops = fake.calls(ide::STOP_FN).len();
+    fake.clone("k1").await;
+    assert_eq!(fake.stored().get("dropped_clones"), None);
+    settle(&fake.deps).await;
+    assert_eq!(fake.calls(ide::STOP_FN).len(), stops);
+    assert_eq!(fake.listed().await.projects[0].clone["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_project_is_told_before_its_clone_is_waited_for() {
+    let fake = Fake::new().await;
+    let project = fake.clone("k1").await;
+    fake.ide().silent = true;
+    let (deps, id) = (fake.deps.clone(), project.id.clone());
+    let deleting = tokio::spawn(async move {
+        let request = ProjectDeleteRequest {
+            id: Some(id),
+            path: None,
+        };
+        delete(&deps, request).await.map(|_| ())
+    });
+    until("it is told", || {
+        fake.told(&project.id)
+            .iter()
+            .any(|event| event["change"] == "deleted")
+    })
+    .await;
+    assert!(!deleting.is_finished(), "it waits for the clone's end");
+    let at = |wanted: &str| {
+        let ide = fake.ide();
+        ide.calls.iter().rposition(|(called, _)| called == wanted)
+    };
+    until("the stop is asked for", || at(ide::STOP_FN).is_some()).await;
+    let order = [
+        at("session::list").expect("its chats are released"),
+        at(crate::functions::projects::ON_CHANGED_FN).unwrap(),
+        at(ide::STOP_FN).unwrap(),
+    ];
+    assert!(order.is_sorted(), "{order:?}");
+    deleting.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_ide_worker_slows_one_list_and_not_each() {
+    let fake = Fake::new().await;
+    fake.clone("k1").await;
+    fake.ide().silent = true;
+    let deps = Deps {
+        clones: Default::default(),
+        ..fake.deps.clone()
+    };
+    let look = || async {
+        let begun = Instant::now();
+        let request = ProjectsListRequest { version: Some(2) };
+        let ProjectsListResponse::Projects(listed) = list(&deps, request).await.unwrap() else {
+            panic!("version 2 answers the projects");
+        };
+        assert_eq!(listed.projects[0].clone["state"], "unknown");
+        begun.elapsed()
+    };
+    let first = look().await;
+    assert!(first >= Duration::from_millis(900), "{first:?}");
+    for _ in 0..3 {
+        let next = look().await;
+        assert!(next < Duration::from_millis(500), "{next:?}");
+    }
+    assert_eq!(fake.calls(ide::STATUS_FN).len(), 1);
+}
+
+/// Its end is heard of while the question for it gets no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_shows_what_was_heard_while_it_waited() {
+    let fake = Fake::new().await;
+    fake.clone("k1").await;
+    fake.ide().silent = true;
+    let deps = Deps {
+        clones: Default::default(),
+        ..fake.deps.clone()
+    };
+    let done = fake.done();
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        clones::on_event(&deps, done).await;
+    };
+    let request = ProjectsListRequest { version: Some(2) };
+    let (listed, ()) = tokio::join!(list(&deps, request), ends);
+    let ProjectsListResponse::Projects(listed) = listed.unwrap() else {
+        panic!("version 2 answers the projects");
+    };
+    assert_eq!(listed.projects[0].clone, Value::Null);
+    assert_eq!(listed.projects[0].repository["placeholders"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_in_the_address_is_nowhere_but_that_there_was_one() {
+    let fake = Fake::new().await;
+    let url = "https://octocat:hunter2@github.com/acme/web?token=hunter2#hunter2";
+    let first = fake.ask(json!({ "url": url, "key": "k1" })).await.unwrap();
+    assert_eq!(first.name, "web");
+    assert_eq!(first.clone["login_removed"], true);
+    let half = fake.moves_on(json!({ "percent": 50 }));
+    fake.hears(half).await;
+    let stopped = fake.stop(&first.id).await.unwrap();
+    let again = fake.retry(&first.id).await.unwrap();
+    // One that is done before the first answer has no status to say it.
+    fake.ide().quick = true;
+    let ssh = "ssh://git:hunter2@example.com/acme/api?token=hunter2";
+    let second = fake.ask(json!({ "url": ssh, "key": "k2" })).await.unwrap();
+    assert_eq!((second.name.as_str(), &second.clone), ("api", &Value::Null));
+    assert_eq!(second.repository["login_removed"], true);
+    assert_eq!(second.folders, ["/w/api"]);
+    let refused = fake
+        .ask(json!({ "url": url, "key": "k3", "path": "/x/web" }))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&refused), "repository_exists");
+    until("both are told", || {
+        !fake.told(&first.id).is_empty() && !fake.told(&second.id).is_empty()
+    })
+    .await;
+    let events = fake.calls(crate::functions::projects::ON_CHANGED_FN);
+    let listed = fake.listed().await;
+    let everything = json!([
+        first,
+        stopped,
+        again,
+        second,
+        refused.to_string(),
+        events,
+        listed,
+        fake.stored(),
+    ])
+    .to_string();
+    for word in ["hunter2", "octocat"] {
+        assert!(!everything.contains(word), "{word} in {everything}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_setting_projects_go_to_the_home_folder() {
+    let fake = Fake::new().await;
+    let mut cfg = (*fake.deps.cfg().await).clone();
+    cfg.projects_folder = None;
+    *fake.deps.config.write().await = Arc::new(cfg);
+    let home = projects::normalize_folder("~", projects::home_dir().as_deref()).unwrap();
+    assert_eq!(fake.clone("k1").await.folders, [format!("{home}/web")]);
+    let request = serde_json::from_value(json!({ "name": "New" })).unwrap();
+    create_new(&fake.deps, request).await.unwrap();
+    assert_eq!(fake.calls(ide::CREATE_FN)[0]["parent"], home);
 }

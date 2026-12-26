@@ -24,6 +24,9 @@ pub struct Repository {
     /// Its address, without any login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The address had a login when it was given. It was not used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_removed: bool,
     /// The folders of other repositories inside it, up to 100. They were not
     /// fetched.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -141,6 +144,7 @@ impl Unfinished {
             id: self.clone_id.clone(),
             url: self.repository.url.clone().unwrap_or_default(),
             path: self.repository.path.clone().unwrap_or_default(),
+            login_removed: self.repository.login_removed,
             older_files_later: self.repository.older_files_later,
             state: state.to_string(),
             heard_at: since,
@@ -246,6 +250,12 @@ pub fn with_key<'a>(projects: &'a [Project], key: &str) -> Option<&'a Project> {
     })
 }
 
+/// Whether a project waits for the clone.
+pub fn is_waited_for(projects: &[Project], clone_id: &str) -> bool {
+    let mut waiting = projects.iter().filter_map(Unfinished::of);
+    waiting.any(|unfinished| unfinished.clone_id == clone_id)
+}
+
 fn waiting_for<'a>(projects: &'a mut [Project], clone_id: &str) -> Option<&'a mut Project> {
     projects.iter_mut().find(|project| {
         Unfinished::of(project).is_some_and(|unfinished| unfinished.clone_id == clone_id)
@@ -265,6 +275,9 @@ impl ProjectsStore {
         if let Some(project) = document.projects.iter().find(has_it) {
             return Ok(Added::SameFolder(project.clone()));
         }
+        // Waited for again, so it is not to be stopped any more.
+        let wanted = adding.repository.clone_id.as_ref();
+        document.dropped_clones.retain(|id| Some(id) != wanted);
         let now = AgentMessage::now_ms();
         let project = Project {
             id: new_id(),
@@ -366,4 +379,4 @@ async fn keep(path: &std::path::Path, document: &mut ProjectsDocument) -> Result
 
 #[cfg(test)]
 #[path = "repository_tests.rs"]
-mod tests;
+pub(crate) mod tests;

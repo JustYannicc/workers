@@ -287,6 +287,10 @@
       "Repository": {
         "description": "Where a project's repository came from.",
         "properties": {
+          "login_removed": {
+            "description": "The address had a login when it was given. It was not used.",
+            "type": "boolean"
+          },
           "placeholders": {
             "description": "How many files are placeholders, as Git LFS downloaded nothing.",
             "format": "uint64",

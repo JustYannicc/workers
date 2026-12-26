@@ -12,8 +12,10 @@ pub const CLONE_DESC: &str = "Internal control-plane: a project from a repositor
      is there at once and says in `clone` how far that is (harness::projects::on-changed tells when it \
      moves on). No turn starts in it before the clone is done (clone_unfinished). Without `path` it \
      goes to a folder of the repository's name in the Chat settings' projects_folder. The same `key` \
-     again gives the same project. Refused with repository_exists { project_id, project_name } when a \
-     project here has this repository, unless second_copy is true; ide_needed, ide_unavailable, \
+     again gives the same project; with another repository's address it is key_used. Refused with \
+     repository_exists { project_id, project_name } when a project in another folder has this \
+     repository, unless second_copy is true; name_taken, bad_name, bad_color, folder_taken or \
+     folder_not_absolute for what was asked; ide_needed, ide_unavailable, \
      folder_not_free, no_room, git_needed or ide_refused when the ide worker can't. Answers \
      { revision, project }.";
 pub const CREATE_NEW_ID: &str = "harness::projects::create-new";

@@ -5,6 +5,7 @@ use crate::config::WorkerConfig;
 use crate::functions::send::handle;
 use crate::functions::status::StatusRequest;
 use crate::functions::stop::StopRequest;
+use crate::projects::repository::tests::{is_cloned, waits_for_a_clone};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -5103,25 +5104,9 @@ mod steer;
 // whose repository is still being cloned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_foreign_turn_waits_for_the_project_s_repository() {
-    use crate::projects::repository::{Adding, Repository};
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
-    let dir = tempfile::tempdir().unwrap();
-    let mut cfg = (*stack.deps.cfg().await).clone();
-    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
-    let path = cfg.projects_file_path.clone();
-    crate::configuration::apply_config(&stack.deps.config, cfg).await;
-    let adding = Adding {
-        names: vec!["web".into()],
-        color: None,
-        folder: "/w/web".into(),
-        repository: Repository {
-            clone_id: Some("clone-1".into()),
-            path: Some("/w/web".into()),
-            ..Repository::default()
-        },
-    };
-    stack.deps.projects.add(&path, adding).await.unwrap();
+    let _project = waits_for_a_clone(&stack.deps, "/w/web").await;
     let send = |root: &str| {
         let options = json!({ "metadata": { "fs_scope": { "root": root } } });
         let send = json!({ "session_id": "s1", "message": "hello", "options": options });
@@ -5134,4 +5119,40 @@ async fn a_foreign_turn_waits_for_the_project_s_repository() {
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
     send("/w/other").await.unwrap();
     assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}
+
+// Prevents: the same through an observer's notice, which starts a turn too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_starts_no_foreign_turn_before_the_repository_is_there() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let (_dir, project) = waits_for_a_clone(&stack.deps, "/w/web").await;
+    stack.data.lock().unwrap().metadata = json!({ "project_id": project });
+    let notice = |id: &'static str| {
+        let message = AgentMessage::user_text("[notification] done");
+        crate::functions::send::inject(&stack.deps, "s1", message, Some(id), None)
+    };
+    let code = notice("e_1").await.err().unwrap().rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    assert!(stack.appended("s1").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+    is_cloned(&stack.deps).await;
+    notice("e_2").await.unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}
+
+// Prevents: the same through "Try again" on a turn that failed before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_retry_waits_for_the_project_s_repository() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let turn = start(&stack, "hello").await;
+    fail_by_usage_limit(&stack, &turn).await;
+    let (_dir, project) = waits_for_a_clone(&stack.deps, "/w/web").await;
+    stack.data.lock().unwrap().metadata = json!({ "project_id": project });
+    let code = retry(&stack.deps, "s1").await.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+    is_cloned(&stack.deps).await;
+    assert!(retry(&stack.deps, "s1").await.unwrap().is_some());
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 2);
 }

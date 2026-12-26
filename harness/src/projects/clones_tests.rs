@@ -60,3 +60,33 @@ fn what_was_under_way_is_doubted_and_what_ended_is_not() {
     assert!(!clones.doubt("clone-1", Instant::now()));
     assert_eq!(clones.last("clone-1").unwrap().state, "stopped");
 }
+
+fn invocation(observed: bool) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: ON_CLONE_CHANGED_ID.into(),
+        invocation_id: "inv-1".into(),
+        caller: None,
+        activation: observed.then(|| iii_sdk::protocol::Activation {
+            observer_id: "obs-1".into(),
+            activation_id: None,
+        }),
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+/// What calls the target itself is no news of a clone.
+#[tokio::test]
+async fn only_the_observed_event_counts() {
+    let deps = crate::functions::observe::tests::disconnected_deps();
+    let _project = super::super::repository::tests::waits_for_a_clone(&deps, "/w/web").await;
+    let event = crate::observed::envelope(ide::ON_CHANGED_FN, json!(status("running", 1, 1)));
+    for (observed, heard) in [(false, false), (true, true)] {
+        let delivered = serde_json::from_value(event.clone()).unwrap();
+        let call = watch::on_delivered(&deps, delivered);
+        iii_sdk::scope(invocation(observed), call).await;
+        assert_eq!(deps.clones.last("clone-1").is_some(), heard);
+    }
+}

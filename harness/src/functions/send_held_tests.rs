@@ -3,6 +3,7 @@
 //! whose own boundary is the worker's configured roots (no approval-gate).
 use super::*;
 use crate::filesystem_scope::BoundaryMode;
+use crate::projects::repository::tests::waits_for_a_clone;
 use crate::types::turn::{CallCheckpoint, CallState, TurnRecord};
 
 const READ: &str = "coder::read-file";
@@ -778,29 +779,6 @@ async fn a_message_to_a_running_turn_leaves_its_functions_as_they_are() {
     }
 }
 
-/// The project `/repo` waits for a clone of an `ide` worker this stack has
-/// not.
-async fn being_cloned(stack: &Stack) -> tempfile::TempDir {
-    use crate::projects::repository::{Adding, Repository};
-    let dir = tempfile::tempdir().unwrap();
-    let mut cfg = (*stack.deps.cfg().await).clone();
-    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
-    let path = cfg.projects_file_path.clone();
-    *stack.deps.config.write().await = Arc::new(cfg);
-    let adding = Adding {
-        names: vec!["repo".into()],
-        color: None,
-        folder: "/repo".into(),
-        repository: Repository {
-            clone_id: Some("clone-1".into()),
-            path: Some("/repo".into()),
-            ..Repository::default()
-        },
-    };
-    stack.deps.projects.add(&path, adding).await.unwrap();
-    dir
-}
-
 fn in_folder(session: &str, root: &str) -> SendRequest {
     let mut req = request(session, "Go on", None, None);
     let metadata = json!({ "fs_scope": { "root": root } });
@@ -811,7 +789,7 @@ fn in_folder(session: &str, root: &str) -> SendRequest {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_into_a_folder_that_is_being_cloned_is_refused_before_it_is_stored() {
     let stack = stack().await;
-    let _dir = being_cloned(&stack).await;
+    let _project = waits_for_a_clone(&stack.deps, "/repo").await;
     for session in ["s1", "s2"] {
         stack.reset(session, TurnStatus::Completed).await;
     }
@@ -829,7 +807,7 @@ async fn a_message_into_a_folder_that_is_being_cloned_is_refused_before_it_is_st
     put(&stack, &record).await;
     let notice = AgentMessage::user_text("done");
     let refused = inject(&stack.deps, "s1", notice, None, None).await;
-    let code = refused.unwrap_err().rejected_code();
+    let code = refused.err().unwrap().rejected_code();
     assert_eq!(code.as_deref(), Some("clone_unfinished"));
     assert!(!stack.data.lock().unwrap().messages.contains_key("s1"));
 }
@@ -837,7 +815,7 @@ async fn a_message_into_a_folder_that_is_being_cloned_is_refused_before_it_is_st
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_sub_agent_starts_in_a_folder_that_is_being_cloned() {
     let stack = stack().await;
-    let _dir = being_cloned(&stack).await;
+    let _project = waits_for_a_clone(&stack.deps, "/repo").await;
     stack.reset("parent", TurnStatus::Running).await;
     let mut parent = stored(&stack, "parent").await;
     parent.options.functions = Some(policy(&["*"], &[]));
