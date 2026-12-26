@@ -105,8 +105,11 @@ mod tests {
     #[tokio::test]
     async fn a_signed_a_changed_and_an_unsigned_program_are_told_apart() {
         let own = Path::new("/usr/bin/true");
-        let by_apple = Signature::By("macOS Software Signing".into());
-        assert_eq!(signature(own).await, Ok(by_apple));
+        // "macOS Software Signing", without the first word on macOS 15.
+        let Ok(Signature::By(name)) = signature(own).await else {
+            panic!("Apple signs its own programs");
+        };
+        assert!(name.ends_with("Software Signing"), "{name}");
 
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("script");

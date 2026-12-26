@@ -876,14 +876,17 @@ async fn an_agent_from_npm_that_was_changed_does_not_start() {
     install(&worker).await;
     at(&worker, Step::Done).await;
     see(&worker).await;
+    // It was tried when it was installed, and is probed once it was seen. This
+    // probe comes after that one, so none runs on beside the change below.
+    eventually("it is probed", || async { desk.agent.cwds().len() == 2 }).await;
+    worker.probe("reg-made-up").await.unwrap();
     let program = desk.folders()[0].join("node_modules/made-up/agent");
     let open = std::fs::Permissions::from_mode(0o700);
     std::fs::set_permissions(&program, open).unwrap();
     let mut body = std::fs::read(&program).unwrap();
     body.extend(b"# changed\n");
     std::fs::write(&program, body).unwrap();
-    let started = desk.agent.log().len();
     let row = worker.probe("reg-made-up").await.unwrap();
     assert!(row.detail.unwrap().contains("Install it again"));
-    assert_eq!(desk.agent.log().len(), started);
+    assert_eq!(desk.agent.cwds().len(), 3, "it started once more");
 }
