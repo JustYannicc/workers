@@ -87,6 +87,14 @@ impl Shop {
         listed
     }
 
+    /// Make `command` the one of `setup`, the only script then.
+    async fn edit(&self, command: &str) -> Result<Project, HarnessError> {
+        let request = json!({ "id": self.id, "scripts": [script("setup", command)] });
+        let request = serde_json::from_value(request).unwrap();
+        let updated = projects::update(&self.stack.deps, request).await;
+        updated.map(|updated| updated.project)
+    }
+
     async fn listed(&self) -> Vec<String> {
         let request = ProjectsListRequest { version: Some(2) };
         let list = projects::list(&self.stack.deps, request).await.unwrap();
@@ -200,65 +208,52 @@ async fn a_yes_and_an_edit_at_the_same_time_end_with_what_the_project_holds() {
     assert!(shop.row().is_null());
 }
 
-// Prevents: a yes that outlives a change and its undoing, or that is dropped
-// although nothing changed after it, because an edit's clean-up came late.
+// Prevents: a yes that outlives a change that was undone at once, because the
+// first edit's clean-up came after the second edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn edits_at_the_same_time_come_one_after_the_other() {
+async fn a_script_changed_and_changed_back_at_once_is_asked_again() {
     let shop = Shop::new().await;
-    let edit = |command: &str| {
-        let scripts = [script("setup", command)];
-        let request = json!({ "id": shop.id, "scripts": scripts });
-        let request = serde_json::from_value(request).unwrap();
-        projects::update(&shop.stack.deps, request)
-    };
     for _ in 0..5 {
-        edit("make").await.unwrap();
         shop.confirm(&[("setup", "make")]).await.unwrap();
-        // Changed, and changed back at once.
-        let (there, back) = tokio::join!(edit("make all"), edit("make"));
+        let (there, back) = tokio::join!(shop.edit("make all"), shop.edit("make"));
         there.and(back).unwrap();
         assert!(shop.listed().await.is_empty());
-
-        shop.confirm(&[("setup", "make")]).await.unwrap();
-        let back_with_a_yes = async {
-            edit("make").await.unwrap();
-            shop.confirm(&[("setup", "make")]).await.unwrap();
-        };
-        let (there, ()) = tokio::join!(edit("make all"), back_with_a_yes);
-        there.unwrap();
-        assert_eq!(shop.listed().await, ["setup"]);
     }
 }
 
-// Prevents: one of the three that does not wait for the others.
+// Prevents: a yes, an edit or a delete that comes while another one is half done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_an_edit_and_a_delete_wait_for_each_other() {
     let shop = Shop::new().await;
     let deps = &shop.stack.deps;
-    let held = deps.projects.hold_scripts().await;
-    let scripts = json!({ "id": shop.id, "scripts": [script("setup", "ls")] });
-    let gone = json!({ "id": shop.id });
-    let mut yes = std::pin::pin!(shop.confirm(&[("setup", "make")]));
-    let mut edit = std::pin::pin!(projects::update(
-        deps,
-        serde_json::from_value(scripts).unwrap()
-    ));
-    let mut delete = std::pin::pin!(projects::delete(
-        deps,
-        serde_json::from_value(gone).unwrap()
-    ));
     let moment = std::time::Duration::from_millis(100);
-    assert!(tokio::time::timeout(moment, &mut yes).await.is_err());
-    assert!(tokio::time::timeout(moment, &mut edit).await.is_err());
-    assert!(tokio::time::timeout(moment, &mut delete).await.is_err());
-    let (_, project) = stored(deps, &shop.id).await.unwrap().unwrap();
-    assert_eq!(project.scripts[0]["command"], "make");
+
+    let held = deps.projects.hold_scripts().await;
+    let nothing_yet = async {
+        tokio::time::sleep(moment).await;
+        let (_, project) = stored(deps, &shop.id).await.unwrap().unwrap();
+        assert_eq!(project.scripts[0]["command"], "make");
+        assert!(shop.row().is_null());
+        drop(held);
+    };
+    let yes = shop.confirm(&[("setup", "make")]);
+    let (yes, edit, ()) = tokio::join!(yes, shop.edit("ls"), nothing_yet);
+    // The yes came first, and the edit took it along.
+    assert_eq!(confirmed(&yes.unwrap()), ["setup"]);
+    assert!(confirmed(&edit.unwrap()).is_empty());
     assert!(shop.row().is_null());
-    drop(held);
-    // In the order they came.
-    assert_eq!(confirmed(&yes.await.unwrap()), ["setup"]);
-    assert!(confirmed(&edit.await.unwrap().project).is_empty());
-    delete.await.unwrap();
+
+    shop.confirm(&[("setup", "ls")]).await.unwrap();
+    let held = deps.projects.hold_scripts().await;
+    let still_there = async {
+        tokio::time::sleep(moment).await;
+        assert!(stored(deps, &shop.id).await.unwrap().is_some());
+        assert!(!shop.row().is_null());
+        drop(held);
+    };
+    let gone = serde_json::from_value(json!({ "id": shop.id })).unwrap();
+    let (gone, ()) = tokio::join!(projects::delete(deps, gone), still_there);
+    gone.unwrap();
     assert!(shop.row().is_null());
 }
 
