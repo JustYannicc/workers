@@ -271,33 +271,36 @@ it('does not send a new chat elsewhere when the folder picked for it is gone', a
 it.each([
   ['another folder', '/work/api'],
   ['no folder', undefined],
-])('sends a new chat to %s picked while the first one is looked at', async (_what, next) => {
-  let gone = (_: object) => {}
-  mocks.validateWorkspaceDir
-    .mockResolvedValue({ ok: true, path: '/work/api' })
-    .mockReturnValueOnce(new Promise((done) => (gone = done)))
-  mocks.activateWorkingDir.mockImplementation(async (path: string) => ({
-    status: 'valid',
-    path,
-  }))
-  const draft = { ...conversation(), draft: true, started: false }
-  await open(draft)
-  let sent: unknown
-  await act(async () => {
-    sent = mocks.composerSubmit?.({ text: 'first', attachments: [] })
-  })
-  await open({ ...draft, workingDir: next })
-  await act(async () => {
-    gone({ ok: false, error: 'not a directory', code: 'S211' })
-    await sent
-  })
-  expect(onAppendMessage).not.toHaveBeenCalledWith(
-    'root',
-    expect.objectContaining({ tone: 'warn' }),
-  )
-  expect(mocks.stream).toHaveBeenCalledTimes(1)
-  expect(mocks.stream.mock.calls[0]?.[2]?.workingDir ?? undefined).toBe(next)
-})
+])(
+  'sends a new chat to %s picked while the first one is looked at',
+  async (_what, next) => {
+    let gone = (_: object) => {}
+    mocks.validateWorkspaceDir
+      .mockResolvedValue({ ok: true, path: '/work/api' })
+      .mockReturnValueOnce(new Promise((done) => (gone = done)))
+    mocks.activateWorkingDir.mockImplementation(async (path: string) => ({
+      status: 'valid',
+      path,
+    }))
+    const draft = { ...conversation(), draft: true, started: false }
+    await open(draft)
+    let sent: unknown
+    await act(async () => {
+      sent = mocks.composerSubmit?.({ text: 'first', attachments: [] })
+    })
+    await open({ ...draft, workingDir: next })
+    await act(async () => {
+      gone({ ok: false, error: 'not a directory', code: 'S211' })
+      await sent
+    })
+    expect(onAppendMessage).not.toHaveBeenCalledWith(
+      'root',
+      expect.objectContaining({ tone: 'warn' }),
+    )
+    expect(mocks.stream).toHaveBeenCalledTimes(1)
+    expect(mocks.stream.mock.calls[0]?.[2]?.workingDir ?? undefined).toBe(next)
+  },
+)
 
 it.each([
   ['was only filled in', { workingDirPrefilled: true }],
