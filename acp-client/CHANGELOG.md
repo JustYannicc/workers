@@ -38,6 +38,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
+- **A Codex chat keeps its session when the adapter changes.** Another version
+  of `codex-acp`, or the installed one in place of `npx`, started a new Codex
+  session with the earlier messages as text. Codex finds a session by its id,
+  so the chat now goes on in it. When the adapter refuses it, the chat still
+  gets a new session, and says so.
 
 ### Added
 
