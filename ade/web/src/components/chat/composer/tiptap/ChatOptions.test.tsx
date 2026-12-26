@@ -547,6 +547,51 @@ describe('opened for one choice', () => {
     expect(document.activeElement).toBe(row('Working directory'))
   })
 
+  // Prevents: arrows that do nothing after Back from the palette's page.
+  it('back from the page it was opened on, the first choice has the focus', async () => {
+    await render(chat)
+    await render({ ...chat, folderRequest: { part: 'folder', seq: 1 } })
+    expect(row('Memory')).toBeUndefined()
+    await back()
+    const first = popup()?.querySelector('[data-sheet-choice]:not(:disabled)')
+    expect(first).toBeTruthy()
+    expect(document.activeElement).toBe(first)
+    await key('ArrowDown')
+    expect(document.activeElement).not.toBe(first)
+    expect(popup()?.contains(document.activeElement)).toBe(true)
+  })
+
+  it('back to a row that is off meanwhile, the first choice has the focus', async () => {
+    const started = withAgents([DEFAULT, REVIEWER], { started: true })
+    await render({ ...chat, ...started })
+    await openMenu()
+    await click(row('Memory'))
+    await render({ ...chat, ...started, isStreaming: true })
+    await back()
+    expect(row('Memory')?.matches(':disabled')).toBe(true)
+    const first = popup()?.querySelector('[data-sheet-choice]:not(:disabled)')
+    expect(first).toBeTruthy()
+    expect(document.activeElement).toBe(first)
+  })
+
+  it('another dialog keeps the focus when the branch is drawn late', async () => {
+    const drawing = { ...chat, projectControls: <span>reading</span> }
+    const asked = { folderRequest: { part: 'branch', seq: 1 } } as const
+    await render(drawing)
+    await render({ ...drawing, ...asked })
+    const other = document.createElement('div')
+    other.setAttribute('role', 'dialog')
+    other.innerHTML = '<button type="button">OK</button>'
+    document.body.append(other)
+    const ok = other.querySelector('button')
+    await act(async () => ok?.focus())
+    await render({ ...chat, ...asked })
+    await settle()
+    expect(popup()?.querySelector('[data-branch]')).toBeTruthy()
+    expect(document.activeElement).toBe(ok)
+    other.remove()
+  })
+
   // Prevents: a button that leads to what the palette asked for last.
   it("the menu's own button opens the list after the palette", async () => {
     await render(chat)

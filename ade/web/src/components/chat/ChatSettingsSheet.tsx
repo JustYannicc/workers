@@ -335,12 +335,14 @@ export function ChatSettingsSheet({
     const until = performance.now() + TARGET_COMES_MS
     let frame = 0
     const take = () => {
-      const found = contentRef.current?.querySelector<HTMLElement>(target)
-      found?.focus()
+      const content = contentRef.current
+      const found = content?.querySelector<HTMLElement>(target)
+      const dialog = document.activeElement?.closest('[role="dialog"]')
       branchDone.current = openAt === 'branch'
-      // A worker's control can still be drawing itself.
-      if (!found && performance.now() < until)
-        frame = requestAnimationFrame(take)
+      // A worker's control can still be drawing itself, and another dialog
+      // keeps the focus it has.
+      if (found && (!dialog || dialog.contains(content))) found.focus()
+      else if (performance.now() < until) frame = requestAnimationFrame(take)
     }
     // Whoever goes on by hand meanwhile keeps the place they went to.
     const stop = () => cancelAnimationFrame(frame)

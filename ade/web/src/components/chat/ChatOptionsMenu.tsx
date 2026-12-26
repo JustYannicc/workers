@@ -22,6 +22,12 @@ import { cn } from '@/lib/utils'
 
 const CHOICE = '[data-sheet-choice]:not(:disabled)'
 
+/** The choices in sight, without what is only kept mounted. */
+const choicesIn = (place: HTMLElement) =>
+  [...place.querySelectorAll<HTMLElement>(CHOICE)].filter(
+    (choice) => !choice.closest('[hidden], .hidden'),
+  )
+
 /**
  * The arrows walk the rows, as in a menu. A page's options are radio buttons,
  * which would take each one passed: here Enter or Space takes it.
@@ -35,9 +41,7 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   }
   if (!event.key.startsWith('Arrow')) return
   event.preventDefault()
-  const choices = [
-    ...event.currentTarget.querySelectorAll<HTMLElement>(CHOICE),
-  ].filter((choice) => !choice.closest('[hidden], .hidden'))
+  const choices = choicesIn(event.currentTarget)
   const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
   choices.at((choices.indexOf(from) + step) % choices.length)?.focus()
 }
@@ -65,14 +69,23 @@ export function ChatOptionsMenu({
   className?: string
   children: ReactNode
 }) {
-  // Back from a page, the focus is where it left the list.
+  // Back from a page, the focus is where it left the list, or on the first
+  // choice: the menu was opened on that page, or the row is off or gone.
   const left = useRef<HTMLElement | null>(null)
+  const onPage = useRef(false)
+  const content = useRef<HTMLDivElement>(null)
   const onClickCapture = (event: MouseEvent<HTMLElement>) => {
     if (atList) left.current = (event.target as Element).closest(CHOICE)
   }
   useEffect(() => {
+    const back = onPage.current && atList && open
+    onPage.current = open && !atList
     if (!atList) return
-    if (open) left.current?.focus()
+    if (back && content.current) {
+      const choices = choicesIn(content.current)
+      const row = choices.find((choice) => choice === left.current)
+      ;(row ?? choices[0])?.focus()
+    }
     left.current = null
   }, [atList, open])
 
@@ -121,7 +134,9 @@ export function ChatOptionsMenu({
         )}
       >
         <SheetDensityContext.Provider value="menu">
-          {children}
+          <div ref={content} className="contents">
+            {children}
+          </div>
         </SheetDensityContext.Provider>
       </PopoverContent>
     </Popover>
