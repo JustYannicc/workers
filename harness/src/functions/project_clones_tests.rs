@@ -441,7 +441,9 @@ async fn the_same_key_is_the_same_project() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clone_that_has_no_project_yet_gets_it_with_the_same_key() {
     let fake = Fake::new().await;
-    let begun = json!({ "path": "/elsewhere/web", "key": "k1", "older_files_later": false });
+    let begun = json!({
+        "url": "acme/web", "path": "/elsewhere/web", "key": "k1", "older_files_later": false,
+    });
     fake.ide().clone(&begun).unwrap();
     let project = fake.clone("k1").await;
     assert_eq!(project.folders, ["/elsewhere/web"], "where that clone goes");
