@@ -16,6 +16,8 @@ use crate::types::turn::{ParentLink, SkillContext};
 const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
+type Change = Box<dyn FnOnce(&mut Data) + Send>;
+
 #[derive(Default)]
 struct Data {
     state: BTreeMap<(String, String), Value>,
@@ -32,7 +34,7 @@ struct Data {
     old_store: bool,
     /// What changes right after the next `session::messages-tail`: a turn
     /// that ran while it was read.
-    after_tail: Option<Box<dyn FnOnce(&mut Data) + Send>>,
+    after_tail: Option<Change>,
 }
 
 impl Data {
