@@ -1327,7 +1327,8 @@ says so once an hour for each chat and worker, with how many and why the first.
 `withheld` names the items that the worker's login may not see: `reason` is
 `saml`, `missing_scope` or `forbidden`, and `message` says it in a sentence. One
 that is in `items` too was read but for a part, such as its checks. The log says
-it in the same way; no answer of the harness has it.
+how many and the first one's `reason` in the same way; no answer of the harness
+has it.
 [linked-items-read.json](tests/golden/linked-items-read.json) has a request and
 the cases of an answer, each with what the harness makes of it: the harness's own
 tests run them, and a worker's can. What changed is stored with one quiet write for each
@@ -1342,7 +1343,9 @@ whose console sees all of it. In the answers of `harness::link`,
 functions and the approval gate allow that. For any other item it gets what
 names it. The same goes for the state of a pull request in
 `harness::context-items`, which is read through `github::exec`. A gate that
-doesn't answer within five seconds counts as no.
+doesn't answer within five seconds counts as no. Where a policy function
+decides, the gate answers such a question with "needs approval", so an agent
+gets the item as it was named there.
 
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats

@@ -1,5 +1,5 @@
 {
-  "about": "What <provider>::linked-items::read gets and answers, and what the harness makes of it. `request` is one call. In each case `stored` is what the chat had, `response` what the worker answers, `then` what the chat has afterwards; null is a field that isn't there. The harness runs all of them; a worker that reads linked items can check its own answers against them.",
+  "about": "What <provider>::linked-items::read gets and answers, and what the harness makes of it. `request` is one call. In each case `stored` is what the chat had, `response` what the worker answers, `then` what the chat has afterwards; null is a field that isn't there. `withheld` is what the harness's log says of items that the worker's login may not see; without it, nothing. The harness runs all of them; a worker that reads linked items can check its own answers against them.",
   "request": {
     "items": [
       {
@@ -616,6 +616,149 @@
             "message": "Name it as owner/name"
           }
         ]
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "the login may not see it: it keeps what it had",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [],
+        "withheld": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "reason": "saml",
+            "message": "Resource protected by organization SAML enforcement."
+          }
+        ]
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "withheld": [
+        "pull_request:github.com/acme/shop#1: saml"
+      ]
+    },
+    {
+      "name": "the login may not see a part of it, its checks: the rest is taken",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "open"
+            }
+          }
+        ],
+        "withheld": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "reason": "missing_scope",
+            "message": "The login needs the scope repo."
+          }
+        ]
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "open"
+        },
+        "checks": null,
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "withheld": [
+        "pull_request:github.com/acme/shop#1: missing_scope"
+      ]
+    },
+    {
+      "name": "an older worker's answer, without `withheld`: left out, and nobody says why",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": []
       },
       "then": {
         "title": "Fix the till",

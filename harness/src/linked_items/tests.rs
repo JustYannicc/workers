@@ -351,6 +351,8 @@ struct Readers {
     meanwhile: Option<Meanwhile>,
     /// The turn on record of each session.
     turns: Sessions,
+    /// How often a turn was read.
+    turns_read: usize,
     /// What the approval gate was asked. Its answer is one of `replies`.
     gate: Vec<Value>,
 }
@@ -464,8 +466,9 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                     }
                     "harness::link" => json!({ "seen": data }),
                     "state::get" if data["scope"] == crate::state::TURN_SCOPE => {
-                        let turns = &asked.lock().unwrap().turns;
-                        let turn = turns.get(data["key"].as_str().unwrap());
+                        let mut readers = asked.lock().unwrap();
+                        readers.turns_read += 1;
+                        let turn = readers.turns.get(data["key"].as_str().unwrap());
                         turn.cloned().unwrap_or_default()
                     }
                     reader

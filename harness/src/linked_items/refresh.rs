@@ -397,18 +397,14 @@ async fn ask(
 }
 
 /// Which of the items `asked` for the worker's login may not see, or not
-/// wholly, each with the worker's reason. An older worker says nothing of it.
+/// wholly, each with the reason: the worker's own sentence stays out of the
+/// log. An older worker says nothing of it.
 pub(super) fn withheld(response: &Value, asked: &[Value]) -> Vec<String> {
     let said = response["withheld"].as_array().into_iter().flatten();
     said.filter(|one| asked.iter().any(|item| item["id"] == one["id"]))
         .map(|one| {
             let of = |field: &str, max| one_line(one[field].as_str().unwrap_or_default(), max);
-            format!(
-                "{}: {}: {}",
-                of("id", 100),
-                of("reason", 40),
-                of("message", 200)
-            )
+            format!("{}: {}", of("id", 100), of("reason", 40))
         })
         .collect()
 }

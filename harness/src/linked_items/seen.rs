@@ -32,9 +32,13 @@ impl LinkedItem {
 
 /// `items` as the caller of the function that answers with them may see them.
 pub(super) async fn by_caller(deps: &Deps, items: Vec<LinkedItem>) -> Vec<LinkedItem> {
+    if !items.iter().any(LinkedItem::says_more) {
+        return items;
+    }
     let Some(agent) = CallingAgent::now(deps).await else {
         return items;
     };
+    // A reader that isn't there now is no exception: the chat keeps what it read.
     let reader = |item: &LinkedItem| refresh::reader_of(&item.provider);
     let telling = || items.iter().filter(|item| item.says_more());
     let readers: BTreeSet<String> = telling().filter_map(reader).collect();
