@@ -80,6 +80,11 @@
 
 ### Fixed
 
+- **No permission mode shows before it is known.** While the first read ran, and after it failed, the
+  composer showed "Manual", whatever the chat's mode was. It now says "Loading" and asks again until
+  `approval-gate` answers. A change that was refused, or that got no answer and doesn't hold, says so
+  in a line above the composer beside the mode that does. The default mode in Settings says "Loading"
+  too.
 - **A call that waits for your approval is one row again.** When its approval and its entry in the
   transcript arrived at the same moment, it showed twice: once as still running, once with the
   buttons. It also did in a chat open in two places, and after a re-read of the transcript, which
