@@ -488,7 +488,7 @@ another worker with items of its own can answer the same as
 ```json
 { "items": [{ "id": "a", "title": "Wait for the stock", "state": { "category": "open" },
               "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 } }],
-  "unread": [], "refused": [] }
+  "unread": [], "withheld": [], "refused": [] }
 ```
 
 - `kind` is `pull_request` or `issue`. GitHub numbers both together: an issue
