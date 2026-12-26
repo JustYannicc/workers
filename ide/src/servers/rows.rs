@@ -24,8 +24,8 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use iii_processes::{
-    ProcInfo, ProcTable, Scanner, SocketListener, daemon_namespace, environ_vars, group_key,
-    is_engine, leads_terminal, process_group, same_user, session, start_token,
+    ForeignPort, ProcInfo, ProcTable, Scanner, SocketListener, daemon_namespace, environ_vars,
+    group_key, is_engine, leads_terminal, process_group, same_user, session, start_token,
 };
 
 use super::{Server, StartedBy};
@@ -35,6 +35,10 @@ use crate::jobs::script_chat;
 const AGENT_SESSION_KEY: &str = "III_SESSION_ID";
 const WORKER_KEY: &str = "III_WORKER_NAME";
 
+/// Agents a person may start by hand, which then have no chat of their own in
+/// their environment. The four the `tmux` worker knows by default.
+const AGENTS: &[&str] = &["claude", "codex", "opencode", "gemini"];
+
 const MAX_NAME_CHARS: usize = 60;
 
 const WITH_III: &str =
@@ -43,6 +47,9 @@ const WITH_AGENT: &str =
     "It runs in one process group with an agent, so it can't be stopped on its own.";
 const WITH_TERMINAL: &str =
     "It runs in one process group with its terminal, so it can't be stopped on its own.";
+const OF_ANOTHER_USER: &str = "It runs as another user, so it can't be stopped from here.";
+const NOT_READABLE: &str = "The system doesn't say which program has this port, often because it \
+                            is another user's, so it can't be stopped from here.";
 const NO_GROUP: &str = "Its process group can't be read, so it can't be stopped from here.";
 
 /// What a process was started with, as far as it matters here.
@@ -179,16 +186,26 @@ pub(super) fn server_id(pid: u32, start: u64, port: u16) -> String {
 pub(super) fn found(
     table: &ProcTable,
     listeners: &[SocketListener],
+    foreign: &[ForeignPort],
     roots: &Roots,
     machine: &dyn Machine,
 ) -> Vec<Found> {
-    // IPv4 and IPv6 of one program on one port are one server.
+    // IPv4 and IPv6 of one program on one port are one server. So is a program
+    // with helpers that got the port from it: the topmost one is the server.
+    let held: HashSet<(u16, u32)> = listeners.iter().map(|it| (it.port, it.pid)).collect();
     let mut sockets: BTreeMap<(u16, u32), Vec<&str>> = BTreeMap::new();
-    for listener in listeners {
+    for SocketListener {
+        port, pid, address, ..
+    } in listeners
+    {
+        let lineage = table.lineage(*pid);
+        let topmost = lineage
+            .iter()
+            .rfind(|above| held.contains(&(*port, **above)));
         sockets
-            .entry((listener.port, listener.pid))
+            .entry((*port, *topmost.unwrap_or(pid)))
             .or_default()
-            .push(&listener.address);
+            .push(address);
     }
     let look = Look::new(table, roots, machine);
     let mut found: Vec<Found> = sockets
@@ -196,14 +213,51 @@ pub(super) fn found(
         .filter_map(|((port, pid), addresses)| look.server(port, pid, &addresses))
         .collect();
     say_what_ends_together(&mut found);
+    found.extend(without_program(foreign));
+    found.sort_by_key(|it| it.server.port);
     found
+}
+
+/// The ports of which nothing else can be read, one entry for each.
+fn without_program(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
+    let mut ports: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
+    for ForeignPort { port, address } in foreign {
+        ports.entry(*port).or_default().push(address);
+    }
+    ports.into_iter().map(|(port, addresses)| Found {
+        server: Server {
+            id: format!("port-{port}"),
+            port,
+            host: widest(&addresses),
+            url: url(port),
+            name: None,
+            folder: None,
+            started_at_ms: None,
+            also_ends: Vec::new(),
+            ask_first: false,
+            session_id: None,
+            from: None,
+            job_id: None,
+            group: None,
+            can_stop: false,
+            why_not: Some(NOT_READABLE.to_string()),
+        },
+        // Never read: it can't be stopped.
+        pid: 0,
+        start: 0,
+        group: None,
+    })
+}
+
+fn url(port: u16) -> String {
+    format!("http://localhost:{port}")
 }
 
 /// A stop ends a whole process group, so each server says which others go with
 /// it, and one that iii didn't start is asked about whichever is clicked.
 fn say_what_ends_together(found: &mut [Found]) {
     let mut groups: HashMap<u32, (BTreeSet<u16>, bool)> = HashMap::new();
-    for it in found.iter().filter(|it| it.server.can_stop) {
+    for it in found.iter() {
         if let Some(group) = it.group {
             let (ports, from_no_chat) = groups.entry(group).or_default();
             ports.insert(it.server.port);
@@ -247,7 +301,7 @@ impl<'a> Look<'a> {
 
     fn server(&self, port: u16, pid: u32, addresses: &[&str]) -> Option<Found> {
         let proc = self.table.get(pid)?;
-        if !self.machine.same_user(pid) || self.is_never_shown(proc) {
+        if self.is_never_shown(proc) {
             return None;
         }
         // Without it the process has just ended.
@@ -269,13 +323,17 @@ impl<'a> Look<'a> {
                 StartedBy::Agent
             }
         });
-        let why_not = self.why_not_alone(group);
+        let why_not = if self.machine.same_user(pid) {
+            self.why_not_alone(group, &lineage)
+        } else {
+            Some(OF_ANOTHER_USER)
+        };
         let server = Server {
             id: server_id(pid, start, port),
             port,
             host: widest(addresses),
-            url: format!("http://localhost:{port}"),
-            name: name(proc, self.machine),
+            url: url(port),
+            name: Some(name(proc, self.machine)),
             folder: proc.cwd.clone().filter(|cwd| !cwd.is_empty()),
             started_at_ms: self.machine.started_at_ms(pid),
             // `say_what_ends_together`, once all are known.
@@ -377,6 +435,13 @@ impl<'a> Look<'a> {
         None
     }
 
+    /// An agent's program, by its name.
+    fn is_agent(&self, pid: u32) -> bool {
+        self.table
+            .get(pid)
+            .is_some_and(|proc| proc.names().any(|name| AGENTS.contains(&name)))
+    }
+
     fn is_in_terminal(&self, pid: u32, lineage: &[u32]) -> bool {
         let session = self.machine.session(pid);
         self.roots
@@ -385,8 +450,9 @@ impl<'a> Look<'a> {
             .any(|terminal| lineage.contains(&terminal.pid) || session == Some(terminal.pid))
     }
 
-    /// Why a signal to `group` would reach something that has to stay.
-    fn why_not_alone(&self, group: Option<u32>) -> Option<&'static str> {
+    /// Why a signal to `group`, the one of the server with this `lineage`, would
+    /// reach something that has to stay.
+    fn why_not_alone(&self, group: Option<u32>, lineage: &[u32]) -> Option<&'static str> {
         let Some(group) = group.filter(|group| *group > 1) else {
             return Some(NO_GROUP);
         };
@@ -399,6 +465,12 @@ impl<'a> Look<'a> {
             self.agent_above(pid)
                 .is_some_and(|agent| members.contains(&agent))
         }) {
+            return Some(WITH_AGENT);
+        }
+        // One started by hand, above the server or leading its group. One below
+        // it is something the server uses itself.
+        let mut above = lineage.iter().filter(|pid| members.contains(pid));
+        if above.any(|pid| self.is_agent(*pid)) || self.is_agent(group) {
             return Some(WITH_AGENT);
         }
         if any(&|pid| {

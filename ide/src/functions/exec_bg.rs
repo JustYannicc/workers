@@ -182,7 +182,7 @@ pub(crate) async fn spawn_host_job(
     // termination. The drain task below owns the un-reaped Child and is the ONLY
     // code that signals the process — so a kill request can never land on a pid
     // that wait() already reaped and the OS reused.
-    let signals = jobs::register_kill_signal(&id);
+    let (signals, mut end_requests) = jobs::register_kill_signal(&id);
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
         // when this task ends (any path — completion, early return, or panic),
@@ -233,9 +233,6 @@ pub(crate) async fn spawn_host_job(
         // reap via wait(). The `if` guards make these arms fire at most once.
         let mut kill_reason: Option<String> = None;
         let mut killed_by_request = false;
-        // Asked to end (shell::servers::stop): SIGTERM now, and whoever asked
-        // sees to it that the group is gone in the end.
-        let mut asked_to_end = false;
         let exit_status = if let Some(mut ch) = child {
             let pid = ch.id();
             // cap_ms == 0 → unbounded: a future that never resolves, so the cap
@@ -262,12 +259,16 @@ pub(crate) async fn spawn_host_job(
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
-                    _ = signals.end.notified(), if kill_reason.is_none() && !killed_by_request && !asked_to_end => {
-                        asked_to_end = true;
-                        #[cfg(unix)]
-                        crate::exec::host::end_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                    // Asked to end (shell::servers::stop): SIGTERM now, and whoever
+                    // asked sees to it that the group is gone in the end.
+                    Some(request) = end_requests.recv() => {
+                        if kill_reason.is_none() && !killed_by_request {
+                            #[cfg(unix)]
+                            crate::exec::host::end_process_group(pid);
+                            #[cfg(not(unix))]
+                            ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                        }
+                        let _ = request.send(());
                     }
                     _ = signals.kill.notified(), if kill_reason.is_none() && !killed_by_request => {
                         killed_by_request = true;
@@ -289,6 +290,10 @@ pub(crate) async fn spawn_host_job(
             None
         };
 
+        // The child is reaped, so its number is no longer ours to signal: who asks
+        // from here on, or has just asked, is told so and signals the group.
+        drop(end_requests);
+
         // Join the drains under a bounded grace. After a group-kill the pipes
         // close so these complete at once; the grace only bites the pathological
         // case where the direct child exited naturally but a grandchild still
@@ -303,6 +308,9 @@ pub(crate) async fn spawn_host_job(
         // shell::kill shows a terminal status sooner: it flips the status first, so
         // a poller can see `killed` with the live view until this runs.
         let mut h = handle.lock().await;
+        let asked_to_end = signals
+            .asked_to_end
+            .load(std::sync::atomic::Ordering::Relaxed);
         // Finalize-once: an external killer (shell::kill / shutdown sweep) may
         // have already flipped status to Killed and stamped finished_at_ms. Never
         // downgrade a terminal status, and never clobber that kill-time timestamp.

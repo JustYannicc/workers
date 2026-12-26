@@ -26,8 +26,7 @@ use iii_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-use super::{ListRequest, ON_CHANGED_FN, Server, Servers, ServersAnswer};
-use crate::jobs::now_ms;
+use super::{ListRequest, ON_CHANGED_FN, Server, Servers, ServersAnswer, localhost};
 
 const READ_EVERY: Duration = Duration::from_secs(3);
 
@@ -158,6 +157,7 @@ impl Shown {
                 .collect(),
             supported: self.supported,
             read_at_ms: self.read_at_ms,
+            localhost: localhost(),
         }
     }
 }
@@ -179,7 +179,7 @@ fn wants(id: &str, args: &Value, call: &Call) -> bool {
 }
 
 impl Servers {
-    fn is_observed(&self) -> bool {
+    pub(super) fn is_observed(&self) -> bool {
         #[cfg(test)]
         if self.0.iii.is_none() {
             return self
@@ -215,8 +215,10 @@ impl Servers {
 
     async fn read_after(&self, before: Option<&Shown>) -> Shown {
         let read = self.read().await;
-        let read = read.map(|found| found.into_iter().map(|found| found.server).collect());
-        Shown::after(before, read, now_ms())
+        let servers = read
+            .found
+            .map(|found| found.iter().map(|found| found.server.clone()).collect());
+        Shown::after(before, servers, read.at_ms)
     }
 
     /// One round: a reading, and a call for each answer that changed. `false`
@@ -225,6 +227,7 @@ impl Servers {
         let mut shown = self.0.feed.shown.lock().await;
         if !self.is_observed() {
             *shown = None;
+            self.0.reader.lock().await.scanner = None;
             return false;
         }
         let now = self.read_after(shown.as_ref()).await;
@@ -309,7 +312,7 @@ pub(super) fn register(iii: &IIIClient, servers: Servers) {
         RegisterFunction::new(|answer: ServersAnswer| Ok::<_, Error>(answer))
             .description(
                 "Called when the running servers change; observers receive what \
-                 shell::servers::list answers, { servers, supported, read_at_ms }, once when \
+                 shell::servers::list answers, { servers, supported, read_at_ms, localhost }, once when \
                  they are added and again after each change. No server's session_id and job_id \
                  are in it, for any observer: call shell::servers::list for them. Observe with \
                  args { all: true } for the servers started from no chat too. The machine is read \

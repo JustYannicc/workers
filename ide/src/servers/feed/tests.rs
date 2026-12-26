@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::servers::StopState;
 
 fn server(id: &str, port: u16, session: Option<&str>) -> Server {
     Server {
@@ -8,7 +9,7 @@ fn server(id: &str, port: u16, session: Option<&str>) -> Server {
         port,
         host: "127.0.0.1".to_string(),
         url: format!("http://localhost:{port}"),
-        name: "vite".to_string(),
+        name: Some("vite".to_string()),
         folder: None,
         started_at_ms: None,
         session_id: session.map(str::to_string),
@@ -141,8 +142,29 @@ async fn nothing_is_read_while_nobody_observes() {
     );
     assert!(servers.look().await);
     assert_eq!(readings(&servers), 2);
+    assert!(keeps_scanner(&servers).await);
 
     servers.observe_for_test(false);
     assert!(!servers.look().await);
+    assert_eq!(readings(&servers), 2);
+    assert!(!keeps_scanner(&servers).await);
+}
+
+async fn keeps_scanner(servers: &Servers) -> bool {
+    servers.0.reader.lock().await.scanner.is_some()
+}
+
+#[tokio::test]
+async fn lists_close_together_share_a_reading_and_a_stop_reads_anew() {
+    let servers = Servers::new(None, None);
+    let first = servers.list(ListRequest::default()).await;
+    let second = servers.list(ListRequest { all: true }).await;
+    assert_eq!(readings(&servers), 1);
+    assert_eq!(first.read_at_ms, second.read_at_ms);
+    assert!(!keeps_scanner(&servers).await, "nobody observes");
+
+    let request = json!({ "id": "1-1-1" });
+    let stopped = servers.stop(serde_json::from_value(request).unwrap()).await;
+    assert_eq!(stopped.unwrap().state, StopState::Gone);
     assert_eq!(readings(&servers), 2);
 }

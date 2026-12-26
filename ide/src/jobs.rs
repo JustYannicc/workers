@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -82,15 +82,21 @@ impl Jobs {
 pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 
 /// How the rest of the worker asks a job's drain task to end its process.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct JobSignals {
     /// End it at once (SIGKILL).
     pub kill: tokio::sync::Notify,
     /// Ask it to end (SIGTERM). [`request_end`] sends it.
-    pub end: tokio::sync::Notify,
+    end: mpsc::UnboundedSender<EndRequest>,
+    /// Somebody asked it to end, whether or not its command still ran.
+    pub asked_to_end: AtomicBool,
     /// It was a person who asked.
     pub by_person: AtomicBool,
 }
+
+/// Answered by the drain task once it has sent the signal. Dropped unanswered
+/// when the command had ended: then the task has no process left to signal.
+pub type EndRequest = oneshot::Sender<()>;
 
 /// Per-job kill-signal channels for live host background jobs, keyed by job id.
 ///
@@ -107,14 +113,22 @@ static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<JobSignals>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Register (or replace) a host bg job's kill-signal channel and return it for
-/// the drain task to await. Called once at spawn, before the drain task starts.
-pub fn register_kill_signal(id: &str) -> Arc<JobSignals> {
-    let signals = Arc::new(JobSignals::default());
+/// the drain task to await, with the requests to end it. The task drops those as
+/// soon as the command has ended. Called once at spawn, before the drain task
+/// starts.
+pub fn register_kill_signal(id: &str) -> (Arc<JobSignals>, mpsc::UnboundedReceiver<EndRequest>) {
+    let (end, end_requests) = mpsc::unbounded_channel();
+    let signals = Arc::new(JobSignals {
+        kill: tokio::sync::Notify::new(),
+        end,
+        asked_to_end: AtomicBool::new(false),
+        by_person: AtomicBool::new(false),
+    });
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
         .insert(id.to_string(), signals.clone());
-    signals
+    (signals, end_requests)
 }
 
 /// Look up a live host bg job's kill-signal channel. `shell::kill` and the
@@ -426,8 +440,9 @@ pub async fn running_on_host() -> Vec<(u32, String, Option<String>)> {
 }
 
 /// Asks job `id`, when its process leads group `group`, to end by itself. Its
-/// drain task sends the signal, and its record then says `killed`, by a person
-/// if `by_person`. `false`: no such job runs, and nothing was asked.
+/// record then says `killed`, by a person if `by_person`. `true`: its drain task
+/// has sent the signal. `false`: nobody has, because no such job runs, or
+/// because its command has ended and only what it started runs on in the group.
 pub async fn request_end(id: &str, group: u32, by_person: bool) -> bool {
     let Some(handle) = get(id).await else {
         return false;
@@ -439,9 +454,13 @@ pub async fn request_end(id: &str, group: u32, by_person: bool) -> bool {
     let Some(signals) = kill_signal_for(id) else {
         return false;
     };
+    // While the job is locked, so that its record can't be finished in between.
     signals.by_person.store(by_person, Ordering::Relaxed);
-    signals.end.notify_one();
-    true
+    signals.asked_to_end.store(true, Ordering::Relaxed);
+    // The drain task may need the lock before it can answer.
+    drop(h);
+    let (request, answer) = oneshot::channel();
+    signals.end.send(request).is_ok() && answer.await.is_ok()
 }
 
 /// Best-effort terminate every still-running host-backed job. Called on shutdown

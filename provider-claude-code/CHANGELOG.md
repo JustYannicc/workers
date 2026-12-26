@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Files in a reply open on a click.** The note sessions get about iii asks
+  for each file a reply names as a link to its absolute path, with the line,
+  as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in. A conversation that already has the note keeps
+  the old one until it is compacted or you start a new one.
 - **A background command names its process groups.** An item of
   `claude-code::background::list` has `groups`, the same names
   `shell::servers::list` gives, so that a dev server Claude Code started is

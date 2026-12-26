@@ -16,7 +16,8 @@
 //!
 //! Nothing is read while nobody asks and nobody observes ([`feed`]).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iii_processes::{PORTS_SUPPORTED, Scanner};
 use iii_sdk::errors::Error;
@@ -41,6 +42,9 @@ pub const LIST_FN: &str = "shell::servers::list";
 pub const ON_CHANGED_FN: &str = "shell::servers::on-changed";
 pub const STOP_FN: &str = "shell::servers::stop";
 pub const STOP_OWN_FN: &str = "shell::servers::stop-own";
+
+/// How long a reading answers further calls of `shell::servers::list`.
+const SHARED_FOR: Duration = Duration::from_secs(1);
 
 /// What `shell::servers::list` takes, and what an observer of
 /// `shell::servers::on-changed` passes as its args.
@@ -77,7 +81,9 @@ pub struct Server {
     /// Where it may answer: a guess, nothing has asked it.
     pub url: String,
     /// The program, or the script an interpreter runs. Never its arguments.
-    pub name: String,
+    /// Absent when the system only tells that the port is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Its working folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -124,6 +130,15 @@ pub struct ServersAnswer {
     /// When this was read. Two answers sent close together can arrive the other
     /// way round; the later one counts.
     pub read_at_ms: u64,
+    /// Names the `localhost` these ports are on: a worker with another one
+    /// doesn't reach them there. Absent where it can't be read. See
+    /// `iii_processes::localhost_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub localhost: Option<String>,
+}
+
+fn localhost() -> Option<String> {
+    iii_processes::localhost_key().map(str::to_string)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -168,9 +183,7 @@ struct Inner {
     /// `None` in unit tests: calls are recorded, not sent.
     iii: Option<IIIClient>,
     terminals: Option<PtyManager>,
-    /// Remembers who owns a socket between two readings, so that a machine with
-    /// thousands of processes isn't searched each time.
-    scanner: Arc<Mutex<Scanner>>,
+    reader: tokio::sync::Mutex<Reader>,
     /// One stop at a time: the second of two for one server finds it gone.
     stopping: tokio::sync::Mutex<()>,
     feed: Feed,
@@ -178,12 +191,31 @@ struct Inner {
     readings: std::sync::atomic::AtomicUsize,
 }
 
+/// What stays from one reading to the next.
+#[derive(Default)]
+struct Reader {
+    /// Remembers who owns a socket, so that a machine with thousands of
+    /// processes isn't searched each time. It also keeps a file open for each
+    /// of them (Linux), so it is only kept while somebody observes.
+    scanner: Option<Scanner>,
+    last: Option<Reading>,
+}
+
+/// The machine at one moment.
+#[derive(Clone)]
+struct Reading {
+    /// `None`: it couldn't be read.
+    found: Option<Arc<Vec<Found>>>,
+    at: Instant,
+    at_ms: u64,
+}
+
 impl Servers {
     pub fn new(iii: Option<IIIClient>, terminals: Option<PtyManager>) -> Self {
         Self(Arc::new(Inner {
             iii,
             terminals,
-            scanner: Arc::new(Mutex::new(Scanner::new())),
+            reader: tokio::sync::Mutex::default(),
             stopping: tokio::sync::Mutex::new(()),
             feed: Feed::default(),
             #[cfg(test)]
@@ -191,34 +223,76 @@ impl Servers {
         }))
     }
 
-    /// Reads the machine now, off the async threads. `None`: it can't be read.
-    async fn read(&self) -> Option<Vec<Found>> {
+    /// Reads the machine now.
+    async fn read(&self) -> Reading {
+        let mut reader = self.0.reader.lock().await;
+        self.read_with(&mut reader).await
+    }
+
+    /// Reads the machine now, and nothing from an earlier reading is used.
+    async fn read_anew(&self) -> Reading {
+        let mut reader = self.0.reader.lock().await;
+        *reader = Reader::default();
+        self.read_with(&mut reader).await
+    }
+
+    /// The last reading if it is new enough, else one made now.
+    async fn read_shared(&self) -> Reading {
+        let mut reader = self.0.reader.lock().await;
+        let last = reader.last.clone();
+        match last.filter(|last| last.at.elapsed() < SHARED_FOR) {
+            Some(last) => last,
+            None => self.read_with(&mut reader).await,
+        }
+    }
+
+    async fn read_with(&self, reader: &mut Reader) -> Reading {
         #[cfg(test)]
         self.0
             .readings
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let found = self.scan(&mut reader.scanner).await;
+        if !self.is_observed() {
+            reader.scanner = None;
+        }
+        let reading = Reading {
+            found: found.map(Arc::new),
+            at: Instant::now(),
+            at_ms: jobs::now_ms(),
+        };
+        reader.last = Some(reading.clone());
+        reading
+    }
+
+    /// Every server, read off the async threads. `None`: it can't be read.
+    async fn scan(&self, kept: &mut Option<Scanner>) -> Option<Vec<Found>> {
         if !PORTS_SUPPORTED {
             return None;
         }
         let roots = self.roots().await;
-        let scanner = self.0.scanner.clone();
+        let mut scanner = kept.take().unwrap_or_default();
         let read = tokio::task::spawn_blocking(move || {
-            let mut scanner = scanner.lock().unwrap_or_else(PoisonError::into_inner);
             let table = scanner.processes();
-            let listeners = scanner.listeners(&table)?;
-            Ok::<_, String>(rows::found(
-                &table,
-                &listeners,
-                &roots,
-                &Live::new(&scanner),
-            ))
+            let found = scanner.listeners(&table).map(|listeners| {
+                rows::found(
+                    &table,
+                    &listeners,
+                    scanner.foreign_ports(),
+                    &roots,
+                    &Live::new(&scanner),
+                )
+            });
+            (scanner, found)
         })
         .await;
         match read {
-            Ok(Ok(found)) => Some(found),
-            Ok(Err(error)) => {
-                tracing::debug!(%error, "listening ports can't be read");
-                None
+            Ok((scanner, found)) => {
+                *kept = Some(scanner);
+                found
+                    .inspect_err(|error| {
+                        tracing::debug!(%error, "listening ports can't be read");
+                    })
+                    .ok()
             }
             Err(error) => {
                 tracing::warn!(%error, "reading the listening ports failed");
@@ -255,19 +329,20 @@ impl Servers {
     pub async fn list(&self, req: ListRequest) -> ServersAnswer {
         // Here, in the handler's own task: a spawned one has no invocation.
         let calling = chat::calling();
-        let read = self.read().await;
-        let supported = read.is_some();
+        let read = self.read_shared().await;
         let servers = read
-            .into_iter()
-            .flatten()
-            .map(|found| found.server)
+            .found
+            .iter()
+            .flat_map(|found| found.iter())
+            .map(|found| &found.server)
             .filter(|server| req.all || server.session_id.is_some())
-            .map(|server| seen_from(calling.as_deref(), server))
+            .map(|server| seen_from(calling.as_deref(), server.clone()))
             .collect();
         ServersAnswer {
             servers,
-            supported,
-            read_at_ms: jobs::now_ms(),
+            supported: read.found.is_some(),
+            read_at_ms: read.at_ms,
+            localhost: localhost(),
         }
     }
 }
@@ -309,7 +384,9 @@ pub fn register(iii: &IIIClient, servers: Servers) {
                  address, name, folder, the chat (session_id), who started it (from), and \
                  whether it can be stopped on its own (can_stop, why_not), and the ports of \
                  the others that end with it (also_ends). With { all: true } \
-                 also those started from no chat. Read only; no request is sent to any port, so \
+                 also those started from no chat; one that can't be looked into, often another \
+                 user's, has a port and no name. Calls within a second share one reading. \
+                 Read only; no request is sent to any port, so \
                  `url` is a guess. supported: false means ports can't be read on this machine.",
             ),
         );
