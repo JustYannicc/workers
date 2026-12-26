@@ -4984,7 +4984,9 @@ mod after_a_stop {
         }
         let card = json!({"label": "npm token",
             "reason": "To publish the package.", "reader": "ide", "expires_at": 1,
-            "fields": [{"name": "NPM_TOKEN", "label": "npm token"}],
+            // As it is stored: the swap compares the whole row.
+            "fields": [{"name": "NPM_TOKEN", "label": "npm token",
+                "secret": true, "optional": false}],
             "call": {"request_id": "0".repeat(32),
                 "command": {"command": "npm", "args": ["publish"], "cwd": "/w"}}});
         {
