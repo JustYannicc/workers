@@ -187,10 +187,11 @@ describe('fetchTranscriptTail', () => {
     const briefResults = ['coder::read-file']
     await fetchTranscriptTail('s-1', { limit: 15, briefResults })
     await fetchTranscriptRange('s-1', { entryIds: ['a'] }, { briefResults })
-    await fetchTranscriptTail('s-1', { limit: 15, briefResults: [] })
+    // Without a name it still asks for the revisions.
+    await fetchTranscriptRange('s-1', { entryIds: ['a'] }, { briefResults: [] })
     expect(call.mock.calls[0][1]).toMatchObject({ brief_results: briefResults })
     expect(call.mock.calls[1][1]).toMatchObject({ brief_results: briefResults })
-    expect(call.mock.calls[2][1]).not.toHaveProperty('brief_results')
+    expect(call.mock.calls[2][1]).toMatchObject({ brief_results: [] })
   })
 
   it('answers with the page, its edge, and whether more exists', async () => {

@@ -2643,13 +2643,20 @@ describe('elided placeholders', () => {
       ],
       'function_call',
     )
-    const whole = (n: number) => resultItem('e_r1', 'fc_1', text(n))
-    const inBrief = (n: number): TranscriptItem => {
+    const whole = (n: number, revision = 0): TranscriptItem => ({
+      ...resultItem('e_r1', 'fc_1', text(n)),
+      revision,
+    })
+    const inBrief = (n: number, revision = 0): TranscriptItem => {
       const { message } = whole(n)
       if (message?.role !== 'function_result') throw new Error('no result')
       const brief = briefOf(message)
       if (!brief) throw new Error('no brief')
-      return { ...elidedResult('e_r1', 'fc_1', 'coder::read-file'), brief }
+      return {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        brief,
+        revision,
+      }
     }
     const output = (n: number) => ({
       content: [{ type: 'text', text: text(n) }],
@@ -2686,9 +2693,10 @@ describe('elided placeholders', () => {
       expect(row).toMatchObject({ unloaded: false, output: output(900) })
     })
 
+    // Of the same size, too: it goes by the revision.
     it('says when the result has changed since: the old output goes', () => {
       const held = transcriptToMessages([call, whole(900)])
-      const [row] = applyEntryUpsert(held, inBrief(901))
+      const [row] = applyEntryUpsert(held, inBrief(900, 1))
       expect(row).toMatchObject({ unloaded: true, input: { path: 'a.ts' } })
       expect(row).toHaveProperty('output', undefined)
     })
@@ -2711,9 +2719,45 @@ describe('elided placeholders', () => {
     })
 
     it('stands for a call whose own entry is lost, too', () => {
-      expect(transcriptToMessages([inBrief(900)])[0]).toMatchObject({
+      const page = transcriptToMessages([inBrief(900, 2)])
+      expect(page[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      expect(applyEntryUpsert(page, inBrief(800, 1))).toEqual(page)
+      // Opened, it shows its output: no call comes that it could wait for.
+      expect(applyEntryUpsert(page, whole(900, 2))[0]).toMatchObject({
+        unloaded: false,
+        output: output(900),
+      })
+    })
+
+    it('leaves the words of an older brief behind, too', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const leftOut = {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        revision: 1,
+      }
+      expect(applyEntryUpsert(held, leftOut)[0]).toMatchObject({
         unloaded: true,
-        brief: { details: {} },
+        brief: undefined,
+      })
+    })
+
+    it('takes nothing older than what the row has', () => {
+      const held = transcriptToMessages([call, whole(900, 2)])
+      for (const older of [inBrief(800, 1), whole(800, 1)])
+        expect(applyEntryUpsert(held, older)[0]).toMatchObject({
+          unloaded: false,
+          output: output(900),
+          resultRevision: 2,
+        })
+      const [row] = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900, 2)]),
+        inBrief(800, 1),
+      )
+      expect(row).toMatchObject({ resultRevision: 2 })
+      // But a row that waits for its output shows what it gets.
+      expect(applyEntryUpsert([row], whole(800, 1))[0]).toMatchObject({
+        unloaded: false,
+        resultRevision: 1,
       })
     })
   })

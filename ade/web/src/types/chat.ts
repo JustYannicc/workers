@@ -322,6 +322,8 @@ export interface FunctionCallMessage extends BaseMessage {
   unloaded?: boolean
   /** On an `unloaded` call: what its closed row can say of the result. */
   brief?: ResultBrief
+  /** The revision of the result that `output` or `brief` is from. */
+  resultRevision?: number
   /**
    * The call's result was an error: the one fact an elided result keeps
    * (`is_error`), so an unloaded row still knows it.

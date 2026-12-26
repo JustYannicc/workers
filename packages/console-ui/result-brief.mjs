@@ -19,12 +19,14 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
 function failed(value) {
   if (!isRecord(value)) return false
   const { error } = value
+  const code = 'exit_code' in value ? value.exit_code : value.exitCode
   return (
     (error !== undefined && error !== null && error !== false && error !== '') ||
     value.is_error === true ||
     value.success === false ||
     value.ok === false ||
-    (Number.isInteger(value.exit_code) && value.exit_code !== 0) ||
+    value.timed_out === true ||
+    (code !== undefined && code !== 0) ||
     ['failed', 'error', 'timeout', 'denied'].includes(value.status)
   )
 }
@@ -60,10 +62,13 @@ function cut(value, depth) {
   )
 }
 
+/** Also when a part of it does, as in `{ job: { exit_code: 1 } }`. */
+const anyFailed = (details) => failed(details) || (isRecord(details) && Object.values(details).some(failed))
+
 /** The brief of a result that is no error, or null when it travels whole. */
 export function briefOf({ content, details }) {
   const bytes = sizeOf(content, details)
-  if (bytes <= WHOLE_UP_TO || failed(details)) return null
+  if (bytes <= WHOLE_UP_TO || anyFailed(details)) return null
   const brief = {
     bytes,
     content: content.map((block) => cut(block, 0)),

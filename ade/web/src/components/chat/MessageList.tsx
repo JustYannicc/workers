@@ -64,7 +64,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
-import { briefOutput } from '@/lib/sessions/brief-rows'
+import { briefFunctions, briefOutput } from '@/lib/sessions/brief-rows'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -728,9 +728,14 @@ export function MessageList({
   // Placeholders a display renderer keeps visible in a folded batch (a
   // sub-agent card) are fetched when their page arrives, not when their row
   // mounts: a windowed row mounts as it scrolls in, and a card landing then
-  // pushes the transcript down under the reader. Once per id; the store
+  // pushes the transcript down under the reader. So is a result that came as a
+  // brief before a renderer was here that can't do with one. Once per id; the store
   // dedupes reads still in flight, and opening a card is the retry.
   const requestedDisplayIdsRef = useRef(new Set<string>())
+  const fromBrief = useMemo(
+    () => new Set(briefFunctions(renderers)),
+    [renderers],
+  )
   useEffect(() => {
     if (!onLoadActivityEntries) return
     const display = new Map<string, boolean>()
@@ -750,7 +755,8 @@ export function MessageList({
         ? flat.row.items.flatMap((item) =>
             item.kind === 'function-call' &&
             item.message.unloaded &&
-            isDisplay(item.message.functionId)
+            (isDisplay(item.message.functionId) ||
+              (item.message.brief && !fromBrief.has(item.message.functionId)))
               ? [item.message]
               : [],
           )
@@ -762,7 +768,7 @@ export function MessageList({
     if (ids.length === 0) return
     for (const id of ids) requestedDisplayIdsRef.current.add(id)
     void onLoadActivityEntries(ids)
-  }, [flatRows, renderers, onLoadActivityEntries])
+  }, [flatRows, renderers, fromBrief, onLoadActivityEntries])
   const [stickyRowKeys, setStickyRowKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   )

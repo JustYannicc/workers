@@ -55,7 +55,6 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
-import { isBriefOfAnother } from './brief-rows'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -1326,6 +1325,7 @@ export type FcallPatch = Partial<
     | 'failed'
     | 'brief'
     | 'resultEntryId'
+    | 'resultRevision'
   >
 >
 
@@ -1407,6 +1407,9 @@ export function carryLiveCall(
     ...(stillUnloaded ? { unloaded: true } : {}),
     ...(existing.failed ? { failed: true } : {}),
     ...(existing.brief ? { brief: existing.brief } : {}),
+    ...(existing.resultRevision !== undefined
+      ? { resultRevision: existing.resultRevision }
+      : {}),
     // A re-read placeholder keeps the label its result already resolved
     // when the page itself only knows the wrapper name.
     ...(segment.unloaded && !isAgentCall(existing.functionId)
@@ -1443,7 +1446,7 @@ export function applyEntryUpsert(
     // reads can land the result first, and a row without its `input` is
     // still a placeholder (the output rides along until the call lands).
     const elided = item.elided === true
-    const { brief } = item
+    const { brief, revision } = item
     const result = item.message
     // A hidden call's result has no row to fill and gets none of its own.
     if (isHiddenFunctionId(result.function_id)) {
@@ -1458,33 +1461,41 @@ export function applyEntryUpsert(
       running: false,
       pendingApproval: false,
       resultEntryId: item.entry_id,
+      ...(revision === undefined ? {} : { resultRevision: revision }),
     }
-    const patch = elided
-      ? (row: FunctionCallMessage): FcallPatch =>
-          // A re-read page elides a result this window already holds: the
-          // output stays, and so does the settled label. A brief tells when
-          // the result has changed since; the row then reads it again.
-          row.output !== undefined &&
-          !(brief && isBriefOfAnother(brief, row.output))
-            ? settled
-            : {
-                ...settled,
-                ...(row.output === undefined ? {} : { output: undefined }),
-                unloaded: true,
-                brief: brief ?? (result.is_error ? undefined : row.brief),
-                functionId: result.function_id,
-                unresolvedTarget: false,
-                ...(result.is_error ? { failed: true } : {}),
-              }
-      : (row: FunctionCallMessage): FcallPatch =>
-          row.unloaded && row.input === undefined
-            ? { ...settled, output: functionResultOutput(result) }
-            : {
-                ...settled,
-                output: functionResultOutput(result),
-                unloaded: false,
-                brief: undefined,
-              }
+    const patch = (row: FunctionCallMessage): FcallPatch => {
+      const held = row.resultRevision
+      const known = revision !== undefined && held !== undefined
+      const changed = known && revision !== held
+      // Reads and events overlap: this one is from before what the row has.
+      // A row that has no output yet takes it all the same.
+      if (known && revision < held && (elided || row.output !== undefined))
+        return {}
+      if (!elided) {
+        // A row made from the result itself has no call to wait for.
+        const callToCome =
+          row.unloaded && row.input === undefined && row.id !== item.entry_id
+        return {
+          ...settled,
+          output: functionResultOutput(result),
+          brief: undefined,
+          ...(callToCome ? {} : { unloaded: false }),
+        }
+      }
+      // A re-read page elides a result this window already holds: the output
+      // stays, and so does the settled label. Not when the result has changed
+      // since: the row then reads it again.
+      if (row.output !== undefined && !changed) return settled
+      return {
+        ...settled,
+        ...(row.output === undefined ? {} : { output: undefined }),
+        unloaded: true,
+        brief: brief ?? (changed || result.is_error ? undefined : row.brief),
+        functionId: result.function_id,
+        unresolvedTarget: false,
+        ...(result.is_error ? { failed: true } : {}),
+      }
+    }
     const { messages: patched, found } = applyFcallPatch(
       messages,
       result.function_call_id,
@@ -1505,6 +1516,7 @@ export function applyEntryUpsert(
           }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
+      resultRevision: revision,
       functionCallId: result.function_call_id,
       sessionId: opts?.sessionId,
       createdAt: result.timestamp,

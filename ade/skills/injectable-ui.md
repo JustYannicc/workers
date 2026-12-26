@@ -264,7 +264,8 @@ rowSummary(message) {
   their full length but empty after the first 20 items. Prove it per function:
   `rowSummary({ ...call, output: briefOf(output) })` equals
   `rowSummary({ ...call, output })`, with `briefOf` from
-  `@iii-dev/console-ui/result-brief` and an output over 2 kB.
+  `@iii-dev/console-ui/result-brief` and an output over 2 kB. Leave out a
+  function that returns pictures: the side panel lists them from the output.
 - For calls on files, `namedFiles(paths)` gives the name with its link, or "3
   files". `failedEntries(results)` finds what failed in a batch that itself
   succeeded.

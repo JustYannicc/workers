@@ -431,7 +431,8 @@ export interface FunctionCallRenderer {
    * line and its lists to their first items (null after them), at their full
    * length. Exact ids, each covered by a test with `briefOf` from
    * `@iii-dev/console-ui/result-brief`. Failed and running calls always come
-   * whole; so does what a `metadata.display` renderer claims.
+   * whole; so does what a `metadata.display` renderer claims. Not for a
+   * function that returns pictures: the side panel lists them from the output.
    */
   rowFromBrief?: readonly string[]
 }
