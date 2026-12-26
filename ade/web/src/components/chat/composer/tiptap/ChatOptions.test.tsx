@@ -479,6 +479,10 @@ it("keeps a worker's control that is at work, whatever takes the folder off the 
   await openMenu()
   expect(row('Working directory')).toBeUndefined()
   expect(row('Memory')).toBeDefined()
+  // What is only kept takes no part in the arrows' round.
+  await act(async () => row('Memory')?.focus())
+  await key('ArrowDown')
+  expect(document.activeElement).toBe(row('Memory'))
   expect(gone).not.toHaveBeenCalled()
 })
 
@@ -522,6 +526,25 @@ describe('opened for one choice', () => {
     await click(row('Memory'))
     await back()
     expect(document.activeElement).toBe(row('Memory'))
+  })
+
+  // Prevents: "Change branch" that leads beside it, while its control still
+  // draws itself.
+  it('waits for the branch to be drawn, unless they go on by hand', async () => {
+    const drawing = { ...chat, projectControls: <span>reading</span> }
+    const asked = { folderRequest: { part: 'branch', seq: 1 } } as const
+    await render(drawing)
+    await render({ ...drawing, ...asked })
+    await render({ ...chat, ...asked })
+    expect(document.activeElement).toBe(popup()?.querySelector('[data-branch]'))
+    await key('Escape')
+    await settle()
+    const again = { folderRequest: { part: 'branch', seq: 2 } } as const
+    await render({ ...drawing, ...again })
+    await act(async () => row('Memory')?.focus())
+    await key('ArrowDown')
+    await render({ ...chat, ...again })
+    expect(document.activeElement).toBe(row('Working directory'))
   })
 
   // Prevents: a button that leads to what the palette asked for last.

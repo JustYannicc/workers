@@ -37,7 +37,7 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
   event.preventDefault()
   const choices = [
     ...event.currentTarget.querySelectorAll<HTMLElement>(CHOICE),
-  ].filter((choice) => !choice.closest('[hidden]'))
+  ].filter((choice) => !choice.closest('[hidden], .hidden'))
   const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
   choices.at((choices.indexOf(from) + step) % choices.length)?.focus()
 }

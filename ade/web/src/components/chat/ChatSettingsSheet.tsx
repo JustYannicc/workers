@@ -81,6 +81,9 @@ type ChatSettingsPage =
   | 'agent-options'
   | 'directory'
 
+/** How long a worker's control may take to draw what the caret is meant for. */
+const TARGET_COMES_MS = 2000
+
 const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
   'model',
   'add-provider',
@@ -329,12 +332,27 @@ export function ChatSettingsSheet({
     if (!open) branchDone.current = false
     // Back in the list from another choice, the branch isn't asked for again.
     if (!open || !target || branchDone.current) return
-    // After the palette has given the focus back.
-    const frame = requestAnimationFrame(() => {
+    const until = performance.now() + TARGET_COMES_MS
+    let frame = 0
+    const take = () => {
+      const found = contentRef.current?.querySelector<HTMLElement>(target)
+      found?.focus()
       branchDone.current = openAt === 'branch'
-      contentRef.current?.querySelector<HTMLElement>(target)?.focus()
-    })
-    return () => cancelAnimationFrame(frame)
+      // A worker's control can still be drawing itself.
+      if (!found && performance.now() < until)
+        frame = requestAnimationFrame(take)
+    }
+    // Whoever goes on by hand meanwhile keeps the place they went to.
+    const stop = () => cancelAnimationFrame(frame)
+    // After the palette has given the focus back.
+    frame = requestAnimationFrame(take)
+    document.addEventListener('keydown', stop, true)
+    document.addEventListener('pointerdown', stop, true)
+    return () => {
+      stop()
+      document.removeEventListener('keydown', stop, true)
+      document.removeEventListener('pointerdown', stop, true)
+    }
   }, [open, openAt, target])
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
