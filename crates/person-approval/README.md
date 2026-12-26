@@ -67,7 +67,8 @@ let handler = move |whole: Whole<Request>| async move {
   `no_receipts`, `gate_unavailable`.
 - **`mark_as`** puts into the metadata of such a function what a gate and a guard go
   by: `on_behalf`, `asks_each_time`, `approval_describe` and `receipt_key`.
-  **`register_describer`** registers the function that writes the line.
+  **`register_describer`** registers the function that writes the line. Both take the
+  id of the function itself, and panic when they are given its describer's.
 
 The worker needs the gate's public key, an Ed25519 key in SPKI PEM: in the file that
 `APPROVAL_RECEIPT_KEY_FILE` names, or in `approval-receipt.pub` where it runs. It is

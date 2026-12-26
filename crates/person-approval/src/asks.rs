@@ -234,7 +234,16 @@ fn shown(line: &str) -> String {
 
 /// The describer of `function`. A gate takes one only under the function's own
 /// prefix and from the same worker, so its name is made here and never given.
+///
+/// # Panics
+///
+/// When `function` is a describer itself: a gate would look for one that isn't there,
+/// and say so nowhere.
 pub fn describer_of(function: &str) -> String {
+    assert!(
+        !function.ends_with("::describe"),
+        "{function} is a describer: give the function that it describes"
+    );
     format!("{function}::describe")
 }
 
@@ -532,6 +541,12 @@ mod tests {
         find_loose(&schema, "Odd", &mut found);
         found.sort();
         assert_eq!(found, ["Empty", "any", "described", "map"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "shop::order::describe is a describer")]
+    fn a_describer_is_not_taken_for_the_function() {
+        mark_as(&mut json!({}), Mark::Spends, "shop::order::describe");
     }
 
     #[test]

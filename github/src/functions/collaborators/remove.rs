@@ -217,16 +217,11 @@ fn stays(keeps: &[Source]) -> Vec<String> {
     weightiest_first(keeps).iter().map(one).collect()
 }
 
-/// Admin before all else. Then a role that an organization made, of which nobody
-/// here can tell how much it allows, and the others by how much they do.
+/// GitHub's own roles by how much they allow, Admin before all else. Then those that
+/// an organization made, of which nobody here can tell it.
 fn weightiest_first(keeps: &[Source]) -> Vec<&Source> {
     let mut keeps: Vec<&Source> = keeps.iter().collect();
-    keeps.sort_by_key(|source| {
-        std::cmp::Reverse((
-            source.role == "admin",
-            rank(&source.role).unwrap_or(usize::MAX),
-        ))
-    });
+    keeps.sort_by_key(|source| std::cmp::Reverse(rank(&source.role)));
     keeps
 }
 
@@ -278,18 +273,19 @@ fn lost(now: &RemoveNow, here: &str) -> String {
     }
 }
 
-/// What the line says of their fork, in full and in short. GitHub deletes it with
-/// the last access to a private repository. Of the rest its pages don't say it.
+/// What the line says of their fork, in full and in short, with a verb of its own:
+/// it stands behind what stays. GitHub deletes a fork with the last access to a
+/// private repository. Of the rest its pages don't say it.
 fn fork(now: &RemoveNow) -> (String, &'static str) {
     let is_sure = now.place.visibility == "private" && now.person.keeps.is_empty();
     match &now.person.fork {
         Some(fork) if is_sure => (
             format!("Their fork {fork} is deleted, copies on their computer stay"),
-            ", their fork too",
+            "; their fork goes",
         ),
         Some(fork) => (
             format!("Their fork {fork} may be deleted"),
-            ", maybe their fork",
+            "; their fork may go",
         ),
         None => (String::new(), ""),
     }
@@ -473,7 +469,7 @@ mod tests {
             (
                 "private",
                 json!({ "keeps": [everybody("read"), design("Release crew")] }),
-                "@bo-lee loses the role Write in acme/shop, keeps \"Release crew\" through the team acme/design, Read through the organization acme. Can no longer: what only that role allows",
+                "@bo-lee loses the role Write in acme/shop, keeps Read through the organization acme, \"Release crew\" through the team acme/design. Can no longer: what only that role allows",
             ),
             (
                 "private",
@@ -496,7 +492,8 @@ mod tests {
         }
     }
 
-    /// Whichever form fits: what stays is named or counted, and Admin is named.
+    /// Whichever form fits: what stays is named or counted, the highest of GitHub's own
+    /// roles first, and a fork is never among it.
     #[test]
     fn no_form_leaves_out_what_stays() {
         let roles = [
@@ -531,8 +528,19 @@ mod tests {
             .filter(|(_, keeps)| !keeps.is_empty())
         {
             let is_admin = keeps.iter().any(|source| source["role"] == "admin");
-            for visibility in ["private", "internal", "public"] {
-                let (_, now) = read(&call(visibility, json!({ "here": here, "keeps": keeps })));
+            let own = keeps.iter().filter_map(|source| {
+                let role = source["role"].as_str().unwrap();
+                rank(role).map(|rank| (rank, role))
+            });
+            let highest = role_word(own.max().map_or("Release crew", |(_, role)| role));
+            for (visibility, fork) in [
+                ("private", json!("bo-lee/shop")),
+                ("private", json!(null)),
+                ("internal", json!("bo-lee/shop")),
+                ("public", json!(null)),
+            ] {
+                let more = json!({ "here": here, "keeps": keeps, "fork": fork });
+                let (_, now) = read(&call(visibility, more));
                 let forms = lines(&now);
                 assert_eq!(forms.len(), 3);
                 for line in &forms {
@@ -548,7 +556,15 @@ mod tests {
                     // The shortest form has the role alone.
                     let named_ones = named.matches(" through ").count().max(1);
                     assert_eq!(named_ones + more, keeps.len(), "{keeps:?}: {line}");
-                    assert_eq!(named.starts_with("Admin"), is_admin, "{keeps:?}: {line}");
+                    assert!(named.starts_with(&highest), "{keeps:?}: {line}");
+                    assert_eq!(line.contains("fork"), !fork.is_null(), "{line}");
+                    if !fork.is_null() {
+                        let full = ". Their fork bo-lee/shop may be deleted";
+                        assert!(
+                            line.contains(full) || line.contains("; their fork may go"),
+                            "{line}"
+                        );
+                    }
                 }
                 for line in &forms[..2] {
                     let says = line.contains("can still do everything there");
@@ -582,7 +598,11 @@ mod tests {
                 assert!(full.contains(always) || visibility == "public", "{full}");
                 for line in lines(&now) {
                     assert!(line.contains("@bo-lee") && line.contains(&place), "{line}");
-                    assert!(line.contains("fork"), "{line}");
+                    let goes = match (visibility, keeps == &nothing) {
+                        ("private", true) => [" is deleted", "; their fork goes"],
+                        _ => [" may be deleted", "; their fork may go"],
+                    };
+                    assert!(goes.iter().any(|goes| line.contains(goes)), "{line}");
                     let still_read = line.contains("everybody can still read");
                     assert!(line.contains(always) || still_read, "{line}");
                 }

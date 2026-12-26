@@ -895,9 +895,9 @@ still open. It is one of the functions that a person decides one call at a time:
   up then.
 - **The line** says who loses which role where, with the server when it isn't
   github.com. When all access goes, it says so in every form, however short. Of what
-  stays it names each role with what gives it, Admin first. Where there is no room for
-  all of them it says how many more there are. "Stays the same" is said only when the
-  same role stays. GitHub doesn't say who else reads an internal repository, so there
+  stays it names each role with what gives it, the highest first. Where there is no
+  room for all of them it says how many more there are. "Stays the same" is said only
+  when the same role stays. GitHub doesn't say who else reads an internal repository, so there
   it says that all access may go. It says whether their fork goes. When nobody but the
   signed-in account could write there afterwards it says that too, since
   `github::pr::merge` can merge without a question in such a repository. A call

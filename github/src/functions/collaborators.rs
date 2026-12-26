@@ -297,7 +297,8 @@ fn person_of(edge: &Value, place: &Place) -> Result<Person, Error> {
         });
     }
     keeps.sort();
-    keeps.dedup();
+    // One without a name may be another one of the same role.
+    keeps.dedup_by(|one, other| one == other && one.name.is_some());
     // In a person's own repository there is nothing else that could give it.
     let is_owner = is_owner(place, login);
     if sources.is_none() && !place.of_an_organization && !is_owner {
@@ -588,6 +589,20 @@ mod tests {
             [("read", Some("acme")), ("triage", Some("acme/ops"))]
         );
         assert!(person.sources_known);
+
+        // The same one twice is one. Two teams of the enterprise have no names.
+        let enterprise = || json!({ "__typename": "EnterpriseTeam" });
+        let team =
+            || json!({ "__typename": "Team", "slug": "ops", "organization": { "login": "acme" } });
+        let twice = json!([
+            source("WRITE", json!("maintain"), team()),
+            source("WRITE", json!("maintain"), team()),
+            source("READ", json!("read"), enterprise()),
+            source("READ", json!("read"), enterprise()),
+        ]);
+        let person = person_of(&edge(twice), &place(true)).unwrap();
+        let through: Vec<_> = person.keeps.iter().map(|s| &*s.through).collect();
+        assert_eq!(through, ["team", "enterprise_team", "enterprise_team"]);
 
         // What it says doesn't make up the role, or could mean two things.
         let repository = || json!({ "__typename": "Repository" });
