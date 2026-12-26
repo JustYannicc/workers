@@ -417,7 +417,7 @@ impl Files {
 
 fn about(filename: &str, bytes: &[u8], file: &FileRef) -> String {
     let long = usize::try_from(file.size).unwrap_or(usize::MAX);
-    what(filename, bytes, &size(long))
+    what(filename, bytes, &size(long), false)
 }
 
 #[cfg(test)]

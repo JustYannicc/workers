@@ -501,7 +501,10 @@ pub async fn still<R: Request>(
         deps.said.give_back(used);
         return Err(not_sent(Why::Away));
     }
-    let differs = used.shown().find_map(|shown| now.differs(shown));
+    let params = call.req.params();
+    let differs = used
+        .shown()
+        .find_map(|shown| now.differs(shown).or_else(|| params.unsaid(shown, &now)));
     match differs {
         None => Ok(Some(used)),
         Some(why) => {

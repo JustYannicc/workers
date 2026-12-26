@@ -11,7 +11,8 @@ use slack::WorkerConfig;
 use slack::deps::Deps;
 use slack::functions::Routed;
 use slack::functions::chat::{
-    DELETE_ID, DeleteReq, POST_ID, PostMessageReq, SCHEDULE_ID, ScheduleMessageReq,
+    DELETE_ID, DeleteReq, POST_ID, PostMessageReq, SCHEDULE_ID, ScheduleMessageReq, UPDATE_ID,
+    UpdateReq,
 };
 use slack::functions::conversations::{
     CREATE_ID, CreateReq, INVITE_ID, InviteReq, SetTopicReq, TOPIC_ID,
@@ -612,6 +613,36 @@ async fn the_message_that_was_shown_is_the_one_that_goes() {
     assert!(said.starts_with(r#"Slack: delete for good the message "Shall we meet?" by "Ben""#));
     run().await.unwrap();
     assert_eq!(sent(&standin, "chat.delete"), std::slice::from_ref(&call));
+}
+
+/// The line couldn't say that, since nobody had read the message.
+#[tokio::test]
+async fn an_edit_takes_no_picture_away_without_a_word() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    slack.lock().unwrap()["chat.update"] = json!({ "ok": true });
+    let call = json!({ "channel": "C1", "ts": "1.2", "text": "New" });
+    let run = || run::<UpdateReq>(&deps, UPDATE_ID, "chat.update", &call);
+    let mut replies = slack.lock().unwrap()["conversations.replies"].take();
+    let said = line::<UpdateReq>(&deps, UPDATE_ID, &call).await.summary;
+    assert!(said.contains("(which couldn't be read)"), "{said}");
+    replies["messages"][0]["blocks"] =
+        json!([{ "type": "image", "image_url": "https://a.example/x.png" }]);
+    slack.lock().unwrap()["conversations.replies"] = replies.clone();
+    let error = run().await.unwrap_err();
+    assert!(error.contains("changed: nothing was sent"), "{error}");
+    assert!(error.contains("pictures, buttons or other"), "{error}");
+    assert!(sent(&standin, "chat.update").is_empty());
+    let said = line::<UpdateReq>(&deps, UPDATE_ID, &call).await.summary;
+    assert!(said.contains(", its 1 picture goes, to: "), "{said}");
+    run().await.unwrap();
+    assert_eq!(sent(&standin, "chat.update").len(), 1);
+    // One that holds only words is changed as before.
+    slack.lock().unwrap()["conversations.replies"].take();
+    line::<UpdateReq>(&deps, UPDATE_ID, &call).await;
+    replies["messages"][0]["blocks"] = json!([{ "type": "rich_text", "elements": [] }]);
+    slack.lock().unwrap()["conversations.replies"] = replies;
+    run().await.unwrap();
 }
 
 #[tokio::test]
