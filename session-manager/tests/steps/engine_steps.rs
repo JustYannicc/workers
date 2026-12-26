@@ -3,17 +3,18 @@
 //! engine is reachable, so `cargo test --test bdd` stays green on
 //! hosts without `iii`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
-use iii_sdk::{CallRequest, Capture, Source};
+use iii_sdk::{CallRequest, Capture, IIIClient, Source};
 use serde_json::{Value, json};
 
 use session_manager::events::EventKind;
 
 use super::common_steps::{lookup_path, parse_expected};
-use crate::common::engine::{outsider, received_by, register_recorder_function};
+use crate::common::engine::{outsider, received_by, register_recorder_function, worker_named};
 use crate::common::world::{EngineObserver, SessionWorld};
 
 #[given("the iii engine is reachable")]
@@ -24,19 +25,43 @@ async fn engine_reachable(_world: &mut SessionWorld) {
 #[given(regex = r#"^over the engine I call "([^"]+)" with:$"#)]
 #[when(regex = r#"^over the engine I call "([^"]+)" with:$"#)]
 async fn engine_call(world: &mut SessionWorld, function: String, step: &Step) {
-    call(world, function, step, Value::Null).await;
+    let iii = world.engine.clone();
+    call(world, iii, function, step, Value::Null).await;
 }
 
 /// The same call with the mark the harness puts on an agent's.
 #[when(regex = r#"^over the engine an agent calls "([^"]+)" with:$"#)]
 async fn engine_call_by_an_agent(world: &mut SessionWorld, function: String, step: &Step) {
     let mark = json!({ "__harness_session": "s-agent" });
-    call(world, function, step, mark).await;
+    let iii = world.engine.clone();
+    call(world, iii, function, step, mark).await;
+}
+
+/// The same call without the mark, from a worker the engine knows by `name`.
+#[when(regex = r#"^over the engine the worker "([^"]+)" calls "([^"]+)" with:$"#)]
+async fn engine_call_by_a_worker(
+    world: &mut SessionWorld,
+    name: String,
+    function: String,
+    step: &Step,
+) {
+    if world.engine.is_none() {
+        return;
+    }
+    let worker = worker_named(&name).await;
+    call(world, Some(worker.clone()), function, step, Value::Null).await;
+    worker.shutdown();
 }
 
 /// With `null` metadata it is a call without any.
-async fn call(world: &mut SessionWorld, function: String, step: &Step, metadata: Value) {
-    let Some(iii) = world.engine.clone() else {
+async fn call(
+    world: &mut SessionWorld,
+    iii: Option<Arc<IIIClient>>,
+    function: String,
+    step: &Step,
+    metadata: Value,
+) {
+    let Some(iii) = iii else {
         return;
     };
     let raw = world.substitute(step.docstring.as_deref().unwrap_or("{}"));
