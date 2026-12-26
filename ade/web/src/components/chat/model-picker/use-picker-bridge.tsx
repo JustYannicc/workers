@@ -412,9 +412,12 @@ export function usePickerBridge(
       model: choice.model,
       entry: entry ?? ownEntry(choice.harness, undefined),
       name: model?.name ?? modelNameFromId(choice.model),
+      // "Default (Medium)" would leave no room for the name.
       level:
         effort?.type === 'select'
-          ? effort.options.find(({ id }) => id === choice.thinkingLevel)?.label
+          ? effort.options
+              .find(({ id }) => id === choice.thinkingLevel)
+              ?.label.replace(/^Default \((.+)\)$/, '$1')
           : undefined,
     }
   })

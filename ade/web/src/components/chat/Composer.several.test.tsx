@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { emptyConversation } from '@/hooks/use-conversations'
+import { composerRefills } from '@/lib/composer-refills'
 import { askSeveral } from '@/lib/several-models'
 import type { BackgroundDeps } from '@/lib/start-in-background'
 import type { Attachment } from '@/types/chat'
@@ -38,12 +39,16 @@ it('has the message back once, with its file, when several can’t start', async
   }
   const chat = { ...emptyConversation('a::one', 'high'), noProject: true }
   const choice = { harness: 'iii', thinkingLevel: 'high' }
-  const root = createRoot(
-    document.body.appendChild(document.createElement('div')),
-  )
-  await act(async () =>
-    root.render(
+  /** As in the chat: words put back into the draft open a fresh box on it. */
+  function Box() {
+    const [opened, open] = useState(0)
+    useEffect(() => {
+      composerRefills.set(chat.id, new Set([() => open((nth) => nth + 1)]))
+      return () => void composerRefills.delete(chat.id)
+    }, [])
+    return (
       <Composer
+        key={opened}
         model="a::one"
         modelOptions={[]}
         permissionMode="manual"
@@ -51,8 +56,8 @@ it('has the message back once, with its file, when several can’t start', async
         onModelChange={vi.fn()}
         onThinkingLevelChange={vi.fn()}
         onPermissionModeChange={vi.fn()}
-        initialText="fix the build"
-        initialAttachments={[file]}
+        initialText={draft.text}
+        initialAttachments={draft.files}
         onTextChange={(text) => {
           draft.text = text
         }}
@@ -71,15 +76,19 @@ it('has the message back once, with its file, when several can’t start', async
             { chats, keepsOptions: () => false } as unknown as BackgroundDeps,
           )
         }
-      />,
-    ),
+      />
+    )
+  }
+  const root = createRoot(
+    document.body.appendChild(document.createElement('div')),
   )
+  await act(async () => root.render(<Box />))
   await act(async () => {
-    document
-      .querySelector<HTMLElement>('[aria-label="send message"]')
-      ?.click()
+    document.querySelector<HTMLElement>('[aria-label="send message"]')?.click()
   })
   expect(draft.text).toBe('fix the build')
   expect(draft.files).toHaveLength(1)
+  const box = document.querySelector('[contenteditable="true"]')
+  expect(box?.textContent).toContain('fix the build')
   await act(async () => root.unmount())
 })
