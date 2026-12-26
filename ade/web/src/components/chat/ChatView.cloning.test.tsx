@@ -25,7 +25,14 @@ const mocks = vi.hoisted(() => ({
     approvalGateAvailable: false,
     setSessionMetadata: () => {},
     chooseNoProject: () => {},
+    prefillWorkingDir: vi.fn(),
   },
+}))
+vi.mock('@/lib/working-dir', async (o) => ({
+  ...(await o<object>()),
+  // The last used folder is that of the project, and is not on the disk.
+  fetchNewChatWorkingDir: async (isBeingCloned: (dir: string) => boolean) =>
+    isBeingCloned('/w/web') ? '/w/web' : null,
 }))
 vi.mock('@/lib/iii-client', () => ({
   // Never answers, so what a test puts in place stands.
@@ -88,6 +95,25 @@ const seed = (state: string | null) =>
 
 let root: Root
 const onUpdateModel = vi.fn()
+const show = (conversation: Conversation) =>
+  act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatView
+          conversation={conversation}
+          backend={{ id: 'real' } as ChatBackend}
+          modelOptions={MODELS}
+          catalogLoading={false}
+          onUpdateModel={onUpdateModel}
+          onUpdateThinkingLevel={vi.fn()}
+          onUpdateWorkingDir={vi.fn()}
+          onAppendMessage={vi.fn()}
+          onPatchMessage={vi.fn()}
+          onCompactConversation={vi.fn()}
+        />
+      </TooltipProvider>,
+    ),
+  )
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', () => ({
@@ -96,6 +122,7 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }))
   onUpdateModel.mockClear()
+  mocks.ctx.prefillWorkingDir.mockClear()
   setChatCapabilitiesForTests({ projects: true })
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
@@ -111,24 +138,7 @@ it.each(['running', 'failed', 'stopped'])(
   'a clone that is %s keeps back sending, not the choice of a model',
   async (state) => {
     seed(state)
-    await act(async () =>
-      root.render(
-        <TooltipProvider>
-          <ChatView
-            conversation={chat}
-            backend={{ id: 'real' } as ChatBackend}
-            modelOptions={MODELS}
-            catalogLoading={false}
-            onUpdateModel={onUpdateModel}
-            onUpdateThinkingLevel={vi.fn()}
-            onUpdateWorkingDir={vi.fn()}
-            onAppendMessage={vi.fn()}
-            onPatchMessage={vi.fn()}
-            onCompactConversation={vi.fn()}
-          />
-        </TooltipProvider>,
-      ),
-    )
+    await show(chat)
     expect(composer().submitBlocked).toBe(true)
     expect(composer().blocked).toBe(false)
     await act(async () => {
@@ -139,3 +149,14 @@ it.each(['running', 'failed', 'stopped'])(
     expect(composer().submitBlocked).toBe(false)
   },
 )
+
+it.each([
+  ['running', 1],
+  [null, 0],
+])('puts a new chat into the project after a reload: clone %s', async (state, times) => {
+  seed(state)
+  await show({ ...chat, workingDir: undefined })
+  expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledTimes(times)
+  if (times)
+    expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledWith('new', '/w/web')
+})

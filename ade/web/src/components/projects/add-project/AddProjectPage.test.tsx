@@ -40,6 +40,7 @@ const toast = () => toasts.add.mock.lastCall?.[0]
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   toasts.add.mockClear()
+  toasts.close.mockClear()
   await reset()
 })
 afterEach(reset)
@@ -441,6 +442,23 @@ describe('a Git URL', () => {
       description: 'Something else is in this folder.',
     })
     expect(field().value).toBe('~/web')
+  })
+
+  it('takes a failure away once somebody types or goes back', async () => {
+    toasts.add.mockReturnValue('failed')
+    engine.answers['harness::projects::clone'] = () => {
+      throw refusal('ide_refused', 'Use the https address.')
+    }
+    for (const goOn of [goBack, () => type('~/other')]) {
+      await address('acme/web')
+      await press('Enter')
+      expect(toasts.close).not.toHaveBeenCalled()
+      await goOn()
+      expect(toasts.close).toHaveBeenCalledExactlyOnceWith('failed')
+      toasts.close.mockClear()
+      await close()
+    }
+    toasts.add.mockReset()
   })
 
   it('makes the folders above only when the harness misses them', async () => {

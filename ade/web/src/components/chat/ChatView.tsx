@@ -1076,6 +1076,8 @@ export function ChatView({
   const awaitsClone = projectCloneSendBlockReason !== null
   // Until they are read, nobody knows whether the chat's is being cloned.
   const projectsPending = chatProjects.available && !chatProjects.loaded
+  const projectsRef = useRef(chatProjects.projects)
+  projectsRef.current = chatProjects.projects
   const executionBlocked =
     readOnly || harnessBlocked || sessionHydrating || workingDirResolving
   // Only sending waits for the clone: the model and the rest can be chosen.
@@ -2391,8 +2393,14 @@ export function ChatView({
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
+    // Until they are read, nobody knows whether the folder is being cloned.
+    if (projectsPending) return
     let cancelled = false
-    void fetchNewChatWorkingDir().then((dir) => {
+    void fetchNewChatWorkingDir((folder) =>
+      projectsRef.current.some(
+        ({ clone, folders }) => clone !== undefined && folders.includes(folder),
+      ),
+    ).then((dir) => {
       if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
     })
     return () => {
@@ -2402,6 +2410,7 @@ export function ChatView({
     workingDirEnabled,
     harnessReady,
     harnessFolders,
+    projectsPending,
     prefillWorkingDir,
     conversation.draft,
     conversation.workingDir,
