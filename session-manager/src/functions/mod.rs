@@ -1,6 +1,6 @@
-//! The 32 `session::*` functions: 28 session operations (among them
-//! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! The 33 `session::*` functions: 29 session operations (among them
+//! `session::read-attachment`, `session::search`, `session::find`,
+//! `session::archive`, `session::unarchive` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -19,6 +19,7 @@ pub mod create;
 pub mod delete;
 pub mod delete_attachment;
 pub mod ensure;
+pub mod find;
 pub mod fork;
 pub mod get;
 pub mod get_attachment;
@@ -366,6 +367,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        find::FUNCTION_ID,
+        "The messages of one chat that can hold a text, for a reader that finds in a chat it has only partly loaded: user and assistant messages of the active path whose text holds every word of the query (upper and lower case alike, Markdown marks ignored), oldest first, as session::messages-tail items with only their text, in pages that walk backwards with before_entry_id. The caller counts the exact places. To find a chat, use session::search.",
+        false,
+        |d, r| async move { find::handle(&d, r).await },
     );
     register(
         iii,
