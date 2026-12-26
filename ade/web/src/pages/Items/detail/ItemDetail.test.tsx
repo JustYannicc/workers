@@ -5,7 +5,7 @@ import { act as settle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SOONEST_MS } from '@/components/pull-request/use-second-click'
-import type { ItemAnswer } from '../types'
+import type { ItemAnswer, Talk, TalkReply } from '../types'
 import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { ItemDetail } from './ItemDetail'
 
@@ -280,6 +280,108 @@ it('takes the own text for no other person’s when its answer got lost', async 
   await readAgain()
   expect(field()?.value).toBe('Mine, and more.')
   expect(text()).not.toContain('Somebody has changed')
+})
+
+it('knows the start of the own long text again', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('Mine, which is very long.')
+  answer = says('Mine, which', { cut: true })
+  await readAgain()
+  expect(text()).not.toContain('Somebody has changed')
+  expect(theirs()).toBeUndefined()
+})
+
+it('can put the first text back over another one', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('Mine.')
+  answer = says('Theirs.')
+  await readAgain()
+  await type('It reads the plan.')
+  await press('Save')
+  expect(calls.runAction.mock.lastCall?.[1]).toEqual({
+    body: 'It reads the plan.',
+  })
+})
+
+it('closes the editor once a text without an answer is there', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('Mine.')
+  calls.runAction.mockRejectedValueOnce({ code: 'timeout', message: 'Slow.' })
+  await press('Save')
+  await wait()
+  expect(field()?.value).toBe('Mine.')
+  answer = { ...says('Mine.'), read_at: '2026-12-02T09:01:00Z' }
+  await readAgain()
+  expect(text()).toContain('It is saved.')
+  expect(field()).toBeNull()
+})
+
+it('keeps what was typed while its place is folded or can’t be changed', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('Mine.')
+  await press('Description')
+  expect(field()).toBeNull()
+  await press('Description')
+  expect(field()?.value).toBe('Mine.')
+  // As after a reload.
+  await settle(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await open(says('It reads the plan.'))
+  expect(field()?.value).toBe('Mine.')
+  answer = { ...says('It reads the plan.'), can: [] }
+  await readAgain()
+  expect(field()?.value).toBe('Mine.')
+  expect(text()).toContain("It can't be changed here any more")
+  expect((button('Save') as HTMLButtonElement).disabled).toBe(true)
+  await press('Cancel')
+  expect(field()).toBeNull()
+})
+
+it('keeps a comment open that is resolved or hidden while it is changed', async () => {
+  const edit = (id: string) =>
+    act('edit', {
+      input: { comment_id: id },
+      needs: [{ field: 'body', name: 'Comment', required: true }],
+    })
+  const thread = (more: Partial<Talk>, reply: Partial<TalkReply> = {}) =>
+    answerWith({
+      talk: [
+        said('one', {
+          kind: 'thread',
+          can: [edit('one')],
+          replies: [{ ...said('two'), can: [edit('two')], ...reply }],
+          ...more,
+        }),
+      ],
+    })
+  const first = async (at: number) =>
+    settle(async () =>
+      document
+        .querySelectorAll<HTMLElement>('[aria-label="Edit the comment"]')
+        [at].click(),
+    )
+  await open(thread({}))
+  await first(0)
+  await type('Mine.')
+  answer = thread({ resolved: true })
+  await readAgain()
+  expect(field()?.value).toBe('Mine.')
+  await press('Cancel')
+  // Nothing is changed in it any more: folded like the others.
+  expect(text()).not.toContain('Words of two')
+
+  answer = thread({})
+  await readAgain()
+  await first(1)
+  await type('Mine too.')
+  answer = thread({}, { hidden: 'spam' })
+  await readAgain()
+  expect(field()?.value).toBe('Mine too.')
+  expect(field()?.closest('details')?.open).toBe(true)
 })
 
 it('keeps a comment that somebody else changed, and deletes none', async () => {

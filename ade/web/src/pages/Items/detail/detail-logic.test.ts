@@ -483,8 +483,8 @@ describe('what became of a write', () => {
     const edit = act('edit')
     const mine = { body: 'Mine.' }
     expect(of(edit, before, mine)).toMatchObject({ became: 'refused' })
-    expect(of(edit, before, mine).text).toContain('with theirs beside it')
-    expect(of(edit, null, mine).text).toContain('Refresh first')
+    expect(of(edit, before, mine).text).toContain('It is still here.')
+    expect(of(edit, null, mine).text).toContain('refresh first')
     // Saved before, and the answer got lost.
     const there = answerWith({ body: { markup: 'markdown', value: 'Mine.' } })
     expect(of(edit, there, mine)).toEqual({

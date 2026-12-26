@@ -1,20 +1,20 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { findAction } from './allowed-actions'
 import { EditButton } from './EditButton'
+import { TITLE, useEdit } from './edits'
 import { useItemActions } from './item-actions'
 
 /** The title, which can be changed in its place where the service allows it. */
 export function TitleEditor() {
-  const { answer, busy, run } = useItemActions()
+  const { answer, busy, drafts, run } = useItemActions()
   const { title } = answer.item
-  const [draft, setDraft] = useState<string | null>(null)
+  const { edit: typed, ...typing } = useEdit(drafts, TITLE)
   const edit = findAction(answer.can, 'edit')
   const offered = edit?.needs?.some(({ field }) => field === 'title')
 
-  if (draft === null || !edit)
+  if (!typed || !edit)
     return (
       <div className="group flex min-h-6 min-w-0 items-start gap-1">
         <h2
@@ -26,40 +26,37 @@ export function TitleEditor() {
         <EditButton
           action={offered ? edit : undefined}
           label="Edit the title"
-          onClick={() => setDraft(title)}
+          onClick={() => typing.begin(title)}
         />
       </div>
     )
 
-  const next = draft.trim()
-  const save = async () => {
-    if (next && next !== title) {
-      const { became } = await run(edit, { title: next })
-      if (became !== 'done') return
-    }
-    setDraft(null)
+  const next = typed.text.trim()
+  const save = () => {
+    if (next === title) typing.cancel()
+    else void run(edit, { title: next }, undefined, () => typing.saved(next))
   }
   return (
     <form
       className="flex flex-wrap items-center justify-end gap-2"
       onSubmit={(event) => {
         event.preventDefault()
-        if (!busy) void save()
+        if (!busy && next) save()
       }}
     >
       <Input
-        autoFocus
+        autoFocus={typed.text === typed.from}
         dir="auto"
         aria-label="Title"
         className="min-w-48 flex-1"
         disabled={!!busy}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        value={typed.text}
+        onChange={(event) => typing.write(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           event.stopPropagation()
           // What was written stays; "Cancel" throws it away.
-          if (draft === answer.item.title) setDraft(null)
+          if (typed.text === title) typing.cancel()
           else event.currentTarget.blur()
         }}
       />
@@ -67,7 +64,7 @@ export function TitleEditor() {
         size="sm"
         variant="ghost"
         disabled={!!busy}
-        onClick={() => setDraft(null)}
+        onClick={typing.cancel}
       >
         Cancel
       </Button>

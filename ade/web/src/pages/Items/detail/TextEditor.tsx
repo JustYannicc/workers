@@ -12,38 +12,45 @@ const plain = (text: string) => text.replaceAll('\r\n', '\n').trimEnd()
  * while it can't be saved: what was typed is only here.
  */
 export function TextEditor({
-  value,
+  from,
+  text,
   label,
   now,
   edit,
   allowEmpty = false,
+  onChange,
   onSave,
   onCancel,
 }: {
-  value: string
+  /** What it said when it was opened, and what is typed now. */
+  from: string
+  text: string
   label: string
   /** What it says by now, also when somebody else has changed it. */
   now: ItemText | null | undefined
   /** `undefined` when it can't be changed any more. */
   edit: ItemAction | undefined
   allowEmpty?: boolean
+  onChange: (text: string) => void
   onSave: (edit: ItemAction, text: string) => void
   onCancel: () => void
 }) {
   const { busy, service } = useItemActions()
-  const [text, setText] = useState(value)
   // One of these can be there although no answer came.
   const [sent, setSent] = useState<string[]>([])
   const theirs = now?.value ?? ''
-  const isChanged = ![value, text, ...sent].some(
-    (known) => plain(known) === plain(theirs),
+  const isChanged = ![from, text, ...sent].some((known) =>
+    now?.cut
+      ? plain(known).startsWith(plain(theirs))
+      : plain(known) === plain(theirs),
   )
   const why = now?.cut
     ? `The text there is too long to be read whole here, so saving would delete the rest. Copy yours and change it on ${service}.`
     : edit
       ? edit.blocked?.why
       : `It can't be changed here any more. Copy yours, or look at it on ${service}.`
-  const ready = !busy && !why && text !== value && (allowEmpty || !!text.trim())
+  const ready =
+    !busy && !why && text !== theirs && (allowEmpty || !!text.trim())
   return (
     <form
       className="min-w-0 space-y-2"
@@ -55,15 +62,16 @@ export function TextEditor({
       }}
     >
       <Textarea
-        autoFocus
+        // Not when it comes back with what was typed before.
+        autoFocus={text === from}
         dir="auto"
         aria-label={label}
         className="max-h-96 min-h-24"
         disabled={!!busy}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape' || text !== value) return
+          if (event.key !== 'Escape' || text !== from) return
           event.stopPropagation()
           onCancel()
         }}

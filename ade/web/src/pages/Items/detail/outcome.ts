@@ -232,8 +232,8 @@ export function outcomeOf({
     const [kept, unread] =
       action.action === 'edit'
         ? [
-            'yours was not saved. It is still here, with theirs beside it.',
-            "yours was not saved. It is still here, but theirs couldn't be read. Refresh first.",
+            'yours was not saved. It is still here.',
+            "yours was not saved. It is still here. What it says now couldn't be read: refresh first.",
           ]
         : [
             'nothing was done. Look at it, then decide again.',
@@ -241,7 +241,7 @@ export function outcomeOf({
           ]
     return {
       became: 'refused',
-      text: `Somebody has changed this text meanwhile, so ${after ? kept : unread}`,
+      text: `This text has changed meanwhile, so ${after ? kept : unread}`,
       problem,
     }
   }

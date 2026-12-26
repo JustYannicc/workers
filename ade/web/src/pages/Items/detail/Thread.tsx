@@ -7,7 +7,7 @@ import type { Talk } from '../types'
 import { findAction } from './allowed-actions'
 import { clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
-import { readDrafts } from './files/review-drafts'
+import { readDrafts, useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { SaidBody, SaidHead } from './Said'
 import { ServiceLink } from './ServiceLink'
@@ -114,6 +114,7 @@ function AnswerForm({ thread }: { thread: Talk }) {
 
 /** The answers under the first comment of a thread, and a place for one. */
 export function Answers({ thread }: { thread: Talk }) {
+  const { edits = {} } = useDrafts(useItemActions().drafts)
   const { more } = thread
   return (
     <div className="space-y-3">
@@ -125,7 +126,10 @@ export function Answers({ thread }: { thread: Talk }) {
                 {reply.hidden ? <span>Hidden as {reply.hidden}</span> : null}
               </SaidHead>
               {reply.hidden ? (
-                <details className="mt-1 text-xs text-ink-faint">
+                <details
+                  open={reply.id in edits || undefined}
+                  className="mt-1 text-xs text-ink-faint"
+                >
                   <summary>Show it</summary>
                   <SaidBody entry={reply} className="mt-1" />
                 </details>

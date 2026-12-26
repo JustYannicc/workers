@@ -14,6 +14,13 @@ export interface ReadDiff {
   version?: string | null
 }
 
+/** A text that is there already, being changed. */
+export interface Edit {
+  /** What it said when it was opened. */
+  from: string
+  text: string
+}
+
 /** What somebody has written on one item and not sent. */
 export interface ReviewDrafts {
   comments: DraftComment[]
@@ -21,12 +28,19 @@ export interface ReviewDrafts {
   writing?: Omit<DraftComment, 'id'>
   /** Answers being written, by the id of their thread. */
   answers: Record<string, string>
+  /** By the id of the comment, or a name from `edits.ts`. */
+  edits?: Record<string, Edit>
 }
 
 export const NO_DRAFTS: ReviewDrafts = { comments: [], answers: {} }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isEdit = (value: unknown): value is Edit =>
+  isObject(value) &&
+  typeof value.from === 'string' &&
+  typeof value.text === 'string'
 
 const isComment = (value: unknown): value is LineComment =>
   isObject(value) &&
@@ -40,6 +54,9 @@ function parse(value: Record<string, unknown>): Record<string, ReviewDrafts> {
     Object.entries(value).flatMap(([key, drafts]) => {
       if (!isObject(drafts)) return []
       const { comments, writing, answers } = drafts
+      const edits = Object.entries(
+        isObject(drafts.edits) ? drafts.edits : {},
+      ).filter((entry): entry is [string, Edit] => isEdit(entry[1]))
       const kept: ReviewDrafts = {
         comments: (Array.isArray(comments) ? comments : []).filter(
           (one): one is DraftComment =>
@@ -54,10 +71,12 @@ function parse(value: Record<string, unknown>): Record<string, ReviewDrafts> {
               ),
             )
           : {},
+        ...(edits.length > 0 ? { edits: Object.fromEntries(edits) } : {}),
       }
       const empty =
         kept.comments.length === 0 &&
         !kept.writing &&
+        !kept.edits &&
         Object.keys(kept.answers).length === 0
       return empty ? [] : [[key, kept]]
     }),
