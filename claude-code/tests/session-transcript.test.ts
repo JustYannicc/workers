@@ -213,6 +213,36 @@ describe('live child session', () => {
     });
   });
 
+  it('gives a streamed reply the time it was complete, and the time it began until then', async () => {
+    // Each look at the clock is a second later than the one before.
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 1_000));
+    const fake = fakeIii();
+    try {
+      await run(
+        fake,
+        { prompt: 'x', session_id: 'timed-1', parent_session_id: 'p-1' },
+        streamedTurn,
+      );
+    } finally {
+      clock.mockRestore();
+    }
+    const began = fake.calls
+      .filter((c) => c.function_id === 'session::append')
+      .map((c) => c.payload.message as { role: string; timestamp: number })
+      .find((m) => m.role === 'assistant')?.timestamp;
+    const updates = fake.calls.filter((c) => c.function_id === 'session::update-message');
+    const complete = (c: (typeof updates)[number]) =>
+      (c.payload.usage as { output?: number } | undefined)?.output === 42;
+    const growing = updates.filter((c) => !complete(c));
+    expect(growing.length).toBeGreaterThan(0);
+    for (const update of growing) expect(update.payload.timestamp).toBe(began);
+
+    const [, reply, result] = appended(fake, 'timed-1') as Array<{ timestamp: number }>;
+    expect(reply.timestamp).toBeGreaterThan(began as number);
+    expect(reply.timestamp).toBeLessThan(result.timestamp);
+  });
+
   it('asks the SDK for partial messages only when a child session is streamed', async () => {
     const child = fakeIii();
     const childCapture: QueryCapture = { interrupted: false };
