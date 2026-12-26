@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import { useStableCallback } from '@/hooks/use-stable-callback'
+import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { AskQuestion } from '@/lib/backend/ask-questions'
 import type { ChatBackend } from '@/lib/backend/types'
 import { offerAnswers } from '@/lib/question-hosts'
@@ -291,14 +292,52 @@ export function useComposerQuestions(
     return true
   })
 
-  const messageFilesChanged = useStableCallback<
-    Parameters<ComposerHost['draft']['onAttachmentsChange']>,
-    void
-  >((attachments, change) => {
-    host.draft.onAttachmentsChange(attachments, change)
-    // What a composer says once it has sent.
-    if (change.reason === 'submit') forgetNotice()
+  /** Files the message had in this view: a late one is none of them. */
+  const messageFiles = useRef(new Set<string>())
+  const isMounted = useRef(false)
+  useLayoutEffect(() => {
+    isMounted.current = true
+    return () => {
+      isMounted.current = false
+    }
+  }, [])
+  useLayoutEffect(() => {
+    for (const file of host.draft.initialAttachments ?? []) {
+      messageFiles.current.add(file.id)
+    }
   })
+  const messageFilesChanged = useStableCallback(
+    (
+      box: { shown: ShownQuestion; generation: number },
+      attachments: Attachment[],
+      change: DraftAttachmentChange,
+    ) => {
+      const names = messageFiles.current
+      const late = attachments.filter((file) => !names.has(file.id))
+      for (const file of late) names.add(file.id)
+      // The message has a new box after every question, too.
+      const isOnScreen =
+        isMounted.current &&
+        box.generation === generation &&
+        box.shown === read()
+      if (change.reason === 'attach' && !isOnScreen) {
+        // Read from the disk only now, after the box was replaced. The message
+        // may have got and lost others since: only the late one joins it.
+        if (late.length > 0) addToMessage({ text: '', attachments: late })
+        return
+      }
+      host.draft.onAttachmentsChange(attachments, change)
+      // What a composer says once it has sent.
+      if (change.reason === 'submit') forgetNotice()
+    },
+  )
+  const onMessageFiles = useCallback<
+    ComposerHost['draft']['onAttachmentsChange']
+  >(
+    (attachments, change) =>
+      messageFilesChanged({ shown, generation }, attachments, change),
+    [messageFilesChanged, shown, generation],
+  )
 
   const takes = useCallback(
     (id: string) => offered && known.split('\n').includes(id),
@@ -324,7 +363,7 @@ export function useComposerQuestions(
         ) : null,
       composerKey: `message:${generation}`,
       host: messageHost(host, {
-        draft: { ...host.draft, onAttachmentsChange: messageFilesChanged },
+        draft: { ...host.draft, onAttachmentsChange: onMessageFiles },
         focus: shown.generation === generation ? shown.focus : undefined,
         noSends: waiting ? noSends : null,
         unread,
