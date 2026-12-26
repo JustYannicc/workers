@@ -124,6 +124,13 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 /// session, so the completion observers never see its turn.
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
 
+/// The probe action that forks the run's session at its last reply and then,
+/// for each text in the payload's `added`, writes it into the fork as a
+/// message and merges the fork back (`harness::merge-fork`), with one more
+/// merge at the end. Its output is what each merge answered, in order: the
+/// answer, or `{ "refused": <reason> }`.
+pub const MERGE_FORK_ACTION: &str = "probe::merge-fork";
+
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
 

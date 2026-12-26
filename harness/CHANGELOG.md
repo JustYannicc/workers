@@ -9,7 +9,8 @@
   where the original was: the same instructions, model, effort, project and
   folder. A copy of a sub-agent or a side chat is an ordinary chat; a side chat
   about one decision, or one that consults a conversation in another harness,
-  can't be forked. Nothing is sent, and a copy that can't go on is deleted. Agents can't call it.
+  can't be forked. Nothing is sent, and a copy that can't go on is deleted.
+  Agents can't call it.
 - **A fork can be merged back into the chat it came from.** `harness::merge-fork
   { session_id }`, internal and denied to agents, appends what the fork added
   since it was forked, or since it was last merged, to the source as one

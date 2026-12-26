@@ -2795,6 +2795,8 @@ Only what the fork added is taken: what follows its `fork_point.entry_id`
 path. When the fork went back past that entry, what its path still shares with
 the one that was merged is left out. A fork made before session-manager kept
 the point is cut by time: a fork's copied messages are older than the fork.
+What lands later for something already merged, such as the result of a
+sub-agent that outlived its turn, no later merge brings.
 
 `merge_refused { reason, session_id }`, with a message for the person:
 
@@ -2805,6 +2807,9 @@ the point is cut by time: a fork's copied messages are older than the fork.
   forked, or since the last merge.
 - `not_a_fork`, `side_chat` (its summary goes back instead), `fork_deleted`.
 - `source_deleted`, `source_archived`, `source_read_only`.
+- `answers_unreadable`: the fork added a question card and the answers can't be
+  read right now. Merged without its answer the card would stay so, as the next
+  merge starts after it.
 - `source_harness`: the source runs in another harness, whose agent keeps the
   conversation itself and would never read the entry. A fork in another
   harness can be merged into an iii chat.

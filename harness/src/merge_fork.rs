@@ -26,7 +26,7 @@ use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::{III, describe_all, find_described, session_harness};
-use crate::handoff::{Frame, Handoff, render_framed};
+use crate::handoff::{ASK_FUNCTION, Frame, Handoff, render_framed};
 use crate::locks::LockGuard;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
@@ -180,6 +180,13 @@ fn shared(a: &[LoadedEntry], b: &[LoadedEntry]) -> usize {
         .zip(b)
         .take_while(|(a, b)| a.entry_id == b.entry_id)
         .count()
+}
+
+/// Whether `entry` asks the person something on a question card.
+fn has_card(entry: &LoadedEntry) -> bool {
+    matches!(&entry.message, Some(AgentMessage::Assistant(reply)) if reply.content.iter().any(
+        |block| matches!(block, ContentBlock::FunctionCall { function_id, .. } if function_id == ASK_FUNCTION),
+    ))
 }
 
 /// The messages and replies in `added` that say or do something.
@@ -395,12 +402,22 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
     takes_text(deps, &source, &fork).await?;
 
     let (added, again) = added(&session, &fork, &source_id).await?;
-    let answers = crate::ask_store::answer_texts(deps, id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(session_id = id, %error, "ask store unreadable; cards merge without answers");
-            HashMap::new()
-        });
+    let answers = if added.iter().any(has_card) {
+        crate::ask_store::answer_texts(deps, id)
+            .await
+            // The next merge starts after what this one takes, so a card
+            // merged without its answer would stay without it.
+            .map_err(|error| {
+                tracing::warn!(session_id = id, %error, "ask store unreadable; the merge is refused");
+                refused(
+                    "answers_unreadable",
+                    "The answers given in this chat can't be read right now, so nothing was merged. Try again in a moment.",
+                    id,
+                )
+            })?
+    } else {
+        HashMap::new()
+    };
     let budget = deps.cfg().await.handoff_budget_bytes.min(BUDGET);
     let messages = spoken(&added);
     // A fork of the fork merged into it is news too, with no message of its own.
