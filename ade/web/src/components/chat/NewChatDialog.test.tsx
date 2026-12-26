@@ -137,6 +137,7 @@ describe('NewChatDialog', () => {
       })
     return {
       file,
+      asked: () => reader !== undefined,
       arrive: () => {
         slow.mockRestore()
         reader?.readAsDataURL(file)
@@ -241,47 +242,107 @@ describe('NewChatDialog', () => {
     expect(onOpenFull.mock.calls[0]?.[0].attachments).toHaveLength(1)
   })
 
-  it('says which file it could not read, and sends without it only when told', async () => {
-    const slow = slowFile()
-    const read = vi.mocked(FileReader.prototype.readAsDataURL)
-    const hold = read.getMockImplementation()
-    read.mockImplementation(function (this: FileReader, file: Blob) {
-      if ((file as File).name === 'gone.txt') throw new Error('it is gone')
-      hold?.call(this, file)
-    })
-    const { onCreate } = await mount({
-      workingDir: null,
-      noProject: false,
-      text: 'look at these',
-      files: [
-        new File(['x'], 'gone.txt', { type: 'text/plain' }),
-        slow.file,
-        new File(['x'], 'blob.bin'),
-      ],
-    })
+  describe('a file that cannot be read', () => {
+    // As a browser has it for a file that was deleted or locked: it has a
+    // name and a size, and only its bytes are refused.
+    const lost = (name: string, type = '') => {
+      const file = new File(['x'], name, { type })
+      const refused = new DOMException('it is gone', 'NotReadableError')
+      Object.defineProperty(file, 'slice', {
+        value: () => ({ arrayBuffer: () => Promise.reject(refused) }),
+      })
+      return file
+    }
+    const notice = () =>
+      document.body.querySelector('[role="alert"]')?.textContent
+    const settled = (check: () => void) =>
+      vi.waitFor(async () => {
+        await act(async () => new Promise((done) => setTimeout(done, 5)))
+        check()
+      })
     const create = () =>
       [...document.body.querySelectorAll('button')].find((b) =>
         b.textContent?.startsWith('Create'),
       )
-    await act(async () => create()?.click())
-    slow.arrive()
-    const alert = () => document.body.querySelector('[role="alert"]')
-    await vi.waitFor(async () => {
-      await act(async () => new Promise((done) => setTimeout(done, 5)))
-      expect(alert()?.textContent).toBe(
-        "Couldn't read gone.txt, so it isn't attached. Attach it again, or go on without.",
+    const names = (draft: { attachments: { name: string }[] }) =>
+      draft.attachments.map((attachment) => attachment.name)
+
+    it('is named, and the message goes without it only when told', async () => {
+      const slow = slowFile()
+      const { onCreate } = await mount({
+        workingDir: null,
+        noProject: false,
+        text: 'look at these',
+        files: [
+          lost('gone.txt', 'text/plain'),
+          slow.file,
+          lost('plan.pdf', 'application/pdf'),
+          new File(['x'], 'blob.bin'),
+        ],
+      })
+      await act(async () => create()?.click())
+      await settled(() => expect(slow.asked()).toBe(true))
+      slow.arrive()
+      await settled(() =>
+        expect(notice()).toBe(
+          "Couldn't read gone.txt, plan.pdf, so they aren't attached. Attach them again, or go on without.",
+        ),
       )
+      // The press from before the bad news is not a yes to it, and neither is
+      // a key that is still held down.
+      const enter = (repeat: boolean) =>
+        act(async () =>
+          document.body
+            .querySelector('textarea')
+            ?.dispatchEvent(
+              new KeyboardEvent('keydown', {
+                key: 'Enter',
+                bubbles: true,
+                repeat,
+              }),
+            ),
+        )
+      await enter(true)
+      expect(onCreate).not.toHaveBeenCalled()
+      await enter(false)
+      expect(onCreate).toHaveBeenCalledOnce()
+      expect(names(onCreate.mock.calls[0]?.[0])).toEqual([
+        'notes.txt',
+        'blob.bin',
+      ])
     })
-    // The press from before the bad news is not a yes to it.
-    expect(onCreate).not.toHaveBeenCalled()
-    expect(create()?.disabled).toBe(false)
-    await act(async () => create()?.click())
-    expect(onCreate).toHaveBeenCalledOnce()
-    expect(
-      onCreate.mock.calls[0]?.[0].attachments.map(
-        (attachment: { name: string }) => attachment.name,
-      ),
-    ).toEqual(['notes.txt', 'blob.bin'])
+
+    it('stays named until it is attached after all', async () => {
+      const { onCreate } = await mount({
+        workingDir: null,
+        noProject: false,
+        text: 'look at this',
+        files: [lost('plan.pdf')],
+      })
+      const gone =
+        "Couldn't read plan.pdf, so it isn't attached. Attach it again, or go on without."
+      await settled(() => expect(notice()).toBe(gone))
+      const input = document.body.querySelector('input[type="file"]')
+      const pick = async (file: File) => {
+        Object.defineProperty(input, 'files', {
+          value: [file],
+          configurable: true,
+        })
+        await act(async () =>
+          input?.dispatchEvent(new Event('change', { bubbles: true })),
+        )
+      }
+      await pick(new File(['x'], 'other.bin'))
+      await settled(() => expect(byLabel('Attachments')).not.toBeNull())
+      expect(notice()).toBe(gone)
+      await pick(new File(['x'], 'plan.pdf'))
+      await settled(() => expect(notice()).toBeUndefined())
+      await act(async () => create()?.click())
+      expect(names(onCreate.mock.calls[0]?.[0])).toEqual([
+        'other.bin',
+        'plan.pdf',
+      ])
+    })
   })
 
   it('keeps what is written when the model list is read again', async () => {

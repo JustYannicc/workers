@@ -141,19 +141,25 @@ export function NewChatDialog({
   const read = async (files: readonly File[]) => {
     const own = opening.current
     setReading((count) => count + 1)
-    setUnread([])
     const results = await Promise.allSettled(
-      files.map((file) => attachmentsFromFiles([file])),
+      files.map(async (file) => {
+        // A chip needs no byte of most files: whether there are any shows here.
+        await file.slice(0, 1).arrayBuffer()
+        return attachmentsFromFiles([file])
+      }),
     )
     // The dialog was closed: these belong to nothing any more.
     if (own !== opening.current) return
+    const nameOf = (file: File) => file.name || 'the pasted file'
     const failed = files.filter((_, i) => results[i].status === 'rejected')
-    if (failed.length > 0) {
-      // To go on without them is for the person to say, with another press.
-      wait(null)
-      const names = failed.map((file) => file.name || 'the pasted file')
-      setUnread((current) => [...current, ...names])
-    }
+    // To go on without them is for the person to say, with another press.
+    if (failed.length > 0) wait(null)
+    // A name stays until that file is attached after all.
+    const tried = new Set(files.map(nameOf))
+    setUnread((current) => [
+      ...current.filter((name) => !tried.has(name)),
+      ...new Set(failed.map(nameOf)),
+    ])
     const found = results.flatMap((result) =>
       result.status === 'fulfilled' ? result.value : [],
     )
@@ -317,7 +323,9 @@ export function NewChatDialog({
             if (event.nativeEvent.isComposing) return
             if (isSendEvent(sendKey, event)) {
               event.preventDefault()
-              leave('create')
+              // A key held down is one press: it says yes to nothing that
+              // came up since.
+              if (!event.repeat) leave('create')
             }
           }}
           // A pasted screenshot or file attaches, as it does in the composer.
