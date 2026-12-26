@@ -1635,12 +1635,14 @@ When the sessions or the turns can't be read whole, nothing more is removed.
 One turn is enough that another version of the harness wrote and that names no
 folder, until its chat runs again or is deleted; the log names the chat.
 Turning `tidy_after_days` off, or changing it, ends a clean-up that is under
-way. The log names each worktree that went, with its branch and the days that were
-set, and one line says how many went and how many stayed, with the reasons
-counted; a failure, or an `ide` worker that is absent or too old, is one line
-too, and the next try is a day later. Harnesses that share a projects file share
-the day's run (`harness_worktree_tidy/<digest of its path>`); two that don't may
-both sweep a repository, which does no harm.
+way. The log names each worktree that went, with the days that were set and the
+branch that went with it, if one did. A worktree whose removal failed, or wasn't
+answered in time, is named too: it can be gone all the same. One line says how
+many went and how many stayed, with the reasons counted; a failure, or an `ide`
+worker that is absent or too old, is one line too, and the next try is a day
+later. Harnesses that share a projects file share the day's run
+(`harness_worktree_tidy/<digest of its path>`); two that don't may both sweep a
+repository, which does no harm.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
