@@ -129,7 +129,7 @@ slack_method!(
     list_scheduled,
     "slack::chat::list-scheduled",
     "chat.scheduledMessages.list",
-    "List the scheduled messages that have not gone out yet: the ones scheduled with the same token, not those from Slack's own app.",
+    "List the scheduled messages that have not gone out yet: all that were scheduled with the same token, by others who use it too, and none from Slack's own app.",
     ListScheduledReq
 );
 

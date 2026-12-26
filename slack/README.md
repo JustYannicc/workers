@@ -279,7 +279,8 @@ depend on the app it can send as somebody else than the line says.
 - **A file given as base64,** which nobody can read in the call: what it is by its first
   bytes, and in capitals when it is known to be something else than its name says, such
   as `NOT A PDF: A PROGRAM`. Where the bytes don't tell, that it wasn't recognised and
-  that its contents can't be read.
+  that its contents can't be read. "with macros" where an archive names a part that
+  Office keeps macros in; what lies compressed inside another archive isn't seen.
 
 **What the line refuses** is refused after a yes too, and nothing is sent. The line
 and the error say what to do instead:
@@ -343,8 +344,9 @@ What remains:
 - A scheduled message is compared for the last time when it is handed to Slack, not
   when it goes out, up to 120 days later. By then the channel may be public, or shared
   with another organisation. `slack::chat::list-scheduled` lists what was scheduled with
-  the same token; Slack's own app may not show it. No function of its own takes one back:
-  `slack::call` can, with `chat.deleteScheduledMessage`, until 60 seconds before its time.
+  the same token, by others who use it too; Slack's own app may not show it. No function
+  of its own takes one back: `slack::call` can, with `chat.deleteScheduledMessage`, until
+  60 seconds before its time.
 - An upload is compared twice, the second time right before the step that shows the
   file. The kind of a file comes from a few of its bytes, and says nothing about what
   else is in it.
