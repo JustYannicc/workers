@@ -1401,11 +1401,13 @@ through `shell::exec`, and keeps it in that session's metadata:
 `scope` are of the remote the branch pushes to, else of `origin` or the only
 remote. Without one, or when its address isn't of the usual form, they are
 missing. A name from an ssh configuration (`git@github-work:…`) is taken as it
-is, and no worker knows it. The key is gone when no branch is checked out or the
-folder is in no repository; when git can't say, what was read last stays. Git is
-only asked for names: it opens no commit, which could make it fetch one with a
-program that the repository names. Looking at a chat never reads the branch,
-since in a folder that chats share it may be another chat's by then.
+is, and no worker knows it. A user and a password in an address are taken off in
+the folder, before anybody gets it. The key is gone when no branch is checked
+out or the folder is in no repository; when git can't say, what was read last
+stays. Git is only asked for names: it opens no commit, which could make it
+fetch one with a program that the repository names. Looking at a chat never
+reads the branch, since in a folder that chats share it may be another chat's by
+then.
 
 After the turn it asks every worker that has a function of this name, and once
 more when `harness::context-items` is called and the last answer is about two

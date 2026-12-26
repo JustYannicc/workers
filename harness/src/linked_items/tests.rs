@@ -474,7 +474,8 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                             || ["shell::exec", "approval::evaluate"].contains(&reader) =>
                     {
                         // Of a command, by its first word: `shell::exec remote`.
-                        let word = data["args"][0].as_str();
+                        let args = &data["args"];
+                        let word = args[if args[0] == "-c" { 3 } else { 0 }].as_str();
                         let reader = word.map_or(reader.into(), |word| format!("{reader} {word}"));
                         let mut readers = asked.lock().unwrap();
                         if reader == "approval::evaluate" {

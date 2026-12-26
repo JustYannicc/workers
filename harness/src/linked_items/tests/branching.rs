@@ -22,7 +22,10 @@ fn printed(stdout: &str) -> Reply {
 fn on(branch: &str) -> [(&'static str, Reply); 2] {
     [
         (HEAD, printed(&format!("refs/heads/{branch}\n"))),
-        (BRANCH, printed(&format!("{branch}\t{COMMIT}\t\t\t\n"))),
+        (
+            BRANCH,
+            printed(&format!("{branch}\n{COMMIT}\n\npush\t\ntracks\t\n")),
+        ),
     ]
 }
 
@@ -41,7 +44,7 @@ async fn chat(answer: Vec<Value>) -> Fixture {
     let mut child = at("/work/shop");
     child["parent_session_id"] = json!("s");
     let fixture = fixture(&[("s", at("/work/shop")), ("child", child)]).await;
-    let remotes = "origin\tgit@github.com:acme/shop.git (push)\n";
+    let remotes = "origin\tgithub.com:acme/shop.git\t\n";
     let mut replies = vec![
         (ROOT, printed("/work/shop\n")),
         (REMOTES, printed(remotes)),
@@ -147,6 +150,13 @@ async fn the_pull_requests_of_the_branch_are_linked_to_the_chat() {
         assert_eq!(call["cwd"], "/work/shop");
         assert_eq!(call["fs_scope"]["root"], "/work/shop");
         assert!(!call.to_string().contains("--points-at"), "{call}");
+    }
+    // What can print an address goes through what takes a sign-in off.
+    for function in [BRANCH, REMOTES] {
+        let calls = fixture.calls_of(function);
+        assert!(!calls.is_empty());
+        let through = |call: &Value| call["args"][2] == "iii-without-sign-in";
+        assert!(calls.iter().all(through), "{calls:?}");
     }
 }
 

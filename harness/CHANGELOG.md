@@ -29,7 +29,8 @@
   `harness::context-items` calls the same ones `created`.
 - **A chat has its branch, and the branch's pull requests are linked by
   themselves.** The session's metadata has `git`: the branch checked
-  out in its folder, its commit, and the host and repository it is pushed to.
+  out in its folder, its commit, and the host and repository it is pushed to,
+  read without the user and password that a remote's address may have.
   Workers that offer `<provider>::linked-items::find` are asked for its pull
   requests. An open one whose newest commit is the one in the folder is linked
   with `source: "branch"`, when no other chat works in that checkout.

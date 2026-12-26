@@ -32,10 +32,32 @@ pub const GIT_KEY: &str = "git";
 
 const EXEC: &str = "shell::exec";
 const GIT_TIMEOUT_MS: u64 = 10_000;
-/// A branch's name and commit, where it pushes to and what it tracks, by tabs:
-/// no name of git's has one.
-const BRANCH_FORMAT: &str = "--format=%(refname:lstrip=2)%09%(objectname)%09%(push:remotename)\
-                             %09%(upstream:remotename)%09%(upstream:remoteref)";
+/// A branch's name, its commit and what it tracks, then where it pushes to and
+/// what it tracks that of. The last two can be addresses, so a tab is before
+/// them.
+const BRANCH_FORMAT: &str = "--format=%(refname:lstrip=2)%0a%(objectname)%0a%(upstream:remoteref)\
+                             %0apush%09%(push:remotename)%0atracks%09%(upstream:remotename)";
+/// What git runs instead of a command that prints addresses: the same, and
+/// `sed`. So a sign-in in one (`https://mira:token@host/…`) is never in the
+/// shell worker's answer. An alias on the command line goes before one that a
+/// repository names, and git has a shell for it on every system.
+///
+/// `name<tab>address (push)` becomes `name<tab>address<tab>`, and the lines of
+/// `(fetch)` are left out, like a name that is an address. An address loses
+/// its user and password. One that then still has a character no plain one has
+/// becomes `?`.
+const WITHOUT_SIGN_IN: &str = concat!(
+    "alias.iii-without-sign-in=!f() { said=$(git \"$@\" 2>/dev/null) && ",
+    "printf '%s\\n' \"$said\" | sed '",
+    "/^[^\t]*:[^\t]*\t/d\n",
+    "/ (fetch)/d\n",
+    "s, (push)$,\t,\n",
+    "/\t.*\t./d\n",
+    "s,^\\([^\t]*\t[A-Za-z0-9+.-]*://\\)[^/?#]*@,\\1,\n",
+    "s,^\\([^\t]*\t\\)[^/:@]*@\\([^/:@]*:\\),\\1\\2,\n",
+    "s,\t[^\t]*[^A-Za-z0-9._~+/:%\t-][^\t]*,\t?,",
+    "'; }; f",
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatGit {
@@ -141,11 +163,12 @@ async fn look(deps: &Deps, folder: &str) -> Option<Option<ChatGit>> {
         Git::Refused(none) => return none.then_some(None),
     };
     let head = head.trim_end();
-    let of_branch = ["for-each-ref", BRANCH_FORMAT, head];
+    let of_branch = without_sign_in(&["for-each-ref", BRANCH_FORMAT, head]);
+    let of_remotes = without_sign_in(&["remote", "-v"]);
     let (root, branch, remotes) = tokio::join!(
         git(deps, folder, &["rev-parse", "--show-toplevel"]),
         git(deps, folder, &of_branch),
-        git(deps, folder, &["remote", "-v"]),
+        git(deps, folder, &of_remotes),
     );
     let root = root?.printed()?.trim_end_matches(['\r', '\n']).to_string();
     let seen = seen(head, &branch?.printed()?, &remotes?.printed()?);
@@ -179,8 +202,14 @@ impl Git {
     }
 }
 
+/// A command of git's, through [`WITHOUT_SIGN_IN`].
+fn without_sign_in<'a>(command: &[&'a str]) -> Vec<&'a str> {
+    let through = ["-c", WITHOUT_SIGN_IN, "iii-without-sign-in"];
+    [&through, command].concat()
+}
+
 /// What git answers; nothing when it can't be asked. Its words for an error
-/// can quote an address with a password, so they go no further than this.
+/// can quote a file of the repository's, so they go no further than this.
 async fn git(deps: &Deps, folder: &str, args: &[&str]) -> Option<Git> {
     // In English, for the one error that is told apart.
     let call = json!({ "command": "git", "args": args, "cwd": folder,
@@ -207,20 +236,21 @@ async fn git(deps: &Deps, folder: &str, args: &[&str]) -> Option<Git> {
 type Seen = (String, String, Option<(String, String)>);
 
 /// `head` is the branch's full name, `listed` what [`BRANCH_FORMAT`] prints of
-/// it, and `remotes` what `git remote -v` does. A branch without a commit has
-/// no line.
+/// it, and `remotes` what `git remote -v` does, both [`WITHOUT_SIGN_IN`]. A
+/// branch without a commit has no line.
 fn seen(head: &str, listed: &str, remotes: &str) -> Option<Seen> {
     let branch = head.strip_prefix("refs/heads/")?;
-    let mut fields = listed.lines().next()?.split('\t');
-    let mut field = || fields.next().unwrap_or_default();
-    let (name, commit, push) = (field(), field(), field());
-    let (tracks, tracked) = (field(), field());
+    let mut lines = listed.lines();
+    let mut line = || lines.next().unwrap_or_default();
+    let (name, commit, tracked) = (line(), line(), line());
+    let push = line().strip_prefix("push\t").unwrap_or_default();
+    let tracks = line().strip_prefix("tracks\t").unwrap_or_default();
     if name != branch || commit.is_empty() {
         return None;
     }
     let pushes: Vec<(&str, &str)> = remotes
         .lines()
-        .filter_map(|line| line.strip_suffix(" (push)")?.split_once('\t'))
+        .filter_map(|line| line.strip_suffix('\t')?.split_once('\t'))
         .collect();
     let address = |name: &str| pushes.iter().find(|(remote, _)| *remote == name);
     // A branch cut from `upstream/main` tracks that, and git calls upstream
