@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 import { act, type ReactNode, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationRow } from '@/components/sidebar/ConversationRow'
+import { useLeavingWindow } from '@/lib/chat-window-leaving'
 import type { ChatWindowTarget } from '@/lib/chat-window-target'
 import { ChatWindows } from '@/lib/chat-windows'
 import {
   ChatWindowsProvider,
   ComposerMayFocus,
   useChatWindowEntry,
+  useChatWindowLeft,
 } from '@/lib/chat-windows-context'
 import type { Conversation } from '@/types/chat'
 import { ChatUnlessInItsWindow, ChatWindowsNotice } from './ChatInItsWindow'
@@ -386,4 +389,23 @@ it('hands on what another window sent here', async () => {
   expect(drafts.openConversation).toHaveBeenCalledWith('other')
   other.postMessage({ type: 'show', to: 'somebody else', target })
   expect(onShow).toHaveBeenCalledOnce()
+})
+
+it('can be drawn without a browser, with the chat in its place', () => {
+  const windows = chatWindows(null)
+  function Left() {
+    return (
+      <i>{String(useChatWindowLeft(windows) || useLeavingWindow().waiting)}</i>
+    )
+  }
+  const html = renderToStaticMarkup(
+    <ChatWindowsProvider windows={windows} store={drafts}>
+      <ChatUnlessInItsWindow conversation={chat()}>
+        <p>the chat</p>
+      </ChatUnlessInItsWindow>
+      <ChatWindowsNotice windows={windows} />
+      <Left />
+    </ChatWindowsProvider>,
+  )
+  expect(html).toBe('<p>the chat</p><div role="alert"></div><i>false</i>')
 })

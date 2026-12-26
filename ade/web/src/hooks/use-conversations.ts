@@ -53,6 +53,7 @@ import {
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  fileInTheWay,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
@@ -261,6 +262,7 @@ export function shouldReplayQueuedCompletion(
 /** Composer-draft save cadence (`session::set-draft` is event-silent, so the
  *  only costs are the RPC and one JSONL append per flush). */
 const DRAFT_SAVE_DEBOUNCE_MS = 500
+const FILE_REFUSED = 'the session does not take it any more'
 /** How long after a metadata event its session's updated_at is read back;
  * a burst on one session (a move, then its echo) is read once. */
 const UPDATED_AT_READ_DELAY_MS = 300
@@ -2713,8 +2715,8 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
-  /** The session lost a file of the draft: see where it is set. */
-  const storeAgainRef = useRef((_id: string, _attachmentId: string) => {})
+  /** The session refused files of the draft: see where it is set. */
+  const storeAgainRef = useRef((_id: string, _attachmentIds: string[]) => {})
   /** Chips stored again, until a save with them got through: refused once
       more, they would go on for ever. */
   const storedAgainRef = useRef(new Set<string>())
@@ -5338,7 +5340,7 @@ export function useConversations(
         if (isSaved() || draftSync.isUnread(pending.id)) return
         const refused = await draftSync.saveDraft(pending.id, pending)
         if (refused) storeAgainRef.current(pending.id, refused)
-        else if (refused === undefined) {
+        else {
           const there = lastSavedDraftRef.current.get(pending.id)?.attachmentIds
           for (const chip of draftAttachmentsRef.current.get(pending.id) ?? [])
             if (chip.attachmentId && there?.includes(chip.attachmentId))
@@ -5462,6 +5464,11 @@ export function useConversations(
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)
+              const left = draftAttachmentsRef.current.patch(id, chip.id, {
+                notInDraft: stored.failures[0]?.reason ?? 'it was not stored',
+              })
+              if (left)
+                patchConversation(id, (c) => ({ ...c, draftAttachments: left }))
               if (import.meta.env.DEV) {
                 console.warn(
                   '[conversations] draft attachment upload failed',
@@ -5472,6 +5479,7 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
+              notInDraft: undefined,
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:
@@ -5506,21 +5514,28 @@ export function useConversations(
     [patchConversation, queueDraftSave],
   )
 
-  storeAgainRef.current = (id, attachmentId) => {
-    const chip = draftAttachmentsRef.current
-      .get(id)
-      ?.find((a) => a.attachmentId === attachmentId)
-    if (!chip) return
-    const patched =
-      draftAttachmentsRef.current.patch(id, chip.id, {
+  // Each is stored again from its bytes, once. Where that is not possible the
+  // chip says that the draft goes without it.
+  storeAgainRef.current = (id, attachmentIds) => {
+    const store = draftAttachmentsRef.current
+    const refused = (store.get(id) ?? []).filter(
+      (a) => a.attachmentId && attachmentIds.includes(a.attachmentId),
+    )
+    if (refused.length === 0) return
+    const again = refused.filter(
+      (a) => a.file && !storedAgainRef.current.has(a.id),
+    )
+    for (const chip of refused)
+      store.patch(id, chip.id, {
         attachmentId: undefined,
-        lostAttachmentId: attachmentId,
-      }) ?? []
-    patchConversation(id, (c) => ({ ...c, draftAttachments: patched }))
-    if (chip.file && !storedAgainRef.current.has(chip.id)) {
-      storedAgainRef.current.add(chip.id)
-      storeDraftAttachments(id)
-    } else queueDraftSave(id, { attachmentIds: draftAttachmentIds(patched) })
+        lostAttachmentId: chip.attachmentId,
+        notInDraft: again.includes(chip) ? undefined : FILE_REFUSED,
+      })
+    const live = store.get(id) ?? []
+    patchConversation(id, (c) => ({ ...c, draftAttachments: live }))
+    for (const chip of again) storedAgainRef.current.add(chip.id)
+    if (again.length > 0) storeDraftAttachments(id)
+    else queueDraftSave(id, { attachmentIds: draftAttachmentIds(live) })
   }
 
   const setDraftAttachments = useCallback(
@@ -5667,18 +5682,15 @@ export function useConversations(
         )
       do {
         await Promise.allSettled(running(uploads))
-        const only = chats().find((c) =>
-          hasUnstoredDraftAttachments(
+        for (const { id, title, draft } of chats()) {
+          const files = draftAttachmentsRef.current.get(id) ?? []
+          const why = fileInTheWay(
+            title || 'New chat',
             // The browser keeps those of a chat that was never sent.
-            (draftAttachmentsRef.current.get(c.id) ?? []).filter(
-              (file) => !(c.draft && isKept(file)),
-            ),
-          ),
-        )
-        if (only)
-          throw new Error(
-            `a file in “${only.title || 'New chat'}” is not stored yet. Send it or remove it first.`,
+            files.filter((file) => !(draft && isKept(file))),
           )
+          if (why) throw new Error(why)
+        }
         flushDraft()
         await Promise.all(running(saves))
         // What failed before gets one more try, now that it counts.

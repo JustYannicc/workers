@@ -112,7 +112,7 @@ export function useChatPlaceNote(id: string): string | null {
   const windows = useChatWindows()
   return useSyncExternalStore(
     windows?.subscribe ?? nothing,
-    () => (windows ? windows.note(id) : null),
+    () => windows?.note(id) ?? null,
     () => null,
   )
 }
@@ -134,11 +134,19 @@ export function useChatWasCalled(id: string): boolean {
 export const ComposerMayFocus = createContext(true)
 
 export function useChatWindowNotice(windows: ChatWindows): string | null {
-  return useSyncExternalStore(windows.subscribe, () => windows.notice)
+  return useSyncExternalStore(
+    windows.subscribe,
+    () => windows.notice,
+    () => null,
+  )
 }
 
 export function useChatWindowLeft(windows: ChatWindows): boolean {
-  return useSyncExternalStore(windows.subscribe, () => windows.left)
+  return useSyncExternalStore(
+    windows.subscribe,
+    () => windows.left,
+    () => false,
+  )
 }
 
 export interface ChatWindowEntry {

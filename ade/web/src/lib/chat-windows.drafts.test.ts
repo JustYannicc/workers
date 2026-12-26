@@ -837,6 +837,31 @@ describe('words that are nowhere else', () => {
     expect(here.files).toEqual(['one'])
   })
 
+  it('stay as well while a file is only at its chip any more', async () => {
+    // It came with the session, and this page never got its bytes.
+    land(A, 'look at this', ['f1'])
+    const main = await page()
+    const here = main.composer(A)
+    server.files.delete('f1')
+    here.attach('two')
+    await settle(3_000)
+    expect(session(A)).toEqual({ words: 'look at this', files: ['s-two'] })
+    const popup = new FakeWindow()
+    main.tab.open.mockReturnValue(popup)
+    main.windows.open(A)
+    await settle()
+    expect(popup.closed).toBe(true)
+    expect(main.windows.notice).toContain('“f1.txt” is not in the draft of')
+    // Once the person has seen to it, the chat goes.
+    main.api().setDraftAttachments(
+      A,
+      (main.api().getDraftAttachments(A) ?? []).filter((a) => a.id !== 'f1'),
+      { reason: 'remove' },
+    )
+    const own = await open(main)
+    expect(own.composer(A).files).toEqual(['s-two'])
+  })
+
   it('and a file that is, and that the session lost, is stored again', async () => {
     const main = await page()
     const here = main.composer(A)

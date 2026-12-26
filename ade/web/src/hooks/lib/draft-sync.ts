@@ -228,12 +228,12 @@ export function createDraftSync(books: DraftBooks) {
   /**
    * Save a draft and keep the books on it. While the call runs, and for good
    * when it fails, the session may hold either version: a call that timed out
-   * can still land. Resolves to a file the session refused.
+   * can still land. Resolves to the files the session refused.
    */
   const saveDraft = async (
     id: string,
     draft: SavedDraft,
-  ): Promise<string | undefined> => {
+  ): Promise<string[] | undefined> => {
     const entry = lastSaved.get(id)
     const over = knownOf(id)
     const { text } = draft
