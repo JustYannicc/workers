@@ -7,8 +7,7 @@ import {
   Pin,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
-import { type ComponentProps, use, useRef, useState } from 'react'
-import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { useRef, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -37,7 +36,7 @@ import {
   type ConversationRowView,
   conversationThread,
 } from './conversation-thread'
-import { ListedConversations } from './listed-conversations'
+import { RowDetailsDialog } from './RowDetailsDialog'
 import { type RowSnoozeActions, RowSnoozeButton } from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
@@ -371,6 +370,7 @@ export function ConversationRow({
         layout={view.layout}
         touch={view.touch}
         project={project}
+        underProject={view.underProject}
         providerEntryByInstanceId={view.providers}
         isActive={active}
         isPinned={pinned}
@@ -426,6 +426,7 @@ export function ConversationRow({
               status ? spokenRowStatus(status, activityLabel) : null,
               woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,
+              view.harnessName ? `on ${view.harnessName}` : null,
               view.badges?.label || null,
               unsentText ? `not sent: ${unsentText}` : null,
               handedOffFrom.length > 0
@@ -483,17 +484,5 @@ export function ConversationRow({
         />
       ) : null}
     </div>
-  )
-}
-
-/** Reads the whole list only while it is in use (`ListedConversations`). */
-function RowDetailsDialog(
-  props: ComponentProps<typeof ConversationDetailsDialog>,
-) {
-  return (
-    <ConversationDetailsDialog
-      {...props}
-      conversations={use(ListedConversations)}
-    />
   )
 }
