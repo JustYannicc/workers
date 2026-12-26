@@ -303,6 +303,7 @@ deletion.
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::on-message-streamed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A streaming assistant message is written, except by the write that ends it | `{ session_id, entry_id, revision, after?, blocks, changes, timestamp }`; no `session_metadata` |
+| `session::on-result-brief` | none; filter on `input.session_id`, `input.message.function_id`, `input.session_metadata.<key>` | A function result is appended or its content changes | `{ session_id, entry_id, parent_id?, message, elided?, brief?, revision, origin?, timestamp }`; no `session_metadata` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
 ### A reply while it streams
@@ -345,6 +346,47 @@ iii.observe(
 
 Writes that don't pass `streaming: true` are no streaming writes: they arrive
 as `session::on-message-updated`, with that filter too.
+
+### Long results in brief
+
+A window that shows a result as one closed row doesn't need 200 kB of output
+for it. `session::on-result-brief` is sent for every function result, appended
+or changed: one over 2 kB that did not fail has empty `content`, null `details`
+and `elided: true`, and a `brief` with both cut down (texts to their first and
+last line, lists to their first items, no pictures) and the full size in
+`bytes`. It is the item `session::messages-tail` and `session::messages-range`
+return for `brief_results`. Whoever opens the row reads the whole result with
+`session::messages-range { entry_ids }`.
+
+The observer names the functions whose brief is enough for it, and leaves them
+out of the whole copies:
+
+```rust
+let brief = json!(["shell::exec"]);
+iii.observe(
+    Source::function("session::on-result-brief")
+        .filters(json!({
+            "input.session_id": { "$eq": session_id },
+            "input.message.function_id": { "$in": brief },
+        }))
+        .capture([Capture::Output]),
+    "my-ui::on-result-brief",
+);
+for event in ["session::on-message-added", "session::on-message-updated"] {
+    iii.observe(
+        Source::function(event)
+            .filters(json!({
+                "input.session_id": { "$eq": session_id },
+                "input.message.function_id": { "$nin": brief },
+            }))
+            .capture([Capture::Output]),
+        "my-ui::on-message",
+    );
+}
+```
+
+`$nin` also matches what has no `function_id`: user and assistant messages and
+custom entries still arrive.
 
 A custom entry (`kind: "custom"`) carries `custom` and no `message`, so a
 filter on `input.message.role` never matches it; a custom *message* has

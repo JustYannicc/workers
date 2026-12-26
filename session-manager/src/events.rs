@@ -54,9 +54,11 @@ use serde_json::{Value, json};
 
 use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus};
 
+mod results;
 mod streamed;
 
 use streamed::Streams;
+pub use results::{ON_RESULT_BRIEF_FN, ResultBriefEvent};
 pub use streamed::{BlockChange, MessageStreamedEvent, ON_MESSAGE_STREAMED_FN};
 
 pub const ON_CREATED_FN: &str = "session::on-created";
@@ -366,8 +368,9 @@ where
     );
 }
 
-/// Register the six event functions, [`ON_MESSAGE_STREAMED_FN`] and the
-/// internal [`STORE_ON_EVENTS_FN`] feed. All are registered whatever the adapter, so
+/// Register the six event functions, the two the [`Emitter`] derives
+/// ([`ON_MESSAGE_STREAMED_FN`], [`ON_RESULT_BRIEF_FN`]) and the internal
+/// [`STORE_ON_EVENTS_FN`] feed. All are registered whatever the adapter, so
 /// a bridge <-> fs hot-reload needs no registration; only an fs-mode
 /// instance calls the feed.
 pub fn register_event_functions(iii: &IIIClient) {
@@ -431,6 +434,22 @@ pub fn register_event_functions(iii: &IIIClient) {
         .private(),
     );
     iii.register_function(
+        ON_RESULT_BRIEF_FN,
+        RegisterFunction::new(|event: WithSessionMetadata<ResultBriefEvent>| {
+            Ok::<_, Error>(event.event)
+        })
+        .description(
+            "A function result was appended or changed. One over 2 kB that did not fail comes \
+             elided with a `brief`, as from session::messages-tail with brief_results; read the \
+             whole one with session::messages-range. Observe it with filters on \
+             input.session_id, input.session_metadata.<key> and input.message.function_id \
+             ($in the functions whose brief is enough), and leave those out with $nin on \
+             session::on-message-added and session::on-message-updated.",
+        )
+        .metadata(json!({ "trace_hidden": true }))
+        .private(),
+    );
+    iii.register_function(
         STORE_ON_EVENTS_FN,
         RegisterFunction::new(|envelope: EventEnvelope| Ok::<_, Error>(envelope))
             .description(
@@ -443,7 +462,7 @@ pub fn register_event_functions(iii: &IIIClient) {
     );
     tracing::info!(
         functions = ?EventKind::all().map(|k| k.function_id()),
-        streamed = ON_MESSAGE_STREAMED_FN,
+        derived = ?[ON_MESSAGE_STREAMED_FN, ON_RESULT_BRIEF_FN],
         feed = STORE_ON_EVENTS_FN,
         "registered session event functions"
     );
@@ -556,13 +575,16 @@ impl Emitter {
     }
 
     /// Whether [`Self::emit_all`] would call anything for an event of
-    /// `kind`: its function is observed, [`ON_MESSAGE_STREAMED_FN`] is and
-    /// this kind feeds it, or (main mode) a bridged instance observes the
+    /// `kind`: its function is observed, a derived one
+    /// ([`ON_MESSAGE_STREAMED_FN`], [`ON_RESULT_BRIEF_FN`]) is and this kind
+    /// feeds it, or (main mode) a bridged instance observes the
     /// [`STORE_ON_EVENTS_FN`] feed.
     pub fn wants(&self, kind: EventKind) -> bool {
         self.deliverer.is_observed(kind.function_id())
             || (kind == EventKind::MessageUpdated
                 && self.deliverer.is_observed(ON_MESSAGE_STREAMED_FN))
+            || (matches!(kind, EventKind::MessageAdded | EventKind::MessageUpdated)
+                && self.deliverer.is_observed(ON_RESULT_BRIEF_FN))
             || (self.feeds_bridges && self.deliverer.is_observed(STORE_ON_EVENTS_FN))
     }
 
@@ -594,6 +616,7 @@ impl Emitter {
 
     async fn emit_one(&self, ev: &EmittableEvent) {
         self.emit_streamed(ev).await;
+        self.emit_result_brief(ev).await;
         self.emit(ev).await;
         self.feed_bridges(ev).await;
     }
@@ -609,6 +632,19 @@ impl Emitter {
             let payload =
                 serde_json::to_value(changed).expect("session event payloads always serialize");
             self.deliverer.call(ON_MESSAGE_STREAMED_FN, payload).await;
+        }
+    }
+
+    /// Call [`ON_RESULT_BRIEF_FN`] when `ev` is about a function result and
+    /// anything observes it.
+    async fn emit_result_brief(&self, ev: &EmittableEvent) {
+        if !self.deliverer.is_observed(ON_RESULT_BRIEF_FN) {
+            return;
+        }
+        if let Some(event) = results::of(ev) {
+            let payload =
+                serde_json::to_value(event).expect("session event payloads always serialize");
+            self.deliverer.call(ON_RESULT_BRIEF_FN, payload).await;
         }
     }
 

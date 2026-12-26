@@ -315,7 +315,8 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
   -> { messages: TailItem[] /* oldest first */, has_more, oldest_entry_id? }
 
 // session::messages-range — whole entries (elided only where brief_results
-// asks for it) for a span of the active path or a list of ids, in path order, paged by `limit` entries.
+// asks for it) for a span of the active path or a list of ids, in path order,
+// paged by `limit` entries.
 // Exactly one selector. An id nobody wrote => session/entry_not_found; one
 // on another branch => session/invalid_cursor; a reversed span or no/both
 // selectors => session/invalid_request.
@@ -330,7 +331,9 @@ scroll, `messages-tail { limit: 25, before_entry_id: oldest_entry_id }` while
 group's first..last entry ids and replace the placeholders in place (same
 entry ids, same call ids); for a call a renderer must draw even while
 collapsed, `messages-range { entry_ids }`. Live `session::on-message-added`
-events keep appending at the tail.
+events keep appending at the tail. A reader that asks with
+`brief_results` takes the same functions' live results from
+`session::on-result-brief` (README § Long results in brief).
 
 ### Branching
 

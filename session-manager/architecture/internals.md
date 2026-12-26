@@ -287,7 +287,13 @@ nothing observes the function). So every instance serves its own observers,
 whatever version its main has. Its handler returns the event without
 `session_metadata`, which observers can still filter on.
 
-All seven carry `trace_hidden` metadata and are called inside an
+`session::on-result-brief` is an eighth, for a function result as its reader's
+closed row needs it ([src/events/results.rs](../src/events/results.rs),
+[src/brief.rs](../src/brief.rs)). The `Emitter` derives it too, from the added
+and updated events of results, and holds nothing for it. Its handler leaves
+`session_metadata` out as well.
+
+All eight carry `trace_hidden` metadata and are called inside an
 `iii.tag.hidden` baggage scope: every mutation (every streaming delta) calls
 one, so trace UIs hide them by default.
 

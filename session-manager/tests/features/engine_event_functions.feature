@@ -1,7 +1,7 @@
 @engine
 Feature: the event functions are private and take no args
 
-  session-manager hosts the seven session::on-* event functions and the
+  session-manager hosts the eight session::on-* event functions and the
   internal session::store::on-events feed. Each is private: only the
   connection that hosts it calls it, so no other worker can put a forged
   event in front of its observers, and any connection can observe it. None
@@ -35,4 +35,5 @@ Feature: the event functions are private and take no args
       | session::on-meta-updated     |
       | session::on-deleted          |
       | session::on-message-streamed |
+      | session::on-result-brief     |
       | session::store::on-events    |
