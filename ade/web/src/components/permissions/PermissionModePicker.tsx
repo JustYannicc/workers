@@ -43,7 +43,7 @@ interface PermissionModePickerProps {
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
   disabled?: boolean
-  /** `value` is not known yet: disabled, and no mode's icon. */
+  /** `value` is not known yet: says so, names no mode, and takes no pick. */
   loading?: boolean
   /** Why this console may not change it, when it may not. */
   lockedReason?: string | null
@@ -73,7 +73,8 @@ export function PermissionModePicker({
   // The lock and the picker take each other's place, also under the keyboard.
   const boxRef = useRef<HTMLSpanElement>(null)
   const focusedRef = useRef(false)
-  const isLocked = Boolean(lockedReason)
+  // Not while the mode is unknown: the lock names it.
+  const isLocked = Boolean(lockedReason) && !loading
   useLayoutEffect(() => {
     // Asked before the lock came, the question doesn't come back after it.
     if (isLocked) setPendingFull(false)
@@ -94,7 +95,7 @@ export function PermissionModePicker({
     className: 'inline-flex min-w-0 shrink-0 items-center',
   }
 
-  if (lockedReason)
+  if (lockedReason && isLocked)
     return (
       <span {...box}>
         <LockedModelLabel
@@ -127,9 +128,9 @@ export function PermissionModePicker({
           leading={<ModeIcon className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
-          options={MODES}
+          options={loading ? [{ value, label: 'Loading' }] : MODES}
         />
-        {value === 'auto' ? (
+        {value === 'auto' && !loading ? (
           <IconButton
             label="Configure the Auto mode allowlist"
             data-auto-allowlist

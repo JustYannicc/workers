@@ -77,15 +77,17 @@ export interface ApprovalSettingsRead {
   lockedReason: string | null
 }
 
+/** A gate that hangs is asked again rather than waited for. */
+const READ_TIMEOUT_MS = 10_000
+
 export async function getApprovalSettings(
   sessionId: string,
-  options?: { timeoutMs: number },
 ): Promise<ApprovalSettingsRead> {
   const client = await getIiiClient()
   const raw = await client.call(
     'approval::get-settings',
     { session_id: sessionId },
-    options,
+    { timeoutMs: READ_TIMEOUT_MS },
   )
   const reason = (raw as { not_a_decider?: unknown } | null)?.not_a_decider
   return {

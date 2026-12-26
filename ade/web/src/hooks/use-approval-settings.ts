@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
   type ApprovalSettings,
+  type ApprovalSettingsRead,
   DEFAULT_APPROVAL_SETTINGS,
   getApprovalSettings,
   type PermissionMode,
@@ -12,22 +13,33 @@ import {
 } from '@/lib/backend/approval-settings'
 import { errText, isUnanswered } from '@/lib/errors'
 
-/** How long the gate is asked for what holds, after a change that failed. */
-const READ_AGAIN = { timeoutMs: 10_000 }
+/** The waits between reads the gate did not answer; the last one repeats. */
+const RETRY_MS = [1_000, 2_000, 5_000, 10_000]
+/** A change without an answer can still be stored: the mode is read this often
+    for this long, and then until a read is answered. */
+const WATCH_EVERY_MS = 10_000
+const WATCH_FOR_MS = 5 * 60_000
 
-/** Then again after each of these, five minutes in all, when the change got no
-    answer: a slow gate can still store it. */
-const READ_LATER_MS = [3_000, 7_000, 15_000, 30_000, 60_000, 90_000, 95_000]
+/** Until when, by session: a chat closed and opened again is still watched. */
+const watchedUntil = new Map<string, number>()
+
+const retryAfter = (tries: number) =>
+  RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** What became of the last pick, when it did not simply take effect. */
+export type ModeNotice =
+  | { kind: 'refused'; reason: string }
+  | { kind: 'unanswered'; asked: PermissionMode }
+  | { kind: 'late'; mode: PermissionMode }
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
+  /** False until the gate has said which mode holds: show none then. */
   loaded: boolean
-  /** Why the last change of the mode was not made; null once another is tried. */
-  modeError: string | null
-  /** A mode that was asked for and may still come: the gate gave no answer. */
-  modeUnsure: PermissionMode | null
-  /** Closes what `modeError` and `modeUnsure` say. */
-  dismissModeError(): void
+  modeNotice: ModeNotice | null
+  dismissModeNotice(): void
   /** Why this console may not change the mode; null when it may. */
   lockedReason: string | null
   /** Asks the gate again what holds, and whether this console may change it. */
@@ -42,10 +54,9 @@ interface UseApprovalSettingsResult {
  * Per-conversation approval settings hook. Loads on mount and on session
  * change; mutators write through to the backend and refresh local state.
  *
- * Each mutator returns a Promise so callers can chain UI feedback. Errors
- * are logged, and the user-facing fallback is the prompt still appearing
- * (Manual mode default). A refused mode also goes to `modeError`: the picker
- * goes back to the mode that still holds, and the person is told why.
+ * Each mutator returns a Promise so callers can chain UI feedback. Errors are
+ * logged. No mode counts as known (`loaded`) until the gate has answered: a read
+ * that fails is repeated, and a mode that was not set is read again.
  */
 export function useApprovalSettings(
   sessionId: string,
@@ -54,38 +65,75 @@ export function useApprovalSettings(
   const [settings, setSettings] = useState<ApprovalSettings>(
     DEFAULT_APPROVAL_SETTINGS,
   )
-  const [loaded, setLoaded] = useState(!enabled)
-  const [modeError, setModeError] = useState<string | null>(null)
-  const [modeUnsure, setModeUnsure] = useState<PermissionMode | null>(null)
+  const [loaded, setLoaded] = useState(false)
+  const [modeNotice, setModeNotice] = useState<ModeNotice | null>(null)
   const [lockedReason, setLockedReason] = useState<string | null>(null)
-  const activeRef = useRef(sessionId)
-  /** Counts the changes of the mode: only the last one's answer shows. */
-  const changeRef = useRef(0)
-  /** The reads of the gate, and the newest that answered: an older one that
-      comes later says nothing any more. */
+  /** The chat whose answers count; empty while it is closed or disabled. */
+  const activeRef = useRef('')
+  /** The gate has answered in this chat, so what shows was its word once. */
+  const readRef = useRef(false)
+  /** Counts the picks: only the last one's outcome shows. */
+  const picksRef = useRef(0)
+  /** Picks whose outcome is not known yet. */
+  const pendingRef = useRef(0)
+  /** Counts up to start a watch: which pick holds in the end isn't known. */
+  const [watches, setWatches] = useState(0)
+  /** The reads asked for, and the newest that was answered. */
   const readsRef = useRef({ asked: 0, answered: 0 })
-  /** The settings the gate last answered with. */
-  const heldRef = useRef(DEFAULT_APPROVAL_SETTINGS)
+  const shownRef = useRef(settings.mode)
+  shownRef.current = settings.mode
+
+  /** Reads the gate once. Null for an answer that comes after a newer one's:
+      it says nothing any more. */
+  const readOnce = useCallback(async () => {
+    const reads = readsRef.current
+    const mine = ++reads.asked
+    const read = await getApprovalSettings(sessionId)
+    if (mine < reads.answered) return null
+    reads.answered = mine
+    return read
+  }, [sessionId])
+
+  const show = useCallback((read: ApprovalSettingsRead) => {
+    setSettings(read.settings)
+    setLockedReason(read.lockedReason)
+    setLoaded(true)
+  }, [])
+
+  /** What the gate holds once it answers; null when nobody waits any more. */
+  const readUntilAnswered = useCallback(
+    async (isWanted: () => boolean): Promise<ApprovalSettingsRead | null> => {
+      for (let tries = 0; isWanted(); tries += 1) {
+        try {
+          const read = await readOnce()
+          if (read) return isWanted() ? read : null
+        } catch (err) {
+          if (tries === 0)
+            console.error('[approval-settings] read failed, trying again', err)
+          await wait(retryAfter(tries))
+        }
+      }
+      return null
+    },
+    [readOnce],
+  )
 
   useEffect(() => {
-    activeRef.current = sessionId
-    readsRef.current.answered = ++readsRef.current.asked
-    setModeError(null)
-    setModeUnsure(null)
+    setModeNotice(null)
     setLockedReason(null)
+    setLoaded(false)
+    readRef.current = false
     if (!enabled) {
       setSettings(DEFAULT_APPROVAL_SETTINGS)
-      setLoaded(true)
       return
     }
-    setLoaded(false)
+    activeRef.current = sessionId
     let cancelled = false
-    void (async () => {
+    const load = async (tries: number) => {
       try {
         const read = await getApprovalSettings(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
         const fetched = read.settings
-        heldRef.current = fetched
         setLockedReason(read.lockedReason)
         // First-touch initialization: when the backend has no persisted
         // settings for this session (mode_set_at === 0), seed both the
@@ -115,94 +163,122 @@ export function useApprovalSettings(
               err,
             )
           }
-          heldRef.current = next
           setSettings(next)
         } else {
           setSettings(fetched)
         }
+        readRef.current = true
         setLoaded(true)
       } catch (err) {
         if (cancelled) return
-        console.error(
-          '[approval-settings] load failed — is approval-gate running with the new handlers? mode picker will default to "manual" and writes will fail.',
-          err,
-        )
-        setSettings(DEFAULT_APPROVAL_SETTINGS)
-        setLoaded(true)
+        if (tries === 0)
+          console.error('[approval-settings] load failed, trying again', err)
+        await wait(retryAfter(tries))
+        if (!cancelled) void load(tries + 1)
       }
-    })()
+    }
+    void load(0)
     return () => {
       cancelled = true
       activeRef.current = ''
     }
   }, [sessionId, enabled])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `watches` starts it anew
+  useEffect(() => {
+    if (!enabled) return
+    let stopped = false
+    let answered = true
+    const goesOn = () =>
+      !stopped && (!answered || Date.now() < (watchedUntil.get(sessionId) ?? 0))
+    void (async () => {
+      if (!goesOn()) return
+      while (goesOn()) {
+        await wait(WATCH_EVERY_MS)
+        if (stopped) return
+        // The first read, or a pick on its way, brings its own outcome.
+        if (!readRef.current || pendingRef.current > 0) continue
+        const pick = picksRef.current
+        const read = await readOnce().catch(() => undefined)
+        if (stopped) return
+        if (picksRef.current !== pick || read === null) continue
+        answered = read !== undefined
+        if (!read) {
+          setLoaded(false)
+          continue
+        }
+        const { mode } = read.settings
+        if (mode !== shownRef.current) setModeNotice({ kind: 'late', mode })
+        show(read)
+      }
+      if (stopped) return
+      watchedUntil.delete(sessionId)
+      setModeNotice((n) => (n?.kind === 'unanswered' ? null : n))
+    })()
+    return () => {
+      stopped = true
+    }
+  }, [sessionId, enabled, watches, readOnce, show])
+
   const readAgain = useCallback(async () => {
-    const change = changeRef.current
-    const reads = readsRef.current
-    const mine = ++reads.asked
-    const read = await getApprovalSettings(sessionId, READ_AGAIN).catch(
-      () => null,
-    )
+    const pick = picksRef.current
+    const read = await readOnce().catch(() => null)
     if (!read || activeRef.current !== sessionId) return
-    if (mine < reads.answered) return
-    reads.answered = mine
-    // A change made meanwhile brings its own answer.
-    if (changeRef.current !== change) return
-    heldRef.current = read.settings
-    setLockedReason(read.lockedReason)
-    setSettings(read.settings)
-  }, [sessionId])
+    // A pick made meanwhile brings its own outcome.
+    if (picksRef.current === pick && pendingRef.current === 0) show(read)
+  }, [sessionId, readOnce, show])
 
   const setMode = useCallback(
     async (mode: PermissionMode) => {
+      const pick = ++picksRef.current
+      const isLast = () =>
+        activeRef.current === sessionId && picksRef.current === pick
+      // Noted before it is asked for: a chat opened again meanwhile doesn't
+      // hear the answer, and watches. An answer heard here ends that.
+      const before = watchedUntil.get(sessionId) ?? 0
+      watchedUntil.set(sessionId, Date.now() + WATCH_FOR_MS)
+      pendingRef.current += 1
+      setModeNotice(null)
       // Optimistic — flip the UI now so the click feels responsive even
-      // when the backend round-trip is slow. Revert on failure.
-      const change = ++changeRef.current
-      const last = () =>
-        activeRef.current === sessionId && changeRef.current === change
-      setModeError(null)
-      setModeUnsure(null)
+      // when the backend round-trip is slow.
       setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       try {
         const next = await setApprovalMode(sessionId, mode)
-        if (activeRef.current === sessionId) heldRef.current = next
-        if (last()) setSettings(next)
+        if (!isLast()) {
+          // Stored after a later pick, it may be the one that holds.
+          setWatches((n) => n + 1)
+          return
+        }
+        watchedUntil.set(sessionId, before)
+        setSettings(next)
+        // An earlier pick that failed may still be waiting for its read.
+        setLoaded(true)
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
-        if (!last()) return
-        // What the gate held last, at once: not what was shown before, which
-        // can be an earlier change it refused too.
-        setSettings(heldRef.current)
-        // Without an answer it may have been made all the same.
-        const unanswered = isUnanswered(err)
-        if (!unanswered) setModeError(errText(err))
-        // And what it holds now. Its list of deciders may be new.
-        await readAgain()
-        if (!last() || !unanswered) return
-        if (heldRef.current.mode === mode) return
-        setModeUnsure(mode)
-        for (const wait of READ_LATER_MS) {
-          await new Promise((resolve) => setTimeout(resolve, wait))
-          if (!last()) return
-          await readAgain()
-          if (!last()) return
-          if (heldRef.current.mode === mode) {
-            setModeUnsure(null)
-            return
-          }
-        }
-        setModeUnsure(null)
-        setModeError(errText(err))
+        const lost = isUnanswered(err)
+        if (lost) setWatches((n) => n + 1)
+        if (!isLast()) return
+        if (!lost) watchedUntil.set(sessionId, before)
+        // Which mode holds is the gate's to say, not what was shown before.
+        setLoaded(false)
+        const held = await readUntilAnswered(isLast)
+        if (!held) return
+        show(held)
+        if (held.settings.mode === mode) return
+        if (lost) {
+          // From now: the answer, or this read, can have taken long.
+          watchedUntil.set(sessionId, Date.now() + WATCH_FOR_MS)
+          setWatches((n) => n + 1)
+          setModeNotice({ kind: 'unanswered', asked: mode })
+        } else setModeNotice({ kind: 'refused', reason: errText(err) })
+      } finally {
+        pendingRef.current -= 1
       }
     },
-    [sessionId, readAgain],
+    [sessionId, readUntilAnswered, show],
   )
 
-  const dismissModeError = useCallback(() => {
-    setModeError(null)
-    setModeUnsure(null)
-  }, [])
+  const dismissModeNotice = useCallback(() => setModeNotice(null), [])
 
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
@@ -224,10 +300,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcAddAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) {
-          heldRef.current = next
-          setSettings(next)
-        }
+        if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
         if (activeRef.current === sessionId && previous) {
@@ -252,10 +325,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcRemoveAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) {
-          heldRef.current = next
-          setSettings(next)
-        }
+        if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
         if (activeRef.current === sessionId && previous) {
@@ -294,10 +364,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcApproveAlways(sessionId, functionId, namespace)
-        if (activeRef.current === sessionId) {
-          heldRef.current = next
-          setSettings(next)
-        }
+        if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
         if (activeRef.current === sessionId && previous) {
@@ -311,9 +378,8 @@ export function useApprovalSettings(
   return {
     settings,
     loaded,
-    modeError,
-    modeUnsure,
-    dismissModeError,
+    modeNotice,
+    dismissModeNotice,
     lockedReason,
     readAgain,
     setMode,
