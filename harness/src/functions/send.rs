@@ -2390,6 +2390,7 @@ fn build_options(
         budget_root_session_id: None,
         // Set by `budget::prepare_root`, after the caller check.
         budget_ledger: None,
+        asked_effort: None,
         thinking_level,
         provider_options,
         output: opts.output.unwrap_or_default(),
@@ -2898,12 +2899,13 @@ fn names_reasoning_level(
 }
 
 /// Reasoning is sticky like model and prompt: a silent effort change also
-/// busts the provider's messages cache. The two fields travel as one unit so
+/// busts the provider's messages cache. The fields travel as one unit so
 /// a stale native effort never overrides an explicit `thinking_level` (the
 /// same rule as `subagent::child_reasoning`).
 fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.thinking_level = prev.thinking_level;
     options.provider_options = prev.provider_options.clone();
+    options.asked_effort = prev.asked_effort.clone();
 }
 
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
@@ -4442,6 +4444,7 @@ mod tests {
             max_cost_usd: None,
             budget_root_session_id: None,
             budget_ledger: None,
+            asked_effort: None,
             thinking_level: None,
             provider_options: None,
             output: OutputContract::Text,
@@ -4935,8 +4938,11 @@ mod tests {
         let mut prev = bare_options();
         prev.thinking_level = Some(ThinkingLevel::Xhigh);
         prev.provider_options = Some(codex_effort("xhigh"));
+        // Prevents: a retry forgetting the level the client goes on naming.
+        prev.asked_effort = Some("max".into());
         let mut next = bare_options();
         inherit_prior_reasoning(&mut next, &prev);
+        assert_eq!(next.asked_effort.as_deref(), Some("max"));
         assert_eq!(next.thinking_level, Some(ThinkingLevel::Xhigh));
         assert_eq!(next.provider_options, prev.provider_options);
     }
