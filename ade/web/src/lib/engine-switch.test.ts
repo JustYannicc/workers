@@ -530,6 +530,219 @@ describe('an engine that is opened for the first time', () => {
   })
 })
 
+describe('a switch that takes a draft along', () => {
+  const steps: string[] = []
+  const carry = {
+    write: vi.fn(
+      async (
+        call: (id: string, p: Record<string, unknown>) => Promise<unknown>,
+      ) => {
+        steps.push('write')
+        await call('session::ensure', { session_id: 's' })
+      },
+    ),
+    undo: vi.fn(async () => {
+      steps.push('undo')
+    }),
+    changed: vi.fn(() => false),
+    hash: '#/chat/s',
+    left: vi.fn(() => {
+      steps.push('left')
+    }),
+  }
+  const away = { ...engine, url: 'ws://10.0.0.2:49134' }
+  const go = (saved: SavedEngine = engine) => {
+    upsertSavedEngine(saved)
+    const found = engineChoices().find((c) => c.id === saved.id)
+    if (!found) throw new Error('missing engine')
+    return switchEngine(found, { carry })
+  }
+  beforeEach(() => {
+    vi.useFakeTimers()
+    steps.length = 0
+    vi.clearAllMocks()
+    __setReloadForTests(() => steps.push('reload'))
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+    })
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('writes it after the check, and lets go of it only when the page goes', async () => {
+    await go()
+    expect(getSwitchState().phase).toBe('connected')
+    // The check's connection, and one of its own; both are closed again.
+    expect(opened).toHaveLength(2)
+    for (const { shutdown } of opened) expect(shutdown).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(ENGINE_SWITCH_SETTLE_MS)
+    expect(steps).toEqual(['write', 'reload'])
+    expect(window.location.hash).toBe('#/chat/s')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(steps).toEqual(['write', 'reload', 'left'])
+  })
+
+  it('takes it back out when the reload never comes and the person stays', async () => {
+    window.location.hash = '#/traces'
+    const stop = vi.spyOn(window, 'stop').mockImplementation(() => {})
+    await go()
+    await vi.advanceTimersByTimeAsync(ENGINE_SWITCH_SETTLE_MS)
+    stayAfterSwitch()
+    // A reload that is only late must not take the files here with it.
+    expect(stop).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(0)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(steps).toEqual(['write', 'reload', 'undo'])
+    expect(window.location.hash).toBe('#/traces')
+  })
+
+  it('stays here when it can’t be written, and "Try again" takes it along', async () => {
+    carry.write.mockRejectedValueOnce(new Error('a.txt is too large.'))
+    await go()
+    expect(getSwitchState()).toMatchObject({
+      phase: 'failed',
+      message: 'What you wrote is still here. a.txt is too large.',
+      carry,
+    })
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(steps).toEqual(['undo'])
+  })
+
+  it('takes back what a failed write may have left', async () => {
+    carry.write.mockRejectedValueOnce(new Error('closed'))
+    await go()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(carry.undo).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the person stay while it is written', async () => {
+    carry.write.mockImplementationOnce(
+      (call) => call('session::set-draft', {}) as Promise<never>,
+    )
+    // The check answers, the store of the second connection never does.
+    let connection = 0
+    __setEngineCheckDepsForTests({
+      register: (url, options) =>
+        fakeRegister({
+          socket: 'open',
+          list: { workers: [] },
+          silent: ++connection === 2,
+        })(url, options),
+    })
+    const going = go()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSwitchState()).toMatchObject({ phase: 'checking', carry })
+    cancelSwitch()
+    await going
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getSwitchState().phase).toBe('idle')
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(steps).toEqual(['undo'])
+  })
+
+  it('sends nothing when the person stays before it is written', async () => {
+    let answer: (namespace: string) => void = () => {}
+    const sent: unknown[] = []
+    __setEngineCheckDepsForTests({
+      register: (url, options) => {
+        const sdk = fakeRegister({ socket: 'open', list: { workers: [] } })(
+          url,
+          options,
+        )
+        const { call } = sdk
+        sdk.call = ((request: Parameters<typeof call>[0]) => {
+          sent.push(request.function_id)
+          return call(request)
+        }) as typeof sdk.call
+        return sdk
+      },
+      homeNamespace: () => new Promise((resolve) => (answer = resolve)),
+    })
+    const going = switchEngine(engineChoices()[0], { carry })
+    await vi.advanceTimersByTimeAsync(0)
+    cancelSwitch()
+    answer('mine')
+    await going
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).not.toContain('session::ensure')
+    expect(getSwitchState().phase).toBe('idle')
+  })
+
+  it('keeps it when the browser refuses to keep the yes', async () => {
+    await go(away)
+    const refuse = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new Error('full')
+      })
+    confirmSwitch()
+    refuse.mockRestore()
+    expect(getSwitchState()).toMatchObject({ phase: 'failed', carry })
+  })
+
+  it('stays when something was added since it was written', async () => {
+    await go()
+    carry.changed.mockReturnValueOnce(true)
+    await vi.advanceTimersByTimeAsync(ENGINE_SWITCH_SETTLE_MS)
+    expect(getSwitchState()).toMatchObject({
+      phase: 'failed',
+      message: 'You added something meanwhile. Try again to take it along.',
+    })
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(steps).toEqual(['write', 'undo'])
+  })
+
+  it('writes to the home engine only where its worker says the chats are', async () => {
+    const home = engineChoices()[0]
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+      homeNamespace: async () => 'mine',
+    })
+    await switchEngine(home, { carry })
+    expect(opened.at(-1)?.options).toMatchObject({ namespace: 'mine' })
+    __resetSwitchForTests()
+    steps.length = 0
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+      homeNamespace: async () => {
+        throw new Error('HTTP 502')
+      },
+    })
+    await switchEngine(home, { carry })
+    expect(getSwitchState().phase).toBe('failed')
+    expect(steps).not.toContain('write')
+  })
+
+  it('sends nothing before the yes, and takes it along after it', async () => {
+    await go(away)
+    expect(getSwitchState().phase).toBe('asking')
+    expect(opened).toHaveLength(0)
+    confirmSwitch()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(steps).toEqual(['write'])
+  })
+
+  it('writes again only once the last one is taken back out', async () => {
+    let done = () => {}
+    carry.undo.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          done = () => {
+            steps.push('undo')
+            resolve(undefined)
+          }
+        }),
+    )
+    await go()
+    stayAfterSwitch()
+    const again = go()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(steps).toEqual(['write'])
+    done()
+    await again
+    expect(steps).toEqual(['write', 'undo', 'write'])
+  })
+})
+
 describe('switching to an iii Cloud computer', () => {
   const computer = {
     id: 'engine-computer',

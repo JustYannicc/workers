@@ -56,5 +56,7 @@ of environments
 (https://github.com/pingdotgg/t3code, commit
 75e6cd8d4cbe839a51da6202f1727051bd1eed96): the row, its menu, the kinds of
 machine, two of their icons, and the layout of the dialog that adds one.
+"Run on" at the box of a new chat (web/src/components/engine/RunOnPicker.tsx)
+is made after its BranchToolbarEnvironmentSelector, from the same commit.
 T3 Code's license is the one above. The penguin is Simple Icons' drawing (CC0
 1.0).

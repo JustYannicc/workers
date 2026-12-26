@@ -238,8 +238,18 @@ function EngineSwitchOverlay() {
         overlay="switching"
         activity="thinking"
         title={`Switching to ${state.target.name}`}
-        detail={`Connecting to ${state.target.address}.`}
-      />
+        detail={
+          state.carry
+            ? 'Taking your message along.'
+            : `Connecting to ${state.target.address}.`
+        }
+      >
+        {state.carry ? (
+          <Button type="button" variant="secondary" onClick={cancelSwitch}>
+            Stay here
+          </Button>
+        ) : null}
+      </EngineOverlayCard>
     )
   }
   if (state.phase === 'starting') {
@@ -310,9 +320,9 @@ function EngineSwitchOverlay() {
             type="button"
             onClick={() => {
               const start = state.startable === true
-              const { removing } = state
+              const { removing, carry } = state
               cancelSwitch()
-              void switchEngine(target, { start, removing })
+              void switchEngine(target, { start, removing, carry })
             }}
           >
             {state.startable ? 'Start and switch' : 'Try again'}
