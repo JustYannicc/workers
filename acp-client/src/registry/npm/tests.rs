@@ -47,7 +47,7 @@ impl Desk {
             ends_at: None,
             size: None,
             sha256: None,
-            npm: Some(locked.from_npm()),
+            npm: Some(locked.shown()),
             folder: self.agents().join("made/1").display().to_string(),
             command: vec![locked.command().into()],
             env: BTreeMap::new(),
@@ -89,7 +89,7 @@ async fn npm_writes_down_what_comes_with_none_of_the_person_s_settings() {
     let locked = desk.npm().lock(&package()).await.unwrap();
     assert!(locked.is_for(&package()));
     assert_eq!(locked.command(), "node_modules/made/index.js");
-    let from = locked.from_npm();
+    let from = locked.shown();
     let said = (from.package.as_str(), from.packages, from.scripts);
     assert_eq!(said, ("made@1.0.0", 1, 0));
     assert_eq!(from.list, format!("{:x}", Sha256::digest(list("1.0.0"))));

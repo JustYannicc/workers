@@ -86,7 +86,7 @@ mod tests {
     fn files_in_all_folders_count() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
-        std::fs::write(dir.path().join("a/b/file"), [0; 5_000_000]).unwrap();
+        std::fs::write(dir.path().join("a/b/file"), vec![0; 5_000_000]).unwrap();
         let over = |bytes, entries| {
             let limits = Limits {
                 bytes,

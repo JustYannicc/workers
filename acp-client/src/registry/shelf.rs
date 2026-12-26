@@ -290,7 +290,7 @@ impl Shelf {
     /// What the page of `id` was made of: the one whose fingerprint is `list`.
     pub(super) fn listed(&self, id: &str, list: &str) -> Option<Arc<Locked>> {
         let held = self.all_locked().get(id).map(|(_, locked)| locked.clone());
-        held.filter(|locked| locked.from_npm().list == list)
+        held.filter(|locked| locked.shown().list == list)
     }
 
     fn all_locked(&self) -> MutexGuard<'_, HashMap<String, (i64, Arc<Locked>)>> {

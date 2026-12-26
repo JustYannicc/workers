@@ -151,7 +151,7 @@ fn scripts(count: usize) -> Option<String> {
 }
 
 fn npm_program(agent: &Agent, package: &Package, locked: &Locked, folder: &Path) -> Program {
-    let npm = locked.from_npm();
+    let npm = locked.shown();
     Program {
         address: locked.address().to_string(),
         ends_at: None,

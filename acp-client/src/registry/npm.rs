@@ -82,7 +82,7 @@ impl Locked {
         &self.brings.command
     }
 
-    pub(super) fn from_npm(&self) -> FromNpm {
+    pub(super) fn shown(&self) -> FromNpm {
         FromNpm {
             package: format!("{}@{}", self.package.name, self.package.version),
             packages: self.brings.comes.len(),
