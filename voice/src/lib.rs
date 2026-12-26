@@ -37,6 +37,7 @@ pub mod spoken_names;
 pub mod steps;
 pub mod store;
 pub mod summary;
+pub mod talk;
 pub mod tts;
 pub mod ui;
 pub mod utterance;
