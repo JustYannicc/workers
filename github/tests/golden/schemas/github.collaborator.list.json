@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. Who has access to a repository, and who is invited: the role of each, what gives it to them, and what stays when github::collaborator::remove takes the repository's own part away. Only for an admin of the repository. `place` and an entry of `people`, as they are, make the `now` of that function.",
+  "description": "Read-only. Who has access to a repository, and who is invited: the role of each, what gives it to them, and what stays when github::collaborator::remove takes the repository's own part away. Only for an admin of the repository. `place` and an entry of `people`, as they are, make the `now` of that function. With the `login` of somebody who has no access, `place` and `outside` make the `now` of github::collaborator::invite.",
   "function_id": "github::collaborator::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -25,6 +25,40 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Outsider": {
+        "additionalProperties": false,
+        "description": "Somebody who has no access.",
+        "properties": {
+          "id": {
+            "description": "GitHub's number for them, which stays when they change their login.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "login": {
+            "type": "string"
+          },
+          "member": {
+            "description": "Whether they are a member of the organization that owns the repository. Null when GitHub doesn't say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What they call themselves. Anybody can call themselves anything.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "login"
+        ],
+        "type": "object"
+      },
       "Person": {
         "additionalProperties": false,
         "description": "Somebody who has access, or is invited.",
@@ -171,6 +205,17 @@
       "more": {
         "description": "True when there are more people than were read: ask for one by `login`.",
         "type": "boolean"
+      },
+      "outside": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Outsider"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Who `login` is, when they have no access and no invitation. Null as well when GitHub knows nobody of that name."
       },
       "people": {
         "items": {

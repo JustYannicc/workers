@@ -90,6 +90,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::commit::create",
             "github::collaborator::list",
             "github::collaborator::remove",
+            "github::collaborator::invite",
             "github::pending",
             "github::repo::recent",
             "github::repo::options",

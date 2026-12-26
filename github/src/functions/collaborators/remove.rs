@@ -6,9 +6,12 @@ use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CANNOT_TELL, Person, Place, Source, cannot_tell, is_owner, look_at, rank};
+use super::{
+    ALLOWS, CANNOT_TELL, Person, Place, Source, cannot_tell, is_as_read, is_owner, look_at, rank,
+    role_word, wrong_place,
+};
 use crate::functions::asks::{AsksHere, Here};
-use crate::functions::line::{LINE, whole};
+use crate::functions::line::LINE;
 use crate::reads::gh::failure;
 use crate::repo::{Login, Repo, is_name};
 
@@ -70,22 +73,9 @@ impl Asks for Remove {
 
     fn wrong(act: &RemoveRequest, now: &RemoveNow) -> Option<Wrong> {
         let (place, person) = (&now.place, &now.person);
-        let (host, owner, name) = act.repo.parts();
         let wrong = |code, why: String| Some((code, why));
-        if !place.name.eq_ignore_ascii_case(&format!("{owner}/{name}")) {
-            return wrong(
-                "other_name",
-                "`now` is about another repository, or this one has another name by now: name it as GitHub does.".into(),
-            );
-        }
-        // Without one it is on gh's own server, and `now` says which that is.
-        let host = host.map(str::to_ascii_lowercase);
-        let named = host.map(|host| (host != "github.com").then_some(host));
-        if named.is_some_and(|named| named != place.host) {
-            return wrong(
-                "other_host",
-                "`now` is about a repository on another server.".into(),
-            );
+        if let Some(wrong) = wrong_place(&act.repo, place) {
+            return Some(wrong);
         }
         if !person.login.eq_ignore_ascii_case(act.login.as_str()) {
             return wrong("other_person", "`now` is about somebody else.".into());
@@ -157,7 +147,7 @@ impl Asks for Remove {
             Some(number) => format!("invitations/{number}"),
             None => format!("collaborators/{}", login.as_str()),
         };
-        here.change(yes, "DELETE", &what).await?;
+        here.change(yes, "DELETE", &what, None).await?;
         Ok(Removed {
             host: now.place.host.clone(),
             repo: now.place.name.clone(),
@@ -173,10 +163,7 @@ impl Asks for Remove {
 fn are_names(now: &RemoveNow) -> bool {
     let is_path = |text: &str| text.split('/').count() == 2 && text.split('/').all(is_name);
     let person = &now.person;
-    let is_host = |text: &str| text != "github.com" && text.split(':').all(is_name);
-    is_name(&now.place.signed_in_as)
-        && now.place.host.as_deref().is_none_or(is_host)
-        && ["public", "private", "internal"].contains(&now.place.visibility.as_str())
+    is_as_read(&now.place)
         && person.fork.as_deref().is_none_or(is_path)
         && person.keeps.iter().all(|source| {
             let name = source.name.as_deref();
@@ -187,19 +174,6 @@ fn are_names(now: &RemoveNow) -> bool {
                 _ => false,
             }
         })
-}
-
-/// A role as a person reads it.
-fn role_word(role: &str) -> String {
-    match role {
-        "read" => "Read".into(),
-        "triage" => "Triage".into(),
-        "moderate" => "Moderate".into(),
-        "write" => "Write".into(),
-        "maintain" => "Maintain".into(),
-        "admin" => "Admin".into(),
-        other => whole(other),
-    }
 }
 
 /// Where one of them comes from.
@@ -232,16 +206,6 @@ fn and_more(left_out: usize) -> String {
         more => format!(" and {more} more"),
     }
 }
-
-/// What each role adds to the one before it, by GitHub's own list of them.
-const ALLOWS: [(usize, &str); 6] = [
-    (0, "read it"),
-    (1, "manage its issues"),
-    (2, "edit others' issues and comments"),
-    (3, "change its code or use its secrets"),
-    (4, "push to its protected branches"),
-    (5, "let others in, change its settings or delete it"),
-];
 
 /// What becomes of what they can do. It says that nothing changes only where the
 /// same role stays: a higher one doesn't have all of a lower one at GitHub.
@@ -296,10 +260,7 @@ fn fork(now: &RemoveNow) -> (String, &'static str) {
 fn lines(now: &RemoveNow) -> Vec<String> {
     let (place, person) = (&now.place, &now.person);
     let who = format!("@{}", person.login);
-    let repo = match &place.host {
-        Some(host) => format!("{host}/{}", place.name),
-        None => place.name.clone(),
-    };
+    let repo = place.full();
     let (merges, merges_too) = if person.nobody_else_writes {
         (
             "Nobody else can write there then, so agents may merge without asking",

@@ -1,10 +1,12 @@
-//! Who has access to a repository. Taking it from somebody is in `remove`.
+//! Who has access to a repository. Giving it to somebody is in `invite`, taking it
+//! from them in `remove`.
 //!
 //! GitHub's REST answers say only the highest role somebody has, whatever gives
 //! it. GraphQL says each source: the repository itself, a team, the
 //! organization. Only what the repository itself gives can be taken here, so a
 //! person is told what stays.
 
+use iii_person_approval::Wrong;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -13,15 +15,18 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::configuration::ConfigCell;
+use crate::functions::line::whole;
 use crate::reads::gh::{self, failure, graphql, rest};
 use crate::repo::{Login, Repo, is_name};
 
+mod invite;
 mod remove;
 
+pub(crate) use invite::Invite;
 pub(crate) use remove::Remove;
 
 pub const LIST_ID: &str = "github::collaborator::list";
-pub const LIST_DESC: &str = "Read-only. Who has access to a repository, and who is invited: the role of each, what gives it to them, and what stays when github::collaborator::remove takes the repository's own part away. Only for an admin of the repository. `place` and an entry of `people`, as they are, make the `now` of that function.";
+pub const LIST_DESC: &str = "Read-only. Who has access to a repository, and who is invited: the role of each, what gives it to them, and what stays when github::collaborator::remove takes the repository's own part away. Only for an admin of the repository. `place` and an entry of `people`, as they are, make the `now` of that function. With the `login` of somebody who has no access, `place` and `outside` make the `now` of github::collaborator::invite.";
 
 /// The code when GitHub's answer is not whole. Never taken for "nobody".
 const CANNOT_TELL: &str = "cannot_tell";
@@ -48,6 +53,23 @@ pub struct ListResponse {
     pub invited_by_address: usize,
     /// True when there are more people than were read: ask for one by `login`.
     pub more: bool,
+    /// Who `login` is, when they have no access and no invitation. Null as well when
+    /// GitHub knows nobody of that name.
+    pub outside: Option<Outsider>,
+}
+
+/// Somebody who has no access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Outsider {
+    /// GitHub's number for them, which stays when they change their login.
+    pub id: u64,
+    pub login: String,
+    /// What they call themselves. Anybody can call themselves anything.
+    pub name: Option<String>,
+    /// Whether they are a member of the organization that owns the repository. Null
+    /// when GitHub doesn't say.
+    pub member: Option<bool>,
 }
 
 /// Which repository it is, and who asks.
@@ -108,6 +130,72 @@ pub struct Source {
     pub name: Option<String>,
 }
 
+impl Place {
+    /// The name with the server before it, when that is not github.com.
+    fn full(&self) -> String {
+        match &self.host {
+            Some(host) => format!("{host}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    fn owner(&self) -> &str {
+        self.name.split('/').next().unwrap_or_default()
+    }
+}
+
+/// Why `place` is not where the repository of a call is.
+fn wrong_place(repo: &Repo, place: &Place) -> Option<Wrong> {
+    let (host, owner, name) = repo.parts();
+    if !place.name.eq_ignore_ascii_case(&format!("{owner}/{name}")) {
+        let why = "`now` is about another repository, or this one has another name by now: name it as GitHub does.";
+        return Some(("other_name", why.into()));
+    }
+    // Without one it is on gh's own server, and `now` says which that is.
+    let host = host.map(str::to_ascii_lowercase);
+    let named = host.map(|host| (host != "github.com").then_some(host));
+    if named.is_some_and(|named| named != place.host) {
+        let why = "`now` is about a repository on another server.";
+        return Some(("other_host", why.into()));
+    }
+    None
+}
+
+/// Whether what a line says of the place is what the read answers, so that nothing
+/// in it passes for something else.
+fn is_as_read(place: &Place) -> bool {
+    let is_host = |text: &str| text != "github.com" && text.split(':').all(is_name);
+    is_name(&place.signed_in_as)
+        && place.host.as_deref().is_none_or(is_host)
+        && ["public", "private", "internal"].contains(&place.visibility.as_str())
+}
+
+/// A role as a person reads it.
+fn role_word(role: &str) -> String {
+    match role {
+        "read" => "Read".into(),
+        "triage" => "Triage".into(),
+        "moderate" => "Moderate".into(),
+        "write" => "Write".into(),
+        "maintain" => "Maintain".into(),
+        "admin" => "Admin".into(),
+        other => whole(other),
+    }
+}
+
+/// What each role adds to the one before it, by GitHub's own list of them.
+const ALLOWS: [(usize, &str); 6] = [
+    (0, "read it"),
+    (1, "manage its issues"),
+    (2, "edit others' issues and comments"),
+    (3, "change its code or use its secrets"),
+    (
+        4,
+        "push to its protected branches, set up Pages and merging",
+    ),
+    (5, "let others in, change its settings or delete it"),
+];
+
 // ---- the read ----
 
 pub(crate) const PEOPLE_QUERY: &str =
@@ -142,6 +230,12 @@ pub(crate) const FORKS_QUERY: &str = "query($owner: String!, $name: String!, $af
       nodes { nameWithOwner owner { login } }
     }
   }
+}";
+
+/// Who somebody is, and whether the asking account sees the members of the owner.
+pub(crate) const PERSON_QUERY: &str = "query($owner: String!, $login: String!) {
+  r1: user(login: $login) { databaseId login name }
+  r2: repositoryOwner(login: $owner) { ... on Organization { viewerIsAMember } }
 }";
 
 fn cannot_tell(why: &str) -> Error {
@@ -337,8 +431,57 @@ fn explains<'a>(role: &str, given: impl Iterator<Item = &'a String>) -> bool {
 }
 
 fn is_owner(place: &Place, login: &str) -> bool {
-    let owner = place.name.split('/').next().unwrap_or_default();
-    !place.of_an_organization && owner.eq_ignore_ascii_case(login)
+    !place.of_an_organization && place.owner().eq_ignore_ascii_case(login)
+}
+
+/// Who somebody without access is; none when GitHub knows nobody of that name.
+async fn outsider(cfg: &Config, place: &Place, login: &str) -> Result<Option<Outsider>, Error> {
+    let host = place.host.as_deref();
+    let variables = json!({ "owner": place.owner(), "login": login });
+    let answer = graphql(cfg, host, PERSON_QUERY, variables).await?;
+    let person = &answer.data["r1"];
+    if person.is_null() {
+        let why = answer.missing.iter().find(|(n, _)| *n == 1);
+        return match why.map(|(_, problem)| problem.code.as_str()) {
+            Some("not_found") => Ok(None),
+            _ => Err(cannot_tell("who that is")),
+        };
+    }
+    let (Some(id), Some(login)) = (person["databaseId"].as_u64(), person["login"].as_str()) else {
+        return Err(cannot_tell("who that is"));
+    };
+    let member = match place.of_an_organization {
+        false => Some(false),
+        // Others are told only of those who say it in public.
+        true if answer.data["r2"]["viewerIsAMember"] != true => None,
+        true => Some(is_member(cfg, host, place.owner(), login).await?),
+    };
+    Ok(Some(Outsider {
+        id,
+        login: login.to_string(),
+        name: person["name"].as_str().map(str::to_string),
+        member,
+    }))
+}
+
+/// GitHub answers this one with nothing but a code.
+async fn is_member(
+    cfg: &Config,
+    host: Option<&str>,
+    organization: &str,
+    login: &str,
+) -> Result<bool, Error> {
+    if !(is_name(organization) && is_name(login)) {
+        return Err(cannot_tell("who that is"));
+    }
+    let mut args = gh::args(["api", &format!("orgs/{organization}/members/{login}")]);
+    gh::push_host(&mut args, host);
+    let out = gh::run(cfg, &args, None).await?;
+    match out.exit_code {
+        Some(0) => Ok(true),
+        _ if out.stderr.contains("(HTTP 404)") => Ok(false),
+        _ => Err(gh::classify(&out)),
+    }
 }
 
 /// The people of a repository, or one of them, and whether there are more.
@@ -487,11 +630,16 @@ async fn look_at(cfg: &Config, repo: &Repo, login: Option<&str>) -> Result<ListR
             }
         }
     }
+    let outside = match login {
+        Some(login) if people.is_empty() && !more => outsider(cfg, &place, login).await?,
+        _ => None,
+    };
     Ok(ListResponse {
         place,
         people,
         invited_by_address,
         more,
+        outside,
     })
 }
 

@@ -22,6 +22,7 @@ use loopback::{Engine, Worker, worker};
 
 const LIST: &str = "github::collaborator::list";
 const REMOVE: &str = "github::collaborator::remove";
+const INVITE: &str = "github::collaborator::invite";
 
 struct Day {
     engine: Arc<Engine>,
@@ -80,6 +81,8 @@ impl Day {
                 { "id": 6, "invitee": null, "permissions": "read" },
             ],
             "forks": ["bo-lee/shop", "eve/shop"],
+            "users": { "eli": { "databaseId": 11, "login": "eli", "name": "Eli Noor" } },
+            "members": [],
             "calls": []
         });
         std::fs::write(at("state.json"), state.to_string()).unwrap();
@@ -137,14 +140,29 @@ impl Day {
         runs
     }
 
-    /// The paths that something was deleted at.
-    fn deleted(&self) -> Vec<String> {
+    /// What was changed: the method, the path and what was sent with it.
+    fn changes(&self) -> Vec<(String, String, String)> {
         let runs = self.runs();
-        let deletes = runs.iter().filter(|run| run["args"][1] == "--method");
-        deletes
+        let changes = runs.iter().filter(|run| run["args"][1] == "--method");
+        let text = |value: &Value| value.as_str().unwrap().to_string();
+        changes
             .map(|run| {
-                assert_eq!(run["args"][2], "DELETE");
-                run["args"][3].as_str().unwrap().to_string()
+                (
+                    text(&run["args"][2]),
+                    text(&run["args"][3]),
+                    text(&run["stdin"]),
+                )
+            })
+            .collect()
+    }
+
+    /// The paths that something was deleted at, when nothing else was done.
+    fn deleted(&self) -> Vec<String> {
+        let changes = self.changes().into_iter();
+        changes
+            .map(|(method, path, _)| {
+                assert_eq!(method, "DELETE");
+                path
             })
             .collect()
     }
@@ -163,6 +181,18 @@ impl Day {
         json!({
             "repo": "acme/shop", "login": login,
             "now": { "place": list["place"], "person": person }
+        })
+    }
+
+    /// The same to let somebody in who has no access.
+    async fn invite_for(&self, login: &str, role: &str) -> Value {
+        let request = json!({ "repo": "acme/shop", "login": login });
+        let list = self.engine.call(LIST, request).await;
+        assert_eq!(list["people"], json!([]));
+        self.runs();
+        json!({
+            "repo": "acme/shop", "login": login, "role": role,
+            "now": { "place": list["place"], "person": list["outside"] }
         })
     }
 
@@ -430,37 +460,42 @@ struct Case {
     change: Change,
 }
 
-/// What a function that asks is tried with.
-struct Tried {
-    /// Whom the call is about, for the list.
-    login: &'static str,
-    cases: Vec<Case>,
+fn case(part: &'static str, change: Change) -> Case {
+    Case {
+        part,
+        before: |_| (),
+        change,
+    }
 }
+
+/// Where it is, which every one of them has.
+fn cases_of_the_place() -> Vec<Case> {
+    vec![
+        case("now.place.host", |s| s["host"] = json!("ghe.example.com")),
+        case("now.place.id", |s| s["repository"]["databaseId"] = json!(2)),
+        case("now.place.name", |s| {
+            s["repository"]["nameWithOwner"] = json!("acme/store");
+        }),
+        case("now.place.visibility", |s| {
+            s["repository"]["visibility"] = json!("PUBLIC");
+        }),
+        case("now.place.of_an_organization", |s| {
+            s["owner_is"] = json!("User")
+        }),
+        case("now.place.signed_in_as", |s| s["viewer"] = json!("nora")),
+    ]
+}
+
+/// The call that a function is tried with, and what GitHub changes behind it.
+type Tried = (&'static str, Vec<Case>);
 
 /// The cases of a function. Whoever adds one adds them here: without them the
 /// test fails.
 fn tried(function: &str) -> Option<Tried> {
-    let case = |part, change: Change| Case {
-        part,
-        before: |_| (),
-        change,
-    };
+    let mut all = cases_of_the_place();
     match function {
-        REMOVE => Some(Tried {
-            login: "bo-lee",
-            cases: vec![
-                case("now.place.host", |s| s["host"] = json!("ghe.example.com")),
-                case("now.place.id", |s| s["repository"]["databaseId"] = json!(2)),
-                case("now.place.name", |s| {
-                    s["repository"]["nameWithOwner"] = json!("acme/store");
-                }),
-                case("now.place.visibility", |s| {
-                    s["repository"]["visibility"] = json!("PUBLIC");
-                }),
-                case("now.place.of_an_organization", |s| {
-                    s["owner_is"] = json!("User")
-                }),
-                case("now.place.signed_in_as", |s| s["viewer"] = json!("nora")),
+        REMOVE => {
+            all.extend([
                 case("now.person.id", |s| {
                     person(s, "bo-lee")["node"]["databaseId"] = json!(70);
                 }),
@@ -510,8 +545,24 @@ fn tried(function: &str) -> Option<Tried> {
                         s["people"].as_array_mut().unwrap().push(cy);
                     },
                 },
-            ],
-        }),
+            ]);
+            Some(("bo-lee", all))
+        }
+        INVITE => {
+            all.extend([
+                case("now.person.id", |s| {
+                    s["users"]["eli"]["databaseId"] = json!(12);
+                }),
+                case("now.person.login", |s| {
+                    s["users"]["eli"]["login"] = json!("Eli");
+                }),
+                case("now.person.name", |s| {
+                    s["users"]["eli"]["name"] = json!(null);
+                }),
+                case("now.person.member", |s| s["members"] = json!(["eli"])),
+            ]);
+            Some(("eli", all))
+        }
         _ => None,
     }
 }
@@ -525,7 +576,7 @@ async fn what_is_otherwise_by_then_stops_it() {
     let at_first = day.read();
     for spec in github::functions::asks::catalog() {
         let function = spec.function_id;
-        let Tried { login, cases } =
+        let (login, cases) =
             tried(function).unwrap_or_else(|| panic!("{function} has no cases here"));
         let schema = serde_json::to_value(&spec.request_schema).unwrap();
         let mut all = parts(&schema);
@@ -541,7 +592,10 @@ async fn what_is_otherwise_by_then_stops_it() {
         {
             std::fs::write(day.state(), at_first.to_string()).unwrap();
             day.change(before);
-            let call = day.call_for(login).await;
+            let call = match function {
+                INVITE => day.invite_for(login, "write").await,
+                _ => day.call_for(login).await,
+            };
             day.change(change);
             day.allows(How::Signs, &call);
             let error = day.run(function, &call).await.expect_err("it was done");
@@ -555,9 +609,103 @@ async fn what_is_otherwise_by_then_stops_it() {
                 let list = part.split("[]").next().unwrap();
                 assert!(words.contains(list), "{list} is not named: {words}");
             }
-            assert!(day.deleted().is_empty(), "{function}, {part}: it was done");
+            assert!(day.changes().is_empty(), "{function}, {part}: it was done");
         }
     }
+}
+
+/// What GitHub is sent for a role, and what comes of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn somebody_is_let_in_once_and_with_the_role_that_was_allowed() {
+    let day = Day::new(true).await;
+    let path = "repos/acme/shop/collaborators/eli".to_string();
+    let put = |body: &str| vec![("PUT".to_string(), path.clone(), body.to_string())];
+    let call = day.invite_for("eli", "read").await;
+    assert_eq!(
+        call["now"]["person"],
+        json!({ "id": 11, "login": "eli", "name": "Eli Noor", "member": false })
+    );
+    day.allows(How::Signs, &call);
+    let done = day.run(INVITE, &call).await.unwrap();
+    assert_eq!(
+        done,
+        json!({
+            "host": null, "repo": "acme/shop", "login": "eli", "role": "read",
+            "in_at_once": false, "invitation": 77
+        })
+    );
+    assert_eq!(day.changes(), put(r#"{"permission":"pull"}"#));
+    // The same once more, and another role with that yes.
+    let error = day.run(INVITE, &call).await.unwrap_err();
+    assert_eq!(error["code"], NEEDS_APPROVAL);
+    day.allows(How::Signs, &call);
+    let mut more = call.clone();
+    more["role"] = json!("admin");
+    let error = day.run(INVITE, &more).await.unwrap_err();
+    assert_eq!(error["code"], NEEDS_APPROVAL);
+    assert!(day.changes().is_empty());
+
+    // A member is in at once.
+    day.change(|state| state["members"] = json!(["eli"]));
+    let call = day.invite_for("eli", "maintain").await;
+    day.allows(How::Signs, &call);
+    let done = day.run(INVITE, &call).await.unwrap();
+    assert_eq!(
+        (&done["in_at_once"], &done["invitation"]),
+        (&json!(true), &json!(null))
+    );
+    assert_eq!(day.changes(), put(r#"{"permission":"maintain"}"#));
+
+    // GitHub did it for somebody else by then: that is said, and not called done.
+    day.change(|state| {
+        state["members"] = json!([]);
+        state["made"] = json!({ "invitee": { "login": "eli", "id": 12 } });
+    });
+    let call = day.invite_for("eli", "write").await;
+    day.allows(How::Signs, &call);
+    let error = day.run(INVITE, &call).await.unwrap_err();
+    assert_eq!(error["code"], "not_as_allowed", "{error}");
+    assert_eq!(day.changes().len(), 1);
+    day.change(|state| state["made"] = json!({}));
+
+    // Whether they are one, GitHub doesn't tell everybody.
+    day.change(|state| state["sees_members"] = json!(false));
+    let call = day.invite_for("eli", "write").await;
+    assert_eq!(call["now"]["person"]["member"], json!(null));
+    day.allows(How::Signs, &call);
+    let error = day.run(INVITE, &call).await.unwrap_err();
+    assert_eq!(error["code"], "cannot_tell");
+    assert!(day.gate.lock().unwrap().has_a_yes());
+
+    // In a person's own repository there is one role, which GitHub isn't sent.
+    day.change(|state| state["owner_is"] = json!("User"));
+    let call = day.invite_for("eli", "write").await;
+    day.allows(How::Signs, &call);
+    day.run(INVITE, &call).await.unwrap();
+    assert_eq!(day.changes(), put(""));
+
+    // Somebody who got access meanwhile, or is nobody by now.
+    let nobody = json!({ "repo": "acme/shop", "login": "nobody" });
+    let list = day.engine.call(LIST, nobody).await;
+    assert_eq!(
+        (&list["people"], &list["outside"]),
+        (&json!([]), &json!(null))
+    );
+    day.allows(How::Signs, &call);
+    day.change(|state| {
+        let eli = edge("eli", 11, "READ", json!(null));
+        state["people"].as_array_mut().unwrap().push(eli);
+    });
+    let error = day.run(INVITE, &call).await.unwrap_err();
+    assert_eq!(error["code"], "already_in");
+    day.change(|state| {
+        state["people"].as_array_mut().unwrap().pop();
+        state["users"] = json!({});
+    });
+    day.allows(How::Signs, &call);
+    let error = day.run(INVITE, &call).await.unwrap_err();
+    assert_eq!(error["code"], "not_there");
+    assert!(day.changes().is_empty());
 }
 
 /// Another account that gh is signed in to by then changes nothing.

@@ -1,0 +1,218 @@
+{
+  "description": "Invite somebody to a repository with one of GitHub's roles. Your person is asked about each call and sees all of it; it runs once, and only while GitHub says the same as `now`. Read github::collaborator::list with their `login` first and copy `place` and `outside` into `now`. A member of the organization is in at once, everybody else once they accept, within 7 days. In a private or internal repository of an organization, somebody who is no member can take up a paid seat, mostly from the invitation on. Refused for somebody who has access or an invitation already. In a person's own repository GitHub has one role alone, `write`.",
+  "function_id": "github::collaborator::invite",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "InviteNow": {
+        "additionalProperties": false,
+        "description": "What is so, as github::collaborator::list answers it with their `login`.",
+        "properties": {
+          "person": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Outsider"
+              }
+            ],
+            "description": "`outside` of the answer."
+          },
+          "place": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Place"
+              }
+            ],
+            "description": "`place` of the answer."
+          }
+        },
+        "required": [
+          "person",
+          "place"
+        ],
+        "type": "object"
+      },
+      "Outsider": {
+        "additionalProperties": false,
+        "description": "Somebody who has no access.",
+        "properties": {
+          "id": {
+            "description": "GitHub's number for them, which stays when they change their login.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "login": {
+            "type": "string"
+          },
+          "member": {
+            "description": "Whether they are a member of the organization that owns the repository. Null when GitHub doesn't say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What they call themselves. Anybody can call themselves anything.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "login"
+        ],
+        "type": "object"
+      },
+      "Place": {
+        "additionalProperties": false,
+        "description": "Which repository it is, and who asks.",
+        "properties": {
+          "host": {
+            "description": "The server it is on, when that is not github.com.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "GitHub's number for it, which stays when it gets another name.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "`owner/name`, as GitHub writes it now.",
+            "type": "string"
+          },
+          "of_an_organization": {
+            "description": "True when an organization owns it, false for a person's own.",
+            "type": "boolean"
+          },
+          "signed_in_as": {
+            "description": "Who gh is signed in as.",
+            "type": "string"
+          },
+          "visibility": {
+            "description": "`public`, `private` or `internal`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "of_an_organization",
+          "signed_in_as",
+          "visibility"
+        ],
+        "type": "object"
+      },
+      "Role": {
+        "description": "GitHub's own roles, each with what the one before it may and more.",
+        "enum": [
+          "read",
+          "triage",
+          "moderate",
+          "write",
+          "maintain",
+          "admin"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "What to do, and beside it what is so now. Both refuse a field they don't take ([`loose_parts`](crate::loose_parts) finds one that doesn't).",
+    "properties": {
+      "login": {
+        "description": "Who gets access.",
+        "type": "string"
+      },
+      "now": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/InviteNow"
+          }
+        ],
+        "description": "What is so now, as it was read. Your person reads it, and it is read again after they said yes: where anything is otherwise by then, nothing is done."
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\", by the name it has now.",
+        "type": "string"
+      },
+      "role": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Role"
+          }
+        ],
+        "description": "What they can do there then."
+      }
+    },
+    "required": [
+      "login",
+      "now",
+      "repo",
+      "role"
+    ],
+    "title": "InviteRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Role": {
+        "description": "GitHub's own roles, each with what the one before it may and more.",
+        "enum": [
+          "read",
+          "triage",
+          "moderate",
+          "write",
+          "maintain",
+          "admin"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`github::collaborator::invite` response.",
+    "properties": {
+      "host": {
+        "description": "The server, when that is not github.com.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "in_at_once": {
+        "description": "True when they are in already, false when they have to accept first.",
+        "type": "boolean"
+      },
+      "invitation": {
+        "description": "The number of the invitation, when GitHub named one.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "login": {
+        "type": "string"
+      },
+      "repo": {
+        "description": "`owner/name`.",
+        "type": "string"
+      },
+      "role": {
+        "$ref": "#/definitions/Role"
+      }
+    },
+    "required": [
+      "in_at_once",
+      "login",
+      "repo",
+      "role"
+    ],
+    "title": "Invited",
+    "type": "object"
+  }
+}

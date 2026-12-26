@@ -81,10 +81,15 @@ impl Here {
         _yes: Yes<'_>,
         method: &str,
         what: &str,
-    ) -> Result<(), Error> {
+        body: Option<Value>,
+    ) -> Result<Answered, Error> {
         let at = Address::from(&self.repo);
-        let mut args = args(["api", "--method", method, &at.path(what)]);
+        let mut args = args(["api", "--method", method, &at.path(what), "--include"]);
         push_host(&mut args, at.host.as_deref());
+        if body.is_some() {
+            args.extend(["--input".to_string(), "-".to_string()]);
+        }
+        let body = body.map(|body| body.to_string());
         let (cfg, first) = self.first().await?;
         if who::account_now(cfg, self.repo.parts().0).await?.key != *first {
             return Err(failure(
@@ -92,20 +97,43 @@ impl Here {
                 "Nothing was changed. gh signed in as somebody else meanwhile; ask again.",
             ));
         }
-        was_done(gh::run(cfg, &args, None, None).await)
+        was_done(gh::run(cfg, &args, body, None).await)
     }
+}
+
+/// What GitHub answered to a change that it made.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Answered {
+    /// `204`, as its first line has it; none when gh didn't pass that on.
+    pub status: Option<u16>,
+    /// Null when there was nothing, or nothing that can be read.
+    pub body: Value,
+}
+
+/// Nobody knows whether it was done.
+pub(crate) fn unknown() -> Error {
+    failure(
+        OUTCOME_UNKNOWN,
+        "GitHub did not say whether it was done. Read how it is now before you ask again.",
+    )
+}
+
+/// The status in the headers that gh prints with `--include`, and what is after them.
+fn parted(stdout: &str) -> (Option<u16>, &str) {
+    if !stdout.starts_with("HTTP/") {
+        return (None, stdout);
+    }
+    let ends = ["\r\n\r\n", "\n\n"].into_iter();
+    let mut parts = ends.filter_map(|end| stdout.split_once(end));
+    let (headers, body) = parts.next().unwrap_or((stdout, ""));
+    let status = headers.split_whitespace().nth(1);
+    (status.and_then(|status| status.parse().ok()), body)
 }
 
 /// What became of a change. Once gh runs, only an answer of GitHub's says that
 /// nothing was done, or that gh never got there.
-fn was_done(ran: Result<GhOutcome, GhError>) -> Result<(), Error> {
-    let unknown = || {
-        failure(
-            OUTCOME_UNKNOWN,
-            "GitHub did not say whether it was done. Read how it is now before you ask again.",
-        )
-    };
-    let out = match ran {
+fn was_done(ran: Result<GhOutcome, GhError>) -> Result<Answered, Error> {
+    let mut out = match ran {
         Ok(out) => out,
         // It is the code of every failure around the process, also of those after
         // it began.
@@ -120,8 +148,15 @@ fn was_done(ran: Result<GhOutcome, GhError>) -> Result<(), Error> {
     let said_no = out.stderr.contains("(HTTP 4")
         || out.exit_code == Some(4)
         || out.stderr.contains("error connecting to");
+    let (status, body) = parted(&out.stdout);
+    let body = body.trim().to_string();
+    // The reason of a no is read from what GitHub sent, and not from its headers.
+    out.stdout = body;
     match out.exit_code {
-        Some(0) => Ok(()),
+        Some(0) => Ok(Answered {
+            status,
+            body: serde_json::from_str(&out.stdout).unwrap_or_default(),
+        }),
         _ if said_no => Err(classify(&out)),
         _ => Err(unknown()),
     }
@@ -219,6 +254,7 @@ fn register_one<F: AsksHere>(
 macro_rules! each_that_asks {
     ($run:ident($($arg:expr),*)) => {
         $run::<crate::functions::collaborators::Remove>($($arg),*);
+        $run::<crate::functions::collaborators::Invite>($($arg),*);
     };
 }
 
@@ -256,6 +292,8 @@ pub fn ids() -> Vec<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn add_loose<F: AsksHere>(all: &mut Vec<String>) {
@@ -284,7 +322,7 @@ mod tests {
             })
         };
         let of = |ran| match was_done(ran) {
-            Ok(()) => "done".to_string(),
+            Ok(_) => "done".to_string(),
             Err(Error::Remote { code, .. }) => code,
             Err(other) => panic!("{other}"),
         };
@@ -330,6 +368,49 @@ mod tests {
         ] {
             assert_eq!(of(ran), wants);
         }
+    }
+
+    #[test]
+    fn the_status_is_read_from_the_headers_and_the_rest_from_what_follows() {
+        let ended = |exit_code, stdout: &str, stderr: &str| {
+            was_done(Ok(GhOutcome {
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+                exit_code: Some(exit_code),
+                duration_ms: 1,
+                timed_out: false,
+                stdout_truncated: false,
+                stderr_truncated: false,
+            }))
+        };
+        for (stdout, status, body) in [
+            (
+                "HTTP/2.0 204 No Content\r\nDate: x\r\n\r\n",
+                Some(204),
+                json!(null),
+            ),
+            (
+                "HTTP/2.0 201 Created\nA: b\n\n{\"id\":5}",
+                Some(201),
+                json!({ "id": 5 }),
+            ),
+            (
+                "HTTP/2.0 201 Created\r\nA: b\r\n\r\nno JSON",
+                Some(201),
+                json!(null),
+            ),
+            ("HTTP/2.0 204 No Content", Some(204), json!(null)),
+            ("", None, json!(null)),
+            ("{\"id\":5}", None, json!({ "id": 5 })),
+        ] {
+            let said = ended(0, stdout, "").unwrap();
+            assert_eq!(said, Answered { status, body }, "{stdout:?}");
+        }
+        // Of a no the reason still comes from the body.
+        let no = "HTTP/2.0 422 Unprocessable Entity\r\nA: b\r\n\r\n{\"errors\":[\"The reason\"]}";
+        let error = ended(1, no, "gh: Validation Failed (HTTP 422)").unwrap_err();
+        assert!(error.to_string().contains("The reason"), "{error}");
+        assert!(!error.to_string().contains("HTTP/2.0"), "{error}");
     }
 
     #[test]

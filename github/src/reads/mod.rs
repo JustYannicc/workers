@@ -234,6 +234,10 @@ pub fn documents() -> Vec<(&'static str, String)> {
             crate::functions::collaborators::PEOPLE_QUERY.into(),
         ),
         ("forks", crate::functions::collaborators::FORKS_QUERY.into()),
+        (
+            "person",
+            crate::functions::collaborators::PERSON_QUERY.into(),
+        ),
     ]);
     all.extend(crate::functions::own::documents());
     all

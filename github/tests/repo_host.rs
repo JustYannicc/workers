@@ -28,12 +28,13 @@ use tokio::sync::{Mutex, MutexGuard, RwLock};
 const LOOT: &str = "U0VDUkVU";
 
 /// These answer before they run gh while webhooks are off, whatever the
-/// repository; `webhooks::types` tests what they make of it. The last one does
-/// until a person allowed the call: `asks.rs` has what it does then.
-const NO_GH: [&str; 3] = [
+/// repository; `webhooks::types` tests what they make of it. The last two do
+/// until a person allowed the call: `asks.rs` has what they do then.
+const NO_GH: [&str; 4] = [
     "github::pr::watch",
     "github::pr::recover",
     "github::collaborator::remove",
+    "github::collaborator::invite",
 ];
 
 /// These run no gh at all while webhooks are off, whatever they are asked.
@@ -43,6 +44,7 @@ fn needs_no_gh(id: &str) -> bool {
             id,
             "github::info"
                 | "github::collaborator::remove::describe"
+                | "github::collaborator::invite::describe"
                 | "github::pr::unwatch"
                 | "github::pr::watch-status"
                 | "github::pr::event-detail"

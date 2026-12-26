@@ -566,8 +566,8 @@ fork, or when GitHub does not say where they go. On `refuse` `github::issue::cre
 `github::issue::edit` and the `-any` of each write nothing (`takes_none`), and
 nothing either while an entry of it says nothing (`rules_unreadable`). For the other
 functions `refuse` counts like `ask`: a person can still have one answer a question
-there. `github::collaborator::remove` asks in every repository, and on `refuse` it
-takes nobody's access away.
+there. `github::collaborator::invite` and `remove` ask in every repository, and on
+`refuse` they give nobody access and take it from nobody.
 
 | Function | Runs without a question |
 |---|---|
@@ -853,7 +853,8 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::run::rerun` | `repo` | Actions: write |
 | `github::collaborator::list` | `repo` and `read:org` | Administration: read |
-| `github::collaborator::remove` | `repo` | Administration: write |
+| `github::collaborator::remove`, `invite` | `repo`, and `read:org` for a repository of an organization | Administration: write |
+| `github::collaborator::invite`, and `list` with a `login`, in a repository of an organization | the same | Members: read, of the organization, beside it |
 
 A login that lacks one gets a clear answer instead of an empty one:
 `missing_scope` with GitHub's own words (which name the scope), `saml` when an
@@ -931,8 +932,36 @@ Three things it can't know or hold:
 - Where a role that an organization made is among what stays, GitHub doesn't say here
   what it allows.
 
-In an approval gate it belongs on the lists that hold every call. Its describer,
-`github::collaborator::remove::describe`, has to stay open.
+`github::collaborator::invite { repo, login, role, now }` gives somebody one of
+GitHub's roles, under the same rules. `now` comes from
+`github::collaborator::list` with their `login`: `place`, and `outside` as `person`.
+
+- **The line** says who, where, whether that is private, internal or public, the role
+  and what they can do with it, and whether they are in at once, as a member of the
+  organization is, or have to accept first.
+- **"This can take up a paid seat"** is in every form of it, however short, for
+  somebody who is no member, in a private or internal repository of an organization:
+  mostly from the invitation on. GitHub doesn't say here what the organization pays
+  for, nor whether they have a seat there already. A call without room for all of that
+  is refused (`too_long`).
+- **What somebody calls themselves** stands behind their login in quotes: anybody can
+  call themselves anything. A sign in it that nobody sees is written by its number.
+- **Refused whatever a person says:** the signed-in account, the owner, any role but
+  `write` in a person's own repository (`only_write`), since GitHub has no other there,
+  and where GitHub doesn't say whether they are a member (`cannot_tell`).
+- **Somebody who has access or an invitation by then** is refused too (`already_in`).
+  That is seen only when it is read again, so it uses up the yes. Where the
+  organization gives every member access, each member has it already, and this is not
+  how they get a higher role.
+- **It answers** `in_at_once`, or the number of the `invitation`. That runs out after
+  7 days. `github::collaborator::remove` takes either back, but not what they copied.
+- **What GitHub did is compared with what was allowed.** The request goes by a login. If
+  the invitation is for another person, role or repository than that, the answer is
+  `not_as_allowed` with its number: it is there, and has to be taken back.
+
+In an approval gate both belong on the lists that hold every call. Their describers,
+`github::collaborator::remove::describe` and `github::collaborator::invite::describe`,
+have to stay open.
 
 **Whoever adds such a function** writes an `Asks` of
 [`iii-person-approval`](../crates/person-approval)
