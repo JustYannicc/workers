@@ -193,6 +193,7 @@ async fn set(
         cost_micros: 0,
         why: None,
         message: None,
+        question_at: None,
         revision: 0,
         run: 1,
         ended_turn: None,

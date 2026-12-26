@@ -407,6 +407,7 @@ pub(crate) async fn send_and_settle(
     let written_at = typed.then(|| deps.cancels.tick(None));
     // A goal answers no card.
     let answer = person_text(person && !is_goal, &req);
+    let writes = person && !is_goal && !is_clear(&req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -417,6 +418,9 @@ pub(crate) async fn send_and_settle(
         written_at,
     ))
     .await?;
+    if let Some(written_at) = written_at.filter(|_| writes && response.deduplicated.is_none()) {
+        crate::goal::person_wrote(deps, &response.session_id, written_at);
+    }
     let settle = answer.map(|text| {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
         let known = response.deduplicated.is_some();

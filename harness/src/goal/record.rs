@@ -100,6 +100,10 @@ pub(crate) struct Goal {
     /// `why` in one plain sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Set while it waits for the answer to a question the agent asked in its
+    /// reply, not on a card: when, as a [`crate::locks::TurnCancels::tick`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_at: Option<i64>,
     pub revision: u64,
     /// Counts how often a person let it go on: what a job began before is void.
     pub run: u32,
@@ -196,9 +200,21 @@ impl Goal {
         turn.written_at >= Some(self.set_at) || turn.created_at >= self.started_at
     }
 
+    /// Whether it still waits for the answer to a question in the agent's
+    /// reply, after a turn or a message with this `written_at`: only what the
+    /// person writes after the question answers it.
+    pub fn still_asks(&self, written_at: Option<i64>) -> bool {
+        self.status == GoalStatus::Waiting
+            && self.question_at.is_some_and(|at| written_at <= Some(at))
+    }
+
+    /// It goes on: the person said something, so what was missing before may
+    /// be missing again.
     pub fn active(&self) -> Goal {
         Goal {
             status: GoalStatus::Active,
+            question_at: None,
+            same_reason: 0,
             why: None,
             message: None,
             ..self.clone()

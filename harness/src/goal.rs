@@ -31,7 +31,7 @@ pub use ends::recover_at_boot;
 pub(crate) use ends::{end, message_withdrawn, say, stop};
 pub use record::{GoalCheck, GoalStatus, GoalView, GoalWhy};
 pub(crate) use store::purge;
-pub(crate) use turns::{after_turn, goes_on, parked, unanswered};
+pub(crate) use turns::{after_turn, goes_on, parked, person_wrote, unanswered};
 
 /// The state scope of the records. Private to the harness: an agent's own
 /// state call must not start a goal.

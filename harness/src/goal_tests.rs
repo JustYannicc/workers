@@ -153,19 +153,26 @@ fn a_question_waits_for_the_person_unless_the_goal_is_met() {
             ..checked
         })
     };
-    // Also in the last turn, and when it asks the same for the third time.
+    // Also in the last turn, and when it is the same for the third time.
     let last = Goal {
         turn: 25,
         same_reason: 2,
+        last_check: Some(GoalCheck {
+            met: Some(false),
+            reason: "It asks which name to use".into(),
+            at: 4,
+        }),
         ..goal()
     };
     for now in [goal(), last] {
-        let waits = now.after_check(&asks(Some(false)), 5);
-        assert_eq!(
-            (waits.status, waits.why),
-            (GoalStatus::Waiting, Some(GoalWhy::Question))
-        );
-        assert_eq!(waits.turn, now.turn);
+        for met in [Some(false), None] {
+            let waits = now.after_check(&asks(met), 5);
+            assert_eq!(
+                (waits.status, waits.why),
+                (GoalStatus::Waiting, Some(GoalWhy::Question))
+            );
+            assert_eq!(waits.turn, now.turn);
+        }
         assert_eq!(
             now.after_check(&asks(Some(true)), 5).status,
             GoalStatus::Met
@@ -1022,9 +1029,22 @@ async fn a_question_in_plain_words_waits_for_what_the_person_writes() {
     assert!(next_messages(&stack).is_empty());
     assert_eq!(turn(&stack).await.turn_id, asked.turn_id);
 
-    // What the person writes starts a turn, and its end is checked again.
+    // Another worker's message starts a turn, and answers nothing.
+    let mut others = asked.clone();
+    others.turn_id = "t_others".into();
+    others.written_at = None;
+    put(&stack.deps, &others).await;
+    turn_ended(&stack.deps, &others, true).await;
+    assert_eq!(stored(&stack).await.status, GoalStatus::Waiting);
+    assert_eq!(stack.calls("writing::check").len(), 1);
+
+    // What the person writes starts a turn. The goal runs from then on, and
+    // the end of that turn is checked.
     let answer = json!({ "session_id": "s1", "message": "Yes, that too", "idempotency_key": "a" });
-    send::handle(&stack.deps, request(answer)).await.unwrap();
+    send::handle_call(&stack.deps, request(answer))
+        .await
+        .unwrap();
+    settled(&stack, |stack| mirrored(stack)["status"] == "active").await;
     will_say(&stack, &[(json!(false), "The guide has its old name")]);
     let answered = completes(&stack, "The package is renamed.").await;
     assert_ne!(answered.turn_id, asked.turn_id);

@@ -68,6 +68,10 @@ pub(super) async fn turn_ended(deps: &Deps, record: &TurnRecord, terminal: bool)
     if is_from_before_restart(deps, &goal) {
         return pause_after_restart(deps, &goal).await;
     }
+    // A turn that somebody else started brings no answer.
+    if goal.still_asks(record.written_at) {
+        return;
+    }
     if record.status != TurnStatus::Completed {
         return pause_failed(deps, &goal, record).await;
     }
@@ -107,6 +111,8 @@ async fn read_surely(deps: &Deps, session_id: &str) -> Result<Option<Goal>, Harn
 /// The turn completed, and nothing continues it.
 async fn go_on_after(deps: &Deps, goal: &Goal, record: &TurnRecord) -> Result<(), HarnessError> {
     let session_id = record.session_id.as_str();
+    // What the person writes from here on can answer what the agent asked.
+    let ended_at = deps.cancels.tick(None);
     // One job per turn: a redelivered step and another harness come here too.
     let turn_id = record.turn_id.as_str();
     let claimed = update(deps, session_id, |now| match now {
@@ -137,9 +143,21 @@ async fn go_on_after(deps: &Deps, goal: &Goal, record: &TurnRecord) -> Result<()
     let scope = scope(deps, session_id).await;
     loop {
         let checked = check(deps, &goal, &text, &scope).await;
+        let asks = checked.as_ref().is_ok_and(|checked| checked.asks);
+        if asks && last_written_at(deps, session_id).await > Some(ended_at) {
+            // Answered while it was checked: the end of that turn counts.
+            return Ok(());
+        }
         let now_ms = AgentMessage::now_ms();
         let done = update(deps, session_id, |now| match now {
-            Some(now) if goal.is_still(now) => Step::put(now.after_check(&checked, now_ms)),
+            Some(now) if goal.is_still(now) => {
+                let next = now.after_check(&checked, now_ms);
+                let asks = next.status == GoalStatus::Waiting;
+                Step::put(Goal {
+                    question_at: asks.then_some(ended_at),
+                    ..next
+                })
+            }
             _ => Step::Keep,
         })
         .await?;
@@ -162,6 +180,14 @@ async fn go_on_after(deps: &Deps, goal: &Goal, record: &TurnRecord) -> Result<()
         tokio::time::sleep(CHECK_AGAIN).await;
     }
     start_next(deps, &goal, Some(turn_id)).await
+}
+
+/// When the person wrote what the chat's last turn took in, if they did and
+/// it can be read.
+async fn last_written_at(deps: &Deps, session_id: &str) -> Option<i64> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let last = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    last.ok()??.written_at
 }
 
 /// Where the look before a next turn ended.
@@ -362,7 +388,7 @@ fn next_message(goal: &Goal) -> String {
 }
 
 /// How the agent has to end a turn, so that a check can tell.
-pub(super) const HOW_TO_END: &str = "The check reads only the end of your last reply. So end the turn by showing there what proves that the goal is met, such as the output of a command, or by saying plainly what is still missing. Ask the person only what they alone can decide.";
+pub(super) const HOW_TO_END: &str = "The check reads only the end of your last reply. So end the turn by showing there what proves that the goal is met, such as the output of a command, or by saying plainly what is still missing. Ask the person only what they alone can decide, and then end with that question.";
 
 /// The goal waits for the person: `goal` as read before. `after`: the ended
 /// turn it waits behind, none while that turn is only parked.
@@ -378,11 +404,14 @@ async fn wait(
     };
     let done = update(deps, &goal.session_id, |now| match now {
         Some(now)
-            if goal.is_still(now) && (now.status, now.why) != (GoalStatus::Waiting, Some(why)) =>
+            if goal.is_still(now)
+                && ((now.status, now.why) != (GoalStatus::Waiting, Some(why))
+                    || now.question_at.is_some()) =>
         {
             let ended_turn = after.map(str::to_string).or(now.ended_turn.clone());
             Step::put(Goal {
                 ended_turn,
+                question_at: None,
                 ..now.because(GoalStatus::Waiting, why, message)
             })
         }
@@ -417,7 +446,9 @@ pub(crate) fn unanswered(deps: &Deps, session_id: &str) {
 async fn pause_unanswered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let waiting = read(deps, session_id)
         .await?
-        .filter(|goal| goal.status == GoalStatus::Waiting && goal.why == Some(GoalWhy::Question));
+        // A question in a reply is on no card.
+        .filter(|goal| goal.status == GoalStatus::Waiting && goal.why == Some(GoalWhy::Question))
+        .filter(|goal| goal.question_at.is_none());
     let Some(goal) = waiting else {
         return Ok(());
     };
@@ -485,11 +516,26 @@ pub(crate) fn parked(deps: &Deps, record: &TurnRecord) {
 /// The person answered a card or a permission of the chat: a goal that waited
 /// for it runs again. Only what it shows: the turn's end is what drives it.
 pub(crate) fn goes_on(deps: &Deps, session_id: &str) {
+    runs_unless_it_asks(deps, session_id, None);
+}
+
+/// [`goes_on`] for a message the person wrote at `written_at`, which can answer
+/// a question the agent asked in its reply.
+pub(crate) fn person_wrote(deps: &Deps, session_id: &str, written_at: i64) {
+    runs_unless_it_asks(deps, session_id, Some(written_at));
+}
+
+fn runs_unless_it_asks(deps: &Deps, session_id: &str, written_at: Option<i64>) {
     let (deps, session_id) = (deps.clone(), session_id.to_string());
     tokio::spawn(async move {
         let runs = async {
             match read(&deps, &session_id).await? {
-                Some(goal) if goal.status == GoalStatus::Waiting => {
+                // A message answers no card, and a card no question in a reply.
+                Some(goal)
+                    if goal.status == GoalStatus::Waiting
+                        && goal.question_at.is_some() == written_at.is_some()
+                        && !goal.still_asks(written_at) =>
+                {
                     run_again(&deps, &goal).await.map(|_| ())
                 }
                 _ => Ok::<_, HarnessError>(()),
