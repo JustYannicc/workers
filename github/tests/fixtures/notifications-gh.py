@@ -14,6 +14,7 @@ GH_TOKEN names a private state file, not a token:
   gone      parts of paths that GitHub does not find
   left      how many of the login's 5,000 hourly requests are left; each request
             here takes one, also one that GitHub gives for free
+`gh auth token` answers GH_TOKEN and asks GitHub nothing.
 Each request is appended to `calls`. It answers as GitHub did in December 2026:
 `since` leaves out what changed in that very second, and only `If-None-Match`
 brings a 304, also when `since` moved and leaves out nothing that was listed.
@@ -29,6 +30,10 @@ from email.utils import format_datetime
 from urllib.parse import parse_qs, urlsplit
 
 PER_PAGE = 50
+
+if sys.argv[1:3] == ['auth', 'token']:
+    print(os.environ['GH_TOKEN'])
+    sys.exit(0)
 
 
 def answer(status, headers, body):
