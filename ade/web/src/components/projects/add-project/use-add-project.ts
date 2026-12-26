@@ -24,6 +24,12 @@ import {
   repositoryNameIn,
   withoutPastedLogin,
 } from './clone-url'
+import {
+  failureTeller,
+  pageCloses,
+  pageShows,
+  reportFailure,
+} from './failure-message'
 import { hostPath, NO_FOLDERS } from './folder-listing'
 import { createNamedProject } from './new-project'
 import {
@@ -44,13 +50,6 @@ import {
   type ExistingRepository,
   useAddProjectViews,
 } from './use-add-project-views'
-
-/** The failure that is told in the corner, over a part of the page. */
-let told: string | undefined
-
-function reportError(title: string, description: string): void {
-  told = toastManager.add(stackedToast({ type: 'error', title, description }))
-}
 
 export function useAddProject(host: AddProjectHost) {
   const views = useAddProjectViews(host)
@@ -73,12 +72,8 @@ export function useAddProject(host: AddProjectHost) {
     captureView,
     currentHost,
   } = views
-  // Something else was typed, or another step came: it is about neither.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: they only say when.
-  useEffect(() => {
-    if (told !== undefined) toastManager.close(told)
-    told = undefined
-  }, [query, step])
+  useEffect(() => pageShows(step, query), [step, query])
+  useEffect(() => pageCloses, [])
   const [olderFilesLater, setOlderFilesLater] = useState(false)
   // State lags a render behind, so a repeated Enter could start a second one.
   const submitting = useRef(false)
@@ -105,11 +100,11 @@ export function useAddProject(host: AddProjectHost) {
     const typed = raw.trim()
     if (typed.length === 0) return null
     if (isUnsupportedWindowsProjectPath(typed, known.platform)) {
-      reportError(title, 'Windows-style paths are only supported on Windows.')
+      reportFailure(title, 'Windows-style paths are only supported on Windows.')
       return null
     }
     if (isExplicitRelativeProjectPath(typed) && !host.currentProjectCwd) {
-      reportError(title, 'Relative paths require an active project.')
+      reportFailure(title, 'Relative paths require an active project.')
       return null
     }
     // Without a known home folder the harness writes `~` out itself.
@@ -126,6 +121,7 @@ export function useAddProject(host: AddProjectHost) {
         return
       }
       const { open } = captureView()
+      const tell = failureTeller()
       const existing = findProjectByPath(host.projects, cwd)
       if (existing) {
         open((to) => to.openExistingProject(existing))
@@ -136,7 +132,7 @@ export function useAddProject(host: AddProjectHost) {
           const folder = await readyFolder(cwd)
           open((to) => {
             to.openFolder(folder).catch((error: unknown) =>
-              reportError('Failed to add project', projectErrorMessage(error)),
+              tell('Failed to add project', projectErrorMessage(error)),
             )
           })
           return
@@ -162,7 +158,7 @@ export function useAddProject(host: AddProjectHost) {
             }),
           )
       } catch (error) {
-        reportError('Failed to add project', projectErrorMessage(error))
+        tell('Failed to add project', projectErrorMessage(error))
       }
     })
 
@@ -237,12 +233,12 @@ export function useAddProject(host: AddProjectHost) {
       rawRepository,
     )
     if (incompleteOwnerMessage) {
-      reportError('Repository name incomplete', incompleteOwnerMessage)
+      reportFailure('Repository name incomplete', incompleteOwnerMessage)
       return
     }
     const cleaned = withoutPastedLogin(rawRepository)
     if (cleaned === null) {
-      reportError(
+      reportFailure(
         'Clone failed',
         'There is an “@” in this address where only a login has one. Paste it without the login.',
       )
@@ -258,7 +254,7 @@ export function useAddProject(host: AddProjectHost) {
     const name = repositoryNameIn(source, url, hosts)
     if (name === null) {
       const label = addProjectRemoteSourceLabel(source)
-      reportError(
+      reportFailure(
         'Repository lookup failed',
         `This is not the address of a ${label} repository. Clone it with Git URL.`,
       )
@@ -266,6 +262,7 @@ export function useAddProject(host: AddProjectHost) {
     }
 
     setIsRemoteProjectLookingUp(true)
+    const tell = failureTeller()
     const lookupGeneration = ++cloneLookupGeneration.current
     try {
       const repository = await viewRepository(source, name)
@@ -281,7 +278,7 @@ export function useAddProject(host: AddProjectHost) {
     } catch (error) {
       if (lookupGeneration !== cloneLookupGeneration.current) return
       setIsRemoteProjectLookingUp(false)
-      reportError('Repository lookup failed', projectErrorMessage(error))
+      tell('Repository lookup failed', projectErrorMessage(error))
     }
   }
 
@@ -319,6 +316,7 @@ export function useAddProject(host: AddProjectHost) {
 
   const clone = async (attempt: CloneAttempt): Promise<void> => {
     const asked = captureView()
+    const tell = failureTeller()
     const outcome = await startProjectClone(attempt)
     if (outcome.kind === 'cloning') {
       const { project } = outcome
@@ -339,7 +337,7 @@ export function useAddProject(host: AddProjectHost) {
         ? currentHost().projects.find(({ id }) => id === outcome.projectId)
         : undefined
     if (holder) asked.open((to) => to.openExistingProject(holder))
-    else reportError('Clone failed', outcome.message)
+    else tell('Clone failed', outcome.message)
   }
 
   const submitClone = (

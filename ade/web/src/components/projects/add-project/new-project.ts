@@ -16,6 +16,7 @@ import {
   settleAttempt,
 } from '@/lib/backend/project-clones'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
+import { failureTeller } from './failure-message'
 
 /** Whether it was made. */
 export async function createNamedProject(
@@ -23,18 +24,13 @@ export async function createNamedProject(
   openProject: (project: ChatProject) => void,
 ): Promise<boolean> {
   const attempt = { kind: 'new', ...input }
+  const tell = failureTeller()
   let created: Awaited<ReturnType<typeof createNewProject>>
   try {
     created = await createNewProject({ ...input, key: attemptKey(attempt) })
   } catch (error) {
     settleAttempt(attempt, error)
-    toastManager.add(
-      stackedToast({
-        type: 'error',
-        title: 'Could not create the project',
-        description: projectErrorMessage(error),
-      }),
-    )
+    tell('Could not create the project', projectErrorMessage(error))
     return false
   }
   settleAttempt(attempt)

@@ -452,12 +452,41 @@ describe('a Git URL', () => {
     for (const goOn of [goBack, () => type('~/other')]) {
       await address('acme/web')
       await press('Enter')
-      expect(toasts.close).not.toHaveBeenCalled()
+      expect(toasts.close).not.toHaveBeenCalledWith('failed')
       await goOn()
-      expect(toasts.close).toHaveBeenCalledExactlyOnceWith('failed')
+      expect(toasts.close).toHaveBeenCalledWith('failed')
       toasts.close.mockClear()
       await close()
     }
+    toasts.add.mockReset()
+  })
+
+  it('leaves a failure that comes after somebody typed on', async () => {
+    toasts.add.mockReturnValue('late')
+    let refuse = (_: unknown) => {}
+    engine.answers['harness::projects::clone'] = () =>
+      new Promise((_, no) => (refuse = no))
+    await address('acme/web')
+    await press('Enter')
+    await type('~/other')
+    refuse(refusal('ide_refused', 'Use the https address.'))
+    await settle()
+    expect(toast()).toMatchObject({ title: 'Clone failed' })
+    await type('~/others')
+    expect(toasts.close).not.toHaveBeenCalledWith('late')
+    toasts.add.mockReset()
+  })
+
+  it('tells one failure at a time', async () => {
+    toasts.add.mockReturnValueOnce('first').mockReturnValueOnce('second')
+    engine.answers['harness::projects::clone'] = () => {
+      throw refusal('ide_refused', 'Use the https address.')
+    }
+    await address('acme/web')
+    await press('Enter')
+    await press('Enter')
+    expect(toasts.close).toHaveBeenCalledWith('first')
+    expect(toasts.close).not.toHaveBeenCalledWith('second')
     toasts.add.mockReset()
   })
 

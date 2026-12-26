@@ -1936,7 +1936,8 @@ export interface ConversationsApi {
    * materialised session wins), and deliberately skips the recent-projects
    * list and the re-scope transcript notice — it is a default, not a choice.
    */
-  prefillWorkingDir: (id: string, dir: string) => void
+  /** `awaits`: the project that is being cloned to `dir`. */
+  prefillWorkingDir: (id: string, dir: string, awaits?: string) => void
   /**
    * Start a draft with no project: clears its folder and keeps the
    * last-used one from being pre-filled. Ignored once the chat has started.
@@ -4398,6 +4399,7 @@ export function useConversations(
         const next = {
           ...applyConversationMetadataPatch(c, { workingDir: dir }),
           workingDirPrefilled: undefined,
+          workingDirAwaits: undefined,
         }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
@@ -4416,10 +4418,15 @@ export function useConversations(
   )
 
   const prefillWorkingDir = useCallback(
-    (id: string, dir: string) => {
+    (id: string, dir: string, awaits?: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir, workingDirPrefilled: true }
+          ? {
+              ...c,
+              workingDir: dir,
+              workingDirPrefilled: true,
+              workingDirAwaits: awaits,
+            }
           : c,
       )
     },
