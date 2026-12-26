@@ -125,6 +125,17 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// With what storage said of the file. When it said nothing, what is known of it
+    /// stays, or the line says that nobody could look.
+    pub fn with_file(mut self, found: Option<Result<Seen, Why>>) -> Self {
+        match found {
+            Some(Ok(seen)) => self.file = Some(seen),
+            None | Some(Err(Why::Away)) => {}
+            Some(Err(why)) => self.no_file = Some(why),
+        }
+        self
+    }
+
     /// Whether a name is missing of what a call `wants`.
     pub fn lacks(&self, wants: &Wants) -> bool {
         let other = match &self.channel {
@@ -486,21 +497,16 @@ pub async fn look(
         }
     };
     let people = join_all(wants.people.iter().take(PEOPLE).cloned().map(person));
-    let file = async {
-        let (Some((file, name)), Some(files)) = (&wants.file, deps.files.get()) else {
-            return;
-        };
-        match files.look(file, name).await {
-            Ok(seen) => put(&|facts| facts.file = Some(seen.clone())),
-            // The line says that it couldn't be looked at.
-            Err(Why::Away) => {}
-            Err(why) => put(&|facts| facts.no_file = Some(why)),
-        }
-    };
-    tokio::join!(team, channel, message, people, file);
+    tokio::join!(team, channel, message, people);
     limited
         .into_inner()
         .unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// What storage says of the file a call names, if it names one.
+pub async fn look_at_file(deps: &Deps, wants: &Wants) -> Option<Result<Seen, Why>> {
+    let (file, name) = wants.file.as_ref()?;
+    Some(deps.files.get()?.look(file, name).await)
 }
 
 fn team_of(answer: &Value) -> Option<Team> {

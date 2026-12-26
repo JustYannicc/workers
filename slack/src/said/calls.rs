@@ -22,6 +22,9 @@ pub trait Asks: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'stati
 
     /// What to leave out of a call whose line is too long for a person to read.
     const SHORTER: &'static str;
+    fn shorter(&self) -> &'static str {
+        Self::SHORTER
+    }
 
     /// Why the call is refused whatever the person answers.
     fn refused(&self) -> Option<&'static str>;

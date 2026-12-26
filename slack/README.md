@@ -335,12 +335,17 @@ it can be named. Agents must not reach `storage::*` themselves.
 
 - **What a person reads** comes from the file and its note, not from the call, for example
   `upload the file "plan.pdf" (a PDF, 482.1 KB, attached 2026-12-26 13:05 UTC)`, or
-  `a picture of "example.com/pricing", 2026-12-26 13:05 UTC`. The page's host is always
-  whole, and a picture or a download without a page is refused. Of a file over 1 MiB its
-  two ends are read for that.
+  `a picture of "example.com/pricing", 2026-12-26 13:05 UTC, not shown here`. The page's
+  host is always whole, and a picture or a download without a page is refused. Where a
+  line has no room, `that page` stands for a host and a time that the file's name says.
+  Of a file over 1 MiB its two ends are read for that.
+- **When nobody could look at the file in time,** the line says so, and a yes to it sends
+  nothing: the call fails with `changed`, and the next line has the facts.
 - **Before it is sent,** the call has to come from the chat the file is of, as the harness
   says. Then all of the file is read, at most 50 MB. Its size and SHA-256 have to be the
-  call's, and its kind what the line said. Exactly these bytes are sent.
+  call's, and its kind what the line said. Exactly these bytes are sent. When all of a
+  large file is of another kind than its two ends, the call fails with `changed`, and
+  the next line says what it is.
 - **Once Slack has it,** the file is deleted from the bucket, so each send needs an
   `outgoing::put` of its own. After a failure it stays, and the same call can be made
   again.

@@ -22,6 +22,9 @@ impl Request for UploadReq {
     }
 }
 
+/// The same for a file that was handed on.
+const KEEPS_ITS_NAME: &str = "Leave out title, shorten initial_comment, or share it where the name is shorter. Its filename stays.";
+
 /// `1.2 MB`: how large a file is, as Slack shows it.
 pub fn size(bytes: usize) -> String {
     let tenths = |unit: usize| {
@@ -44,6 +47,12 @@ impl UploadReq {
 
 impl Asks for UploadReq {
     const SHORTER: &'static str = "Shorten the file's name, or leave out title or initial_comment.";
+    fn shorter(&self) -> &'static str {
+        match self.file {
+            Some(_) => KEEPS_ITS_NAME,
+            None => Self::SHORTER,
+        }
+    }
     fn refused(&self) -> Option<&'static str> {
         match self.given() {
             Ok(Given::Handed(file)) => {
@@ -190,6 +199,23 @@ mod tests {
         );
         let pdf = line(b"%PDF-1.7");
         assert!(pdf.contains(r#""plan.pdf" (a PDF, 8 bytes),"#), "{pdf}");
+    }
+
+    #[test]
+    fn what_makes_a_line_shorter_works_for_a_file_that_was_handed_on() {
+        let file = json!({ "key": "k", "sha256": "s", "size": 1 });
+        let call = json!({ "filename": "a", "file": file });
+        let shorter = |call| serde_json::from_value::<UploadReq>(call).unwrap().shorter();
+        assert_eq!(shorter(call), KEEPS_ITS_NAME);
+        assert!(!KEEPS_ITS_NAME.contains("Shorten the file's name"));
+        let here = shorter(json!({ "filename": "a", "content": "x" }));
+        assert_eq!(here, UploadReq::SHORTER);
+        for shorter in [KEEPS_ITS_NAME, UploadReq::SHORTER] {
+            let line = format!(
+                "Slack: slack::files::upload. Its line is 100 characters too long for a person to read. {shorter} It is refused, whatever you answer."
+            );
+            assert!(line.chars().count() <= 256, "{line}");
+        }
     }
 
     #[test]
