@@ -948,7 +948,10 @@ speech:
   reload. The engine still expands environment references across the
   deployment, so remove any unresolved ones.
 
-  1. Pause speech traffic and stop the old worker before each switch.
+  1. A version without a [country and a summary](#the-country-of-the-voice)
+     does not start while they are set. Before going back to one, note
+     them and clear them while Voice still runs. Then, before each switch,
+     pause speech traffic and stop the old worker.
      Back up the raw deployment and its actual speech entries before
      upgrading or rolling back. Verify ownership first if a preview
      deployment shared an ID with a speech entry. A deployment cannot
@@ -964,9 +967,7 @@ speech:
   3. Before starting a preview again, restore or reconcile the settings
      in the entry it reads and check compatibility with that build.
      Before starting a version that predates presets, verify the separate
-     backup and remove inline `speech` from the deployment. Clear a
-     [country and a summary](#the-country-of-the-voice) before a version
-     without them.
+     backup and remove inline `speech` from the deployment.
   4. On the next upgrade, reconcile any edits made during rollback with
      the hashed record. An existing record takes precedence even if the
      preview or inline settings changed. Start only the intended worker
