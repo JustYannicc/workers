@@ -125,10 +125,11 @@ pub struct ConfigStatus {
     /// The worker whose describe calls count: the approval gate, by the name the engine
     /// gives for it (`--described-for`).
     pub described_for: String,
-    /// How many lines that worker has asked for since this one started. 0 although
-    /// somebody was asked: the approval gate has another name than `described_for`.
+    /// How many lines that worker has asked for since this one started, also those that
+    /// came too late or refused the call. 0 although somebody was asked: the approval
+    /// gate has another name than `described_for`, or asks for no lines.
     pub lines_counted: u64,
-    /// Since when none has been counted: the last one, or else the start of this worker.
+    /// Since when it has asked for none: the last one, or else the start of this worker.
     pub none_counted_since: String,
 }
 

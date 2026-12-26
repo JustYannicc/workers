@@ -179,13 +179,13 @@
         ]
       },
       "lines_counted": {
-        "description": "How many lines that worker has asked for since this one started. 0 although somebody was asked: the approval gate has another name than `described_for`.",
+        "description": "How many lines that worker has asked for since this one started, also those that came too late or refused the call. 0 although somebody was asked: the approval gate has another name than `described_for`, or asks for no lines.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
       },
       "none_counted_since": {
-        "description": "Since when none has been counted: the last one, or else the start of this worker.",
+        "description": "Since when it has asked for none: the last one, or else the start of this worker.",
         "type": "string"
       },
       "ok": {
