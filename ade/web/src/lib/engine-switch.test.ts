@@ -10,6 +10,7 @@ import {
   __setReloadForTests,
   cancelSwitch,
   checkEngine,
+  confirmSwitch,
   ENGINE_RELOAD_STUCK_MS,
   ENGINE_SWITCH_SETTLE_MS,
   finishSwitch,
@@ -22,11 +23,18 @@ import {
   activeEngineId,
   changeEngine,
   engineChoices,
+  forgetYes,
   HOME_ENGINE_ID,
   loadSavedEngines,
+  mayOpen,
   pinRawStores,
+  type SavedEngine,
+  sayYes,
+  setActiveEngine,
+  shownAddress,
   takeArriving,
   upsertSavedEngine,
+  waitingEngineId,
 } from './engines'
 
 type Behaviour = {
@@ -385,6 +393,143 @@ describe('switching engines', () => {
   })
 })
 
+describe('an engine that is opened for the first time', () => {
+  const away = { ...engine, url: 'ws://10.0.0.2:49134/alice?room=1' }
+  const choice = () => {
+    const found = engineChoices().find((c) => c.id === away.id)
+    if (!found) throw new Error('missing engine')
+    return found
+  }
+  beforeEach(() => {
+    __setReloadForTests(vi.fn())
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+    })
+    upsertSavedEngine(away)
+  })
+
+  it('is asked about before anything is sent to it', async () => {
+    await switchEngine(choice())
+    const state = getSwitchState()
+    expect(state.phase).toBe('asking')
+    // The whole address: the yes is for exactly this one.
+    expect(
+      state.phase === 'asking' &&
+        state.target.saved &&
+        shownAddress(state.target.saved),
+    ).toBe('ws://10.0.0.2:49134/alice?room=1')
+    expect(opened).toHaveLength(0)
+    cancelSwitch()
+    expect(getSwitchState().phase).toBe('idle')
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    await switchEngine(choice())
+    expect(getSwitchState().phase).toBe('asking')
+  })
+
+  it('opens after a yes, and is not asked about again', async () => {
+    await switchEngine(choice())
+    confirmSwitch()
+    await vi.waitFor(() => expect(getSwitchState().phase).toBe('connected'))
+    expect(activeEngineId()).toBe(away.id)
+    __resetSwitchForTests()
+    // A new token is no other address.
+    upsertSavedEngine({ ...away, token: 'n3w' })
+    await switchEngine(choice())
+    expect(getSwitchState().phase).toBe('connected')
+  })
+
+  it.each([
+    ['another path', 'ws://10.0.0.2:49134/bob?room=1'],
+    ['another query', 'ws://10.0.0.2:49134/alice?room=2'],
+    ['another scheme', 'wss://10.0.0.2:49134/alice?room=1'],
+  ])('asks again for %s', async (_what, url) => {
+    sayYes(away)
+    expect(mayOpen(away)).toBe(true)
+    upsertSavedEngine({ ...away, url })
+    await switchEngine(choice())
+    expect(getSwitchState().phase).toBe('asking')
+  })
+
+  it('asks anew when the address changed under the question', async () => {
+    await switchEngine(choice())
+    upsertSavedEngine({ ...away, url: 'ws://10.0.0.9:49134' })
+    confirmSwitch()
+    expect(getSwitchState()).toMatchObject({
+      phase: 'asking',
+      target: { address: '10.0.0.9:49134' },
+    })
+    expect(opened).toHaveLength(0)
+  })
+
+  it('asks about one from before the question, but moves no tab off it', async () => {
+    forgetYes(away.id)
+    setActiveEngine(away.id)
+    expect(activeEngineId()).toBe(away.id)
+    await switchEngine(choice())
+    expect(getSwitchState().phase).toBe('asking')
+    // Its address becomes another one: from then on it waits for a yes.
+    upsertSavedEngine({ ...away, url: 'ws://10.0.0.9:1' })
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(waitingEngineId()).toBe(away.id)
+  })
+
+  it('puts a removed engine back with its answer and its place', async () => {
+    const last = { ...away, id: 'last', url: 'ws://127.0.0.1:3' }
+    upsertSavedEngine(last)
+    forgetYes(away.id)
+    await switchEngine(engineChoices()[0], { removing: away.id })
+    expect(loadSavedEngines().map((e) => e.id)).toEqual(['last'])
+    stayAfterSwitch()
+    expect(loadSavedEngines().map((e) => e.id)).toEqual([away.id, 'last'])
+    // From before the question, and still so: a tab on it stays.
+    setActiveEngine(away.id)
+    expect(activeEngineId()).toBe(away.id)
+  })
+
+  it('asks in a new tab too, when the default waits for a yes', () => {
+    localStorage.setItem('iii-engine-active', away.id)
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(waitingEngineId()).toBe(away.id)
+  })
+
+  it('asks one new tab about the default, not every one after a no', async () => {
+    localStorage.setItem('iii-engine-active', away.id)
+    await switchEngine(choice())
+    cancelSwitch()
+    expect(localStorage.getItem('iii-engine-active')).toBeNull()
+    expect(waitingEngineId()).toBeNull()
+  })
+
+  it('takes a no about one from before the question for new tabs too', async () => {
+    forgetYes(away.id)
+    localStorage.setItem('iii-engine-active', away.id)
+    await switchEngine(choice())
+    cancelSwitch()
+    expect(localStorage.getItem('iii-engine-active')).toBeNull()
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+  })
+
+  it('keeps a no when an older ADE writes the list', () => {
+    setActiveEngine(away.id)
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    const { engines } = JSON.parse(localStorage.getItem('iii-engines') ?? '')
+    localStorage.setItem(
+      'iii-engines',
+      JSON.stringify({
+        engines: engines.map(({ id, name, url, addedAt }: SavedEngine) => ({
+          id,
+          name,
+          url,
+          addedAt,
+        })),
+      }),
+    )
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    sayYes(away)
+    expect(activeEngineId()).toBe(away.id)
+  })
+})
+
 describe('switching to an iii Cloud computer', () => {
   const computer = {
     id: 'engine-computer',
@@ -406,10 +551,23 @@ describe('switching to an iii Cloud computer', () => {
   })
   const choice = () => {
     upsertSavedEngine(computer)
+    sayYes(computer)
     const found = engineChoices().find((c) => c.id === computer.id)
     if (!found) throw new Error('no choice')
     return found
   }
+
+  it('asks before a computer is opened for the first time', async () => {
+    const read = vi.fn(async () => at('running'))
+    __setCloudForTests({ computer: read })
+    upsertSavedEngine(computer)
+    const found = engineChoices().find((c) => c.id === computer.id)
+    if (!found) throw new Error('no choice')
+    await switchEngine(found)
+    expect(getSwitchState().phase).toBe('asking')
+    expect(read).not.toHaveBeenCalled()
+    expect(opened).toHaveLength(0)
+  })
 
   it('says a stopped computer is stopped and offers to start it', async () => {
     __setEngineCheckDepsForTests({

@@ -26,15 +26,20 @@ import { editedElsewhere } from './edit-engine'
 import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
 import {
   type EngineChoice,
+  engineChoice,
   engineSocketUrl,
   HOME_ENGINE_ID,
   loadSavedEngines,
   markArriving,
+  mayOpen,
   mixedContentError,
   NOT_SAVED,
   rememberChoice,
   removeSavedEngine,
+  restoreSavedEngine,
   type SavedEngine,
+  sayNo,
+  sayYes,
   setActiveEngine,
   takeArriving,
   upsertSavedEngine,
@@ -247,6 +252,12 @@ export async function checkEngine(
 
 export type SwitchState =
   | { phase: 'idle' }
+  /** Not opened before: the person says yes or no first. */
+  | {
+      phase: 'asking'
+      target: EngineChoice
+      options: { start?: boolean; removing?: string }
+    }
   | { phase: 'checking'; target: EngineChoice }
   /** An iii Cloud computer on its way up. */
   | { phase: 'starting'; target: EngineChoice }
@@ -301,9 +312,27 @@ let undoConnected: (() => void) | null = null
 /** Load the page on the engine that was checked, if it still is that one. */
 let finishConnected: (() => void) | null = null
 
-/** Leave a failed switch, or stop waiting for a computer to start. */
+/** Yes to the question of a switch: remember it, and go on. */
+export function confirmSwitch(): void {
+  if (state.phase !== 'asking') return
+  const { target, options } = state
+  const now = loadSavedEngines().find((e) => e.id === target.id)
+  // The yes is for the address that was shown. Another one is asked for anew.
+  if (now && now.url === target.saved?.url && !sayYes(now)) {
+    set({ phase: 'failed', target, message: NOT_SAVED })
+    return
+  }
+  void switchEngine(target, options)
+}
+
+/** Leave a failed switch or a question, or stop waiting for a computer to start. */
 export function cancelSwitch(): void {
-  if (state.phase === 'failed' || state.phase === 'starting') {
+  if (state.phase === 'asking') sayNo(state.target.id)
+  if (
+    state.phase === 'failed' ||
+    state.phase === 'starting' ||
+    state.phase === 'asking'
+  ) {
     operation++
     set({ phase: 'idle' })
   }
@@ -479,6 +508,9 @@ function changedMeanwhile(
  * computer must be running first; `start` starts a stopped one. `removing`
  * is the saved engine this tab is on and is leaving for good: it is dropped
  * only once the switch succeeds, so a failed one leaves it in place.
+ *
+ * One that isn't on this machine is asked about before it is opened for the
+ * first time (`confirmSwitch`, `cancelSwitch`).
  */
 export async function switchEngine(
   target: EngineChoice,
@@ -511,6 +543,15 @@ export async function switchEngine(
       fail(problem)
       return
     }
+  }
+  if (saved && !mayOpen(saved)) {
+    // Its address as it is saved now, not as the caller knew it.
+    set({
+      phase: 'asking',
+      target: engineChoice(saved),
+      options: { start, removing },
+    })
+    return
   }
   if (saved?.cloud) {
     const blocked = await computerReady(target, saved.cloud, start, live)
@@ -557,16 +598,15 @@ export async function switchEngine(
     )
     return
   }
-  const dropped = removing
-    ? loadSavedEngines().find((e) => e.id === removing)
-    : undefined
+  const place = loadSavedEngines().findIndex((e) => e.id === removing)
+  const dropped = loadSavedEngines()[place]
   if (dropped && !removeSavedEngine(dropped.id)) {
     takeBack(target.id)
     fail(NOT_SAVED)
     return
   }
   undoConnected = () => {
-    if (dropped) upsertSavedEngine(dropped)
+    if (dropped) restoreSavedEngine(dropped, place)
     takeBack(target.id)
     takeArriving()
   }

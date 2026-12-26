@@ -26,6 +26,11 @@
   edited without removing it, so its open chat and pins stay; a saved token is only used for the
   address it was entered for. The page checks an engine when it opens, when you come back to the
   window, when one is new or edited and on "Try again", never on a timer. The header's menu leads there with "Manage engines".
+- **Adding an engine leaves you where you are.** "Add" checks it and keeps it in the list, "Add and
+  open" goes there. An address pasted with its token fills both fields, and one you have already is
+  offered to open. Before a tab moves to an engine that isn't at this machine's own address for the
+  first time you are asked, with the whole address, and again when that changes. An engine saved
+  earlier is asked about the next time you switch to it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

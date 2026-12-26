@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
   PanelDialogContent,
   PanelDialogDescription,
@@ -8,18 +9,26 @@ import {
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
 import { getDefaultBackend } from '@/lib/backend'
-import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
+import {
+  bootEngineId,
+  forgetEngineStorage,
+  takeWaitingEngine,
+} from '@/lib/engine-storage'
 import {
   cancelSwitch,
+  confirmSwitch,
   finishSwitch,
+  getSwitchState,
   stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
 } from '@/lib/engine-switch'
 import {
   type EngineChoice,
+  engineChoices,
   HOME_ENGINE_ID,
   removeSavedEngine,
+  shownAddress,
   takeArriving,
 } from '@/lib/engines'
 import { getIiiClient } from '@/lib/iii-client'
@@ -161,8 +170,54 @@ export function EngineHost({
         onClose={engineUi.closeRemove}
         onRemoved={(engine) => forgetEngine(engine, choices)}
       />
+      <OpenEngineQuestion />
       <EngineSwitchOverlay />
     </>
+  )
+}
+
+/** The question before an engine is opened at an address for the first time. */
+function OpenEngineQuestion() {
+  const state = useEngineSwitch()
+  const target = state.phase === 'asking' ? state.target : null
+  // Stays readable while the dialog closes.
+  const [shown, setShown] = useState(target)
+  if (target && target !== shown) setShown(target)
+
+  // This tab was on an engine that got another address: it waits on home.
+  useEffect(() => {
+    const id = takeWaitingEngine()
+    const choice = engineChoices().find((c) => c.id === id)
+    if (choice) void switchEngine(choice)
+  }, [])
+
+  return (
+    <ConfirmDialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        const now = getSwitchState()
+        // A yes has moved on by the time the dialog closes, or asks again
+        // about an address that changed under the question.
+        if (!open && now.phase === 'asking' && now.target === target) {
+          cancelSwitch()
+        }
+      }}
+      title={`Open ${shown?.name ?? 'this engine'}?`}
+      description={
+        <>
+          <span
+            dir="ltr"
+            className="my-3 block text-lg font-medium text-foreground wrap-anywhere"
+          >
+            {shown?.saved ? shownAddress(shown.saved) : null}
+          </span>
+          This tab moves to the engine at this address. Continue only if you
+          trust it.
+        </>
+      }
+      confirmLabel="Open"
+      onConfirm={confirmSwitch}
+    />
   )
 }
 
@@ -175,6 +230,8 @@ function EngineSwitchOverlay() {
   const state = useEngineSwitch()
   const arriving = useArriving()
 
+  // The question is a dialog of its own, and nothing may cover it.
+  if (state.phase === 'asking') return null
   if (state.phase === 'checking') {
     return (
       <EngineOverlayCard

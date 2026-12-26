@@ -7,7 +7,12 @@ import {
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
-import { changeEngine, type EngineChoice, NOT_SAVED } from '@/lib/engines'
+import {
+  changeEngine,
+  ENGINE_NAME_MAX,
+  type EngineChoice,
+  NOT_SAVED,
+} from '@/lib/engines'
 import { EngineField } from './EngineField'
 
 /*
@@ -16,8 +21,6 @@ import { EngineField } from './EngineField'
  * machine keeps its name; an engine has none, so this browser does.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
-
-const NAME_MAX = 64
 
 /** Unmounts when closed, so each opening starts from the current name. */
 function RenameForm({
@@ -57,7 +60,7 @@ function RenameForm({
           <Input
             id="engine-rename"
             autoComplete="off"
-            maxLength={NAME_MAX}
+            maxLength={ENGINE_NAME_MAX}
             value={name}
             aria-describedby="engine-rename-hint"
             onChange={(event) => setName(event.target.value)}
