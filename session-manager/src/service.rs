@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
+use crate::brief::{self, ResultBrief};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -1825,6 +1826,7 @@ impl SessionService {
             }
 
             let elide_images = !req.include_image_data.unwrap_or(true);
+            let briefs = req.brief_results.clone().unwrap_or_default();
             let page_start = blocks.get(start).map_or(0, |b| b.start);
             let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
             let page = if start < end {
@@ -1858,7 +1860,8 @@ impl SessionService {
                     _ => vec![true; run.len()],
                 };
                 for (entry, keep) in run.iter().zip(kept) {
-                    messages.push(tail_item(entry, !keep, elide_images));
+                    let brief = keep.then(|| brief::of(entry, &briefs)).flatten();
+                    messages.push(tail_item(entry, !keep, elide_images, brief));
                 }
             }
             return Ok(MessagesTailResponse {
@@ -1962,9 +1965,10 @@ impl SessionService {
         let Some(page) = self.read_page(&req.session_id, &wanted).await? else {
             return Ok(None);
         };
+        let briefs = req.brief_results.as_deref().unwrap_or_default();
         let messages: Vec<TailItem> = page
             .iter()
-            .map(|entry| tail_item(entry, false, elide_images))
+            .map(|entry| tail_item(entry, false, elide_images, brief::of(entry, briefs)))
             .collect();
         let next_cursor = if end < selected.len() {
             messages.last().map(|m| {
@@ -2439,8 +2443,14 @@ fn active_path<'a, T: PathNode>(
 /// strips the heavy parts of a message inside a collapsed run (see
 /// `pagination::elide_message`); the flag on the wire tells the reader the
 /// entry is a placeholder to fetch later, never a message that was that
-/// small.
-fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem {
+/// small. A `brief` stands in for what it is made of.
+fn tail_item(
+    entry: &SessionEntry,
+    elide: bool,
+    elide_images: bool,
+    brief: Option<ResultBrief>,
+) -> TailItem {
+    let elide = elide || brief.is_some();
     match entry {
         SessionEntry::Message {
             id,
@@ -2461,6 +2471,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 custom: None,
                 origin: origin.clone(),
                 elided: elide.then_some(true),
+                brief,
             }
         }
         SessionEntry::Custom {
@@ -2477,6 +2488,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
             }),
             origin: None,
             elided: None,
+            brief: None,
         },
     }
 }
@@ -3108,6 +3120,85 @@ mod tests {
         );
         assert_eq!(a1.message.as_ref().unwrap().content().len(), 2);
         assert!(store.update.lock().unwrap().is_none(), "the update ran");
+    }
+
+    /// The last step of a run came whole, however long; an opened run too.
+    #[tokio::test]
+    async fn long_results_come_as_briefs_to_who_asks_for_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let (created, _) = service
+            .create(serde_json::from_value(serde_json::json!({ "title": "briefs" })).unwrap())
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let output = format!("Compiling\n{}Finished", "a line\n".repeat(1_000));
+        let call = serde_json::json!({ "role": "assistant", "stop_reason": "function_call",
+            "model": "m", "provider": "p", "timestamp": 1,
+            "content": [
+                { "type": "function_call", "id": "c1", "function_id": "shell::exec", "arguments": {} },
+                { "type": "function_call", "id": "c2", "function_id": "web::fetch", "arguments": {} }] });
+        let result = |call_id: &str, function_id: &str| {
+            serde_json::json!({ "role": "function_result", "function_call_id": call_id,
+                "function_id": function_id, "timestamp": 1, "details": { "exit_code": 0 },
+                "content": [{ "type": "text", "text": output }] })
+        };
+        let mut parent = None;
+        for (id, message) in [
+            ("e_a", call),
+            ("e_1", result("c1", "shell::exec")),
+            ("e_2", result("c2", "web::fetch")),
+        ] {
+            let entry: SessionEntry = serde_json::from_value(serde_json::json!({
+                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                "revision": 0, "message": message
+            }))
+            .expect("entry");
+            store.put_entry(&sid, &entry).await.expect("put");
+            parent = Some(id);
+        }
+        store.set_active_leaf(&sid, "e_2").await.expect("leaf");
+
+        let ask = |more: serde_json::Value| {
+            let mut request = serde_json::json!({ "session_id": sid });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            request
+        };
+        let briefs = serde_json::json!({ "brief_results": ["shell::exec"] });
+        let tail = |more| service.messages_tail(serde_json::from_value(ask(more)).unwrap());
+        let whole = tail(serde_json::json!({})).await.expect("tail").messages;
+        assert!(
+            whole
+                .iter()
+                .all(|item| item.elided.is_none() && item.brief.is_none())
+        );
+
+        let page = tail(briefs.clone()).await.expect("tail").messages;
+        let mut span = briefs;
+        span["entry_ids"] = serde_json::json!(["e_a", "e_1", "e_2"]);
+        let range = service
+            .messages_range(serde_json::from_value(ask(span)).unwrap())
+            .await
+            .expect("range")
+            .messages;
+        for items in [&page, &range] {
+            let [asked, shell, web] = items.as_slice() else {
+                panic!("three entries: {items:?}");
+            };
+            assert_eq!(asked.elided, None);
+            assert_eq!(shell.elided, Some(true));
+            assert!(shell.message.as_ref().unwrap().content().is_empty());
+            let brief = shell.brief.as_ref().expect("a brief");
+            assert_eq!(brief.content[0]["text"], "Compiling\n…\nFinished");
+            assert_eq!(brief.details["exit_code"], 0);
+            // Nobody said its row can live with a brief.
+            assert_eq!(web.message, whole[2].message);
+            assert!(web.elided.is_none() && web.brief.is_none());
+        }
     }
 
     #[test]

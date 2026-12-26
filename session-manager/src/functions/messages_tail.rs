@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Deps;
+use crate::brief::ResultBrief;
 use crate::error::SessionError;
 use crate::types::{AgentMessage, CustomPayload};
 
@@ -38,6 +39,9 @@ pub struct MessagesTailRequest {
     /// Default true. When false, `image` blocks that carry an
     /// `attachment_id` come back with `data: ""` (as `session::messages`).
     pub include_image_data: Option<bool>,
+    /// Functions whose long results may come as a `brief` (see the item's
+    /// field) instead of whole. Omitted: every result as it is.
+    pub brief_results: Option<Vec<String>>,
 }
 
 /// One item of the page: exactly one of `message` / `custom`. Same fields as
@@ -61,6 +65,10 @@ pub struct TailItem {
     /// `session::messages-range` returns the whole entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elided: Option<bool>,
+    /// With `elided`, on a result asked for with `brief_results` that is long
+    /// (over 2 kB) and did not fail: what a one-line view of it needs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<ResultBrief>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
