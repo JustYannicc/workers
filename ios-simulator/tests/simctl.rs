@@ -15,9 +15,13 @@ use ios_simulator::events::{Events, ON_DEVICE_CHANGED_FN};
 use ios_simulator::sim::Sim;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinHandle;
 
 mod support;
 use support::engine;
+
+/// Longer than anything here takes, also on a slow machine.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// `set/<udid>` holds a simulator's state. `refuse` makes the next boot fail
 /// with its text; `xcode-first` lets Xcode boot it a moment before; `keep` makes
@@ -95,7 +99,7 @@ impl Mac {
         };
         let bridges = Bridges::new(events.clone());
         let sim = Sim::new(config.into_shared(), dir.clone(), bridges, events);
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(PATIENCE, async {
             while !iii.is_observed(ON_DEVICE_CHANGED_FN) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -133,20 +137,53 @@ impl Mac {
         dir
     }
 
-    /// Whether the next boot anybody observes asks for a preview.
-    async fn next_boot_has_a_preview(&mut self) -> bool {
-        tokio::time::timeout(Duration::from_secs(10), async {
+    /// What the worker tells the next time `udid` is in `state`.
+    async fn told(&mut self, udid: &str, state: &str) -> Value {
+        let event = async {
             loop {
-                let frame = self.captured.recv().await.unwrap();
+                let mut frame = self.captured.recv().await.unwrap();
+                let event = &frame["data"];
                 if frame["function_id"] == ON_DEVICE_CHANGED_FN
-                    && frame["data"]["state"] == "Booted"
+                    && event["udid"] == udid
+                    && event["state"] == state
                 {
-                    break frame["data"]["preview"].as_bool().unwrap();
+                    break frame["data"].take();
                 }
             }
-        })
-        .await
-        .expect("a boot is told")
+        };
+        tokio::time::timeout(PATIENCE, event)
+            .await
+            .unwrap_or_else(|_| panic!("nobody told that {udid} is {state}"))
+    }
+
+    /// Something outside this worker, such as Xcode, changes a simulator. Comes
+    /// back once the worker has seen it, with what it told.
+    async fn outside(&mut self, udid: &str, state: &str) -> Value {
+        fs::write(self.dir.join("set").join(udid), state).unwrap();
+        self.told(udid, state).await
+    }
+
+    /// Watch the simulators. The first look only records what is there, so this
+    /// changes one until the worker tells of it.
+    async fn watch(&mut self) -> JoinHandle<()> {
+        let watching = tokio::spawn(self.sim.clone().watch_loop());
+        let udid = "CCCCCCCC-0000-4000-8000-000000000000";
+        let changes = async {
+            for state in ["Creating", "Shutdown"].iter().cycle() {
+                fs::write(self.dir.join("set").join(udid), state).unwrap();
+                let told = self.told(udid, state);
+                if tokio::time::timeout(Duration::from_secs(3), told)
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, changes)
+            .await
+            .expect("the worker watches");
+        watching
     }
 
     async fn end(self) {
@@ -201,34 +238,26 @@ async fn a_boot_that_was_not_the_pages_hides_no_later_one() {
     LazyLock::force(&FOLDER);
     let mut mac = Mac::new(0).await;
     let udid = mac.create().await.unwrap();
-    let device = mac.dir.join("set").join(&udid);
-    let watching = tokio::spawn(mac.sim.clone().watch_loop());
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let watching = mac.watch().await;
 
     // The page shows the simulator it boots.
     assert_eq!(mac.boot(&udid, false).await.unwrap(), "Booted");
-    assert!(!mac.next_boot_has_a_preview().await);
+    assert_eq!(mac.told(&udid, "Booted").await["preview"], false);
 
     // Its next boot fails; then somebody boots it in Xcode.
-    let shut_down = async || {
-        fs::write(&device, "Shutdown").unwrap();
-        tokio::time::sleep(Duration::from_millis(2500)).await;
-    };
-    shut_down().await;
+    mac.outside(&udid, "Shutdown").await;
     fs::write(mac.dir.join("refuse"), "no room for it").unwrap();
     assert_eq!(mac.boot(&udid, false).await.unwrap_err(), "no room for it");
-    fs::write(&device, "Booted").unwrap();
-    assert!(mac.next_boot_has_a_preview().await);
+    assert_eq!(mac.outside(&udid, "Booted").await["preview"], true);
 
     // Xcode boots it a moment before the page: whoever that one belongs to,
     // it leaves nothing for the one after.
-    shut_down().await;
+    mac.outside(&udid, "Shutdown").await;
     fs::write(mac.dir.join("xcode-first"), "").unwrap();
     assert_eq!(mac.boot(&udid, false).await.unwrap(), "Booted");
-    mac.next_boot_has_a_preview().await;
-    shut_down().await;
-    fs::write(&device, "Booted").unwrap();
-    assert!(mac.next_boot_has_a_preview().await);
+    mac.told(&udid, "Booted").await;
+    mac.outside(&udid, "Shutdown").await;
+    assert_eq!(mac.outside(&udid, "Booted").await["preview"], true);
 
     watching.abort();
     mac.end().await;
