@@ -60,7 +60,8 @@ impl Model {
 }
 
 /// Every model a person can choose, in Codex's order. One that this worker
-/// can't read is left out, not the list.
+/// can't read is left out, not the list. An answer without a list is an
+/// error: it says nothing about which models there are.
 pub async fn list(peer: &Peer) -> Result<Vec<Model>, PeerError> {
     let mut models = Vec::new();
     let mut cursor = Value::Null;
@@ -70,11 +71,14 @@ pub async fn list(peer: &Peer) -> Result<Vec<Model>, PeerError> {
             cursor => json!({"cursor": cursor}),
         };
         let mut page = peer.request("model/list", params, LIST_LIMIT).await?;
-        // `get_mut`: an answer that is no object has no pages, and is no panic.
+        // `get_mut`: an answer that is no object is no panic.
         let mut take = |key: &str| page.get_mut(key).map(Value::take).unwrap_or_default();
-        if let Value::Array(rows) = take("data") {
-            models.extend(rows.into_iter().filter_map(model));
-        }
+        let Value::Array(rows) = take("data") else {
+            return Err(PeerError::Unreadable {
+                method: "model/list".into(),
+            });
+        };
+        models.extend(rows.into_iter().filter_map(model));
         let next = take("nextCursor");
         if next.is_null() || next == cursor {
             break;
@@ -106,10 +110,10 @@ pub(super) mod tests {
         serde_json::from_str(text).unwrap()
     }
 
-    /// The models read from `pages`, and the cursor each page was asked with.
-    async fn listed(pages: Vec<Value>) -> (Vec<Model>, Vec<Value>) {
+    /// What `pages` were read as, and the cursor each page was asked with.
+    async fn answered(pages: Vec<Value>) -> (Result<Vec<Model>, PeerError>, Vec<Value>) {
         let (peer, _events, mut codex) = connect(MAX_LINE_BYTES);
-        let (models, cursors) = tokio::join!(list(&peer), async {
+        tokio::join!(list(&peer), async {
             let mut cursors = Vec::new();
             for page in pages {
                 let asked = codex.next().await;
@@ -118,7 +122,11 @@ pub(super) mod tests {
                 codex.send(json!({"id": asked["id"], "result": page})).await;
             }
             cursors
-        });
+        })
+    }
+
+    async fn listed(pages: Vec<Value>) -> (Vec<Model>, Vec<Value>) {
+        let (models, cursors) = answered(pages).await;
         (models.unwrap(), cursors)
     }
 
@@ -167,8 +175,26 @@ pub(super) mod tests {
         let names: Vec<&str> = models.iter().map(|m| m.model.as_str()).collect();
         assert_eq!(names, ["a", "b"]);
         assert!(models[0].efforts.is_empty() && !models[0].takes_images());
-        for odd in [json!("no"), json!([1]), json!(7), Value::Null] {
-            assert!(listed(vec![odd]).await.0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_list_is_an_error_also_on_a_later_page() {
+        let unreadable = PeerError::Unreadable {
+            method: "model/list".into(),
+        };
+        let odd = [
+            json!("no"),
+            json!([1]),
+            json!(7),
+            Value::Null,
+            json!({"data": 1}),
+        ];
+        for odd in odd {
+            let first = json!({"data": [], "nextCursor": "more"});
+            for pages in [vec![odd.clone()], vec![first, odd]] {
+                assert_eq!(answered(pages).await.0, Err(unreadable.clone()));
+            }
         }
+        assert_eq!(answered(vec![json!({"data": []})]).await.0, Ok(vec![]));
     }
 }

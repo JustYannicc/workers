@@ -48,6 +48,8 @@ pub enum PeerError {
     /// No answer in time. Codex may have acted on the request all the same,
     /// so it is never sent again.
     Unanswered { method: String },
+    /// An answer in a form this worker doesn't know.
+    Unreadable { method: String },
     /// The connection is gone.
     Closed,
 }
@@ -57,6 +59,12 @@ impl std::fmt::Display for PeerError {
         match self {
             Self::Refused { message, .. } => f.write_str(message),
             Self::Unanswered { method } => write!(f, "Codex did not answer {method} in time"),
+            Self::Unreadable { method } => {
+                write!(
+                    f,
+                    "Codex answered {method} in a form this worker doesn't know"
+                )
+            }
             Self::Closed => f.write_str("Codex closed the connection"),
         }
     }
