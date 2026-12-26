@@ -1076,6 +1076,10 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
+        // A side chat's own card: its call is held here.
+        Some(crate::side_chat::consult::judge::DELIVER_TO) => {
+            crate::side_chat::consult::judge::answered(deps, &entry).await
+        }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -1726,18 +1730,35 @@ fn was_open(entry: &Entry, sent_at: i64) -> bool {
 /// message as the answer, unless the message is the answer to the card of an
 /// agent that kept working. That agent may be told something else meanwhile, so
 /// its card closes only on a message with a line for each question, as the apps
-/// send an answer; of two such cards, on the one whose options the message names.
+/// send an answer. Such a message closes one card: the one whose options it
+/// names, else the one with the most questions. When two fit alike, all stay
+/// open for `harness::ask::answer`, which says which one it means.
 fn message_answers(open: &[&Entry], entry: &Entry, text: &str) -> bool {
-    if is_card_answer(entry, text) {
-        return true;
+    let any_named = open.iter().any(|card| is_card_answer(card, text));
+    let about_working = open
+        .iter()
+        .any(|card| card.keep_working && has_answer_lines(card, text));
+    if !about_working {
+        return if has_answer_lines(entry, text) {
+            is_card_answer(entry, text) || !any_named
+        } else {
+            !entry.keep_working
+        };
     }
-    if has_answer_lines(entry, text) {
-        return !open.iter().any(|other| is_card_answer(other, text));
-    }
-    !entry.keep_working
-        && !open
-            .iter()
-            .any(|other| other.keep_working && has_answer_lines(other, text))
+    let mut fits: Vec<&Entry> = open
+        .iter()
+        .copied()
+        .filter(|card| {
+            if any_named {
+                is_card_answer(card, text)
+            } else {
+                has_answer_lines(card, text)
+            }
+        })
+        .collect();
+    let most = fits.iter().map(|card| card.questions.len()).max();
+    fits.retain(|card| Some(card.questions.len()) == most);
+    matches!(fits[..], [only] if only.question_id == entry.question_id)
 }
 
 /// Whether `text` holds a `Header: ` line for each question of `entry`, in
@@ -2333,18 +2354,25 @@ async fn heal_session(
         Err(error) => return (settled, failed.or(Some(error))),
     };
     // The message a card was answered with keeps its header lines, so it is held
-    // against the closed cards too, all but the dismissed. By no time stamp: a
-    // message's own can be a client's, or that of an edit.
-    let told: Vec<&Entry> = cards
-        .iter()
-        .filter(|card| {
-            card.outcome != Some(Outcome::Dismissed)
-                && !records.iter().any(|r| {
+    // against the closed cards too. By no time stamp: a message's own can be a
+    // client's, or that of an edit. Only a dismissed card, which no message
+    // answered, has to have been open then: one that fitted two cards alike
+    // stays without an answer when one of them is dismissed afterwards.
+    let told_at = |sent_at: i64| -> Vec<&Entry> {
+        cards
+            .iter()
+            .filter(|card| {
+                let dismissed = records.iter().find(|r| {
                     r.question_id == card.question_id
                         && r.outcome == crate::ask_settlement::AskOutcome::Dismissed
-                })
-        })
-        .collect();
+                });
+                match dismissed {
+                    Some(record) => card.asked_at < sent_at && record.settled_at >= sent_at,
+                    None => card.outcome != Some(Outcome::Dismissed) || was_open(card, sent_at),
+                }
+            })
+            .collect()
+    };
     let mut seen = std::collections::HashMap::new();
     for card in &left {
         let anchor = crate::ids::function_result_entry_id(&card.turn_id, &card.question_id);
@@ -2357,7 +2385,7 @@ async fn heal_session(
             let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
-            if !message_answers(&told, card, &text) {
+            if !message_answers(&told_at(sent_at), card, &text) {
                 continue;
             }
             // Only a message from before stamps can go unstamped.

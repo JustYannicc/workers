@@ -11,16 +11,29 @@
   it an answer with files is refused and the card stays open.
 - **A question can leave the agent working.** `harness::ask` takes
   `keep_working: true`: the turn goes on, and the answer joins it or starts a
-  new one. The entry and the result details carry it. A turn that finishes with
-  a question still open now reads `awaiting answer`, and withdrawing the last
-  open question clears that. What the model reads about an ask now says, for
-  each mode, whether its turn ends. The entry keeps when its answer was given
+  new one. The entry and the result details carry it. A chat message with a line
+  for each question of such a card closes only the open card it fits best; when
+  two fit alike, all stay open. A turn that finishes with a question still open
+  now reads `awaiting answer`, and withdrawing the last open question clears
+  that. What the model reads about an ask now says, for each mode, whether its
+  turn ends. The entry keeps when its answer was given
   (`answered_at`), so a Stop pressed after it still holds when the delivery is
   late, for an hour and until the harness restarts.
 - **An option of a question can carry a preview.** `harness::ask` and
   `harness::ask::open` take `preview` on an option: markdown of up to 4,000
   characters that a client may show under it. The entry carries it while the
   question is open, the result details for good.
+- **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
+  harness that describes `side_chats` has them: iii sessions that consult the
+  conversation, on a model of their own, and may do what it may do at that
+  moment. New, internal: `harness::side-chat::consult`, `::digest`, `::said`,
+  `::settle`, `::take-back`, and the tools `harness::side-chat::source::search`
+  and `::read`. `harness::send` takes `options.consult.agreed` and
+  `options.voice.settles`. A call is judged by the very words it runs with, once
+  more when its card is allowed, and what is not wholly understood is a card.
+  Secrets of a known shape are masked on the way to a model. Needs a
+  provider-claude-code with `claude-code::permissions::check`; an older one
+  answers `side_chat_unsupported`, as before.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
