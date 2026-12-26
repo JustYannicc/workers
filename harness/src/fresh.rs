@@ -7,7 +7,7 @@
 //! along, going back to a message before it leaves it behind, and a harness
 //! from before this module honours it too.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::clients::session::LoadedEntry;
 use crate::context_path::COMPACTION;
@@ -108,17 +108,7 @@ pub(crate) async fn begin(
             "nothing to clear: session `{session_id}` does not exist"
         ))
     })?;
-    if crate::functions::send::is_read_only(&metadata) {
-        let message = "This chat is read-only, so it can't start a fresh session.";
-        return Err(refuse("not_clearable", message.into()));
-    }
-    if metadata
-        .get("parent_session_id")
-        .is_some_and(Value::is_string)
-    {
-        let message = "This chat belongs to a sub-agent. Clear the chat that started it instead.";
-        return Err(refuse("not_clearable", message.into()));
-    }
+    is_clearable(session_id, &metadata)?;
     let path = session.messages_without_images(session_id).await?;
     let drawn = path.iter().any(|entry| entry.entry_id == line_id);
     let silent = |entry: &LoadedEntry| entry.message.is_none();
@@ -153,6 +143,26 @@ pub(crate) async fn begin(
         tracing::warn!(session_id, %error, "the fresh session was not told what still runs from before");
     }
     Ok(true)
+}
+
+/// Refuses a chat that never starts a fresh session, before one waits in its queue.
+pub(crate) async fn check_clearable(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    match deps.session().await.metadata_of(session_id).await? {
+        Some(metadata) => is_clearable(session_id, &metadata),
+        None => Ok(()),
+    }
+}
+
+fn is_clearable(session_id: &str, metadata: &Map<String, Value>) -> Result<(), HarnessError> {
+    let refuse = |message: &str| Err(refused(session_id, "not_clearable", message));
+    if crate::functions::send::is_read_only(metadata) {
+        return refuse("This chat is read-only, so it can't start a fresh session.");
+    }
+    let parent = metadata.get("parent_session_id");
+    if parent.is_some_and(Value::is_string) {
+        return refuse("This chat belongs to a sub-agent. Clear the chat that started it instead.");
+    }
+    Ok(())
 }
 
 /// Says in the chat why a fresh session that waited its turn was refused.
@@ -208,17 +218,24 @@ async fn tell_what_goes_on(
         .await
 }
 
+/// Refuses for an agent whose worker can't start one, so that nobody waits for it.
+pub(crate) fn can_let_go(session_id: &str, target: &ForeignTarget) -> Result<(), HarnessError> {
+    if target.clear {
+        return Ok(());
+    }
+    let name = target.name.as_str();
+    let message =
+        format!("{name} can't start a fresh session in this chat. Start a new chat instead.");
+    Err(refused(session_id, "not_clearable", message))
+}
+
 /// The agent's worker ends its session of the chat. A crash between this and
 /// the line leaves a chat without a line, and its next turn gets the earlier
 /// messages as text: nothing claims a fresh session that isn't one.
 async fn let_go(deps: &Deps, session_id: &str, target: &ForeignTarget) -> Result<(), HarnessError> {
+    can_let_go(session_id, target)?;
     let name = target.name.as_str();
     let refuse = |reason: &str, message: String| Err(refused(session_id, reason, message));
-    if !target.clear {
-        let message =
-            format!("{name} can't start a fresh session in this chat. Start a new chat instead.");
-        return refuse("not_clearable", message);
-    }
     let release = format!("{}{RELEASE_SUFFIX}", target.namespace);
     match call_release(deps, &release, session_id).await {
         Ok(Released::Released) => crate::functions::ext_turn::start_over(deps, session_id).await,

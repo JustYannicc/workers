@@ -543,7 +543,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             session_id: id.clone(),
             ..Default::default()
         };
-        if let Err(error) = super::ext_turn::stop(deps, &stop).await {
+        if let Err(error) = super::ext_turn::stop(deps, &stop, deps.cancels.tick(None)).await {
             tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
         }
     }
@@ -912,6 +912,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
     // Always queue first. Only a running/seeded turn drains the deterministic
     // entry into history, so a crash cannot append a notice with no consumer.
     let row = state::QueuedMessage {
+        alone: None,
         id: entry_id.clone(),
         session_id: parent.into(),
         entry_id: entry_id.clone(),
@@ -922,6 +923,8 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         turn_opts: None,
         voice: None,
         queued_at: AgentMessage::now_ms(),
+        hold_on_restart: false,
+        held: false,
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);
