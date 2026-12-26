@@ -345,15 +345,17 @@ function SignedIn({
     return () => window.clearInterval(timer)
   }, [settling, list])
 
-  const open = (c: CloudComputer, team = teamId) => {
-    if (!team) return
+  /** Whether the tab is on its way there. */
+  const open = (c: CloudComputer, team = teamId): boolean => {
+    if (!team) return false
     const saved = engineForComputer(team, c)
     if (!upsertSavedEngine(saved)) {
       setError(NOT_SAVED)
-      return
+      return false
     }
     onDone()
     void switchEngine(engineChoice(saved), { start: c.state !== 'running' })
+    return true
   }
 
   const create = async () => {
@@ -370,7 +372,12 @@ function SignedIn({
       const made = await cloud.create(asked, wanted, size)
       // Panel gone or team changed: the computer is made, but opening it
       // now would switch engines behind the person's back.
-      if (current(asked)) open(made, asked)
+      if (current(asked) && !open(made, asked)) {
+        // It is made: show it in the list, so nobody makes a second one.
+        setComputers((was) => [...(was ?? []), made])
+        setCreating(false)
+        setName('')
+      }
     } catch (e) {
       if (current(asked)) setError(errorText(e))
     } finally {

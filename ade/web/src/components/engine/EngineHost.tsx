@@ -252,8 +252,9 @@ function EngineSwitchOverlay() {
             type="button"
             onClick={() => {
               const start = state.startable === true
+              const { removing } = state
               cancelSwitch()
-              void switchEngine(target, { start })
+              void switchEngine(target, { start, removing })
             }}
           >
             {state.startable ? 'Start and switch' : 'Try again'}

@@ -131,4 +131,22 @@ describe('RemoveEngineDialog', () => {
     expect(document.body.textContent).not.toContain('Also delete')
     expect(document.body.textContent).not.toContain('Also stop')
   })
+
+  it('repeats only what is left when the list refused the change', async () => {
+    const onRemoved = vi.fn(() => false)
+    render(onRemoved)
+    await settle()
+    const boxes = document.querySelectorAll<HTMLElement>('[role="checkbox"]')
+    await act(async () => boxes[boxes.length - 1].click())
+    const before = calls.length
+    await act(async () => button('Remove and delete').click())
+    await settle()
+    expect(document.body.textContent).toContain('iii Cloud deleted it')
+    expect(calls.length).toBe(before + 1)
+    onRemoved.mockReturnValue(true)
+    await act(async () => button('Retry remove and delete').click())
+    await settle()
+    expect(calls.length).toBe(before + 1)
+    expect(onRemoved).toHaveBeenCalledTimes(2)
+  })
 })

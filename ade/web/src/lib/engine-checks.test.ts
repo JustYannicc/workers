@@ -251,10 +251,14 @@ it('gives a silent iii Cloud no longer than an engine', async () => {
     url: 'wss://ada.iii.cloud/_iii/ws',
     cloud: { team: 't', computer: 'c' },
   })
-  vi.spyOn(cloud, 'computer').mockReturnValue(new Promise(() => {}))
+  const read = vi
+    .spyOn(cloud, 'computer')
+    .mockReturnValue(new Promise(() => {}))
   const done = checkEngines([computer])
   await vi.advanceTimersByTimeAsync(ENGINE_CHECK_TIMEOUT_MS)
   await done
   expect(engineStatus(computer)).toMatchObject({ phase: 'unknown' })
+  // Its request ends with it, and frees the place for real.
+  expect(read.mock.lastCall?.[2]?.aborted).toBe(true)
   expect(checkEngine).not.toHaveBeenCalled()
 })
