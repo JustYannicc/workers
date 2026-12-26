@@ -64,7 +64,9 @@
   their notices at `/NOTICE.txt`.
 - **A permission mode this console may not change says so.** When approval-gate refuses a change,
   a notice above the composer gives its reason and the picker shows the mode that holds; it went
-  back without a word. When the gate's `deciders` don't name the console, the mode is shown with a
+  back without a word. A change that got no answer may still be stored, so the mode is read again for
+  five minutes. Until the gate has said which mode holds, the picker says "Loading"; it showed
+  "Manual" while the first read ran and after it failed. When the gate's `deciders` don't name the console, the mode is shown with a
   lock and the reason, and no choice is offered. An older gate doesn't say so beforehand.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A

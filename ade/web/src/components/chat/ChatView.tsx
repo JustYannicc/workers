@@ -18,7 +18,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { PermissionModeUnsure } from '@/components/permissions/PermissionModeUnsure'
+import { PermissionModeNotice } from '@/components/permissions/PermissionModeNotice'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
@@ -4967,33 +4967,14 @@ export function ChatView({
       />
     ) : null
 
-  const permissionModePanel = approvalSettings.modeUnsure ? (
-    <PermissionModeUnsure
-      asked={approvalSettings.modeUnsure}
-      shown={approvalSettings.settings.mode}
-      onKeep={() =>
-        void approvalSettings.setMode(approvalSettings.settings.mode)
-      }
-      onDismiss={approvalSettings.dismissModeError}
-    />
-  ) : approvalSettings.modeError ? (
-    <StatusPanel
-      role="alert"
-      variant="alert"
-      className="mb-2"
-      headline="Permission mode not changed"
-      detail={approvalSettings.modeError}
-      action={
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={approvalSettings.dismissModeError}
-        >
-          Dismiss
-        </Button>
-      }
-    />
-  ) : null
+  // It speaks of the mode that shows, so not while none does.
+  const permissionModePanel =
+    approvalSettings.loaded && approvalSettings.modeNotice ? (
+      <PermissionModeNotice
+        notice={approvalSettings.modeNotice}
+        onDismiss={approvalSettings.dismissModeNotice}
+      />
+    ) : null
 
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.

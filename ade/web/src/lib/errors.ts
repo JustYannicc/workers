@@ -12,12 +12,16 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 export { errorMessage as errText }
 
 /**
- * Whether a rejected `iii.call` got no answer, too late or because its worker
- * went away: it may have been carried out.
+ * Whether a rejected `iii.call` got no answer in time, or lost it with its
+ * worker or in the engine: it may have been carried out.
  */
 export function isUnanswered(err: unknown): boolean {
   const code = errorCode(err)
-  return code === 'TIMEOUT' || code === 'invocation_stopped'
+  return (
+    code === 'TIMEOUT' ||
+    code === 'invocation_stopped' ||
+    code === 'invocation_error'
+  )
 }
 
 /**
