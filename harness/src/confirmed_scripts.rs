@@ -130,9 +130,10 @@ async fn keep(
     seen: &[SeenScript],
 ) -> Result<(u64, Project), HarnessError> {
     let _held = deps.projects.hold_scripts().await;
+    let file_path = deps.cfg().await.projects_file_path.clone();
     for _ in 0..TRIES {
         let (current, mut row) = read_row(deps, project_id).await?;
-        let (_, project) = stored(deps, project_id)
+        let (_, project) = stored(deps, &file_path, project_id)
             .await?
             .ok_or_else(|| not_found(project_id))?;
         unchanged(&project, seen)?;
@@ -141,7 +142,7 @@ async fn keep(
         }
         row.keep_only(&project);
         if store_row(deps, project_id, current, &row).await? {
-            let (revision, project) = prune(deps, project_id)
+            let (revision, project) = prune(deps, &file_path, project_id)
                 .await?
                 .ok_or_else(|| not_found(project_id))?;
             unchanged(&project, seen)?;
@@ -152,9 +153,12 @@ async fn keep(
 }
 
 /// The projects' revision, and the project as its record has it now.
-async fn stored(deps: &Deps, project_id: &str) -> Result<Option<(u64, Project)>, HarnessError> {
-    let file_path = deps.cfg().await.projects_file_path.clone();
-    let document = deps.projects.list(&file_path).await?;
+async fn stored(
+    deps: &Deps,
+    file_path: &str,
+    project_id: &str,
+) -> Result<Option<(u64, Project)>, HarnessError> {
+    let document = deps.projects.list(file_path).await?;
     let project = document.projects.into_iter().find(|p| p.id == project_id);
     Ok(project.map(|project| (document.revision, project)))
 }
@@ -230,8 +234,12 @@ pub(crate) async fn mark(deps: &Deps, projects: &mut [Project]) {
         return;
     }
     let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let rows = match crate::state::list_values::<Confirmed>(&deps.iii, SCOPE, timeout_ms).await {
-        Ok(rows) => rows,
+    let rows = match crate::state::list_values::<Value>(&deps.iii, SCOPE, timeout_ms).await {
+        // One that can't be read confirms nothing, and leaves the others alone.
+        Ok(rows) => rows
+            .into_iter()
+            .filter_map(|row| serde_json::from_value::<Confirmed>(row).ok())
+            .collect::<Vec<_>>(),
         Err(error) => {
             tracing::warn!(%error, "the confirmed scripts can't be read: none counts as confirmed");
             return;
@@ -252,10 +260,11 @@ pub(crate) async fn mark(deps: &Deps, projects: &mut [Project]) {
 /// After a write of the project's scripts, or its end: a changed and a removed
 /// script lose their yes, and a deleted project all of them. The caller holds
 /// [`crate::projects::ProjectsStore::hold_scripts`] since before that write.
-/// Best effort: a yes left behind counts only for the very script the person
-/// saw.
-pub(crate) async fn forget_changed(deps: &Deps, project_id: &str) {
-    if let Err(error) = prune(deps, project_id).await {
+/// `file_path` is the projects file it went to: the setting can name another
+/// one by now. Best effort: a yes left behind counts only for the very script
+/// the person saw.
+pub(crate) async fn forget_changed(deps: &Deps, file_path: &str, project_id: &str) {
+    if let Err(error) = prune(deps, file_path, project_id).await {
         tracing::warn!(project = %project_id, %error, "could not drop the yes to changed scripts");
     }
 }
@@ -267,10 +276,14 @@ const TRIES: usize = 8;
 /// project it went by, if there is one. That is read after the row: a yes to a
 /// newer command comes with a newer row, so the compare-and-set fails and both
 /// are read again.
-async fn prune(deps: &Deps, project_id: &str) -> Result<Option<(u64, Project)>, HarnessError> {
+async fn prune(
+    deps: &Deps,
+    file_path: &str,
+    project_id: &str,
+) -> Result<Option<(u64, Project)>, HarnessError> {
     for _ in 0..TRIES {
         let (current, mut row) = read_row(deps, project_id).await?;
-        let found = stored(deps, project_id).await?;
+        let found = stored(deps, file_path, project_id).await?;
         match &found {
             Some((_, project)) => row.keep_only(project),
             None => row.scripts.clear(),

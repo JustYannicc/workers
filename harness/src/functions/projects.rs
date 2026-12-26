@@ -393,7 +393,7 @@ pub async fn update(
         .await?;
     // Before anything that can fail: the scripts are changed by now.
     if new_scripts {
-        confirmed_scripts::forget_changed(deps, &written.project.id).await;
+        confirmed_scripts::forget_changed(deps, &file_path, &written.project.id).await;
     }
     drop(held);
     let moved = if request.bring_existing.unwrap_or(false) && !written.added_folders.is_empty() {
@@ -436,7 +436,7 @@ pub async fn delete(
             let held = deps.projects.hold_scripts().await;
             let written = deps.projects.delete(&file_path, &id).await?;
             if !written.project.scripts.is_empty() {
-                confirmed_scripts::forget_changed(deps, &id).await;
+                confirmed_scripts::forget_changed(deps, &file_path, &id).await;
             }
             drop(held);
             let released = release(deps, &id).await?;
