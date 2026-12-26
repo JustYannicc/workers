@@ -91,3 +91,26 @@ it('keeps a reason until it is dismissed', async () => {
   await press('Dismiss notice')
   expect(words()).toBe('')
 })
+
+it('counts the chats of one question, and opens none that is on screen', async () => {
+  const notice = { chatId: chat.id, title: 'Go' }
+  const open = () =>
+    [...document.querySelectorAll('button')].some(
+      (button) => button.textContent === 'Open',
+    )
+  await act(async () =>
+    noticeBackgroundStart({ ...notice, several: { of: 3 } }),
+  )
+  await render()
+  expect(words()).toContain('Starting 3 chats')
+  expect(open()).toBe(false)
+  await act(async () =>
+    noticeBackgroundStart({ ...notice, several: { of: 3, started: 2 } }),
+  )
+  expect(words()).toContain('2 of 3 started in background')
+  expect(open()).toBe(true)
+  await act(async () => noticeBackgroundStart({ ...notice, reason: 'why' }))
+  await render(chat.id)
+  expect(words()).toContain('Not sent: why')
+  expect(open()).toBe(false)
+})

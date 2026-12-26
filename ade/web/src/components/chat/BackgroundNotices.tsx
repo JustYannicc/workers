@@ -97,7 +97,7 @@ export function BackgroundNotices({
           <span className="line-clamp-4 min-w-0 wrap-anywhere" title={title}>
             {text}
           </span>
-          {state === 'starting' ? null : (
+          {state === 'starting' || chatId === openId ? null : (
             <Button
               variant="ghost"
               size="sm"
