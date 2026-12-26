@@ -489,7 +489,8 @@ export function ChatPanel({
   // left in a blank chat's composer for the person to finish.
   const handleNewChat = useCallback(
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
-      const id = createNew({ text: draft.text, title: draft.title })
+      const noProject = !draft.workingDir && draft.noProject === true
+      const id = createNew({ text: draft.text, title: draft.title, noProject })
       showInPane(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
@@ -504,8 +505,7 @@ export function ChatPanel({
         setWorkingDir(id, draft.workingDir, { keep, remember: !keep })
         if (draft.projectId) void moveToProject(id, draft.projectId)
         saveNewChatNoProject(false)
-      } else if (draft.noProject) {
-        chooseNoProject(id)
+      } else if (noProject) {
         saveNewChatNoProject(true)
       }
       // The chips ride in the chat's draft, so the composer opens holding
@@ -525,7 +525,6 @@ export function ChatPanel({
       setThinkingLevel,
       setWorkingDir,
       moveToProject,
-      chooseNoProject,
       setDraftAttachments,
     ],
   )
@@ -544,10 +543,11 @@ export function ChatPanel({
   // message lands where the user pointed.
   const [addProjectOpen, setAddProjectOpen] = useState(false)
   const handleProjectAdded = useCallback(
-    (path: string) => {
+    (path: string, orNext?: boolean) => {
       const id = createNew()
       showInPane(id)
       setWorkingDir(id, path)
+      askProjectRef.current?.check(id, path, orNext)
       saveNewChatNoProject(false)
       setNarrowView('chat')
     },

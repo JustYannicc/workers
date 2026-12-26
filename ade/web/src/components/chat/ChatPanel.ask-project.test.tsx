@@ -5,7 +5,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
-const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  useConversationsCtx: vi.fn(),
+  validateWorkspaceDir: vi.fn(),
+}))
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
@@ -24,13 +27,18 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
     onCreateInProject,
   }: {
     onCreate: () => void
-    onCreateInProject: (path: string) => void
+    onCreateInProject: (path: string, orNext?: boolean) => void
   }) => (
     <>
       <button type="button" data-new onClick={onCreate} />
       <button
         type="button"
         data-plus
+        onClick={() => onCreateInProject('/w/web', true)}
+      />
+      <button
+        type="button"
+        data-by-name
         onClick={() => onCreateInProject('/w/web')}
       />
     </>
@@ -40,6 +48,10 @@ vi.mock('./ChatView', () => ({ ChatView: () => <div data-chat /> }))
 vi.mock('@/lib/backend/folders', async (original) => ({
   ...(await original<typeof import('@/lib/backend/folders')>()),
   listSavedFolders: async () => [],
+}))
+vi.mock('@/lib/working-dir', async (original) => ({
+  ...(await original<typeof import('@/lib/working-dir')>()),
+  validateWorkspaceDir: mocks.validateWorkspaceDir,
 }))
 vi.mock('@/lib/iii-client', () => ({
   // Never answers, so what a test puts in place stands.
@@ -123,6 +135,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   localStorage.clear()
+  mocks.validateWorkspaceDir.mockReturnValue(new Promise(() => {}))
   setChatCapabilitiesForTests({ projects: true })
   seedTwo()
 })
@@ -180,6 +193,64 @@ it('does not ask from the plus on a project', async () => {
   expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
   expect(list()).toBeNull()
   expect(loadNewChatNoProject()).toBe(false)
+})
+
+it.each([
+  ["takes the project's next folder", '[data-plus]', '/w/web-docs'],
+  [
+    'stays in a folder chosen by name, and says so,',
+    '[data-by-name]',
+    '/w/web',
+  ],
+])('%s when it is gone', async (_what, button, ends) => {
+  await mount()
+  await act(async () =>
+    seedChatProjectsForTests(
+      [
+        {
+          id: 'web',
+          name: 'web',
+          color: 'blue',
+          folders: ['/w/web', '/w/web-docs'],
+          created_at_ms: 1,
+          updated_at_ms: 1,
+        },
+      ],
+      2,
+    ),
+  )
+  let looked = (_result: object) => {}
+  mocks.validateWorkspaceDir
+    .mockReturnValueOnce(new Promise((done) => (looked = done)))
+    .mockResolvedValue({ ok: true, path: '/w/web-docs' })
+  await click(button)
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    conversations: [{ ...ctx.conversations[0], workingDir: '/w/web' }],
+  })
+  await rerender()
+  await act(async () => looked({ ok: false, error: 'gone', code: 'S211' }))
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', ends)
+  expect(document.body.textContent?.includes('is gone.')).toBe(
+    button === '[data-by-name]',
+  )
+})
+
+it('takes the chat out of the project it was put in by name', async () => {
+  const moveToProject = vi.fn(async () => {})
+  await mount(true, { moveToProject })
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    // Picked before, through a link that leads out of "api".
+    conversations: [
+      { ...ctx.conversations[0], workingDir: '/elsewhere', projectId: 'api' },
+    ],
+  })
+  await rerender()
+  await click('[data-plus]')
+  expect(moveToProject).toHaveBeenCalledWith('draft', 'web')
 })
 
 it('asks before the quick dialog, which then has the project', async () => {
@@ -253,5 +324,22 @@ it('puts what was pasted for a chat that is gone into a new one', async () => {
   expect(createNew).toHaveBeenCalledWith({
     text: 'a stack trace',
     title: undefined,
+    noProject: false,
   })
+})
+
+it('starts the chat of the quick dialog without a project when that was picked', async () => {
+  saveNewChatMode('dialog')
+  await mount()
+  await click('[data-new]')
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes('No project'))
+      ?.click(),
+  )
+  await click('[aria-label="Open as a full chat"]')
+  // Said while the chat is made: a moment later nobody finds it yet.
+  expect(createNew).toHaveBeenCalledWith(
+    expect.objectContaining({ noProject: true }),
+  )
 })

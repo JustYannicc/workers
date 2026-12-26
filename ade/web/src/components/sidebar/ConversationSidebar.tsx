@@ -109,7 +109,7 @@ interface ConversationSidebarProps {
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
   /** Start a chat scoped to a project folder — a project header's plus. */
-  onCreateInProject?: (path: string) => void
+  onCreateInProject?: (path: string, orNext?: boolean) => void
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
@@ -998,6 +998,17 @@ export function ConversationSidebar({
     const harness = group.harnessId
       ? harnessEntry(harnessCatalog, group.harnessId)
       : undefined
+    const createInLast = () => {
+      const folder =
+        group.chatProject &&
+        projectStartFolder(
+          group.chatProject,
+          chatProjects ?? [],
+          recentFolderPaths(),
+        )
+      // Nobody named this folder: when it is gone, the next one will do.
+      if (folder) onCreateInProject?.(folder, true)
+    }
     return (
       <ConversationGroupHeader
         label={harness?.name ?? group.label}
@@ -1012,6 +1023,7 @@ export function ConversationSidebar({
         archived={group.archived}
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateInLast={createInLast}
         menu={
           group.chatProject ? (
             <ProjectMenu
@@ -1020,16 +1032,7 @@ export function ConversationSidebar({
               // subagents nested under them (spec §1.3.2, P11).
               conversationCount={group.roots.length}
               narrow={narrow}
-              onNewConversation={() => {
-                const folder =
-                  group.chatProject &&
-                  projectStartFolder(
-                    group.chatProject,
-                    chatProjects ?? [],
-                    recentFolderPaths(),
-                  )
-                if (folder) onCreateInProject?.(folder)
-              }}
+              onNewConversation={createInLast}
               onEdit={() =>
                 group.chatProject && onEditProject?.(group.chatProject.id)
               }

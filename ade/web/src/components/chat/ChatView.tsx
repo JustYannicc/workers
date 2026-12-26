@@ -223,6 +223,8 @@ import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
+  isInvalidWorkspace,
+  validateWorkspaceDir,
   workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
@@ -2828,6 +2830,26 @@ export function ChatView({
         return
       }
 
+      // The folder picked for a new chat is gone, or not ours to open: its
+      // first message does not run in another one behind the person's back.
+      const pickedDir =
+        workingDirEnabled &&
+        conversation.draft &&
+        !conversation.workingDirPrefilled &&
+        conversation.workingDir
+      const pickedCheck = pickedDir && (await validateWorkspaceDir(pickedDir))
+      if (pickedCheck && !pickedCheck.ok && isInvalidWorkspace(pickedCheck)) {
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            `the folder of this chat can't be opened (${pickedDir}). Pick a folder in the composer and send again.`,
+            'warn',
+          ),
+        )
+        return
+      }
+
       // Before the session exists: a failure keeps the draft, and nothing
       // runs in the person's own checkout instead.
       let start: ChatStart | null = null
@@ -3762,6 +3784,7 @@ export function ChatView({
       conversation.keepFolder,
       conversation.noProject,
       readOnly,
+      conversation.workingDirPrefilled,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
