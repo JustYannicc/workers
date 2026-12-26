@@ -345,7 +345,11 @@ workers that call these functions need a line then too.
 gives for the caller: `approval-gate`, or the one named at the start with
 `--described-for <worker>`. Anybody else who has a call described reads the same line,
 and nothing is remembered: it permits no call and stands in the way of none. When the
-engine names nobody, the line doesn't count either.
+engine names nobody, the line doesn't count either. `slack::config-status` answers that
+name as `described_for`, how many lines it has asked for since the worker started
+(`lines_counted`), and since when there was none (`none_counted_since`). The log names the
+first other caller, once, while no line has counted: when that is your gate, start the
+worker with its name.
 
 **When Slack's answer is lost,** the error says `outcome_unknown`: it may have
 happened. Nothing is sent again by itself. The error says where to look before the

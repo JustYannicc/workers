@@ -175,6 +175,12 @@ async fn config_status_lists_every_workspace_and_its_identities() {
     deps.said.only_described();
     let status = slack::functions::admin::config_status(&deps).await.unwrap();
     assert!(status.only_described);
+    assert_eq!(status.described_for, slack::said::GATE);
+    deps.said.described_for("my-gate".into());
+    let status = slack::functions::admin::config_status(&deps).await.unwrap();
+    assert_eq!(status.described_for, "my-gate");
+    assert_eq!(status.lines_counted, 0);
+    assert!(status.none_counted_since.ends_with(" UTC"));
 }
 
 #[tokio::test]

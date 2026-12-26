@@ -466,11 +466,19 @@ async fn only_the_lines_of_the_gate_count() {
         describe_for::<Routed<PostMessageReq>>(worker, &deps, POST_ID, held(&call)).await;
         let error = post(&deps, &call).await.unwrap_err();
         assert!(error.contains("not_described"), "{error}");
+        assert!(
+            error.contains(r#"the worker "approval-gate" asked for"#),
+            "{error}"
+        );
     }
-    // Another name for the gate is the one that counts.
+    // Another name for the gate is the one that counts, and the error says so.
     deps.said.described_for("my-gate".into());
     ask(&deps, &call).await;
-    assert!(post(&deps, &call).await.is_err());
+    let error = post(&deps, &call).await.unwrap_err();
+    assert!(
+        error.contains(r#"the worker "my-gate" asked for"#),
+        "{error}"
+    );
     describe_for::<Routed<PostMessageReq>>(Some("my-gate"), &deps, POST_ID, held(&call)).await;
     post(&deps, &call).await.unwrap();
 }

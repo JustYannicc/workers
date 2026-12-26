@@ -45,11 +45,13 @@ pub use calls::{Asks, Request};
 use handed::Why;
 use line::{Line, started};
 use look::{Facts, Names, Wants, look, look_at_file};
+pub(crate) use messages::utc;
 use say::Say;
 
 use crate::clients::slack::{self, Credentials, Failed};
 use crate::deps::Deps;
 use crate::functions::Routed;
+use crate::httpio::now_unix;
 
 /// A gate waits half a second for a line, its own lookups included. One that took
 /// longer than this may have come too late, so it counts for nothing.
@@ -111,6 +113,28 @@ pub struct Lines {
     open: Mutex<Open>,
     only_described: AtomicBool,
     gate: OnceLock<String>,
+    heard: Mutex<Heard>,
+}
+
+/// Who asked for lines since the worker started.
+#[derive(Debug, Clone)]
+pub struct Heard {
+    /// How many lines counted.
+    pub counted: u64,
+    /// When the last one did, or the start: in seconds since 1970.
+    pub since: i64,
+    /// The log has the name of somebody whose line didn't.
+    told: bool,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self {
+            counted: 0,
+            since: now_unix(),
+            told: false,
+        }
+    }
 }
 
 /// The worker that makes the call being served, by the engine's word and not its own.
@@ -124,11 +148,44 @@ impl Lines {
         let _ = self.gate.set(worker);
     }
 
+    /// The worker whose lines count.
+    pub fn gate(&self) -> &str {
+        self.gate.get().map_or(GATE, String::as_str)
+    }
+
     /// Whether a line for the call being served counts. Anybody else reads the same line,
     /// and leaves nothing behind that permits a call or stands in the way of one.
     fn counts(&self) -> bool {
-        let gate = self.gate.get().map_or(GATE, String::as_str);
-        calling_worker().is_some_and(|worker| worker == gate)
+        let worker = calling_worker();
+        let counts = worker.as_deref() == Some(self.gate());
+        if self.hear(counts) {
+            tracing::warn!(
+                caller = worker.as_deref().unwrap_or("nobody the engine names"),
+                counts = self.gate(),
+                "a call was described for a worker whose lines don't count, and none was yet for the one whose do; if the caller is the approval gate, name it with --described-for"
+            );
+        }
+        counts
+    }
+
+    /// Whether the log should say who asked: once, and only while no line has counted.
+    fn hear(&self, counts: bool) -> bool {
+        let mut heard = self
+            .heard
+            .lock()
+            .unwrap_or_else(|broken| broken.into_inner());
+        if counts {
+            heard.counted += 1;
+            heard.since = now_unix();
+        }
+        let tell = heard.counted == 0 && !heard.told;
+        heard.told |= tell;
+        tell
+    }
+
+    pub fn heard(&self) -> Heard {
+        let heard = self.heard.lock();
+        heard.unwrap_or_else(|broken| broken.into_inner()).clone()
     }
 
     /// From now on nothing runs without a line of its own.
@@ -484,7 +541,10 @@ pub async fn again<R: Request>(
         return match lines.is_only_described() {
             true => Err(unsent(
                 "not_described",
-                "This worker runs only what was described to a person first, once for each time, and since it started. Call it again, so that they are asked.",
+                &format!(
+                    "This worker runs only what was described to a person first, once for each time, and since it started. Only lines that the worker \"{}\" asked for count. Call it again, so that they are asked. If it fails like this after their yes, stop and tell them.",
+                    lines.gate()
+                ),
             )),
             false => Ok(None),
         };

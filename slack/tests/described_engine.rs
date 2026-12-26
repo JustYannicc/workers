@@ -133,7 +133,15 @@ async fn a_described_call_goes_out_once_and_not_after_a_change() {
     let read = call(&caller, describer, json!({ "arguments": message })).await;
     assert_eq!(read.unwrap(), line);
     not_described(post().await);
+    let counted = async || {
+        let status = call(&caller, "slack::config-status", json!({})).await;
+        let status = status.unwrap();
+        assert_eq!(status["described_for"], slack::said::GATE);
+        status["lines_counted"].clone()
+    };
+    assert_eq!(counted().await, 0);
     assert_eq!(describe().await.unwrap(), line);
+    assert_eq!(counted().await, 1);
     assert!(sent().is_empty());
     assert_eq!(post().await.unwrap()["ts"], "1.9");
     assert_eq!(sent(), std::slice::from_ref(&message));

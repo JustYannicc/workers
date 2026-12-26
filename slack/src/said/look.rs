@@ -89,17 +89,29 @@ pub struct Holds {
     pub buttons: usize,
     /// Menus, dates and fields.
     pub fields: usize,
-    /// Blocks of another kind than Slack makes of any text.
+    /// Blocks that none of these stand for, and that Slack doesn't make of any text.
     pub laid_out: bool,
 }
+
+/// Blocks with nothing in them but what is counted.
+const COUNTED: [&str; 6] = [
+    "image",
+    "video",
+    "table",
+    "actions",
+    "context_actions",
+    "input",
+];
 
 impl Holds {
     fn of(blocks: &Value) -> Self {
         let mut holds = Self::default();
         for block in blocks.as_array().into_iter().flatten() {
-            if block["type"] != "rich_text" {
-                holds.laid_out = true;
+            let kind = block["type"].as_str().unwrap_or_default();
+            if kind != "rich_text" {
+                let before = holds.many();
                 holds.count(block);
+                holds.laid_out |= !COUNTED.contains(&kind) || holds.many() == before;
             }
         }
         holds
@@ -123,9 +135,13 @@ impl Holds {
         }
     }
 
+    fn many(&self) -> usize {
+        self.pictures + self.videos + self.tables + self.buttons + self.fields
+    }
+
     /// `2 pictures and 1 button`, and whether that is more than one thing. None when
-    /// there is nothing but words.
-    pub fn words(&self) -> Option<(String, bool)> {
+    /// there is nothing but words. `whole`: with a word for what isn't counted.
+    pub fn words(&self, whole: bool) -> Option<(String, bool)> {
         let all = [
             (self.pictures, "picture"),
             (self.videos, "video"),
@@ -133,7 +149,7 @@ impl Holds {
             (self.buttons, "button"),
             (self.fields, "field"),
         ];
-        let named: Vec<String> = all
+        let mut named: Vec<String> = all
             .iter()
             .filter(|(many, _)| *many > 0)
             .map(|(many, what)| match many {
@@ -141,7 +157,11 @@ impl Holds {
                 many => format!("{many} {what}s"),
             })
             .collect();
-        let many = all.iter().map(|(many, _)| many).sum::<usize>() > 1;
+        let beside = whole && self.laid_out && !named.is_empty();
+        if beside {
+            named.push("other formatted content".into());
+        }
+        let many = beside || self.many() > 1;
         match named.split_last() {
             Some((last, [])) => Some((last.clone(), many)),
             Some((last, before)) => Some((format!("{} and {last}", before.join(", ")), many)),
@@ -633,16 +653,31 @@ mod tests {
         let section = json!({ "type": "section", "text": { "type": "mrkdwn", "text": "Hi" } });
         let mut beside = section.clone();
         beside["accessory"] = picture.clone();
-        let words = |blocks: Value| Holds::of(&blocks).words();
+        let words = |blocks: Value| Holds::of(&blocks).words(true);
         let said = |words: &str, many| Some((words.to_string(), many));
         // Slack makes such a block of every text that a person writes.
         let typed = json!({ "type": "rich_text", "elements": [] });
         assert_eq!(words(json!([typed])), None);
         assert_eq!(words(Value::Null), None);
         assert_eq!(words(json!([picture])), said("1 picture", false));
-        assert_eq!(words(json!([section])), said("formatted content", false));
-        let all = json!([picture, beside, { "type": "actions", "elements": [button, menu] }]);
+        assert_eq!(words(json!([&section])), said("formatted content", false));
+        let actions = json!({ "type": "actions", "elements": [button, menu] });
+        let all = json!([picture, picture, actions]);
         assert_eq!(words(all), said("2 pictures, 1 button and 1 field", true));
+        // What isn't counted has its word too, where there is room for it.
+        let chart = json!({ "type": "data_visualization", "title": "Sales" });
+        for other in [section, chart, json!({ "type": "actions", "elements": [] })] {
+            let both = json!([{ "type": "actions", "elements": [button] }, other]);
+            assert_eq!(
+                words(both.clone()),
+                said("1 button and other formatted content", true)
+            );
+            assert_eq!(Holds::of(&both).words(false), said("1 button", false));
+        }
+        assert_eq!(
+            words(json!([beside])),
+            said("1 picture and other formatted content", true)
+        );
     }
 
     #[test]
