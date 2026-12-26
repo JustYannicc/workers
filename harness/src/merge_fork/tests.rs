@@ -282,6 +282,39 @@ async fn two_merges_at_once_write_one_entry() {
     assert_eq!(stack.appended("main").len(), 3);
 }
 
+// Prevents: a card merged as unanswered for good, because the next merge
+// starts after it, and a chat without a card kept from merging meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_is_merged_only_when_its_answer_can_be_read() {
+    let stack = forked().await;
+    add(&stack, "fork", &[reply("f3", "Cookies work.")]);
+    stack.data.lock().unwrap().fail_ask_list = true;
+    assert_eq!(merge(&stack).await.unwrap().messages, 1);
+
+    let mut card = reply("f4", "");
+    card["message"]["content"] = json!([{ "type": "function_call", "id": "q1",
+        "function_id": ASK_FUNCTION,
+        "arguments": { "questions": [{ "header": "Flag", "question": "Lax or Strict?" }] } }]);
+    add(&stack, "fork", &[card]);
+    stack.data.lock().unwrap().state.insert(
+        (crate::ask_store::SCOPE.into(), "fork/q1".into()),
+        json!({ "session_id": "fork", "question_id": "q1", "turn_id": "t", "questions": [],
+            "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered",
+            "outcome": "answered", "answer_text": "Flag: Lax" }),
+    );
+    let (reason, message) = refusal(&stack).await;
+    assert_eq!(reason, "answers_unreadable");
+    assert!(message.contains("nothing was merged"), "{message}");
+
+    stack.data.lock().unwrap().fail_ask_list = false;
+    assert_eq!(merge(&stack).await.unwrap().messages, 1);
+    let text = merged(&stack)["text"].as_str().unwrap().to_string();
+    assert!(
+        text.contains("question: Lax or Strict?\nanswer: Flag: Lax"),
+        "{text}"
+    );
+}
+
 // Prevents: an entry written into a chat whose deletion has begun.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_source_being_deleted_refuses_the_text() {
