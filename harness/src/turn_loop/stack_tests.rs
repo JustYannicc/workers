@@ -4624,7 +4624,8 @@ async fn root_turn(deps: &Deps, root: Option<&str>) {
         .unwrap();
 }
 
-/// Run step 1 of `t1` rooted at `root` under `boundary`.
+/// Run step 1 of `t1` rooted at `root` under `boundary`. With `checkpoints` it is
+/// delivered again: `reply`, whose calls they are, is stored already.
 async fn step_rooted(
     root: Option<&'static str>,
     boundary: crate::filesystem_scope::BoundaryMode,
@@ -4636,21 +4637,20 @@ async fn step_rooted(
     Vec<(String, Value)>,
     Value,
 ) {
-    run_on_fake_engine(
-        checkpoints,
-        json!([]),
-        Some(reply),
-        hooks,
-        |deps| async move {
-            let cfg = deps.cfg().await;
-            *deps.config.write().await = Arc::new(crate::config::WorkerConfig {
-                filesystem_boundary: boundary,
-                ..(*cfg).clone()
-            });
-            root_turn(&deps, root).await;
-            step_one(deps).await
-        },
-    )
+    let stored = if checkpoints == json!({}) {
+        json!([])
+    } else {
+        json!([{"entry_id": "e_t1_1_assistant", "message": reply}])
+    };
+    run_on_fake_engine(checkpoints, stored, Some(reply), hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        *deps.config.write().await = Arc::new(crate::config::WorkerConfig {
+            filesystem_boundary: boundary,
+            ..(*cfg).clone()
+        });
+        root_turn(&deps, root).await;
+        step_one(deps).await
+    })
     .await
 }
 
