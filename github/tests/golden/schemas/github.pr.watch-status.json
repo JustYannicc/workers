@@ -433,6 +433,14 @@
       }
     },
     "properties": {
+      "events": {
+        "description": "The kinds of events it tells. That it ended is always told.",
+        "items": {
+          "$ref": "#/definitions/Category"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
       "expires_at": {
         "description": "When the watch ends at the latest.",
         "format": "date-time",
@@ -492,6 +500,7 @@
       }
     },
     "required": [
+      "events",
       "expires_at",
       "health",
       "number",
