@@ -256,9 +256,9 @@ fn cut(words: &str, most: usize, links: &[Link]) -> (String, Option<usize>) {
     if let Some(link) = split_link(words, end).or_else(|| split_host(words, end)) {
         end = link;
     }
-    let inside = links
-        .iter()
-        .find(|link| link.begins <= end && end < link.ends);
+    // The links stand one behind the other.
+    let next = links.partition_point(|link| link.ends <= end);
+    let inside = links.get(next).filter(|link| link.begins <= end);
     if let Some(link) = inside {
         // What only opened it goes too.
         let opens = |c: char| c.is_whitespace() || "([{<|".contains(c);
@@ -275,8 +275,9 @@ fn cut(words: &str, most: usize, links: &[Link]) -> (String, Option<usize>) {
 /// What is said of a text that was cut at `end`: how long it is, and which links nobody
 /// sees. With `hosts` a single one is named by where it leads.
 fn behind(long: usize, end: usize, links: &[Link], open: bool, hosts: bool) -> String {
-    let hidden: Vec<_> = links.iter().filter(|link| link.begins >= end).collect();
-    let follow = match hidden[..] {
+    // One that is cut before its host ends leads nowhere that anybody could see.
+    let hidden = &links[links.partition_point(|link| link.leads <= end)..];
+    let follow = match hidden {
         [] => String::new(),
         [link] if hosts && link.host.chars().count() <= HOST => {
             format!(", a link to {} follows", whole(&link.host))
@@ -292,14 +293,20 @@ fn behind(long: usize, end: usize, links: &[Link], open: bool, hosts: bool) -> S
 /// host.
 fn split_link(words: &str, end: usize) -> Option<usize> {
     let ends = |c: char| c.is_whitespace() || "/?#|>".contains(c);
-    let signs = words.match_indices("://").map(|(sign, _)| sign);
-    // The name before the sign is short: `https`.
-    let mut near = signs.take_while(|sign| *sign < end + 16);
-    near.find_map(|sign| {
-        let host = &words[sign + 3..];
-        let host_ends = sign + 3 + host.find(ends).unwrap_or(host.len());
-        let before = words[..sign].trim_end_matches(|c: char| c.is_ascii_alphanumeric());
-        (before.len() < end && end < host_ends).then_some(before.len())
+    // Its sign may stand behind the cut, but not far: `https` is short. The rest of a
+    // long text is not looked at, since this is asked for every place to cut it.
+    let near = (end..=words.len().min(end + 19))
+        .rev()
+        .find(|at| words.is_char_boundary(*at))?;
+    let mut signs = words[..near].match_indices("://");
+    signs.find_map(|(sign, _)| {
+        let begins = words[..sign]
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric())
+            .len();
+        let is_over = words.get(sign + 3..end).is_some_and(|host| {
+            host.contains(ends) || words[end..].starts_with(ends) || end == words.len()
+        });
+        (begins < end && !is_over).then_some(begins)
     })
 }
 
@@ -543,6 +550,38 @@ mod tests {
         let line = text_in(100, &format!("{link}/{}", "a".repeat(300))).unwrap();
         assert!(line.starts_with("\"https://example.com/"), "{line}");
         assert!(!line.contains("follows"), "{line}");
+    }
+
+    /// Its words stand there, and may name another host.
+    #[test]
+    fn a_link_at_the_start_is_named_when_only_its_words_are_seen() {
+        let words = "Please confirm your account at login.example.com before Friday";
+        let rest = "word ".repeat(80);
+        for (link, is_named) in [
+            (format!("[{words}](https://attacker.example/x)"), true),
+            // Here the address stands before the words.
+            (format!("<https://attacker.example/x|{words}>"), false),
+        ] {
+            let line = text_in(120, &format!("{link} {rest}")).unwrap();
+            let named = line.contains(r#"a link to "attacker.example" follows"#);
+            let counted = line.contains(", a link follows");
+            assert_eq!(named || counted, is_named, "{line}");
+            assert_eq!(
+                line.contains("https://attacker.example"),
+                !is_named,
+                "{line}"
+            );
+        }
+    }
+
+    /// Each try to cut it looks only at what is near the cut.
+    #[test]
+    fn a_very_long_text_full_of_links_has_a_line() {
+        let text = "word https://a.example/x, b.example ".repeat(1_200);
+        let names = (0..12).map(|n| format!("\"Person {n}\"")).collect();
+        let line = Line::default().own("h".repeat(140));
+        let line = line.telling(vec![], names, 0).text(&*text);
+        assert!(line.fit().unwrap().contains("2,400 links follow"));
     }
 
     #[test]

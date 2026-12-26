@@ -260,7 +260,8 @@ people and user groups as many as fit, and how many more. A long text is cut whe
 it can be seen, with its length and the words "open the whole call", and never inside
 the host of an address, with or without its `https://`. A link stands whole or behind
 the cut, and then the line says so: `a link to "example.com" follows`, by its real
-address and not by its own words, or `3 links follow`. Everything that is not this
+address and not by its own words, or `3 links follow`. It says the same of a link at the
+very start of which only the words can be read. Everything that is not this
 worker's own is in quotes, and characters that nobody sees, or that turn
 the direction, stand by their number, such as `\u{202e}`. A name that Slack doesn't
 give in time is said to be missing, and the id stands in its place.
