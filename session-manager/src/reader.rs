@@ -18,12 +18,19 @@ use crate::types::SessionMeta;
 /// What the harness writes in the metadata of a call it makes for an agent.
 const SESSION_STAMP: &str = "__harness_session";
 
-/// Workers that call what an agent names, in their own name, and give it the
-/// answer. Not among them: who keeps the answer or runs only transforms
-/// (`queue`, `cron`, `workflow`), who calls for an app or another machine's
-/// workers as well (`http`, `bridge`, `mesh`), and `harness`, whose calls for
-/// an agent carry the mark.
-const RELAYS: [&str; 4] = ["fp", "code-runner", "sandbox-code-runner", "mcp-server"];
+/// Workers that call what an agent names, in their own name. `queue` keeps the
+/// answer, but not what the call does. Not among them: who runs only
+/// transforms or calls with the mark (`workflow`, `cron`), who calls for an app
+/// or another machine's workers as well (`http`, `bridge`, `mesh`), and
+/// `harness`, whose calls for an agent carry the mark.
+const RELAYS: [&str; 6] = [
+    "fp",
+    "code-runner",
+    "sandbox-code-runner",
+    "mcp-server",
+    "queue",
+    "iii-queue",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reader {
@@ -125,6 +132,7 @@ mod tests {
             "code-runner",
             "sandbox-code-runner:run",
             "rbac-proxy:laptop::mcp-server",
+            "queue",
         ] {
             assert_eq!(Reader::of(None, Some(name)), Reader::Agent, "{name}");
         }

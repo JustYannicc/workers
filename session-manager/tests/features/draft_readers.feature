@@ -164,6 +164,11 @@ Feature: a draft stays a draft until it is sent
       { "session_id": "s_001", "draft": "something else", "attachment_ids": [] }
       """
     Then the call fails with code "session/invalid_request"
+    When an agent calls "session::delete-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_002" }
+      """
+    Then the response field "deleted" is false
     When I call "session::get" with:
       """
       { "session_id": "s_001" }

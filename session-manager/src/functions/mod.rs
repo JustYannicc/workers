@@ -335,7 +335,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list-attachments",
-        "List the metadata of every attachment stored for a session.",
+        "List the metadata of the attachments stored for a session. For an agent, without what waits unsent in the composer.",
         false,
         |d, r| async move { list_attachments::handle(&d, r).await },
     );
