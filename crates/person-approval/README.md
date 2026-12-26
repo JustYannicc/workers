@@ -34,7 +34,8 @@ struct Request {
 }
 
 let handler = move |whole: Whole<Request>| async move {
-    let yes = take_yes(&iii, "shop::order", &whole).await?;
+    let line = check_line(line_of(whole.call())).map_err(refused)?;
+    let yes = take_yes(&iii, "shop::order", &whole, &line).await?;
     order(yes, whole.call()).await
 };
 ```
@@ -51,7 +52,9 @@ let handler = move |whole: Whole<Request>| async move {
   errors go into the traces. What a function is called with goes there too, unless
   the worker sets `III_DISABLE_TRACE_PAYLOADS=1` before it connects. One that takes a
   person's words does.
-- **`take_yes`** calls `approval::receipt::consume` and answers a `Yes`, which
+- **`take_yes`** wants a `Line`, which only `check_line` makes: what a person reads of
+  this call, the same that its describer answers. So no yes is taken for a call that
+  nobody could read. It calls `approval::receipt::consume` and answers a `Yes`, which
   nothing else makes and nobody can copy. Let what sends the request take it by
   value: then nothing is sent without one, and one yes gives one request. It ends
   with the `Whole` that it was given for. It belongs to one function
@@ -83,7 +86,7 @@ call is the fields of `Act` with `now` beside them.
 | | |
 | --- | --- |
 | `wrong` | Why it is refused whatever a person says. The line says so to them, and no yes is used up |
-| `line` | What the person reads, from the call alone. None refuses it as `too_long`, and signs that nobody sees or that turn the text around as `unreadable`, also those that some emoji are made of |
+| `line` | What the person reads, from the call alone. None refuses it as `too_long`, and signs that nobody sees or that turn the text around as `unreadable`. `quoted` writes those by number, for a name that somebody chose |
 | `look` | Reads `now` again after the yes. It is not given what the caller claimed. Where anything is otherwise: `not_what_was_approved`, and nothing is changed |
 | `act` | Takes an `Approved`, which only comes from a yes and a look that found the same. The `Yes` comes out of it with the parts, for what sends the request |
 
@@ -97,8 +100,9 @@ anything.
 ## From another repository
 
 A worker elsewhere takes it by commit, with all 40 characters and the same one in
-both places. Take one that a tag keeps: a commit that is on no branch any more can
-disappear, and then the worker doesn't build.
+both places. Pin the full commit, never the tag: that only keeps the commit there,
+which could disappear once it is on no branch any more. The tags are
+`person-approval-1` and so on.
 
 ```toml
 [dependencies]
@@ -122,20 +126,33 @@ let order = RegisterFunction::new_async(handler).metadata(metadata);
 iii.register_function("shop::order", order);
 
 register_describer(&iii, "shop::order", |arguments| async move {
-    line_of(&arguments)
+    match serde_json::from_value::<Request>(arguments) {
+        Ok(call) => line_of(&call),
+        Err(_) => "Shop: refused, whatever you say. It can't be read.".into(),
+    }
 });
 ```
 
-`line_of` is the worker's own: it gets the arguments of the call that waits, and
+`line_of` is the worker's own, one for both: it gets the call that waits, and
 makes one line of at most 256 characters with all that a person has to know. It
-changes nothing and answers at once. A function that is an `Asks` has it in
-`describe::<F>`.
+changes nothing and answers at once: a gate waits half a second in all. A function
+that is an `Asks` has it in `describe::<F>`.
+
+- **`check_line`** gives a `Line` when a person can read it as it is: not empty, not too
+  long, and without signs that nobody sees. A longer one is cut by the gate, and a
+  person could allow what is cut off unread. So `take_yes` wants a `Line`, and a call
+  without one is refused, whatever a person says. That it is the line of this call is
+  up to the worker.
+- **`quoted`** is for a name or a text that somebody chose. It stands in quotes, and a
+  sign in it that nobody sees is written by its number, `\u200c`. Some names have one
+  by right, and emoji stay as they are.
 
 **Without a describer that the gate takes, a person decides on the bare arguments,**
 and nobody is told why. The gate takes one that says `read_only: true`, that the same
 worker registered, and that has what the function has before its first `::`.
-`register_describer` sees to the first and the last. The second is yours: give it the
-client that the function is registered with. A describer that a worker registers by
+`register_describer` sees to the first and the last, and panics for a function without
+`::` in its name, which gets no describer. The second is yours: give it the client
+that the function is registered with. A describer that a worker registers by
 itself is called as `describer_of` says, and has
 `{ "internal": true, "read_only": true }` for its metadata.
 
@@ -145,15 +162,18 @@ itself is called as `describer_of` says, and has
 
 The gate holds a call only if its settings say so: whoever runs it puts
 `shop::order` into `always_ask`. A call that isn't held has no yes, and is refused.
+**The exact name, never `shop::*`:** that holds the describer as well, and then there
+is no line.
 
 **The key comes from whoever runs the gate.** They give each worker the public half,
 as said above. The private half stays with the gate; no worker needs it.
 
 **Before it acts,** in this order and in the handler itself:
 
-1. Refuse what can't be done, whatever a person says. That uses up no yes.
-2. `take_yes(&iii, "shop::order", &whole).await?`. The id is the one the function is
-   registered under. From here on the yes is gone, whatever comes after.
+1. Refuse what can't be done, whatever a person says, and a call whose line doesn't
+   pass `check_line`. That uses up no yes. `refused` makes an error of it.
+2. `take_yes(&iii, "shop::order", &whole, &line).await?`. The id is the one the function
+   is registered under. From here on the yes is gone, whatever comes after.
 3. Read again what the person was told and what may be otherwise by now. Stop where
    it is.
 4. Act once, on what `whole.call()` holds. Hand the `Yes` over by value to what

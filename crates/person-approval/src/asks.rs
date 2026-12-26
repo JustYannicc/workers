@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use crate::call::{Call, CallOf, Whole};
 use crate::key::receipt_key;
 use crate::receipt::{Yes, take_yes};
+use crate::signs::{Line, check_line};
 use crate::{NOTHING, failure};
 
 /// As many characters as a gate shows of a line.
@@ -41,9 +42,7 @@ pub const NOT_AS_APPROVED: &str = "not_what_was_approved";
 pub const TOO_LONG: &str = "too_long";
 /// The code when the line would not read as what it says.
 pub const UNREADABLE: &str = "unreadable";
-const UNSEEN: &str =
-    "The line your person reads would have signs that nobody sees, or that turn the text around.";
-const NO_ROOM: &str = "What your person has to know of it doesn't fit into the line they read. They can do it themselves.";
+pub(crate) const NO_ROOM: &str = "What your person has to know of it doesn't fit into the line they read. They can do it themselves.";
 
 /// What a function does in a person's name: `on_behalf` of its metadata, by the
 /// names that `iii-effect` gives them.
@@ -161,39 +160,19 @@ fn differing(one: &Value, other: &Value, at: &str, names: &mut Vec<String>) {
     }
 }
 
-/// Whether nobody sees that it is there, or it turns the text around it or ends its
-/// line: with one of those a line reads as something else than it says. Those are
-/// the controls, the formats, the two separators and what Unicode calls ignorable,
-/// also the two that some emoji are made of. `unseen.json` holds this to them.
-fn is_unseen(one: char) -> bool {
-    matches!(
-        one,
-        '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{34f}'
-        | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
-        | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
-        | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
-        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
-        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
-        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0000}'..='\u{e0fff}'
-    )
+/// The error of a call that is refused whatever a person says.
+pub fn refused((code, why): Wrong) -> Error {
+    failure(code, format!("{NOTHING} {why}"))
 }
 
 /// The line of a call, or why it is refused whatever a person says.
-fn line_of<F: Asks>(act: &F::Act, now: &F::Now) -> Result<String, Wrong> {
+fn line_of<F: Asks>(act: &F::Act, now: &F::Now) -> Result<Line, Wrong> {
     if let Some(wrong) = F::wrong(act, now) {
         return Err(wrong);
     }
     let no_room = || (TOO_LONG, NO_ROOM.to_string());
     let line = F::line(act, now).ok_or_else(no_room)?;
-    if line.trim().is_empty() || line.chars().count() > LINE {
-        return Err(no_room());
-    }
-    if line.chars().any(is_unseen) {
-        return Err((UNREADABLE, UNSEEN.to_string()));
-    }
-    Ok(line)
+    check_line(line)
 }
 
 /// A call of `F`, to its end. The yes comes first and only then the look: a call
@@ -205,10 +184,8 @@ pub async fn answer<F: Asks>(
     whole: Whole<CallOf<F>>,
 ) -> Result<F::Done, Error> {
     let Call { act, now } = whole.call();
-    if let Err((code, why)) = line_of::<F>(act, now) {
-        return Err(failure(code, format!("{NOTHING} {why}")));
-    }
-    let yes = take_yes(iii, F::ID, &whole).await?;
+    let line = line_of::<F>(act, now).map_err(refused)?;
+    let yes = take_yes(iii, F::ID, &whole, &line).await?;
     let seen = F::look(with, act).await?;
     F::act(with, Approved::of(yes, act, now, &seen)?).await
 }
@@ -217,19 +194,13 @@ pub async fn answer<F: Asks>(
 /// nobody, so it is there at once.
 pub fn describe<F: Asks>(arguments: Value) -> String {
     let no = |why: &str| format!("{}: refused, whatever you say. {why}", F::SERVICE);
-    let line = match serde_json::from_value::<CallOf<F>>(arguments) {
+    match serde_json::from_value::<CallOf<F>>(arguments) {
         Ok(Call { act, now }) => match line_of::<F>(&act, &now) {
-            Ok(line) => line,
+            Ok(line) => line.into(),
             Err((_, why)) => no(&why),
         },
         Err(_) => no("It isn't a call that this function takes."),
-    };
-    shown(&line)
-}
-
-/// As much as a gate shows.
-fn shown(line: &str) -> String {
-    line.chars().take(LINE).collect()
+    }
 }
 
 /// The describer of `function`. A gate takes one only under the function's own
@@ -237,9 +208,14 @@ fn shown(line: &str) -> String {
 ///
 /// # Panics
 ///
-/// When `function` is a describer itself: a gate would look for one that isn't there,
-/// and say so nowhere.
+/// When `function` is a describer itself, or has no prefix: a gate would find none for
+/// it, and say so nowhere.
 pub fn describer_of(function: &str) -> String {
+    let prefix = function.split_once("::").map_or("", |(prefix, _)| prefix);
+    assert!(
+        !prefix.is_empty(),
+        "{function} has no prefix, so a gate takes no describer for it: name it worker::function"
+    );
     assert!(
         !function.ends_with("::describe"),
         "{function} is a describer: give the function that it describes"
@@ -259,11 +235,17 @@ struct Described {
     summary: String,
 }
 
+fn described(line: String) -> Described {
+    Described { summary: line }
+}
+
 /// Registers the describer of `function`: `line` makes of the arguments of a held
 /// call what a person reads, which is `describe::<F>` for an [`Asks`]. It is marked
 /// as one that only reads, without which a gate doesn't call it and says so nowhere.
 /// So `line` has to change nothing, and to answer at once. Register it with the
-/// client that `function` is registered with.
+/// client that `function` is registered with. A line is handed on as it is: what a
+/// gate has no room for it cuts where a person can see it, so that nothing is
+/// missing in silence. [`check_line`](crate::check_line) says it before.
 pub fn register_describer<L, W>(iii: &IIIClient, function: &str, line: L)
 where
     L: Fn(Value) -> W + Send + Sync + 'static,
@@ -271,10 +253,7 @@ where
 {
     let handler = move |held: Held| {
         let line = line(held.arguments);
-        async move {
-            let summary = shown(&line.await);
-            Ok::<_, Error>(Described { summary })
-        }
+        async move { Ok::<_, Error>(described(line.await)) }
     };
     let what = format!(
         "Describes a call of {function} in one line, for the person who approves it. Changes nothing."
@@ -497,20 +476,6 @@ mod tests {
         assert_eq!(fine, "Shop: thé 茶 for 3");
     }
 
-    #[test]
-    fn what_nobody_sees_is_what_the_other_program_counts_as_that() {
-        let examples: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/unseen.json")).unwrap();
-        let runs: Vec<(u32, u32)> = serde_json::from_value(examples["runs"].clone()).unwrap();
-        assert!(runs.len() > 20, "{}", runs.len());
-        for one in '\0'..=char::MAX {
-            let is_there = runs
-                .iter()
-                .any(|(first, last)| (first..=last).contains(&&u32::from(one)));
-            assert_eq!(is_unseen(one), is_there, "{}", one.escape_unicode());
-        }
-    }
-
     #[derive(JsonSchema)]
     #[serde(deny_unknown_fields)]
     #[allow(dead_code)]
@@ -541,6 +506,24 @@ mod tests {
         find_loose(&schema, "Odd", &mut found);
         found.sort();
         assert_eq!(found, ["Empty", "any", "described", "map"]);
+    }
+
+    #[test]
+    fn a_line_that_is_too_long_is_not_cut_in_silence() {
+        let line = "x".repeat(LINE + 44);
+        assert_eq!(described(line.clone()).summary, line);
+    }
+
+    #[test]
+    #[should_panic(expected = "order has no prefix")]
+    fn a_function_without_a_prefix_has_no_describer() {
+        mark_as(&mut json!({}), Mark::Spends, "order");
+    }
+
+    #[test]
+    #[should_panic(expected = "::order has no prefix")]
+    fn an_empty_prefix_is_none() {
+        describer_of("::order");
     }
 
     #[test]

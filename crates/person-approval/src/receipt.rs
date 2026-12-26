@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::call::Whole;
 use crate::canonical::{arguments, canonical_json, digest};
 use crate::key::{ReceiptKey, has_signed, receipt_key};
+use crate::signs::Line;
 use crate::{NOTHING, failure};
 
 const CONSUME: &str = "approval::receipt::consume";
@@ -113,11 +114,12 @@ impl From<Why> for Error {
 /// What sends a request takes it by value, and then nothing is sent without one:
 ///
 /// ```
-/// # use iii_person_approval::{Whole, Yes, take_yes};
+/// # use iii_person_approval::{Whole, Yes, check_line, refused, take_yes};
 /// # use iii_sdk::{IIIClient, errors::Error};
 /// # fn send(_: Yes<'_>, _: &str) {}
 /// async fn order(iii: &IIIClient, whole: Whole<String>) -> Result<(), Error> {
-///     let yes = take_yes(iii, "shop::order", &whole).await?;
+///     let line = check_line(format!("Shop: {}", whole.call())).map_err(refused)?;
+///     let yes = take_yes(iii, "shop::order", &whole, &line).await?;
 ///     send(yes, whole.call());
 ///     Ok(())
 /// }
@@ -126,11 +128,12 @@ impl From<Why> for Error {
 /// One yes is for one request:
 ///
 /// ```compile_fail,E0382
-/// # use iii_person_approval::{Whole, Yes, take_yes};
+/// # use iii_person_approval::{Whole, Yes, check_line, refused, take_yes};
 /// # use iii_sdk::{IIIClient, errors::Error};
 /// # fn send(_: Yes<'_>, _: &str) {}
 /// async fn order(iii: &IIIClient, whole: Whole<String>) -> Result<(), Error> {
-///     let yes = take_yes(iii, "shop::order", &whole).await?;
+///     let line = check_line(format!("Shop: {}", whole.call())).map_err(refused)?;
+///     let yes = take_yes(iii, "shop::order", &whole, &line).await?;
 ///     send(yes, whole.call());
 ///     send(yes, whole.call());
 ///     Ok(())
@@ -140,10 +143,11 @@ impl From<Why> for Error {
 /// And it ends with the [`Whole`] that it was given for:
 ///
 /// ```compile_fail,E0515
-/// # use iii_person_approval::{Whole, Yes, take_yes};
+/// # use iii_person_approval::{Whole, Yes, check_line, refused, take_yes};
 /// # use iii_sdk::{IIIClient, errors::Error};
 /// async fn keep(iii: &IIIClient, whole: Whole<String>) -> Result<Yes<'static>, Error> {
-///     let yes = take_yes(iii, "shop::order", &whole).await?;
+///     let line = check_line(format!("Shop: {}", whole.call())).map_err(refused)?;
+///     let yes = take_yes(iii, "shop::order", &whole, &line).await?;
 ///     Ok(yes)
 /// }
 /// ```
@@ -262,11 +266,13 @@ struct Answer {
 
 /// Takes the person's yes to this call of `function`, once: it is gone then,
 /// whatever becomes of the call. Only within the handler of that function, whose
-/// caller it looks at.
+/// caller it looks at. `line` is what a person reads of this call: a call without one
+/// is refused before, and costs nobody a yes.
 pub async fn take_yes<'call, T>(
     iii: &IIIClient,
     function: &str,
     whole: &'call Whole<T>,
+    _line: &Line,
 ) -> Result<Yes<'call>, Error> {
     let session = session_of(current_invocation().as_ref(), function)?;
     // Before the gate is asked, so that a missing key costs nobody a yes.

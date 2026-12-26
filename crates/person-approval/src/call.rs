@@ -16,7 +16,8 @@ use crate::canonical::arguments;
 /// A call of a handler, and the same as it came: a person's yes is to that, not
 /// to what a struct keeps of it. To the outside it is a `T`, which is read without
 /// what the engine adds, so a `T` can refuse fields that it doesn't know. Nobody can
-/// change one of the two without the other.
+/// change one of the two without the other. Where a type words an error by itself, it
+/// never repeats what it was given.
 pub struct Whole<T> {
     call: T,
     given: Value,

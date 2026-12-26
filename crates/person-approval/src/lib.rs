@@ -15,16 +15,18 @@ mod call;
 mod canonical;
 mod key;
 mod receipt;
+mod signs;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 pub use asks::{
     Approved, Asks, LINE, Mark, NOT_AS_APPROVED, TOO_LONG, UNREADABLE, Wrong, answer, describe,
-    describer_of, loose_parts, mark, mark_as, register_describer,
+    describer_of, loose_parts, mark, mark_as, refused, register_describer,
 };
 pub use call::{Call, CallOf, Whole};
 pub use key::KEY_ENV;
 pub use receipt::{NEEDS_APPROVAL, Yes, take_yes};
+pub use signs::{Line, check_line, quoted};
 
 use iii_sdk::errors::Error;
 
