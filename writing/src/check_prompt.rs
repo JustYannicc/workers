@@ -37,7 +37,7 @@ reason is one sentence of at most {MAX_REASON_CHARS} characters, in the language
 - For false, what is still missing, so concrete that the agent can go on with it.
 - For null, what the text would have to show.
 
-asks is true when the agent asks the person something at the end, or waits for their decision or permission, and says or shows that it won't go on before they answer. It is false otherwise, also when the agent only offers to do more.
+asks is true when the text ends with a question to the person that the work depends on, or says that the agent waits for their decision or permission. It is false otherwise, also when the agent only offers to do more.
 
 Rules:
 - A claim is not enough. \"Done\" or \"all tests pass\" counts only when the text also shows it: the output of a command, the result itself, or an account that names what was run or looked at and what came out. A claim with nothing that shows it is null.
