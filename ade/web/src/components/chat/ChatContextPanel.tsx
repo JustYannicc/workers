@@ -74,7 +74,9 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
@@ -217,6 +219,7 @@ import {
 } from './ObserverDetailDialog'
 import type { ReorderTarget } from './ReorderHandle'
 import { ServersSection, serversOfChat } from './ServersSection'
+import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { WorktreeOf } from './WorktreeOf'
 
 /** Sub-agents are what people come here for; every other section shows less. */
@@ -275,6 +278,8 @@ interface ChatContextPanelProps {
     entryId?: string
     messageId?: string
   }) => void
+  /** The Claude Code account the chat runs on, for its limits. */
+  claudeAccount?: string
   /** Open the list of what the panel shows: at the pointer, or at a button. */
   onChooseSections?: (at: { x: number; y: number }) => void
   /** The sections and rows with nothing to show right now, for that list. */
@@ -400,6 +405,7 @@ export function ChatContextPanel({
   items = null,
   finishedChecklists = [],
   onShowInConversation,
+  claudeAccount,
   onChooseSections,
   onEmptySections,
   phone = false,
@@ -976,6 +982,17 @@ export function ChatContextPanel({
           )
         : [],
     [items, subagents],
+  )
+  const limits = useChatLimits(
+    conversation,
+    claudeAccount,
+    inSight &&
+      !hiddenSections.has('limits') &&
+      order.some(({ id }) => id === 'limits'),
+  )
+  const contextSnapshot = useContextSnapshot(
+    conversation,
+    inSight && !hiddenSections.has('context'),
   )
   const serversKnown = order.some(({ id }) => id === 'servers')
   const runningServers = useRunningServers(
@@ -2194,6 +2211,9 @@ export function ChatContextPanel({
         chatTitles={chatTitles}
       />
     )
+  if (hasLimits(limits)) groups.limits = <LimitsSection limits={limits} />
+  if (contextSnapshot)
+    groups.context = <ContextWindowSection snapshot={contextSnapshot} />
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
