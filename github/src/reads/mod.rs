@@ -972,6 +972,7 @@ mod demo {
             ("acme", "x", "invalid_scope"),
             ("https://github.com/acme/shop", "x", "invalid_scope"),
             ("acme/shop", "a..b", "invalid_branch"),
+            ("acme/shop", "refs/heads/leo/481", "invalid_branch"),
         ] {
             match find("github.com", scope, branch).await.unwrap_err() {
                 Error::Remote { code, .. } => assert_eq!(code, wants, "{scope} {branch}"),

@@ -147,7 +147,7 @@ pub(crate) async fn find(cfg: &Config, r: &FindRequest) -> Result<FindResponse, 
         let message = "`scope` is no repository of GitHub: name it as `owner/name`";
         return Err(failure("invalid_scope", message));
     };
-    if !is_branch(&r.branch) {
+    if r.branch.starts_with("refs/") || !is_branch(&r.branch) {
         let message = "`branch` is no name of a branch: leave `refs/heads/` out";
         return Err(failure("invalid_branch", message));
     }
