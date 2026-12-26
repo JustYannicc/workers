@@ -12,6 +12,8 @@ use acp_client::host::Host;
 use acp_client::manager::Manager;
 use acp_client::options::SCOPE;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{FakeHost, Started, boot, boot_with, eventually, fast_run, options};
 
 const GET: &str = "acp-fake::harness::options::get";
@@ -1575,6 +1577,20 @@ fn on(s: &Started, chat: &str) {
     s.host.answer(GATE, settings);
 }
 
+/// What the harness is told of a new chat: left out where its permission mode
+/// sets nothing.
+async fn told_to_follow(s: &Started) -> bool {
+    let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+    let capabilities = described.await.unwrap()["capabilities"].clone();
+    match capabilities.get("mode_follows") {
+        Some(follows) => {
+            assert_eq!(follows, true);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Each mode the agent was given, in order.
 fn given(s: &Started) -> Vec<String> {
     let sets = logged(s, "session/set_config_option");
@@ -1619,6 +1635,7 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
         );
         let own = ["read-only", LOCKED].contains(&start);
         assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
+        assert_eq!(told_to_follow(&s).await, !own, "{chat}, {start}");
         assert_eq!(view["chosen"], false);
     }
 }
@@ -1653,6 +1670,7 @@ async fn a_written_out_auto_allow_leaves_the_agents_mode_alone() {
         assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
         assert_eq!(given(&s), Vec::<String>::new(), "{level}");
         assert_eq!(get(&s, "s1").await["mode_follows"], false);
+        assert!(!told_to_follow(&s).await, "{level}");
     }
 }
 
@@ -1757,6 +1775,11 @@ async fn a_picked_mode_and_the_entrys_win_over_the_chats() {
         .unwrap();
     run(&s, "s1", "t2").await;
     assert_eq!(given(&s), ["agent-full-access", "workspace-write"]);
+    // One chat's pick says nothing about the next chat.
+    set(&s, "s1", "mode", json!("agent-full-access"))
+        .await
+        .unwrap();
+    assert!(told_to_follow(&s).await);
 
     let s = following(
         codex("agent"),
@@ -1767,6 +1790,7 @@ async fn a_picked_mode_and_the_entrys_win_over_the_chats() {
     run(&s, "s1", "t1").await;
     assert_eq!(given(&s), ["agent-full-access"]);
     assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    assert!(!told_to_follow(&s).await);
 }
 
 #[tokio::test]
@@ -1784,6 +1808,7 @@ async fn without_the_gate_or_codexs_modes_the_agent_keeps_its_own() {
     run(&s, "s1", "t1").await;
     assert_eq!(given(&s), Vec::<String>::new());
     assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    assert!(!told_to_follow(&s).await);
 }
 
 #[tokio::test]
@@ -1997,4 +2022,521 @@ async fn a_reset_the_agent_lists_no_mode_for_waits_until_it_does() {
     assert_eq!(given(&s), ["auto", "default"]);
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!([]), "{record}");
+}
+
+/// An agent with fx's modes that says it is in `ask`.
+#[cfg(unix)]
+fn fx(modes: &[&str]) -> Value {
+    let session = json!({"sessionId": "fake-1", "configOptions": [select("mode", "ask", modes)]});
+    json!({
+        "answers": {
+            "initialize": {"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}},
+            "session/new": {"result": session},
+        },
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+const FX: [&str; 2] = ["ask", "code"];
+
+/// fx before 0.0.14 needs its mode written, also the one it reports.
+#[cfg(unix)]
+#[tokio::test]
+async fn fx_gets_the_mode_it_reports_written_once_per_opened_session() {
+    let (_dir, entry) = as_program("fx");
+    let s = boot(fx(&FX), entry.clone(), fast_run()).await;
+    run(&s, "s1", "t1").await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["ask"]);
+    let methods = s.methods();
+    let at = |method: &str| methods.iter().position(|m| m == method).unwrap();
+    assert!(at("session/set_config_option") < at("session/prompt"));
+
+    // A new process opens the session again: the mode is written again.
+    let mut script = fx(&FX);
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    let s = boot(script, entry, fast_run()).await;
+    run(&s, "s1", "t1").await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(logged(&s, "session/load").len(), 1);
+    assert_eq!(given(&s), ["ask", "ask"]);
+
+    // Another program that lists the same modes gets nothing written.
+    let (_dir, other) = as_program("other");
+    let s = boot(fx(&FX), other, fast_run()).await;
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// As fx 0.0.13 does it: a session, new or loaded, says `ask`, and the answer
+/// to a write says what counts now. A mode it doesn't know it leaves out of
+/// account without a word.
+#[cfg(unix)]
+#[tokio::test]
+async fn fxs_answer_to_a_write_is_what_counts() {
+    let lists = |mode: &str| json!({"configOptions": [select("mode", mode, &FX)]});
+    for (answers, status) in [("code", "completed"), ("ask", "failed")] {
+        let mut script = fx(&FX);
+        script["answers"]["session/load"] = json!({"result": lists("ask")});
+        script["answers"]["session/set_config_option"] = json!({"result": lists(answers)});
+        script["prompts"][0]["exit_after_end"] = json!(0);
+        let (_dir, entry) = as_program("fx");
+        let s = boot(script, entry, fast_run()).await;
+        set(&s, "s1", "mode", json!("code")).await.unwrap();
+        for turn in ["t1", "t2"] {
+            assert_eq!(run(&s, "s1", turn).await["status"], status, "{answers}");
+        }
+        assert_eq!(given(&s), ["code", "code"], "{answers}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_fx_refuses_sends_no_prompt_and_is_written_again() {
+    let (_dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    let taken = json!({"configOptions": [select("mode", "ask", &FX)]});
+    script["answers"]["session/set_config_option"] =
+        json!([{"error": {"code": -32602, "message": "not now"}}, {"result": taken}]);
+    let s = boot(script, entry, fast_run()).await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "failed");
+    assert!(logged(&s, "session/prompt").is_empty());
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(given(&s), ["ask", "ask"]);
+}
+
+/// Antigravity reports a model it has not set: its first prompt fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_gets_its_model_written_once() {
+    let session = json!({"sessionId": "fake-1", "configOptions": [
+        select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+    ]});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    for (name, wanted) in [("agy", 1), ("other", 0)] {
+        let (_dir, entry) = as_program(name);
+        let s = boot(script.clone(), entry, fast_run()).await;
+        run(&s, "s1", "t1").await;
+        run(&s, "s1", "t2").await;
+        let sets = logged(&s, "session/set_config_option");
+        assert_eq!(sets.len(), wanted, "{name}: {sets:?}");
+        let model = |set: &Value| set["configId"] == "model" && set["value"] == "fake-smart";
+        assert!(sets.iter().all(model), "{sets:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fxs_mode_follows_the_chats_and_is_never_loosened() {
+    for (chat, start, wanted) in [
+        ("manual", "ask", "ask"),
+        ("manual", "code", "ask"),
+        ("auto", "ask", "ask"),
+        ("auto", "code", "code"),
+        ("full", "ask", "ask"),
+        ("full", "code", "code"),
+    ] {
+        let (_dir, entry) = as_program("fx");
+        let mut script = fx(&FX);
+        let session = &mut script["answers"]["session/new"]["result"];
+        session["configOptions"] = json!([select("mode", start, &FX)]);
+        let s = following(script, entry, chat).await;
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        run(&s, "s1", "t2").await;
+        assert_eq!(given(&s), [wanted], "{chat}, {start}");
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), wanted, "{chat}, {start}");
+        assert_eq!(view["mode_follows"], true, "{chat}, {start}");
+        assert!(told_to_follow(&s).await, "{chat}, {start}");
+    }
+}
+
+/// From 0.0.14 on fx saves each mode it is given as the person's own, for
+/// their terminal too, and says itself which one counts.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_keeps_the_mode_its_person_saved() {
+    for chat in ["manual", "auto", "full"] {
+        let (_dir, entry) = as_program("fx");
+        let mut script = fx(&FX);
+        let session = &mut script["answers"]["session/new"]["result"];
+        let later = select("mode", "auto", &["auto", "ask", "full-access"]);
+        session["configOptions"] = json!([later]);
+        let s = following(script, entry, chat).await;
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), Vec::<String>::new(), "{chat}");
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), "auto");
+        assert_eq!(view["mode_follows"], false);
+        assert!(!told_to_follow(&s).await, "{chat}");
+        // What the person picks there is theirs to change.
+        set(&s, "s1", "mode", json!("ask")).await.unwrap();
+        run(&s, "s1", "t2").await;
+        assert_eq!(given(&s), ["ask"], "{chat}");
+    }
+}
+
+/// An agent with Kiro's options: `mode` is its list of agents, and a switch,
+/// as a list of `on` and `off` or as a boolean, is what it asks.
+#[cfg(unix)]
+fn kiro(switch: &Value) -> Value {
+    let session = json!({"sessionId": "fake-1", "configOptions": [
+        select("mode", "kiro_default", &["kiro_default", "planner"]), switch]});
+    json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+fn autopilot_forms() -> [(Value, Value, Value); 2] {
+    let list = select("autopilot", "on", &["on", "off"]);
+    let switch =
+        json!({"id": "autopilot", "name": "Autopilot", "type": "boolean", "currentValue": true});
+    [
+        (list, json!("on"), json!("off")),
+        (switch, json!(true), json!(false)),
+    ]
+}
+
+/// Each option the agent was sent, with its value, in order.
+#[cfg(unix)]
+fn sent(s: &Started) -> Vec<(String, Value)> {
+    let sets = logged(s, "session/set_config_option").into_iter();
+    sets.map(|set| {
+        (
+            set["configId"].as_str().unwrap().to_string(),
+            set["value"].clone(),
+        )
+    })
+    .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_autopilot_follows_the_chat_and_goes_back() {
+    // Behind a wrapper too.
+    let programs = ["kiro-cli", "wrapper"].into_iter();
+    let cases = programs.flat_map(|program| autopilot_forms().map(|form| (program, form)));
+    for (program, (switch, on_value, off_value)) in cases {
+        let (_dir, entry) = as_program(program);
+        let s = following(kiro(&switch), entry, "manual").await;
+        run(&s, "s1", "t1").await;
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "autopilot"), off_value);
+        assert_eq!(value(&view, "mode"), "kiro_default");
+        assert_eq!(view["mode_follows"], true);
+        assert!(told_to_follow(&s).await, "{program}");
+        // Auto asks too.
+        on(&s, "auto");
+        run(&s, "s1", "t2").await;
+        on(&s, "full");
+        run(&s, "s1", "t3").await;
+        assert_eq!(value(&get(&s, "s1").await, "autopilot"), on_value);
+        let set = |value: &Value| ("autopilot".to_string(), value.clone());
+        assert_eq!(sent(&s), [set(&off_value), set(&on_value)]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_of_kiros_leaves_autopilot_to_the_chat_and_a_picked_autopilot_wins() {
+    for (switch, on_value, off_value) in autopilot_forms() {
+        // The settings name one of Kiro's agents, which is no permission.
+        let (_dir, mut entry) = as_program("kiro-cli");
+        entry["mode"] = json!("planner");
+        let s = following(kiro(&switch), entry, "manual").await;
+        run(&s, "s1", "t1").await;
+        let agent = ("mode".to_string(), json!("planner"));
+        let off = ("autopilot".to_string(), off_value);
+        assert_eq!(sent(&s), [agent, off]);
+        assert!(told_to_follow(&s).await);
+
+        let view = set(&s, "s1", "autopilot", on_value.clone()).await.unwrap();
+        assert_eq!(view["asks"], true);
+        assert_eq!(view["mode_follows"], false);
+        run(&s, "s1", "t2").await;
+        assert_eq!(sent(&s)[2], ("autopilot".to_string(), on_value));
+    }
+}
+
+/// Picking one of Kiro's agents says nothing about what it asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_picked_agent_of_kiros_does_not_make_the_chat_ask() {
+    for (switch, _, off_value) in autopilot_forms() {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = following(kiro(&switch), entry, "manual").await;
+        let view = set(&s, "s1", "mode", json!("planner")).await.unwrap();
+        assert_eq!(view["asks"], false);
+        assert_eq!(view["mode_follows"], true);
+        let options = view["options"].as_array().unwrap();
+        let permission = |id: &str| {
+            let option = options.iter().find(|o| o["id"] == id).unwrap();
+            option["permission"].clone()
+        };
+        assert_eq!(permission("mode"), false);
+        assert_eq!(permission("autopilot"), true);
+        run(&s, "s1", "t1").await;
+        let agent = ("mode".to_string(), json!("planner"));
+        assert_eq!(sent(&s), [agent, ("autopilot".to_string(), off_value)]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_written_out_auto_allow_leaves_autopilot_alone_and_so_does_one_that_is_no_switch() {
+    let (switch, ..) = autopilot_forms().into_iter().next().unwrap();
+    let (_dir, entry) = as_program("kiro-cli");
+    let top = json!({"auto_allow": false});
+    let s = boot_with(kiro(&switch), entry, top, fast_run(), None).await;
+    on(&s, "manual");
+    run(&s, "s1", "t1").await;
+    assert!(sent(&s).is_empty());
+    assert!(!told_to_follow(&s).await);
+
+    let (_dir, other) = as_program("other");
+    let more = select("autopilot", "on", &["on", "off", "careful"]);
+    let s = following(kiro(&more), other, "manual").await;
+    run(&s, "s1", "t1").await;
+    assert!(sent(&s).is_empty());
+    assert_eq!(get(&s, "s1").await["mode_follows"], false);
+    assert!(!told_to_follow(&s).await);
+}
+
+/// An agent that lists its models only with an update after a model was set,
+/// as Kiro does. `now` is the one it then reports.
+#[cfg(unix)]
+fn late_models(now: Option<&str>) -> Value {
+    let list = |now: &str| json!([select("model", now, &["fast", "smart"])]);
+    let update = |now| json!({"sessionUpdate": "config_option_update", "configOptions": list(now)});
+    let after: Vec<Value> = now.into_iter().map(update).collect();
+    json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": []}},
+            "session/set_config_option": {"result": {"configOptions": []}}},
+        "after": {"session/set_config_option": after},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+async fn run_on(s: &Started, turn: &str, model: &str) -> Value {
+    s.turn("s1", turn, json!({"model": model})).await.unwrap();
+    s.completed("s1", turn).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_kiro_does_not_list_yet_is_set_and_confirmed_before_the_prompt() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(late_models(Some("smart")), entry, fast_run()).await;
+    assert_eq!(run_on(&s, "t1", "smart").await["status"], "completed");
+    // Listed by now, and the current one.
+    assert_eq!(run_on(&s, "t2", "smart").await["status"], "completed");
+    let set = ("model".to_string(), json!("smart"));
+    assert_eq!(sent(&s), [set]);
+    let methods = s.methods();
+    let at = |method: &str| methods.iter().position(|m| m == method).unwrap();
+    assert!(at("session/set_config_option") < at("session/prompt"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_kiro_does_not_confirm_fails_the_turn() {
+    for (now, reason) in [
+        (None, "Fake has no model \"smart\": it listed none."),
+        (
+            Some("fast"),
+            "Fake did not take the model \"smart\": it reports \"fast\".",
+        ),
+    ] {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(late_models(now), entry, fast_run()).await;
+        let failed = run_on(&s, "t1", "smart").await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["reason"], reason);
+        assert!(logged(&s, "session/prompt").is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_while_kiros_model_is_awaited_counts_at_once() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = acp_client::runtime::RunTimings {
+        model_listed: Duration::from_secs(60),
+        ..fast_run()
+    };
+    let s = boot(late_models(None), entry, run).await;
+    s.turn("s1", "t1", json!({"model": "smart"})).await.unwrap();
+    eventually("the model was set", || async { !sent(&s).is_empty() }).await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    s.host
+        .invoke("acp-fake::harness::cancel", stop)
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+/// Kiro's options but its models: the agent and the Autopilot it is at.
+#[cfg(unix)]
+fn kiro_at(agent: &str, autopilot: &str) -> Vec<Value> {
+    vec![
+        select("mode", agent, &["kiro_default", "planner"]),
+        select("autopilot", autopilot, &["on", "off"]),
+    ]
+}
+
+/// Kiro in the model `now`, whose answer to each set is `answer`, with no
+/// models in it. `after` comes behind that answer.
+#[cfg(unix)]
+fn kiro_in(now: &str, answer: &[Value], after: &[Value]) -> Value {
+    let mut listed = kiro_at("kiro_default", "on");
+    listed.push(select("model", now, &["fast", "smart"]));
+    json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": listed}},
+            "session/set_config_option": {"result": {"configOptions": answer}}},
+        "after": {"session/set_config_option": after},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+/// An agent of Kiro's brings its own model, so the picked one comes after it.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_agent_is_set_before_the_picked_model() {
+    for by_entry in [true, false] {
+        let (_dir, mut entry) = as_program("kiro-cli");
+        if by_entry {
+            entry["mode"] = json!("planner");
+        }
+        let script = kiro_in("smart", &kiro_at("planner", "on"), &[]);
+        let s = boot(script, entry, fast_run()).await;
+        if !by_entry {
+            set(&s, "s1", "mode", json!("planner")).await.unwrap();
+        }
+        let done = run_on(&s, "t1", "smart").await;
+        assert_eq!(done["status"], "completed", "{done}");
+        // Also where it reported that model already. It says nothing more of
+        // it, so it is taken at its word.
+        let agent = ("mode".to_string(), json!("planner"));
+        let model = ("model".to_string(), json!("smart"));
+        assert_eq!(sent(&s), [agent, model], "{by_entry}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_model_of_kiros_is_confirmed_too() {
+    let at = kiro_at("kiro_default", "on");
+    let mut still = at.clone();
+    still.push(select("model", "fast", &["fast", "smart"]));
+    let update = json!({"sessionUpdate": "config_option_update", "configOptions": still});
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(kiro_in("fast", &at, &[update]), entry, fast_run()).await;
+    let failed = run_on(&s, "t1", "smart").await;
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the model \"smart\": it reports \"fast\"."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+/// The older engine lists its models as ACP did before config options.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kiro_with_the_older_list_of_models_is_set_the_older_way() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let models = json!({"currentModelId": "fast", "availableModels": [
+        {"modelId": "fast", "name": "Fast"}, {"modelId": "smart", "name": "Smart"}]});
+    let session = json!({"sessionId": "fake-1", "configOptions": [], "models": models});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, entry, fast_run()).await;
+    assert_eq!(run_on(&s, "t1", "smart").await["status"], "completed");
+    assert!(sent(&s).is_empty());
+    let set = logged(&s, "session/set_model");
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["modelId"], "smart");
+}
+
+/// A message that names no model leaves the agent's own, which isn't known
+/// then: the next one that names a model sets it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_model_is_unknown_after_a_switch_of_kiros_agent() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = kiro_in("smart", &kiro_at("planner", "on"), &[]);
+    let s = boot(script, entry, fast_run()).await;
+    set(&s, "s1", "mode", json!("planner")).await.unwrap();
+    run(&s, "s1", "t1").await;
+    assert_eq!(sent(&s), [("mode".to_string(), json!("planner"))]);
+    assert_eq!(run_on(&s, "t2", "smart").await["status"], "completed");
+    assert_eq!(sent(&s)[1], ("model".to_string(), json!("smart")));
+}
+
+/// The answer to the write of Autopilot leaves the models out: they stay known.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_models_stay_known_beside_autopilot() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = kiro_in("smart", &kiro_at("kiro_default", "off"), &[]);
+    let s = following(script, entry, "manual").await;
+    for (turn, model) in [("t1", "smart"), ("t2", "fast")] {
+        let done = run_on(&s, turn, model).await;
+        assert_eq!(done["status"], "completed", "{turn}: {done}");
+    }
+    let autopilot = ("autopilot".to_string(), json!("off"));
+    assert_eq!(sent(&s), [autopilot, ("model".to_string(), json!("fast"))]);
+    let refused = run_on(&s, "t3", "other").await;
+    assert_eq!(
+        refused["reason"],
+        "Fake has no model \"other\". It offers: fast, smart."
+    );
+}
+
+/// Its code is the one other agents use for a missing sign-in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_kiro_cannot_use_is_told_in_its_own_words() {
+    let sentence = "The model 'x' is not available. Please select a different model and try again.";
+    for (program, message, own) in [
+        ("kiro-cli", sentence, true),
+        ("kiro-cli", "Authentication required", false),
+        ("other", sentence, false),
+    ] {
+        let (_dir, entry) = as_program(program);
+        let error = json!({"error": {"code": -32000, "message": message}});
+        let s = boot(
+            json!({"answers": {"session/prompt": error}}),
+            entry,
+            fast_run(),
+        )
+        .await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let failed = s.completed("s1", "t1").await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(
+            failed["reason"] == json!(message),
+            own,
+            "{program}: {failed}"
+        );
+    }
+}
+
+/// Any other agent without models runs on its own, as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn another_agent_that_lists_no_model_is_sent_none() {
+    let (_dir, entry) = as_program("other");
+    let s = boot(late_models(Some("smart")), entry, fast_run()).await;
+    assert_eq!(run_on(&s, "t1", "smart").await["status"], "completed");
+    assert!(sent(&s).is_empty());
 }

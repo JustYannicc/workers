@@ -348,6 +348,27 @@ fn a_mode_is_never_taken_nor_dropped() {
     }
 }
 
+/// The modes of the agent that `command` runs.
+fn modes(command: &str) -> &'static Modes {
+    let raw = json!({"agents": {"k": {"command": command}}});
+    let settings = crate::config::parse(&crate::config::RawConfig::from_value(&raw));
+    &Habits::of(&settings.agents["k"]).modes
+}
+
+// Prevents: a message switching on Kiro's Autopilot, or naming one of Kiro's
+// agents, which can bring tools that run unasked.
+#[test]
+fn an_agents_own_option_is_kept_from_messages_beside_its_mode() {
+    let none = AgentCache::new("fp");
+    let ids = |command| mode_ids(modes(command), &none, &none, &chat(None, list(&[])));
+    // The other can be a wrapper that runs Kiro.
+    let (kiro, other) = (ids("kiro-cli"), ids("other"));
+    assert!(PERMISSION_OPTIONS.contains(&"autopilot"));
+    for id in PERMISSION_OPTIONS {
+        assert!(kiro.contains(id) && other.contains(id), "{id}");
+    }
+}
+
 // Prevents: a mode by another id, on a model that has it with one value or not
 // at all, passing for an unknown option, and the turn running in a looser one.
 #[test]
@@ -371,7 +392,7 @@ fn a_mode_the_model_lacks_is_still_one() {
         shared.absorb_session(&session("a", Some(approval(&["strict", "auto"]))));
         assert!(shared.absorb_config_answer(&session("b", in_b)));
         let live = AgentCache::new("fp");
-        let modes = mode_ids(&live, &shared, &chat(None, list(&[])));
+        let modes = mode_ids(modes("other"), &live, &shared, &chat(None, list(&[])));
         assert!(modes.contains("approval"), "{modes:?}");
         let named = list(&[("approval", text("strict"))]);
         let offer = Offer { modes, ..offer() };

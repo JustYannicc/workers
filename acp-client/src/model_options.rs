@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::cache::{AgentCache, PERMISSION_OPTIONS};
 use crate::config::AgentEntry;
 use crate::descriptors::EFFORT;
+use crate::habits::{Habits, Modes};
 use crate::manager::Manager;
 use crate::options::{AgentOption, ChatRecord, FAST_MODE, MOVED, OptionValue, check};
 
@@ -96,8 +97,10 @@ struct Plan {
     notices: Vec<String>,
 }
 
-/// The ids that decide what the agent asks, as far as anybody knows them.
+/// The ids that no message sets, as far as anybody knows them: they decide
+/// what the agent asks. `modes` can name one of the agent's own beside them.
 pub(crate) fn mode_ids(
+    modes: &Modes,
     live: &AgentCache,
     shared: &AgentCache,
     record: &ChatRecord,
@@ -105,6 +108,7 @@ pub(crate) fn mode_ids(
     (live.known_modes().chain(shared.known_modes()))
         .chain(record.picks.iter().cloned())
         .chain(PERMISSION_OPTIONS.map(str::to_string))
+        .chain(modes.own_id().map(str::to_string))
         .collect()
 }
 
@@ -279,7 +283,7 @@ impl Manager {
         let (options, effort) = offered(live, &shared);
         let model = live.turn_model(asked, &shared);
         let record = self.chat_record(session_id, &entry.key);
-        let modes = mode_ids(live, &shared, &record);
+        let modes = mode_ids(&Habits::of(entry).modes, live, &shared, &record);
         let mut defaults: Picks = (options.iter())
             .filter_map(|o| Some((o.id.clone(), shared.default_of(&model, &o.id)?)))
             .collect();

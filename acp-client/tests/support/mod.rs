@@ -469,7 +469,9 @@ pub fn fast_run() -> RunTimings {
     RunTimings {
         rpc: Duration::from_secs(3),
         resume: Duration::from_secs(3),
+        model_listed: Duration::from_millis(500),
         cancel_grace: Duration::from_millis(500),
+        cancel_hold: Duration::from_millis(200),
         stop_grace: Duration::from_millis(300),
         stream_batch: Duration::from_millis(100),
         progress_every: Duration::from_millis(200),
@@ -730,6 +732,18 @@ pub mod fake_agent {
     use serde_json::{Value, json};
 
     pub const BIN: &str = env!("CARGO_BIN_EXE_fake-acp-agent");
+
+    /// The fake agent under the name of another program, which is what an
+    /// agent's habits go by: what its entry adds, and the folder that holds
+    /// the program.
+    #[cfg(unix)]
+    pub fn as_program(name: &str) -> (tempfile::TempDir, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(name);
+        std::os::unix::fs::symlink(BIN, &file).unwrap();
+        let entry = json!({"command": file});
+        (dir, entry)
+    }
 
     /// A folder with the agent's script and the log of every frame it received.
     pub struct Scripted {

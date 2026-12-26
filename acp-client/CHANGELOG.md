@@ -34,7 +34,26 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   written out leave its mode alone, and so does an engine without
   approval-gate. If approval-gate goes away, a chat whose mode it had set
   counts as Manual. Other agents
-  keep their own mode. The options view has a new `mode_follows`.
+  keep their own mode. The options view has a new `mode_follows`, and
+  `harness::describe` a capability of that name for new chats.
+- **The chat's permission mode sets Kiro's Autopilot and the mode of fx
+  0.0.13 too,** by the same rules. On Manual and Auto Autopilot is off, so Kiro
+  asks more often; on Full it is as it started. fx asks on Manual, and on Auto keeps
+  `ask` or `code` (its automatic review), whichever it started in. **If nobody
+  watches such a Kiro chat, it can wait at a card.** An agent of any other
+  name with a switch like Autopilot follows the chat with it as well. Later
+  versions of fx keep their own mode: they save each one they are given for all
+  new sessions.
+- **Kiro runs on its version 3 engine** (`--agent-engine=v3
+  --auth-method=cli`), whatever its own `acp.agentEngine` setting says.
+  - Each Kiro chat from before goes on in a new agent session, which gets the
+    earlier messages as text. The chat says so.
+  - Kiro has to know that engine, as 2.27 does. Some Linux systems with an older
+    glibc can't run it.
+  - When it starts, Kiro upgrades the agent files of its older engine, unless its
+    setting `chat.enableAutoAgentUpgrade` is `false`.
+  - To start Kiro as before, add an entry of your own:
+    `"kiro": { "name": "Kiro CLI", "command": "kiro-cli", "args": ["acp"] }`.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -273,6 +292,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **fx 0.0.13 runs in the mode its chat shows, and Antigravity on the model its
+  chat shows, from the first message.** Each is written once for every session
+  the worker opens.
+- **A Kiro chat runs on the model picked for it.** The worker sets it also
+  before Kiro lists its models, and after one of Kiro's agents, which brings its
+  own. It waits up to 2 s for Kiro to confirm it; if Kiro names another, or
+  has listed no model at all, the turn fails and says so. When Kiro refuses
+  a message because of its model, the chat shows Kiro's own sentence.
+- **Stop pressed right after sending reaches Kiro.** Kiro gets the cancel once it
+  began the message, after 2 s at the latest, since it takes none before.
+- **After a stop, Antigravity answers the next message, not the one before.**
+  It goes on in a new process, in the same session where it can open that again.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

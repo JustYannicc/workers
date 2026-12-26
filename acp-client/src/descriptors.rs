@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
+use crate::habits::Habits;
 use crate::options::{AgentOption, FAST_MODE, Kind, OptionValue};
 
 /// The id of the effort, whatever the agent calls its own.
@@ -24,7 +25,11 @@ pub(crate) fn descriptors(entry: &AgentEntry, cache: &AgentCache, model: &str) -
         out.extend(descriptor(&effort, EFFORT, Some("reasoning"), current));
     }
     let mode = cache.mode_id();
+    let modes = &Habits::of(entry).modes;
     let mut options = own.chat_options();
+    for option in &mut options {
+        option.permission = modes.only_in_chat(option);
+    }
     options.sort_by_key(|option| option.permission);
     for option in &options {
         // The agent's own `effort` that is no thought level has no id left.

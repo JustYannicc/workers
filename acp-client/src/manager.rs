@@ -21,7 +21,7 @@ use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
-use crate::options::Records;
+use crate::options::{Records, follows_new_chats};
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
 use crate::runtime::{RunTimings, Runs};
@@ -709,7 +709,13 @@ impl Manager {
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::describe(&entry, cache.as_ref()))
+        let mut answer = describe::describe(&entry, cache.as_ref());
+        // Left out where it isn't so: a harness that doesn't know the field
+        // ignores it, and one that does takes no answer for a no.
+        if follows_new_chats(&entry, cache.as_ref(), self.auto_allow()) {
+            answer["capabilities"]["mode_follows"] = Value::Bool(true);
+        }
+        Ok(answer)
     }
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {

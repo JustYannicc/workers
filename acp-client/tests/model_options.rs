@@ -6,6 +6,8 @@ mod support;
 
 use acp_client::options::SCOPE;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{Started, boot, boot_with, fast_run};
 
 const MODELS: &str = "acp-fake::harness::models";
@@ -378,5 +380,108 @@ async fn only_codexs_probe_opens_each_model() {
         };
         assert_eq!(set, want, "{name}");
         assert_eq!(!row(&s, "small").await.1.is_empty(), opened, "{name}");
+    }
+}
+
+/// An agent with Kiro's options: `mode` is its list of agents, and what it
+/// asks is in `autopilot`, a list of `on` and `off` or a switch.
+#[cfg(unix)]
+fn kiro(autopilot: &Value) -> Value {
+    let mut script = script();
+    script["answers"]["session/new"]["result"]["configOptions"] = json!([
+        select("model", "model", "big", &["big", "small"]),
+        select("mode", "mode", "kiro_default", &["kiro_default", "planner"]),
+        autopilot,
+    ]);
+    script
+}
+
+#[cfg(unix)]
+fn autopilot_forms() -> [(Value, Value); 2] {
+    let list = select("autopilot", "other", "off", &["on", "off"]);
+    let switch =
+        json!({"id": "autopilot", "name": "autopilot", "type": "boolean", "currentValue": false});
+    [(list, json!("on")), (switch, json!(true))]
+}
+
+/// Only a pick in the chat's options switches it on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_does_not_switch_kiros_autopilot_on() {
+    for (form, on) in autopilot_forms() {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(kiro(&form), entry, fast_run()).await;
+        let list = picked(json!([{"id": "autopilot", "value": on}]));
+        let failed = run(&s, "t1", list).await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        let reason = failed["reason"].as_str().unwrap();
+        let why = "Fake's autopilot is not set with a message:";
+        assert!(reason.starts_with(why), "{reason}");
+        assert!(sets(&s).is_empty());
+        assert!(!s.methods().contains(&"session/prompt".to_string()));
+        // Nor does it wait for the next turn.
+        assert_eq!(run(&s, "t2", json!({})).await["status"], "completed");
+        assert!(sets(&s).is_empty());
+
+        set(&s, "autopilot", on.clone()).await;
+        run(&s, "t3", json!({})).await;
+        assert_eq!(sets(&s), [(json!("autopilot"), on)]);
+    }
+}
+
+/// One of Kiro's agents can bring tools that run unasked: only the chat's
+/// options name it. That is no pick of what Kiro asks, so the chat asks no more
+/// for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_does_not_name_one_of_kiros_agents() {
+    for (form, _) in autopilot_forms() {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(kiro(&form), entry, fast_run()).await;
+        let list = picked(json!([{"id": "mode", "value": "planner"}]));
+        let failed = run(&s, "t1", list).await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        let reason = failed["reason"].as_str().unwrap();
+        let why = "Fake's mode is not set with a message:";
+        assert!(reason.starts_with(why), "{reason}");
+        assert!(sets(&s).is_empty());
+        assert!(!s.methods().contains(&"session/prompt".to_string()));
+
+        // The picker offers neither for a message.
+        let models = s.host.invoke(MODELS, json!({})).await.unwrap();
+        let rows = models["models"].as_array().unwrap();
+        let of = rows[0]["option_descriptors"].as_array().unwrap();
+        for id in ["autopilot", "mode"] {
+            let row = of.iter().find(|d| d["id"] == id).unwrap();
+            assert_eq!(row["role"], "mode", "{id}");
+        }
+
+        set(&s, "mode", json!("planner")).await;
+        assert_eq!(run(&s, "t2", json!({})).await["status"], "completed");
+        assert_eq!(sets(&s), [(json!("mode"), json!("planner"))]);
+        let view = s.host.invoke(GET, json!({"session_id": "s1"})).await;
+        assert_eq!(view.unwrap()["asks"], false);
+    }
+}
+
+/// Kiro behind a wrapper isn't known as Kiro. Its Autopilot still is one: a
+/// pick makes the chat ask, and no message undoes it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_autopilot_behind_another_program_is_kept_from_messages_too() {
+    for (form, on) in autopilot_forms() {
+        let (_dir, entry) = as_program("wrapper");
+        let s = boot(kiro(&form), entry, fast_run()).await;
+        let off = form["currentValue"].clone();
+        set(&s, "autopilot", off).await;
+        let view = s.host.invoke(GET, json!({"session_id": "s1"})).await;
+        assert_eq!(view.unwrap()["asks"], true);
+        let list = picked(json!([{"id": "autopilot", "value": on}]));
+        let failed = run(&s, "t1", list).await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        let reason = failed["reason"].as_str().unwrap();
+        let why = "Fake's autopilot is not set with a message:";
+        assert!(reason.starts_with(why), "{reason}");
+        assert!(sets(&s).iter().all(|(_, value)| *value != on));
     }
 }

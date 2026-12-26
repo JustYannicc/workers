@@ -229,7 +229,9 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The option kinds whose pick makes a chat ask, by category or id.
-pub(crate) const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
+/// `autopilot` is Kiro's, and here for every agent: behind a wrapper nobody
+/// can tell that it is Kiro.
+pub(crate) const PERMISSION_OPTIONS: [&str; 3] = ["mode", "collaboration_mode", "autopilot"];
 
 /// The choice `value` of `item`, with its name and description.
 fn choice(item: &Value, value: &str) -> Choice {
@@ -518,6 +520,18 @@ impl AgentCache {
             }
             _ => false,
         }
+    }
+
+    /// As [`Self::absorb_config_answer`]. With `keep_model`, an answer that
+    /// leaves the models out doesn't take away the ones known.
+    pub fn absorb_set_answer(&mut self, answer: &Value, keep_model: bool) -> bool {
+        let index = self.option_index("model").filter(|_| keep_model);
+        let known = index.map(|index| self.config_options[index].clone());
+        let listed = self.absorb_config_answer(answer);
+        if listed && self.option_index("model").is_none() {
+            self.config_options.extend(known);
+        }
+        listed
     }
 
     pub fn model(&self) -> Option<SelectOption> {
