@@ -171,7 +171,7 @@ The text, and the goal of a check, go to the provider of each model that is aske
 III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
 ```
 
-Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. The verdicts of `writing::check` have cases of their own, where one goal called met that isn't fails the whole run. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
 
 ## License
 
