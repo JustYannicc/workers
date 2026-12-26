@@ -51,3 +51,11 @@ it('goes back, and says so, when it was not saved', async () => {
   await act(async () => setting.save('last'))
   expect(setting).toMatchObject({ value: 'ask', failed: true })
 })
+
+it('goes back to what is stored, not to another change that was not', async () => {
+  config.read.mockRejectedValue(new Error('gone'))
+  await act(async () => {
+    await Promise.all([setting.save('last'), setting.save('ask')])
+  })
+  expect(setting).toMatchObject({ value: 'ask', failed: false })
+})

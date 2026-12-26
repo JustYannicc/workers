@@ -36,17 +36,22 @@ export function useNewChatProject(): {
       const seq = ++latest.current
       const read = () =>
         qc.getQueryData<ConsoleConfigValue | null>(CONSOLE_CONFIG_QUERY_KEY)
-      const before = parseNewChatProject(read())
       setFailed(false)
       qc.setQueryData(
         CONSOLE_CONFIG_QUERY_KEY,
         writer.enqueue((value) => withNewChatProject(value, next)),
       )
       if (await writer.lastStored()) return
-      // Not stored, or its answer was lost: what is there is read.
+      // Not stored, or its answer was lost: what is there is read. What the page
+      // shows can be another change that was not stored either.
       const stored = await writer
         .readForQuery()
-        .catch(() => withNewChatProject(read() ?? {}, before))
+        .catch(() =>
+          withNewChatProject(
+            read() ?? {},
+            parseNewChatProject(writer.lastKnown()),
+          ),
+        )
       if (seq !== latest.current) return
       qc.setQueryData(CONSOLE_CONFIG_QUERY_KEY, stored)
       setFailed(parseNewChatProject(stored) !== next)

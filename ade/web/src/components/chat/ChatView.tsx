@@ -2821,18 +2821,27 @@ export function ChatView({
 
       // The folder picked for a new chat is gone, or not ours to open: its
       // first message does not run in another one behind the person's back.
-      const pickedDir =
+      let workingDirForSend = conversation.workingDir ?? null
+      const picked =
         workingDirEnabled &&
         conversation.draft &&
-        !conversation.workingDirPrefilled &&
-        conversation.workingDir
-      const pickedCheck = pickedDir && (await validateWorkspaceDir(pickedDir))
-      if (pickedCheck && !pickedCheck.ok && isInvalidWorkspace(pickedCheck)) {
+        !conversation.workingDirPrefilled
+      while (picked && workingDirForSend) {
+        const check = await validateWorkspaceDir(workingDirForSend)
+        // One picked while this one was looked at is the one that counts.
+        if (
+          conversationIdRef.current === conversationId &&
+          workingDirRef.current !== workingDirForSend
+        ) {
+          workingDirForSend = workingDirRef.current
+          continue
+        }
+        if (check.ok || !isInvalidWorkspace(check)) break
         restoreDraft(payload)
         onAppendMessage(
           conversationId,
           makeSystemNotice(
-            `the folder of this chat can't be opened (${pickedDir}). Pick a folder in the composer and send again.`,
+            `the folder of this chat can't be opened (${workingDirForSend}). Pick a folder in the composer and send again.`,
             'warn',
           ),
         )
@@ -2859,7 +2868,6 @@ export function ChatView({
         }
       }
 
-      let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
