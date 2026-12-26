@@ -4,7 +4,7 @@ import { Button } from '@iii-dev/console-ui'
 import { ChevronLeft, Copy, Download, RotateCw } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type CardFrame, exportFilename, fit, measure, type Scene } from './scene'
-import { captionSize, clamp, d, finaleLayout, MIN_GRID_WIDTH, type Vp } from './stage'
+import { captionSize, clamp, d, finaleLayout, type Vp } from './stage'
 
 function SceneSvg({ scene, id, label }: { readonly scene: Scene; readonly id: string; readonly label: string }) {
   const nodes: ReactNode[] = []
@@ -91,7 +91,7 @@ export function CardStage({
   readonly onClose: () => void
 }) {
   const { w, portrait } = vp
-  const { bar, cw, ch, cx, cy, edge, ctlBottom } = finaleLayout(vp)
+  const { bar, cw, ch, cx, cy, edge, gridEdge, ctlBottom } = finaleLayout(vp)
   const [note, setNote] = useState<{ action: 'copy' | 'save'; ok: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const noteTimer = useRef(0)
@@ -143,7 +143,6 @@ export function CardStage({
       }
     })
 
-  const gridEdge = portrait ? Math.min(edge, (w - MIN_GRID_WIDTH) / 2) : cx
   const saveLabel = bar ? 'Save PNG' : 'Save'
   const copyLabel = bar ? 'Copy Image' : 'Copy'
   // On a narrow phone, long words leave icons alone.

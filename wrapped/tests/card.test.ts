@@ -37,11 +37,23 @@ const report = (chats: Chat[]): Report => {
 let slidesOf: (report: Report) => string[]
 let buildShareCard: (...args: unknown[]) => { prims: { k: string; s?: string }[] }
 let shareCopyOf: (report: Report, locale: string) => unknown
+let laps: {
+  layLaps: (workday: { threads: { hours: number }[] }) => { lap: number }[]
+  lapsOf: (parts: unknown) => number
+}
+let stage: {
+  metrics: (w: number, h: number) => { w: number; h: number }
+  finaleLayout: (vp: unknown) => { cw: number; ch: number; cy: number; bar: boolean; gridEdge: number }
+  TOUCH: number
+  MIN_GRID_WIDTH: number
+}
 before(async () => {
-  ;[{ slidesOf }, { buildShareCard }, { shareCopyOf }] = await Promise.all([
+  ;[{ slidesOf }, { buildShareCard }, { shareCopyOf }, laps, stage] = await Promise.all([
     load('looks.ts'),
     load('shareCard.ts'),
     load('shareCopy.ts'),
+    load('laps.ts'),
+    load('stage.ts'),
   ])
 })
 
@@ -93,4 +105,43 @@ test('the card has no money and no chat on it', () => {
         .map((n) => Number(n.replaceAll(',', '')))
       for (const amount of amounts) assert.ok(!numbers.includes(amount), `${amount} is on the card`)
     }
+})
+
+test('the card says no agent was at work when none was seen', () => {
+  const start = at('2026-05-04T08:00:00Z')
+  const unanswered = report([
+    chat(
+      'a',
+      Array.from({ length: 21 }, (_, n) => typed(start + (n * HOUR) / 4)),
+    ),
+  ])
+  assert.equal(unanswered.peakAgents, 0)
+  const written = buildShareCard(unanswered, 'land', 'dark', shareCopyOf(unanswered, 'en-US')).prims.map(({ s }) => s)
+  assert.equal(written[written.indexOf('agents at once') - 1], '0')
+})
+
+test('48 chats of an hour are two laps, and a minute more begins a third', () => {
+  const hours = (count: number, rest: number[] = []) =>
+    laps.layLaps({ threads: [...Array.from({ length: count }, () => 1), ...rest].map((n) => ({ hours: n })) })
+  assert.equal(laps.lapsOf(hours(48)), 2)
+  assert.equal(hours(48).at(-1)?.lap, 1)
+  assert.equal(hours(48, [1 / 60]).at(-1)?.lap, 2)
+})
+
+test('the controls below the card stay in the pane, however small it is', () => {
+  for (const [w, h] of [
+    [300, 320],
+    [320, 480],
+    [390, 844],
+    [700, 300],
+    [700, 200],
+    [1100, 640],
+  ] as const) {
+    const { cw, ch, cy, bar, gridEdge } = stage.finaleLayout(stage.metrics(w, h))
+    assert.ok(cw > 0)
+    assert.ok(bar || w - 2 * gridEdge >= stage.MIN_GRID_WIDTH)
+    // Two rows of them, or one beside each other in a wide pane.
+    const rows = bar ? stage.TOUCH : 2 * stage.TOUCH + 8
+    assert.ok(cy + ch + 10 + rows <= h, `${w} × ${h}: ${cy + ch + 10 + rows}`)
+  }
 })

@@ -26,7 +26,9 @@ export function layLaps({ threads }: NonNullable<Report['workday']>): readonly P
   const parts: Part[] = []
   let at = 0
   for (const [thread, { hours }] of threads.entries()) {
-    const end = at + hours / 24
+    const sum = at + hours / 24
+    // 48 hours in 48 chats are two laps, and not the hair more that adding them up comes to.
+    const end = Math.abs(sum - Math.round(sum)) < 1e-9 ? Math.round(sum) : sum
     while (at < end) {
       const lap = Math.floor(at + 1e-9)
       const to = Math.min(end, lap + 1)
@@ -36,6 +38,9 @@ export function layLaps({ threads }: NonNullable<Report['workday']>): readonly P
   }
   return parts
 }
+
+/** How far the clock goes round, as every ring, label and hit has to count it. */
+export const lapsOf = (parts: readonly Part[]) => parts.at(-1)?.to ?? 0
 
 /** The rings in view while the clock is at `at` laps out of `total`. */
 function ringsAt(at: number, total: number): number {
@@ -54,7 +59,7 @@ export function paintLaps(
   at: number,
   pointed: number | null,
 ) {
-  const total = parts.at(-1)?.to ?? 0
+  const total = lapsOf(parts)
   const hole = radius * HOLE
   const ring = (radius - hole) / ringsAt(at, total)
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
@@ -79,7 +84,7 @@ export function paintLaps(
 
 /** The part under a point of the finished clock. */
 export function partAt(parts: readonly Part[], radius: number, x: number, y: number) {
-  const total = parts.at(-1)?.to ?? 0
+  const total = lapsOf(parts)
   const hole = radius * HOLE
   const far = Math.hypot(x - radius, y - radius)
   const lap = Math.floor((far - hole) / ((radius - hole) / Math.ceil(total)))

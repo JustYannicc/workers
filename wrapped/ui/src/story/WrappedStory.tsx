@@ -23,7 +23,7 @@ import { SpendSlide } from './slides/Spend'
 import { FirstPromptsSlide } from './slides/Start'
 import { TitleSlide } from './slides/Title'
 import { WorkdaySlide } from './slides/Workday'
-import { clamp, cssVars, finaleLayout, metrics, prefersReducedMotion, type Vp } from './stage'
+import { clamp, cssVars, finaleLayout, metrics, onReducedMotion, prefersReducedMotion, type Vp } from './stage'
 
 const lookOf = (id: SlideId): SlideLook => (id === 'finale' ? ENDING : LOOKS[id])
 
@@ -109,6 +109,7 @@ export function WrappedStory({
     }
   }, [])
 
+  useEffect(() => onReducedMotion(() => setPaused(true)), [])
   useEffect(() => rootRef.current?.focus({ preventScroll: true }), [])
   // The button that had the focus can be gone on the next slide, and the keys with it.
   useEffect(() => {

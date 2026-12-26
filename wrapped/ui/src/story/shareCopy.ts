@@ -8,7 +8,6 @@ const plural = (n: number, one: string, other: string) => (n === 1 ? one : other
 /** The words on the card, beside the numbers. */
 export function shareCopyOf(report: Report, locale: string): ShareCardCopy {
   const days = report.mainModel?.ranking[0]?.days ?? 0
-  const agents = Math.max(1, report.peakAgents)
   return {
     locale,
     mainModel: 'My main model',
@@ -16,7 +15,7 @@ export function shareCopyOf(report: Report, locale: string): ShareCardCopy {
     prompts: plural(report.prompts, 'prompt', 'prompts'),
     longestThread: plural(report.longestThread?.prompts ?? 0, 'prompt in one chat', 'prompts in one chat'),
     threads: plural(report.settledThreads, 'chat done', 'chats done'),
-    agents: plural(agents, 'agent at once', 'agents at once'),
+    agents: plural(report.peakAgents, 'agent at once', 'agents at once'),
     activeDays: plural(report.daily.length, 'active day', 'active days'),
     workdayHours: plural(
       Math.round(report.workday?.agentHours ?? 0),

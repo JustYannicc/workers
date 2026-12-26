@@ -51,12 +51,15 @@ export function finaleLayout(v: Vp) {
   const side = portrait ? 16 : m
   const card = portrait ? CARD_INSET.port : CARD_INSET.land
   const aspect = card.width / card.height
-  const cw = Math.max(120, Math.floor(Math.min(w - 2 * side, (h - top - bottom) * aspect)))
+  // In a pane with hardly any height the card gives way, and never the controls below it.
+  const cw = Math.max(1, Math.floor(Math.min(w - 2 * side, (h - top - bottom) * aspect)))
   const ch = portrait ? cw / aspect : Math.round(cw / aspect)
   const cx = (w - cw) / 2
   const cy = Math.round(top + (h - top - bottom - ch) / 2)
   const edge = portrait ? cx + (cw * card.pad) / card.width : Math.round(Math.max(side, Math.min(cx, w / 2 - 420)))
-  return { bar, cw, ch, cx, cy, edge, ctlBottom: Math.round(controlsBottom) }
+  // The controls are as wide as the card, but never too narrow to press.
+  const gridEdge = Math.min(portrait ? edge : cx, (w - MIN_GRID_WIDTH) / 2)
+  return { bar, cw, ch, cx, cy, edge, gridEdge, ctlBottom: Math.round(controlsBottom) }
 }
 
 export function smoothPath(pts: readonly (readonly [number, number])[]): string {
@@ -76,10 +79,17 @@ export function smoothPath(pts: readonly (readonly [number, number])[]): string 
   return out
 }
 
-export function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
+const reducedMotion = () =>
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : undefined
+
+export const prefersReducedMotion = (): boolean => reducedMotion()?.matches ?? false
+
+/** Calls back when the person asks for less motion while the page is open. */
+export function onReducedMotion(asked: () => void): () => void {
+  const query = reducedMotion()
+  const changed = () => query?.matches && asked()
+  query?.addEventListener('change', changed)
+  return () => query?.removeEventListener('change', changed)
 }

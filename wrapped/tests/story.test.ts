@@ -37,8 +37,15 @@ const { window } = new JSDOM('<!doctype html><textarea></textarea><main></main>'
 const { document } = window
 const chat = document.querySelector('textarea')!
 let reducedMotion = false
+const motionListeners = new Set<() => void>()
 Object.assign(window, {
-  matchMedia: (query: string) => ({ matches: reducedMotion && query.includes('reduced-motion') }),
+  matchMedia: (query: string) => ({
+    get matches() {
+      return reducedMotion && query.includes('reduced-motion')
+    },
+    addEventListener: (_: string, changed: () => void) => motionListeners.add(changed),
+    removeEventListener: (_: string, changed: () => void) => motionListeners.delete(changed),
+  }),
   ResizeObserver: class {
     observe() {}
     disconnect() {}
@@ -204,4 +211,16 @@ test('with reduced motion the story waits for the person, also after Replay', as
   assert.equal(slide(), 0)
   assert.ok(isHeld())
   assert.ok(!document.querySelector('.hg-curtain'))
+})
+
+test('the story waits as soon as the person asks for less motion', async () => {
+  await draw({})
+  assert.ok(!isHeld())
+  reducedMotion = true
+  act(() => {
+    for (const changed of motionListeners) changed()
+  })
+  assert.ok(isHeld())
+  unmount()
+  assert.equal(motionListeners.size, 0)
 })

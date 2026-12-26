@@ -224,14 +224,7 @@ export function buildShareCard(report: Report, layout: CardLayout, frame: CardFr
 
   const { workday, hours } = report
   const agents: Rect = { x: right.x, y: row(0), w: workday ? half * 1.12 : right.w, h: rowH }
-  stat(
-    agents,
-    '#153CC6',
-    format.count(Math.max(1, report.peakAgents), copy.locale),
-    copy.agents,
-    '#FFFFFF',
-    'rgba(255,255,255,.86)',
-  )
+  stat(agents, '#153CC6', format.count(report.peakAgents, copy.locale), copy.agents, '#FFFFFF', 'rgba(255,255,255,.86)')
   if (workday) {
     const x = agents.x + agents.w + gap
     stat(

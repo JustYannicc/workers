@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as format from '../format'
 import { useLocale } from '../format'
-import { layLaps, middleOf, paintLaps, partAt } from '../laps'
+import { lapsOf, layLaps, middleOf, paintLaps, partAt } from '../laps'
 import type { SlideProps } from '../looks'
 import { Count, headlineSize, Label, labelSize, Plural } from '../parts'
 import { clamp, d, prefersReducedMotion, transportBottom } from '../stage'
@@ -21,7 +21,7 @@ export function WorkdaySlide({ report, vp, threadTitle }: SlideProps) {
   const { w, h, m, portrait } = vp
   const workday = report.workday!
   const { agentHours, threads } = workday
-  const laps = agentHours / 24
+  const laps = lapsOf(layLaps(workday))
   const bottom = Math.round(transportBottom(h) + 48 + (portrait ? 26 : 30))
   const top = portrait ? vp.top + headlineSize(vp) * 4 + 28 : vp.top
   const radius = Math.max(
