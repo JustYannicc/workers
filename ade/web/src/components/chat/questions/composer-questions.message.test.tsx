@@ -83,7 +83,12 @@ describe('what a page hands over', () => {
     expect(state.draft).toBe(
       'half a thought\nA picked element #file(a.ts:1-3) ',
     )
-    expect(state.files).toMatchObject([{ name: 'plan.txt' }])
+    // It is read from the disk first.
+    await act(async () =>
+      vi.waitFor(() =>
+        expect(state.files).toMatchObject([{ name: 'plan.txt' }]),
+      ),
+    )
     expect(panels()[0].textContent).toContain('Your unsent message is kept')
     await closes()
     expect(field().textContent).toContain('A picked element')
