@@ -170,7 +170,11 @@ impl From<crate::reads::gh::Problem> for Failure {
 }
 impl From<Failure> for iii_sdk::Error {
     fn from(e: Failure) -> Self {
-        Self::Handler(e.to_string())
+        match e {
+            // Whoever shows a watch takes it for gone then, and for nothing else.
+            Failure::NotFound => crate::reads::gh::failure("watch_not_found", e.to_string()),
+            other => Self::Handler(other.to_string()),
+        }
     }
 }
 
