@@ -140,7 +140,7 @@ page's settings action. Every field applies to the next operation.
 | `require_tenant` | `false` | Refuse calls without `tenant` |
 | `max_booted` | `3` | Booted simulators at once, whole Mac |
 | `max_booted_per_tenant` | `2` | Booted simulators at once, per tenant |
-| `max_devices_per_tenant` | `10` | Simulators a tenant may create through the worker. Xcode's own don't count, nor do ones created before the worker kept count |
+| `max_devices_per_tenant` | `10` | Simulators a tenant may own. In the Mac's own set only those created through the worker count: not Xcode's, and none from before it kept count. The list is in `data_dir`, so a new folder starts the count again |
 | `stream_fps` / `stream_max_dimension` / `stream_quality` | `30` / `1000` / `70` | Live view: frame rate cap, longest edge, JPEG quality |
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
 | `idle_shutdown_minutes` | `30` | Shut down what an agent booted and nobody used for so long; `0` never |

@@ -280,7 +280,8 @@ impl Sim {
     /// entry, so it is asked for and never watched.
     pub async fn storage(&self, tenant: &Tenant) -> Result<Storage, String> {
         let devices = self.devices(tenant).await?;
-        let made = tenant.made();
+        // Unreadable, nothing is offered for deletion.
+        let made = tenant.made().unwrap_or_default();
         let private = tenant.set.path.is_some();
         let (folder, media) = (Self::set_folder(tenant), tenant.root.join("media"));
         let limit_bytes = u64::from(self.config.load().max_media_gb) * GB;
@@ -327,14 +328,15 @@ impl Sim {
                 .map_err(|e| format!("create device set: {e}"))?;
         }
         let devices = self.devices(tenant).await?;
-        let mut made = still_there(tenant.made(), &devices);
         // A private set holds only what the worker created; the Mac's own also
         // holds Xcode's and the ones made by hand, which are nobody's quota.
-        let owned = match tenant.set.path {
-            Some(_) => devices.len(),
-            None => made.len(),
+        let shared = tenant.set.path.is_none();
+        let mut owned = if shared {
+            still_there(tenant.made()?, &devices)
+        } else {
+            devices.into_iter().map(|d| d.udid).collect()
         };
-        if owned >= cap {
+        if owned.len() >= cap {
             return Err(format!(
                 "tenant '{}' already owns {cap} simulators; delete one first",
                 tenant.name
@@ -345,10 +347,19 @@ impl Sim {
             args.push(runtime);
         }
         let udid = tenant.set.run(&args).await?.trim().to_string();
-        if tenant.set.path.is_none() {
-            made.push(udid.clone());
-            if let Err(error) = tenant.remember_made(&made) {
-                tracing::warn!(%error, udid, "could not note a created simulator");
+        if shared {
+            owned.push(udid.clone());
+            if let Err(error) = tenant.remember_made(&owned) {
+                // Kept, it would never count.
+                let gone = tenant.set.run(&["delete", &udid]).await;
+                self.poke.notify_one();
+                return Err(match gone {
+                    Ok(_) => format!("the new simulator was deleted again: {error}"),
+                    Err(e) => format!(
+                        "simulator {udid} was created and doesn't count: {error}; \
+                         deleting it failed too: {e}"
+                    ),
+                });
             }
         }
         self.poke.notify_one();
@@ -426,12 +437,13 @@ impl Sim {
                 Ok(_) => self
                     .controls
                     .started(&tenant.key(udid), act.chat().is_some()),
-                // Booted meanwhile by someone else (Xcode): that is success,
-                // and theirs.
-                Err(e) if e.contains("current state: Booted") => {}
                 Err(e) => {
                     self.set_quiet(udid, false);
-                    return Err(e);
+                    // Booted meanwhile by someone else (Xcode): that is success,
+                    // and theirs.
+                    if !e.contains("current state: Booted") {
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -439,8 +451,8 @@ impl Sim {
         self.device(tenant, udid).await
     }
 
-    /// Whether the next boot of `udid` comes from a surface that shows it. A
-    /// boot that failed must leave nothing: it would hide somebody else's.
+    /// Whether the next boot of `udid` comes from a surface that shows it. One
+    /// that wasn't ours after all must leave nothing: it would hide the next.
     fn set_quiet(&self, udid: &str, quiet: bool) {
         let mut boots = self.quiet_boots.lock().unwrap_or_else(|p| p.into_inner());
         if quiet {
