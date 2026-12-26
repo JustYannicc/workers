@@ -52,8 +52,10 @@ through the router leave the schema out and assume the default effort.
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per xAI's rules). Every curated
   record declares `supports_structured_output: true`.
-- **Reasoning:** `thinking_level` maps to `reasoning_effort` per grok family
-  (`src/reasoning.rs`, verified against api.x.ai): `grok-4.3` takes the full
+- **Reasoning:** a level the model's row lists is sent as it is with
+  `provider_options.xai.reasoning_effort`, and `thinking_level` goes to the
+  nearest one listed. Where a row lists none, `thinking_level` maps to
+  `reasoning_effort` per grok family (`src/reasoning.rs`, verified against api.x.ai): `grok-4.3` takes the full
   ladder `none`/`low`/`medium`/`high`/`xhigh`, `grok-3-mini` takes `low`/`high`,
   and every other current model (`grok-build`, the `grok-4.20-*` snapshots)
   rejects the param with a 400, so it is omitted. Reasoning models stream their

@@ -9,15 +9,13 @@ use futures::future::join_all;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::json;
 
-use crate::config::state::snapshot;
 use crate::register::RouterRefs;
 use crate::registry::refresh::Refresh;
 use crate::registry::store::ProviderRecord;
 
-/// How soon a changed setting is seen, and how soon a provider is asked again
-/// that just lost all its models: a vendor's front door may refuse one request
-/// (403) that has nothing to do with the key.
-const TICK: Duration = Duration::from_secs(60);
+/// How soon a provider is asked again that just lost all its models: a vendor's
+/// front door may refuse one request (403) that has nothing to do with the key.
+const SOON: Duration = Duration::from_secs(60);
 /// How often in a row, before it waits for the next round as the others do.
 const TRIES: u8 = 5;
 /// One slow provider must not hold up the next round.
@@ -65,16 +63,26 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
                 (id, had, has)
             }
         };
+        let mut edited = config.subscribe();
         let mut asked = Instant::now();
         let mut lost: HashMap<String, u8> = HashMap::new();
         loop {
-            let every = snapshot(&config).settings().models_refresh_s;
-            let every = (every > 0).then(|| Duration::from_secs(every));
-            tokio::time::sleep(every.unwrap_or(TICK).min(TICK)).await;
-            let due = every.is_some_and(|every| asked.elapsed() >= every);
-            if !due && lost.is_empty() {
-                continue;
+            let every = edited.borrow_and_update().settings().models_refresh_s;
+            let round = asked.checked_add(Duration::from_secs(every));
+            let round = round.filter(|_| every > 0);
+            let soon = (!lost.is_empty()).then(|| Instant::now() + SOON);
+            let next = async {
+                match round.into_iter().chain(soon).min() {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = next => {}
+                // Another setting: look again how long to wait.
+                _ = edited.changed() => continue,
             }
+            let due = round.is_some_and(|at| Instant::now() >= at);
             let providers = registry.list().await.into_iter().filter(asks);
             let ids = providers.map(|provider| provider.declaration.id);
             let ids: Vec<String> = ids.filter(|id| due || lost.contains_key(id)).collect();
