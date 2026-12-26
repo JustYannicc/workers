@@ -73,7 +73,7 @@ pub(super) fn of(ev: &EmittableEvent) -> Option<WithSessionMetadata<ResultBriefE
     if !matches!(message, AgentMessage::FunctionResult { .. }) {
         return None;
     }
-    let brief = brief::of_message(message);
+    let brief = brief::of(message);
     let mut message = message.clone();
     if brief.is_some() {
         elide_message(&mut message);
