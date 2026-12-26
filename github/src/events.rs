@@ -604,6 +604,7 @@ const SWITCHES: &[&str] = &[
     "--delete-branch",
     "--admin",
     "--draft",
+    "--undo",
     "--approve",
     "--request-changes",
     "--comments",

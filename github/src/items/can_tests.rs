@@ -301,6 +301,15 @@ async fn an_approval_asks_while_auto_merge_is_on() {
     assert!(!action(&got, "review").asks);
 }
 
+/// GitHub refuses it for one, whatever the repository allows.
+#[tokio::test]
+async fn a_draft_is_not_offered_to_merge_by_itself() {
+    let day = day(|state| item(state, 482)["draft"] = json!(true)).await;
+    let got = opened(&day, PULL).await;
+    assert!(!action(&got, "ready").asks);
+    assert!(got.can.iter().all(|a| a.action != "auto_merge"));
+}
+
 /// GitHub merges by itself when the last thing it waits for is there.
 #[tokio::test]
 async fn what_can_make_github_merge_asks_first() {
@@ -331,7 +340,10 @@ async fn what_can_make_github_merge_asks_first() {
     let head = got.item.branch.as_ref().unwrap().head_sha.as_str();
     assert_eq!(update.input["head_sha"], head);
     // A draft holds it up, and is ready with one click.
-    assert!(!action(&got, "draft").asks);
+    let draft = action(&got, "draft");
+    assert!(!draft.asks);
+    assert_eq!(draft.function_id, "github::pr::ready");
+    assert_eq!(draft.input["undo"], true);
     day.change(|state| {
         let pull = item(state, 482);
         pull["draft"] = json!(true);
@@ -340,7 +352,8 @@ async fn what_can_make_github_merge_asks_first() {
     });
     later(Duration::from_secs(60)).await;
     let got = opened(&day, PULL).await;
-    assert!(action(&got, "ready").asks);
+    let ready = action(&got, "ready");
+    assert!(ready.asks && !ready.input.contains_key("undo"));
     let conflict = "It has conflicts with the branch it goes into.";
     assert_eq!(why(action(&got, "update_branch")), Some(conflict));
     // Opening a thread again can only hold it up.

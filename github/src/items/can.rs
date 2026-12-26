@@ -355,6 +355,8 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         merge
     };
     let may_write = can.write || read.card.author.is(&read.viewer.login);
+    // GitHub takes no auto-merge for a draft.
+    let draft = item.state.category == Category::Draft;
     let is_ready = item
         .merge
         .as_ref()
@@ -366,7 +368,7 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         if may_write {
             all.push(to("stop_auto_merge", writes::DISABLE_AUTO_ID));
         }
-    } else if can.auto_merge && !pull.in_queue && !is_ready {
+    } else if can.auto_merge && !draft && !pull.in_queue && !is_ready {
         // With nothing to wait for, gh would merge at once.
         all.push(merge("auto_merge").with(json!({ "auto": true })));
     }
@@ -376,10 +378,11 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
     // With auto-merge on, each of these two can be the last thing that it waits
     // for, and then GitHub merges.
     if open && may_write {
-        all.push(if item.state.category == Category::Draft {
-            to("ready", pulls::READY_ID).asks_if(auto)
+        let ready = |action: &str| to(action, writes::READY_ID);
+        all.push(if draft {
+            ready("ready").asks_if(auto)
         } else {
-            to("draft", pulls::DRAFT_ID)
+            ready("draft").with(json!({ "undo": true }))
         });
     }
     if open && node["viewerCanUpdateBranch"] == true {

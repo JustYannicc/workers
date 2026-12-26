@@ -15,7 +15,7 @@ use super::commits::ask;
 use super::pr::{MergeMethod, MergeRequest};
 use super::steps::{half_done, unsent};
 use super::writes::{HEAD_MOVED, of_pull, send, whole_commit};
-use super::{TextResponse, argv, push_bool};
+use super::{TextResponse, argv};
 use crate::config::Config;
 use crate::reads::gh::{Repo, failure};
 use crate::repo;
@@ -25,13 +25,6 @@ pub const CLOSE_DESC: &str = "Close a pull request without merging it, optionall
 
 pub const REOPEN_ID: &str = "github::pr::reopen";
 pub const REOPEN_DESC: &str = "Open a closed pull request again, optionally with a comment. A merged one stays merged (github::pr::revert undoes it). Opening comes first: when only the comment fails, the call fails with `half_done` and says so.";
-
-pub const READY_ID: &str = "github::pr::ready";
-pub const READY_DESC: &str = "Mark a draft pull request as ready for review. GitHub then asks the owners of the code for their review. With auto-merge on, this can be the last thing it waits for: GitHub merges it then.";
-
-pub const DRAFT_ID: &str = "github::pr::draft";
-pub const DRAFT_DESC: &str =
-    "Turn a pull request back into a draft, which nobody can merge until it is ready again.";
 
 pub const UPDATE_ID: &str = "github::pr::update-branch";
 pub const UPDATE_DESC: &str = "Bring a pull request's branch up to date: GitHub merges the newest commit of the base branch into it, a moment after the call. head_sha is the commit that was read: with a newer one on the branch the call fails with `head_moved` and nothing happens. A conflict is refused. With auto-merge on, this can be the last thing it waits for: GitHub merges it then, once its checks pass.";
@@ -119,21 +112,6 @@ pub struct PullRequest {
     pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
-}
-
-fn ready_or_not(r: &PullRequest, undo: bool) -> Vec<String> {
-    let number = r.number.to_string();
-    let mut a = argv(["pr", "ready", &number, "-R", r.repo.as_str()]);
-    push_bool(&mut a, "--undo", Some(undo));
-    a
-}
-
-pub fn ready_args(r: &PullRequest) -> Vec<String> {
-    ready_or_not(r, false)
-}
-
-pub fn draft_args(r: &PullRequest) -> Vec<String> {
-    ready_or_not(r, true)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -318,13 +296,6 @@ mod tests {
         );
         assert!(takes_message(&of("squash")).is_ok());
         assert!(takes_message(&of("rebase")).is_err());
-    }
-
-    #[test]
-    fn draft_is_ready_undone() {
-        let r: PullRequest = serde_json::from_value(json!({ "repo": "o/r", "number": 7 })).unwrap();
-        assert_eq!(ready_args(&r), ["pr", "ready", "7", "-R", "o/r"]);
-        assert_eq!(draft_args(&r), ["pr", "ready", "7", "-R", "o/r", "--undo"]);
     }
 
     #[test]

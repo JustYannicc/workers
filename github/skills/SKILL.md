@@ -84,7 +84,7 @@ an address: another host is refused unless a person listed it in
   `needs` for a person. Answer a bot's thread with `github::pr::reply`.
 - See what waits for the signed-in person across repositories:
   `github::pending` (failed checks, questions, reviews asked for, assigned
-  issues; the last updated first, `order` for what frees the most). It goes back
+  issues, their own drafts; the last updated first, `order` for what frees the most). It goes back
   30 days: send its `next` back as `before` for older ones. One of them whole, with its
   conversation, checks and what the login may do: `github::item`.
 - See what a repository has open and what goes out next:
@@ -105,6 +105,12 @@ an address: another host is refused unless a person listed it in
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
+- Take a PR out of draft and ask for reviews in one call:
+  `github::pr::ready { repo, number, reviewers? }`; `undo: true` makes it a draft
+  again. When `not_asked` is there, it is out of draft but nobody was asked:
+  with `account_changed`, somebody else signed in to gh in between. A team is
+  `organization/team`, of the repository's own organization.
+  `github::repo::choices { repo, number }` has whom GitHub suggests.
 - After you fixed what a thread asked for, reply in it, then
   `github::pr::resolve`. Leave a person's thread open unless they agreed. With
   auto-merge on, resolving the last one can merge the pull request: say so.
@@ -128,7 +134,7 @@ an address: another host is refused unless a person listed it in
 - Needs the gh CLI on the worker host; a missing binary errors at call time
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
-  viewed/disable-auto-merge/close/reopen/ready/draft/update-branch/reviewers/
+  viewed/disable-auto-merge/close/reopen/ready/update-branch/reviewers/
   leave-queue/resolve/comment edit/delete/react/rerun/cancel/workflow run/release
   create/branch create/commit create) and both escape hatches are approval-gated by
   default;
@@ -146,7 +152,9 @@ an address: another host is refused unless a person listed it in
   lists what the login may not see, and in `github::pending` what GitHub is
   still working out (`unsettled`: ask again in a moment); `cut` marks a text
   that goes on at GitHub; `problem` in a repository of `github::pending` says
-  why it could not be read, so an empty one is not a quiet one.
+  why it could not be read, so an empty one is not a quiet one. `pr.unread`
+  names what GitHub did not answer of a pull request there: never say "no
+  checks" of one with `checks` in it.
 - `half_done` means that the first part of a call is on GitHub: read its message
   and send only what is missing, not the call again. After `timeout` or
   `unavailable` from a write read the thing first; it may have happened.
@@ -161,7 +169,7 @@ an address: another host is refused unless a person listed it in
 
 - `github::pr::*` — list, view, create, edit, merge, comment, review, diff,
   checks, files, viewed, revert, dismiss-review, disable-auto-merge, close,
-  reopen, ready, draft, update-branch, reviewers, leave-queue, resolve. `merge`
+  reopen, ready (`undo` for a draft), update-branch, reviewers, leave-queue, resolve. `merge`
   needs `head_sha`; pass `base` too, and `commit_sha` to review, as you read them
   (whole commit ids): with a newer commit on the branch a merge, an approval
   and a request for changes are refused with `head_moved`, a merge into another
@@ -169,7 +177,8 @@ an address: another host is refused unless a person listed it in
   then ask again. `merge_unknown`: call again in a moment. `review` takes `comments: [{ path, line, side?, start_line?,
   body }]`.
 - `github::pr::artifacts` / `artifact` / `artifact-media` — the pull request's
-  Artifacts tab, one report, and the bytes of what it shows.
+  Artifacts tab, one report, and the bytes of what it shows (`width` for a
+  smaller picture).
 - `github::pending` and `github::item` — what waits for the person; one pull
   request or issue, whole.
 - `github::pr::attention` — one verdict on what a pull request still needs.
@@ -181,7 +190,8 @@ an address: another host is refused unless a person listed it in
   one comment or the reactions, by the `node_id` that `github::item` gives.
   `was` is the text it has now: of one that is `cut`, read the whole first.
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
-  people and milestones), templates (what a new issue should begin with), file.
+  people and milestones, and who could review a pull request), templates (what a
+  new issue should begin with), file.
 - `github::commit::*` — create, files.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).

@@ -614,6 +614,8 @@ class Graph:
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED' or 'merge_state' in i, viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
             viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),
+            suggestedReviewers=[{'isAuthor': wrote, 'isCommenter': read, 'reviewer': self.person(who)} for who, wrote, read in i.get('suggested', [])],
+            id=f'PR_{repo}_{number}',
             files=[{'path': p, 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
         return node
 
@@ -631,6 +633,8 @@ class Graph:
         rollup = self.rollup(checks)
         found = [{'commit': {**t['commit'], 'statusCheckRollup': None}} for t in i['talk'] if t['__typename'] == 'PullRequestCommit']
         found = found or [{'commit': {'oid': i['sha'], 'abbreviatedOid': i['sha'], 'messageHeadline': i['title']}}]
+        for c in found[:-1]:
+            c['commit']['statusCheckRollup'] = {'contexts': self.checks({**i, 'checks': i['before'][c['commit']['abbreviatedOid']]})} if c['commit']['abbreviatedOid'] in i.get('before', {}) else None
         found[-1]['commit']['statusCheckRollup'] = rollup
         return found
 
@@ -642,7 +646,7 @@ class Graph:
             **demo_work.wants(self, name),
             '__typename': 'Repository', 'id': f'R_{name}', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': r.get('archived', False), 'hasIssuesEnabled': True, 'viewerPermission': self.s.get('permission', 'WRITE'), 'pushedAt': r['pushed'],
-            'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
+            'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False, 'autoMergeAllowed': True,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
@@ -1161,6 +1165,8 @@ def rest(state, graph, now, args, stdin):
             # Somebody pushes while the rest is still being read.
             item['sha'] = 'eeeeeee'
     elif what == 'artifacts' or re.fullmatch(r'artifacts/\d+', what):
+        if state.get('no_artifacts'):
+            refuse(404, 'Not Found')
         def card(a, v):
             at, commit, body = v
             return {'id': a['number'], 'number': a['number'], 'type': a['type'], 'name': a['name'], 'body': body, 'commit_oid': commit + '0' * 33,
@@ -1185,6 +1191,15 @@ def rest(state, graph, now, args, stdin):
             item['threads'].append({'isResolved': False, 'isOutdated': False, 'path': c['path'], 'line': c['line'], 'startLine': c.get('start_line'), 'originalLine': c['line'],
                                     'diffSide': side, 'startDiffSide': c.get('start_side', side) if 'start_line' in c else None, 'comments': [{'fullDatabaseId': str(state['id']), 'author': state['login'], 'body': c['body'],
                                                                                      'createdAt': iso(now), 'diffHunk': '', 'pullRequestReview': {'fullDatabaseId': item['talk'][-1]['fullDatabaseId']}}]})
+    elif what == 'requested_reviewers' and method == 'POST':
+        given = json.loads(stdin)
+        if item['author'] in given['reviewers']:
+            unprocessable('Review cannot be requested from pull request author.')
+        if any(who not in PEOPLE for who in given['reviewers']) or given.get('team_reviewers'):
+            unprocessable(f"Reviews may only be requested from collaborators. One or more of the users or teams you specified is not a collaborator of the acme/{item['repo']} repository.")
+        item['asked'] += [(state['login'], who, iso(now)) for who in given['reviewers']]
+        item['updatedAt'] = iso(now)
+        print(json.dumps({'number': item['number']}))
     elif re.fullmatch(r'reviews/\d+/dismissals', what) and method == 'PUT':
         review = next((t for t in item['talk'] if t.get('fullDatabaseId') == what.split('/')[1]), None)
         if review is None:
@@ -1282,6 +1297,16 @@ def command(state, graph, now, argv, stdin):
     elif verb == 'pr review':
         kind = 'APPROVED' if '--approve' in f else 'CHANGES_REQUESTED' if '--request-changes' in f else 'COMMENTED'
         reviewed(state, item, kind, f.get('--body', [''])[0], now)
+    elif verb == 'pr ready':
+        undo = '--undo' in f
+        if item['state'] != 'OPEN':
+            fail(f'X Pull request acme/{repo}#{number} is closed. Only draft pull requests can be marked as "ready for review"')
+        if item['draft'] == undo:
+            return already(item, 'is already "in draft"' if undo else 'is already "ready for review"')
+        item.update(draft=undo, updatedAt=iso(now))
+        item['talk'].append({'__typename': 'ConvertToDraftEvent' if undo else 'ReadyForReviewEvent', 'createdAt': iso(now), 'actor': state['login']})
+        now_is = 'converted to "draft"' if undo else 'marked as "ready for review"'
+        print(f"\u2713 Pull request acme/{repo}#{number} is {now_is}", file=sys.stderr)
     elif verb == 'pr merge':
         node = graph.item(item)
         if item['state'] == 'MERGED' and '--disable-auto' not in f:
@@ -1317,13 +1342,27 @@ def main():
     path = os.environ.get('GH_TOKEN', '')
     active = os.path.expanduser('~/active-login')
     after = os.path.expanduser('~/switch-login')
-    if not path and 'graphql' in argv and os.path.exists(after):
+    then = os.path.expanduser('~/switch-then')
+    ambient = not path
+    if ambient and 'graphql' in argv and os.path.exists(after):
         # A `gh auth switch` between the look at the token and the read.
         os.replace(after, active)
-    if not path and os.path.exists(active):
+    if ambient and os.path.exists(active):
         # What `gh auth switch` changes.
         with open(active, encoding='utf-8') as file:
             path = os.environ['GH_TOKEN'] = file.read().strip()
+    if os.path.exists(then):
+        # The same, or a logout, right before a run with the second words once there was one with the first.
+        with open(then, encoding='utf-8') as file:
+            been, now, login = file.read().split('\n')
+        with open(path, encoding='utf-8') as file:
+            calls = json.loads(file.read() or '{}').get('calls', []) if now in ' '.join(argv) else []
+        if any(been in ' '.join(call) for call in calls):
+            os.remove(then)
+            with open(active, 'w', encoding='utf-8') as file:
+                file.write(login)
+            if ambient:
+                path = os.environ['GH_TOKEN'] = login
     if not path.startswith('/'):
         fail('To get started with GitHub CLI, please run:  gh auth login', 4)
     stdin = sys.stdin.read() if '--input' in argv else ''
@@ -1342,7 +1381,7 @@ def main():
         state = json.loads(text) if text else {}
         now = when(state['now']) if 'now' in state else dt.datetime.now(UTC).replace(microsecond=0)
         if 'items' not in state:
-            state.update(json.loads(json.dumps(Day(now).state())))
+            state = {**json.loads(json.dumps(Day(now).state())), **state}
         graph = Graph(state, now)
         # What waited for its checks goes in when they pass.
         for i in state['items']:
@@ -1357,6 +1396,10 @@ def main():
                 if said and argv[0] == 'api':
                     print(json.dumps({'message': said[1], 'status': said[2]}))
                 fail(down)
+            part = state.get('fails_on')
+            if 'graphql' in argv and part and part in json.loads(stdin)['query']:
+                # One query of several that GitHub does not answer in time.
+                fail('gh: HTTP 504')
             if 'graphql' in argv and state.get('gives_up'):
                 state['gives_up'] -= 1
                 fail('gh: HTTP 502')

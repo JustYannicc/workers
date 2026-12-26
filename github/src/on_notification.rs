@@ -439,7 +439,7 @@ async fn read(cfg: &Config, account: &Account, book: &mut Book) -> Result<Durati
     let etag = place.and_then(|place| place.etag.as_deref());
     let answer = ask::ask(cfg, since, etag.filter(|_| since.is_some())).await?;
     // gh may be signed in as somebody else since it was asked who it is.
-    if who::find(cfg, None, true).await?.key != account.key {
+    if who::account_now(cfg, None).await?.key != account.key {
         return Err(Failure::account_changed());
     }
     let place = book.places.entry(login.clone()).or_default();

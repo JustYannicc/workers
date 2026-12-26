@@ -7,7 +7,7 @@ use super::comments::{self, DeleteRequest, DeleteResponse, ReactRequest};
 use super::people::{self, ReviewersRequest, ReviewersResponse};
 use super::pr::{EDIT_DESC, EDIT_ID, EditRequest, edit_args};
 use super::pulls::{self, PullRequest, ResolveRequest, TurnRequest, UpdateRequest};
-use super::{About, FunctionSpec, TextResponse, register_text, register_write, spec};
+use super::{About, FunctionSpec, TextResponse, register_write, spec};
 use crate::configuration::ConfigCell;
 use crate::events::{CalledEmitter, summarize_args};
 use crate::items::format::Kind;
@@ -60,22 +60,6 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         (pulls::REOPEN_ID, pulls::REOPEN_DESC),
         |r: &TurnRequest| on_pull(r.number, "reopen", &r.repo),
         |cfg, r| async move { pulls::turn(&cfg, &r, true).await.map_err(coded) },
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pulls::READY_ID,
-        pulls::READY_DESC,
-        pulls::ready_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pulls::DRAFT_ID,
-        pulls::DRAFT_DESC,
-        pulls::draft_args,
     );
     register_write(
         iii,
@@ -143,8 +127,6 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<TurnRequest, TextResponse>(pulls::CLOSE_ID, pulls::CLOSE_DESC),
         spec::<TurnRequest, TextResponse>(pulls::REOPEN_ID, pulls::REOPEN_DESC),
-        spec::<PullRequest, TextResponse>(pulls::READY_ID, pulls::READY_DESC),
-        spec::<PullRequest, TextResponse>(pulls::DRAFT_ID, pulls::DRAFT_DESC),
         spec::<UpdateRequest, TextResponse>(pulls::UPDATE_ID, pulls::UPDATE_DESC),
         spec::<ReviewersRequest, ReviewersResponse>(people::REVIEWERS_ID, people::REVIEWERS_DESC),
         spec::<PullRequest, TextResponse>(pulls::LEAVE_ID, pulls::LEAVE_DESC),

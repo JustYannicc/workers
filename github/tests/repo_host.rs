@@ -641,7 +641,11 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             // A path is written or deleted, not both.
             "github::commit::create" => full["delete"] = json!(["y"]),
             "github::issue::reopen" | "github::pr::reopen" => full["number"] = json!(CLOSED),
-            "github::pr::ready" => full["number"] = json!(DRAFT),
+            "github::pr::ready" => {
+                full["number"] = json!(DRAFT);
+                // Nobody is asked to review a draft.
+                full["undo"] = json!(false);
+            }
             // Nobody is asked and let off in one call.
             "github::pr::reviewers" => full["remove"] = json!(["y"]),
             // What that server's comments say is x.
