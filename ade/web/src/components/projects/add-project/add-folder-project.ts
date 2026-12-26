@@ -35,6 +35,8 @@ type FolderProject =
       readonly kind: 'created'
       readonly project: ChatProject
       readonly folder: string
+      /** Chats that were in the folder and are in the project now. */
+      readonly moved: number
     }
 
 /** `web`, then `acme/web`, then `web 2`, … */
@@ -83,7 +85,7 @@ export async function addFolderProject(
   const names = projectNamesFor(folder, projects())
   for (const [at, name] of names.entries()) {
     try {
-      const { project } = await createProject({
+      const { project, moved } = await createProject({
         name,
         color: firstFreeColor(projects()),
         folders: [folder],
@@ -91,7 +93,7 @@ export async function addFolderProject(
       })
       applyProject(project)
       void refreshChatProjects()
-      return { kind: 'created', project, folder }
+      return { kind: 'created', project, folder, moved }
     } catch (error) {
       const code = parseProjectError(error)
       // Another window was faster with the name, or with the folder.

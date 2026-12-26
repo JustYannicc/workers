@@ -7,8 +7,9 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: what can be cloned, and why not, is the harness's to say. This only
- * suggests a folder and takes a login out before anything is sent.
+ * iii: what can be cloned, and why not, is the harness's to say. This reads an
+ * address as it does: which repository, what its folder is called, and which
+ * part of it is a login, which is not used.
  */
 import { isExplicitRelativePath, isHostPath, isWindowsDrivePath } from './paths'
 
@@ -42,37 +43,6 @@ function withoutRemoteUrlCredentials(url: string): string {
   if (!ssh) return `${scheme}${address.replace(/\?[^#]*/, '')}`
   const user = login?.split(':', 1)[0] ?? ''
   return `${scheme}${user ? `${user}@` : ''}${address}`
-}
-
-/** `https://` and other web addresses never have an `@` outside a login. */
-function hasLoginLeft(url: string): boolean {
-  if (/^ssh:\/\//i.test(url)) return /@.*@/.test(url)
-  if (url.includes('://')) return url.includes('@')
-  return url.includes('@') && !/^[\w.+-]+@[^@:/\s]+:[^@]+$/.test(url)
-}
-
-/**
- * iii: the address as it is sent. A call and what it was asked stand in the
- * traces, so a login goes out of it here already. `null`: there is an `@` left
- * where only a login has one, and nobody can say where it ends.
- */
-export function withoutPastedLogin(
-  input: string,
-): { url: string; loginRemoved: boolean } | null {
-  const trimmed = input.trim()
-  // `octocat:key@host/acme/web`, copied without its `https://`.
-  const bare = /^[^/\s@:]+:[^/\s@]*@([^/\s@:]+\/.+)$/.exec(trimmed)
-  if (bare) {
-    const url = `https://${bare[1]}`
-    return hasLoginLeft(url) ? null : { url, loginRemoved: true }
-  }
-  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(trimmed)?.[1] ?? ''
-  const login = authority.slice(0, Math.max(0, authority.lastIndexOf('@')))
-  const loginRemoved = /^ssh:/i.test(trimmed)
-    ? login.includes(':')
-    : login.length > 0
-  const url = withoutRemoteUrlCredentials(trimmed)
-  return hasLoginLeft(url) ? null : { url, loginRemoved }
 }
 
 /**
@@ -128,6 +98,77 @@ export function normalizePastedCloneUrl(input: string): string {
     return `https://github.com/${path}`
   }
   return repositoryUrlFromPage(trimmed) ?? trimmed
+}
+
+/** An `@` where the harness takes none: it would refuse the address. */
+function hasLoginLeft(url: string): boolean {
+  if (/^ssh:\/\//i.test(url)) return /@.*@/.test(url)
+  if (url.includes('://')) return url.includes('@')
+  return url.includes('@') && !/^[\w.+-]+@[^@:/\s]+:[^@]+$/.test(url)
+}
+
+/**
+ * iii: the repository's address without the login that was pasted with it. A
+ * page of a repository is reduced to the repository first: a file's path can
+ * have an `@` of its own. `null`: there is one left where only a login has it,
+ * and nobody can say where that ends.
+ */
+export function withoutPastedLogin(
+  input: string,
+): { url: string; loginRemoved: boolean } | null {
+  const trimmed = input.trim()
+  // `ada:key@host/acme/web`, copied without its `https://`.
+  const bare = /^[^/\s@:]+:[^/\s@]*@([^/\s@:]+\/.+)$/.exec(trimmed)
+  const address = bare ? `https://${bare[1]}` : trimmed
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(address)?.[1] ?? ''
+  const login = authority.slice(0, Math.max(0, authority.lastIndexOf('@')))
+  const loginRemoved =
+    bare !== null ||
+    (/^ssh:/i.test(address) ? login.includes(':') : login.length > 0)
+  const withoutLogin = withoutRemoteUrlCredentials(address)
+  const url = repositoryUrlFromPage(withoutLogin) ?? withoutLogin
+  return hasLoginLeft(url) ? null : { url, loginRemoved }
+}
+
+/**
+ * iii: `acme/web` of an address, for a service that is asked by that name.
+ * What isn't an address is taken as it is; `null` for one that is no
+ * repository of this service.
+ */
+export function repositoryNameIn(source: string, input: string): string | null {
+  const cleaned = withoutPastedLogin(input)
+  if (cleaned === null) return null
+  const { url } = cleaned
+  const [, host, path] =
+    /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(url) ??
+    /^(?:[^@/\s]+@)?([^:/\s]+\.[^:/\s]+):(?!\/\/)(.+)$/.exec(url) ??
+    /^([^/\s]+\.[^/\s]+)\/([^/\s]+\/.+)$/.exec(url) ??
+    []
+  if (!host) return /[:@]/.test(url) ? null : url
+  if (source === 'github' && !/^(?:www\.|ssh\.)?github\.com$/i.test(host))
+    return null
+  const parts = path.split(/[?#]/, 1)[0].split('/').filter(Boolean)
+  const name = (source === 'github' ? parts.slice(0, 2) : parts)
+    .join('/')
+    .replace(/\.git$/i, '')
+  return name.includes('/') ? name : null
+}
+
+/**
+ * iii: what a service is searched for: words or `acme/web`, not addresses.
+ * `null` when there is nothing of that kind to look for.
+ */
+export function repositorySearchText(
+  source: string,
+  input: string,
+): string | null {
+  // Half an address is still being typed.
+  if (/[:@]/.test(input) && !/^\s*(?:https?:\/\/|ssh:\/\/|git@)/i.test(input))
+    return null
+  const name = repositoryNameIn(source, input)
+  return name !== null && /^[\p{L}\p{N}_.][\p{L}\p{N}\s_./-]*$/u.test(name)
+    ? name
+    : null
 }
 
 export function getCloneDirectoryName(

@@ -12,6 +12,7 @@ import {
   FolderGit2,
   FolderPlus,
   History,
+  TriangleAlert,
 } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
@@ -58,6 +59,7 @@ function setupRequired(label: string, hint: string, onOpen: () => void) {
       title={hint}
       onClick={onOpen}
     >
+      <TriangleAlert aria-hidden className="text-warn" />
       Setup Required
     </Button>
   )

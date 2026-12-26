@@ -28,7 +28,7 @@ import {
   reduceCommandPaletteSearchState,
 } from './palette-logic'
 import { getBrowseDirectoryPath } from './paths'
-import { rememberTyped, typedBefore } from './typed-text'
+import { forgetTyped, rememberTyped, typedBefore } from './typed-text'
 
 /** What the screen needs from the console around it. */
 export interface AddProjectHost {
@@ -51,7 +51,8 @@ export interface AddProjectHost {
   readonly openFolder: (folder: string) => Promise<void>
   /** Where a worker is set up. */
   readonly openWorkerSetup: (worker: string) => void
-  /** Later: whether the person is still where they are now. */
+  /** Later: whether the person is still where they are now, and has picked no
+   *  other project for the chat meanwhile. */
   readonly captureProjectOpen: () => () => boolean
 }
 
@@ -99,7 +100,9 @@ export function useAddProjectViews(host: AddProjectHost) {
     useState<AddProjectCloneFlow | null>(null)
   const [existingRepository, setExistingRepository] =
     useState<ExistingRepository | null>(null)
-  const [newProjectsRoot, setNewProjectsRoot] = useState<string | null>(null)
+  const [newProjectsRoot, setNewProjectsRoot] = useState(
+    () => typedBefore('new:folder') ?? null,
+  )
   const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] =
     useState(false)
   const cloneLookupGeneration = useRef(0)
@@ -199,33 +202,26 @@ export function useAddProjectViews(host: AddProjectHost) {
     base: string | null,
     pendingItemValue: string,
   ): Promise<void> => {
-    const known = await loadHostFolders()
-    setFolders(known)
-    let initialQuery = getAddProjectInitialQuery(base)
-    // Nobody knows where `~` is here, so it starts at a folder that is known.
-    if (known.home === null && initialQuery.startsWith('~') && known.roots[0]) {
-      const root = known.roots.find((path) => path !== '/') ?? known.roots[0]
-      initialQuery = getAddProjectInitialQuery(root)
-    }
     const typed = nextStep === 'local' ? typedBefore('local') : undefined
+    let initialQuery = getAddProjectInitialQuery(base)
     await runBrowseNavigation(
       pendingItemValue,
-      () =>
-        host.canBrowse
-          ? prefetchBrowsePath(
-              getBrowseDirectoryPath(typed ?? initialQuery),
-              host.currentProjectCwd,
-              known,
-            )
-          : Promise.resolve(),
-      () =>
-        pushPaletteView(
-          {
-            step: nextStep,
-            initialQuery,
-          },
-          typed,
-        ),
+      async () => {
+        const known = await loadHostFolders()
+        // Nobody knows where `~` is here, so it starts at a folder that is known.
+        const [first] = known.roots
+        if (known.home === null && initialQuery.startsWith('~') && first)
+          initialQuery = getAddProjectInitialQuery(
+            known.roots.find((path) => path !== '/') ?? first,
+          )
+        if (host.canBrowse)
+          await prefetchBrowsePath(
+            getBrowseDirectoryPath(typed ?? initialQuery),
+            host.currentProjectCwd,
+            known,
+          )
+      },
+      () => pushPaletteView({ step: nextStep, initialQuery }, typed),
     )
   }
 
@@ -242,27 +238,35 @@ export function useAddProjectViews(host: AddProjectHost) {
   }
 
   const startNewProject = (): void => {
-    setNewProjectsRoot(null)
     pushPaletteView({ step: 'new' }, typedBefore('new'))
   }
 
-  /**
-   * What is done with a project once it is there: this screen closes, unless
-   * something else is on it by now, and its chat opens, unless the person has
-   * gone somewhere else.
-   */
-  const captureOpen = (onOpen: () => void) => {
+  /** Where an answer finds the person that was asked for from this page. */
+  const captureView = () => {
     const generation = viewGeneration.current
     const isCurrent = host.captureProjectOpen()
     const mine = session.current
-    return (open: (host: AddProjectHost) => void) => {
-      const closed = !mounted.current && latestSession === mine
-      const isCurrentView =
-        mounted.current && viewGeneration.current === generation
-      if (!isCurrentView && !closed) return
-      onOpen()
-      if (!closed) latest.current.onClose()
-      if (isCurrent()) open(latest.current)
+    /** `gone`: closed. `another`: something else is on the screen by now. */
+    const now = (): 'here' | 'gone' | 'another' =>
+      mounted.current && viewGeneration.current === generation
+        ? 'here'
+        : !mounted.current && latestSession === mine
+          ? 'gone'
+          : 'another'
+    return {
+      now,
+      /**
+       * What is done with a project once it is there: this screen closes,
+       * unless something else is on it, and the project's chat opens, unless
+       * the person has gone somewhere else.
+       */
+      open: (open: (host: AddProjectHost) => void) => {
+        const where = now()
+        if (where === 'another') return
+        forgetTyped()
+        if (where === 'here') latest.current.onClose()
+        if (isCurrent()) open(latest.current)
+      },
     }
   }
 
@@ -297,11 +301,16 @@ export function useAddProjectViews(host: AddProjectHost) {
     existingRepository,
     setExistingRepository,
     projectsRoot,
-    setNewProjectsRoot,
+    chooseProjectsRoot: (folder: string) => {
+      rememberTyped('new:folder', folder)
+      setNewProjectsRoot(folder)
+    },
     cloneLookupGeneration,
     isRemoteProjectLookingUp,
     setIsRemoteProjectLookingUp,
-    captureOpen,
+    captureView,
+    /** The console as it is, also after this screen has closed. */
+    currentHost: () => latest.current,
     startAddProjectBrowse,
     startNewProjectFolder,
     startAddProjectClone,

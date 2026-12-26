@@ -10,40 +10,34 @@
  */
 import { useRef, useState } from 'react'
 import { stackedToast, toastManager } from '@/components/ui/Toast'
-import { applyProject, refreshChatProjects } from '@/hooks/use-chat-projects'
-import {
-  attemptKey,
-  cloneProject,
-  projectErrorMessage,
-  settleAttempt,
-} from '@/lib/backend/project-clones'
-import { parseProjectError } from '@/lib/backend/projects'
+import { projectErrorMessage } from '@/lib/backend/project-clones'
 import { type RepositoryInfo, viewRepository } from '@/lib/backend/repositories'
-import { holdProjectCloneToasts } from '@/lib/project-clones'
 import { addFolderProject, readyFolder } from './add-folder-project'
+import { type CloneAttempt, startProjectClone } from './clone-project'
 import {
   getCloneDirectoryName,
   normalizePastedCloneUrl,
+  repositoryNameIn,
   withoutPastedLogin,
 } from './clone-url'
 import { hostPath, NO_FOLDERS } from './folder-listing'
 import { createNamedProject } from './new-project'
 import {
   type AddProjectRemoteSource,
+  addProjectRemoteSourceLabel,
   getAddProjectInitialQuery,
   getCloneDestinationPath,
   githubIncompleteOwnerRepositoryMessage,
 } from './operations'
 import {
   findProjectByPath,
-  getBrowseParentPath,
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
-  normalizeProjectPathForDispatch,
 } from './paths'
-import { forgetTyped, rememberTyped, typedBefore } from './typed-text'
+import { rememberTyped, typedBefore } from './typed-text'
 import {
   type AddProjectHost,
+  type ExistingRepository,
   useAddProjectViews,
 } from './use-add-project-views'
 
@@ -65,11 +59,12 @@ export function useAddProject(host: AddProjectHost) {
     existingRepository,
     setExistingRepository,
     projectsRoot,
-    setNewProjectsRoot,
+    chooseProjectsRoot,
     cloneLookupGeneration,
     isRemoteProjectLookingUp,
     setIsRemoteProjectLookingUp,
-    captureOpen,
+    captureView,
+    currentHost,
   } = views
   const [olderFilesLater, setOlderFilesLater] = useState(false)
   // State lags a render behind, so a repeated Enter could start a second one.
@@ -113,11 +108,11 @@ export function useAddProject(host: AddProjectHost) {
       const cwd = resolveTypedPath(rawCwd, 'Failed to add project')
       if (cwd === null) return
       if (step === 'folder') {
-        setNewProjectsRoot(cwd)
+        chooseProjectsRoot(cwd)
         popView()
         return
       }
-      const open = captureOpen(forgetTyped)
+      const { open } = captureView()
       const existing = findProjectByPath(host.projects, cwd)
       if (existing) {
         open((to) => to.openExistingProject(existing))
@@ -126,11 +121,25 @@ export function useAddProject(host: AddProjectHost) {
       try {
         if (!host.capabilities.projects) {
           const folder = await readyFolder(cwd)
-          await host.openFolder(folder)
-          open(() => undefined)
+          open((to) => {
+            to.openFolder(folder).catch((error: unknown) =>
+              reportError('Failed to add project', projectErrorMessage(error)),
+            )
+          })
           return
         }
         const added = await addFolderProject(cwd, host.canBrowse)
+        if (added.kind === 'created' && added.moved > 0)
+          toastManager.add(
+            stackedToast({
+              type: 'success',
+              title: `Added ${added.project.name}`,
+              description:
+                added.moved === 1
+                  ? 'The chat in this folder is in it now.'
+                  : `The ${added.moved} chats in this folder are in it now.`,
+            }),
+          )
         open((to) =>
           added.kind === 'existing'
             ? to.openExistingProject(added.project)
@@ -145,7 +154,7 @@ export function useAddProject(host: AddProjectHost) {
   const submitNewProject = (): Promise<void> =>
     submit(async () => {
       if (step !== 'new' || newProjectName.length === 0) return
-      const open = captureOpen(forgetTyped)
+      const { open } = captureView()
       const folder = resolveTypedPath(
         projectsRoot,
         'Could not create the project',
@@ -167,7 +176,6 @@ export function useAddProject(host: AddProjectHost) {
   ): void => {
     leaveView()
     const typed = typedBefore(`to:${remoteUrl}`)
-    // Kept without a login that was in it.
     rememberTyped(`clone:${source}`, repositoryInput)
     setOlderFilesLater(false)
     setAddProjectCloneFlow({
@@ -221,14 +229,19 @@ export function useAddProject(host: AddProjectHost) {
       )
       return
     }
+    const { url, loginRemoved } = cleaned
+    const repositoryInput = loginRemoved ? url : rawRepository
     if (source === 'url') {
-      const remoteUrl = normalizePastedCloneUrl(cleaned.url)
-      confirmRepository(
-        source,
-        cleaned.url,
-        null,
-        remoteUrl,
-        cleaned.loginRemoved,
+      const remoteUrl = normalizePastedCloneUrl(url)
+      confirmRepository(source, repositoryInput, null, remoteUrl, loginRemoved)
+      return
+    }
+    const name = repositoryNameIn(source, url)
+    if (name === null) {
+      const label = addProjectRemoteSourceLabel(source)
+      reportError(
+        'Repository lookup failed',
+        `This is not the address of a ${label} repository. Clone it with Git URL.`,
       )
       return
     }
@@ -236,15 +249,15 @@ export function useAddProject(host: AddProjectHost) {
     setIsRemoteProjectLookingUp(true)
     const lookupGeneration = ++cloneLookupGeneration.current
     try {
-      const repository = await viewRepository(source, cleaned.url)
+      const repository = await viewRepository(source, name)
       if (lookupGeneration !== cloneLookupGeneration.current) return
       setIsRemoteProjectLookingUp(false)
       confirmRepository(
         source,
-        cleaned.url,
+        repositoryInput,
         repository,
         repository.url,
-        cleaned.loginRemoved,
+        loginRemoved,
       )
     } catch (error) {
       if (lookupGeneration !== cloneLookupGeneration.current) return
@@ -253,64 +266,84 @@ export function useAddProject(host: AddProjectHost) {
     }
   }
 
+  /** The person has closed the page that the repository was cloned from. */
+  const offerInCorner = (
+    attempt: CloneAttempt,
+    { projectId, projectName }: ExistingRepository,
+  ): void => {
+    const id = toastManager.add(
+      stackedToast({
+        type: 'info',
+        title: `“${projectName}” has this repository already`,
+        timeout: 0,
+        actionProps: {
+          children: `Open ${projectName}`,
+          onClick: () => {
+            toastManager.close(id)
+            const to = currentHost()
+            const project = to.projects.find((each) => each.id === projectId)
+            if (project) to.openExistingProject(project)
+          },
+        },
+        data: {
+          secondaryActionProps: {
+            children: 'Clone a second copy',
+            onClick: () => {
+              toastManager.close(id)
+              void clone({ ...attempt, second_copy: true })
+            },
+          },
+        },
+      }),
+    )
+  }
+
+  const clone = async (attempt: CloneAttempt): Promise<void> => {
+    const asked = captureView()
+    const outcome = await startProjectClone(attempt)
+    if (outcome.kind === 'cloning') {
+      const { project } = outcome
+      asked.open((to) =>
+        to.openProject(project, project.folders[0] ?? attempt.path),
+      )
+      return
+    }
+    if (outcome.kind === 'repository-exists') {
+      // It is about this attempt: whatever else is on the screen, it isn't.
+      const where = asked.now()
+      if (where === 'here') setExistingRepository(outcome)
+      else if (where === 'gone') offerInCorner(attempt, outcome)
+      return
+    }
+    const holder =
+      outcome.kind === 'folder-taken'
+        ? currentHost().projects.find(({ id }) => id === outcome.projectId)
+        : undefined
+    if (holder) asked.open((to) => to.openExistingProject(holder))
+    else reportError('Clone failed', outcome.message)
+  }
+
   const submitClone = (
     destinationPathInput: string,
-    /** Its folder's parent isn't there; cloning creates it. */
-    parentMissing: boolean,
     secondCopy = false,
   ): Promise<void> =>
     submit(async () => {
       if (addProjectCloneFlow?.step !== 'confirm') return
       const path = resolveTypedPath(destinationPathInput, 'Clone failed')
       if (path === null) return
-      const open = captureOpen(forgetTyped)
-      const attempt = {
+      await clone({
         url: addProjectCloneFlow.remoteUrl,
         path,
         ...(olderFilesLater ? { older_files_later: true } : {}),
         ...(secondCopy ? { second_copy: true } : {}),
-      }
-      // The harness tells of the project before this call has its answer.
-      const release = holdProjectCloneToasts()
-      try {
-        const parent = getBrowseParentPath(path)
-        if (parentMissing && parent)
-          await readyFolder(normalizeProjectPathForDispatch(parent))
-        const project = await cloneProject({
-          ...attempt,
-          key: attemptKey(attempt),
-        })
-        settleAttempt(attempt)
-        applyProject(project)
-        void refreshChatProjects()
-        open((to) => to.openProject(project, project.folders[0] ?? path))
-      } catch (error) {
-        settleAttempt(attempt, error)
-        const refused = parseProjectError(error)
-        if (refused?.code === 'repository_exists' && refused.project_id) {
-          setExistingRepository({
-            projectId: refused.project_id,
-            projectName: refused.project_name ?? '',
-          })
-          return
-        }
-        const holder =
-          refused?.code === 'folder_taken'
-            ? host.projects.find(({ id }) => id === refused.project_id)
-            : undefined
-        if (holder) open((to) => to.openExistingProject(holder))
-        else reportError('Clone failed', projectErrorMessage(error))
-      } finally {
-        release()
-      }
+      })
     })
 
   const openRepositoryProject = (): void => {
     const project = host.projects.find(
       ({ id }) => id === existingRepository?.projectId,
     )
-    if (project)
-      captureOpen(forgetTyped)((to) => to.openExistingProject(project))
+    if (project) captureView().open((to) => to.openExistingProject(project))
   }
 
   return {

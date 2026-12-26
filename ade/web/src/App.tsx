@@ -23,11 +23,7 @@ import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
-import {
-  PaletteHost,
-  type PalettePage,
-  type PaletteWorkspace,
-} from '@/components/PaletteHost'
+import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
 import {
   Dialog,
@@ -87,6 +83,8 @@ import {
 import { registerPageCommands } from '@/lib/page-commands'
 import {
   onPaletteOpenRequest,
+  type PalettePage,
+  palettePageAfter,
   requestPaletteOpen,
 } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -257,9 +255,9 @@ export function App({
   const [palettePage, setPalettePage] = useState<PalettePage | null>(null)
   useEffect(
     () =>
-      onPaletteOpenRequest(({ query = '', page, chatId }) => {
-        setPaletteQuery(query)
-        setPalettePage(page ? { page, chatId } : null)
+      onPaletteOpenRequest((request) => {
+        setPaletteQuery(request.query ?? '')
+        setPalettePage((shown) => palettePageAfter(shown, request))
         setPaletteOpen(true)
       }),
     [],

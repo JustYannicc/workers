@@ -51,6 +51,11 @@ export function loadHostFolders(): Promise<HostFolders> {
   return hostFolders
 }
 
+/** Tests: ask again where the folders start. */
+export function forgetHostFolders(): void {
+  hostFolders = null
+}
+
 interface BrowseResult {
   /** The folder's own path, without a link on the way. */
   readonly parentPath: string

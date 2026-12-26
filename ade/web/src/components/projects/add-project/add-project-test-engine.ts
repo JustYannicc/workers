@@ -86,6 +86,7 @@ export const client = {
   browserId: 'test',
   on: () => () => {},
   observe: () => () => {},
+  addConnectionStateListener: () => () => {},
   call: async (id: string, payload: Record<string, unknown> = {}) => {
     engine.calls.push([id, payload])
     const answer = engine.answers[id] ?? DEFAULTS[id]

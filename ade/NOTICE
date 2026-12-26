@@ -46,12 +46,15 @@ toast-layout.ts.
 The "Add project" page of the command palette, what a chat says while its
 project is being cloned and the page for somebody without projects come from T3
 Code too (commit 5a09406d4c), changed for iii and under the license above; each
-file says what changed: web/src/components/projects/add-project/*,
-web/src/components/projects/NoProjectsHero.tsx,
-web/src/components/projects/ProjectCloneToastCoordinator.tsx,
-web/src/components/chat/useProjectCloneBanner.tsx,
-web/src/hooks/use-remove-cloned-project.ts, web/src/lib/project-clones.ts and
-web/src/lib/backend/project-clone-status.ts.
+file says what changed. In web/src/components/projects/add-project:
+AddProjectPage.tsx, CommandPaletteAddProject.tsx, CommandPaletteContent.tsx,
+add-folder-project.ts, add-project-groups.tsx, clone-url.ts, filesystem.ts,
+new-project.ts, operations.ts, palette-logic.ts, paths.ts, use-add-project.ts,
+use-add-project-host.ts, use-add-project-views.ts and use-browse-folders.ts. In
+web/src: components/projects/NoProjectsHero.tsx,
+components/projects/ProjectCloneToastCoordinator.tsx,
+components/chat/useProjectCloneBanner.tsx, hooks/use-remove-cloned-project.ts,
+lib/project-clones.ts and lib/backend/project-clone-status.ts.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

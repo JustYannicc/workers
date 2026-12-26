@@ -28,6 +28,7 @@ import {
   type CommandPaletteContentHandle,
   type PaletteKeyEvent,
 } from './CommandPaletteContent'
+import { repositorySearchText } from './clone-url'
 import { getFilesystemBrowseTabCompletion } from './filesystem'
 import {
   addProjectRemoteSourceLabel,
@@ -79,11 +80,7 @@ export function AddProjectPage({
   /* ── what is submitted ── */
 
   const cloneTo = (secondCopy: boolean) =>
-    flow.submitClone(
-      folder.resolvedAddProjectPath,
-      canBrowse && listing.missing,
-      secondCopy,
-    )
+    flow.submitClone(folder.resolvedAddProjectPath, secondCopy)
   const submit = (): void => {
     if (step === 'new') void flow.submitNewProject()
     else if (isRepositoryStep) void flow.submitRepository()
@@ -105,7 +102,9 @@ export function AddProjectPage({
         ({ worker }) => worker === addProjectCloneFlow.source,
       )
     : undefined
-  const found = useRepositorySearch(source, query)
+  // Words or `acme/web`, not addresses.
+  const searchText = source ? repositorySearchText(source.worker, query) : null
+  const found = useRepositorySearch(source, searchText ?? '')
   const list = source ? lists[source.worker] : undefined
 
   const groups = ((): readonly CommandPaletteGroup[] => {
@@ -133,7 +132,7 @@ export function AddProjectPage({
             source,
             list,
             found,
-            query,
+            query: searchText ?? query,
             chooseRepository: flow.chooseRepository,
           })
         : []
@@ -196,6 +195,8 @@ export function AddProjectPage({
         ? event.metaKey && !event.ctrlKey
         : event.ctrlKey && !event.metaKey
       claim()
+      // Held down, it would run on through the next pages.
+      if (event.repeat) return
       const item =
         highlightedItem ??
         (isSources

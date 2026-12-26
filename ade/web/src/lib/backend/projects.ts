@@ -387,6 +387,8 @@ export interface ProjectError {
    * `skip_permissions`), when the engine names it.
    */
   field?: string
+  /** What the `ide` worker said no with (`S211`: a folder isn't there). */
+  ide_code?: string
 }
 
 function texts(err: unknown, depth = 0): string[] {
@@ -457,6 +459,7 @@ export function parseProjectError(err: unknown): ProjectError | null {
         project_name: str(parsed.project_name),
         folder: str(parsed.folder) ?? str(parsed.path),
         field: str(parsed.field) ?? str(detailsOf(parsed).field),
+        ide_code: str(parsed.ide_code),
       }
     }
   }

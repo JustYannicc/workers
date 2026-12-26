@@ -1,3 +1,11 @@
+/**
+ * The console around the "Add project" screen: what it reads, where it leads.
+ *
+ * Whether a late answer may still move the chat is T3 Code's
+ * (`captureProjectOpen` in apps/web/src/components/CommandPalette.tsx at
+ * 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ */
 import { useRef } from 'react'
 import type { ScreenOption } from '@/components/workspace/use-screen-options'
 import { useChatProjects } from '@/hooks/use-chat-projects'
@@ -11,9 +19,20 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { unsentChat } from '@/lib/new-chat-draft'
 import { projectOfChat } from '@/lib/project-clones'
 import type { TabScreen } from '@/lib/workspace-tabs'
+import type { Conversation } from '@/types/chat'
 import type { AddProjectHost } from './use-add-project-views'
 
-/** The console around the "Add project" screen: what it reads, where it leads. */
+/** The newest project asked for, by the chat it is for; null for a new one. */
+const latestProjectOpen = new Map<string | null, symbol>()
+
+/** What the person picked for this chat. A folder it began with is no pick. */
+function pickedPlace(chat: Conversation | undefined): string {
+  if (!chat || chat.workingDirPrefilled) return ''
+  return [chat.workingDir, chat.projectId, chat.noProject && 'none']
+    .filter(Boolean)
+    .join('\n')
+}
+
 export function useAddProjectHost({
   live,
   chatId,
@@ -43,6 +62,13 @@ export function useAddProjectHost({
   const { settings } = useChatSettings(live)
   const now = useRef({ conversations, projects, activeId: active?.id })
   now.current = { conversations, projects, activeId: active?.id }
+
+  // A chat can move away and back before its project is ready, so every render
+  // looks, not only the last one.
+  const waiting = useRef(new Map<string, { place: string; moved: boolean }>())
+  for (const [id, chat] of waiting.current)
+    if (pickedPlace(unsentChat(conversations, id)) !== chat.place)
+      chat.moved = true
 
   const openFolderChat = (folder: string, forChat?: string) => {
     openScreen('chat')
@@ -99,10 +125,24 @@ export function useAddProjectHost({
       },
       captureProjectOpen: () => {
         const { activeId } = now.current
+        const forChat = chatId ?? null
+        const request = Symbol()
+        latestProjectOpen.set(forChat, request)
+        const chat = {
+          place: pickedPlace(
+            forChat === null
+              ? undefined
+              : unsentChat(now.current.conversations, forChat),
+          ),
+          moved: false,
+        }
+        if (forChat !== null) waiting.current.set(forChat, chat)
         return () =>
           now.current.activeId === activeId &&
-          (chatId === undefined ||
-            unsentChat(now.current.conversations, chatId) !== undefined)
+          latestProjectOpen.get(forChat) === request &&
+          !chat.moved &&
+          (forChat === null ||
+            unsentChat(now.current.conversations, forChat) !== undefined)
       },
     },
   }

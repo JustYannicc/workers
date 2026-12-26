@@ -33,6 +33,7 @@ import {
   spies,
   type,
 } from './add-project-test-world'
+import { forgetHostFolders } from './folder-listing'
 
 const toast = () => toasts.add.mock.lastCall?.[0]
 
@@ -243,6 +244,44 @@ describe('a local folder', () => {
     await type('~/code/web')
     await press('Enter')
     expect(spies.openFolder).toHaveBeenCalledWith('/home/ada/code/web')
+    // Not once the person is somewhere else.
+    await close()
+    spies.openFolder.mockClear()
+    await browse({ capabilities: { ...FULL, projects: false } })
+    await type('~/code/web')
+    goSomewhereElse()
+    await press('Enter')
+    expect(spies.openFolder).not.toHaveBeenCalled()
+  })
+
+  it('says how many chats came along', async () => {
+    engine.answers['harness::projects::create'] = (input: {
+      folders: string[]
+    }) => ({ project: project('web', input.folders[0]), moved: 3 })
+    await browse()
+    await type('~/code/web')
+    await press('Enter')
+    expect(toast()).toMatchObject({
+      type: 'success',
+      title: 'Added web',
+      description: 'The 3 chats in this folder are in it now.',
+    })
+  })
+
+  it('doesn’t come in over a page that was chosen meanwhile', async () => {
+    forgetHostFolders()
+    let answer: (value: unknown) => void = () => {}
+    engine.answers['shell::workspace::roots'] = () =>
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    await open()
+    await click(row('Local folder'))
+    await click(row('Git URL'))
+    answer({ roots: ['/', '/home/ada'] })
+    await settle()
+    expect(field().placeholder).toBe('Enter Git clone URL')
+    expect(field().value).toBe('')
   })
 })
 
@@ -391,7 +430,18 @@ describe('a Git URL', () => {
     expect(field().value).toBe('~/web')
   })
 
-  it('makes the folders above a new one', async () => {
+  it('makes the folders above only when the harness misses them', async () => {
+    engine.answers['harness::projects::clone'] = ({
+      path,
+    }: {
+      path: string
+    }) => {
+      if (!engine.folders['/home/ada/shops'])
+        throw refusal('ide_refused', 'The folder above is not there.', {
+          ide_code: 'S211',
+        })
+      return { revision: 2, project: project('prj_clone', path) }
+    }
     await address('acme/web')
     await type('~/shops/web')
     expect(button('Create & Clone')).toBeDefined()
@@ -399,7 +449,90 @@ describe('a Git URL', () => {
     expect(callsOf('shell::fs::mkdir')).toEqual([
       { path: '/home/ada/shops', parents: true },
     ])
-    expect(callsOf('harness::projects::clone')).toHaveLength(1)
+    const [first, second] = callsOf('harness::projects::clone')
+    expect(second).toEqual(first)
+    expect(spies.openProject).toHaveBeenCalled()
+  })
+
+  it('makes no folder for an address that is refused', async () => {
+    engine.answers['harness::projects::clone'] = () => {
+      throw refusal('ide_refused', 'Only https and ssh.', { ide_code: 'S210' })
+    }
+    await address('http://example.com/acme/web')
+    await type('~/shops/web')
+    await press('Enter')
+    expect(toast()).toMatchObject({ description: 'Only https and ssh.' })
+    expect(callsOf('shell::fs::mkdir')).toEqual([])
+  })
+
+  const lateRefusal = async () => {
+    let refuse: () => void = () => {}
+    engine.answers['harness::projects::clone'] = (input: {
+      second_copy?: boolean
+      path: string
+    }) =>
+      input.second_copy
+        ? { revision: 2, project: project('prj_two', input.path) }
+        : new Promise((_, reject) => {
+            refuse = () =>
+              reject(
+                refusal('repository_exists', 'It is here already.', {
+                  project_id: 'web',
+                  project_name: 'web',
+                }),
+              )
+          })
+    await address('acme/web', { projects: [project('web', '/srv/web')] })
+    await press('Enter')
+    return async () => {
+      refuse()
+      await settle()
+    }
+  }
+
+  it('says nothing about another repository when an answer is late', async () => {
+    const refuse = await lateRefusal()
+    await goBack()
+    await type('acme/other')
+    await press('Enter')
+    await refuse()
+    expect(shown()).toContain('acme/other')
+    expect(shown()).not.toContain('has this repository already')
+    expect(toasts.add).not.toHaveBeenCalled()
+  })
+
+  it('offers both in the corner once the page is closed', async () => {
+    const refuse = await lateRefusal()
+    await close()
+    await refuse()
+    expect(toast()).toMatchObject({
+      title: '“web” has this repository already',
+      actionProps: { children: 'Open web' },
+    })
+    toast().actionProps.onClick()
+    expect(spies.openExistingProject).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'web' }),
+    )
+    toast().data.secondaryActionProps.onClick()
+    await settle()
+    expect(callsOf('harness::projects::clone')[1]).toMatchObject({
+      url: 'https://github.com/acme/web.git',
+      second_copy: true,
+    })
+    expect(spies.openProject).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'prj_two' }),
+      '/home/ada/web',
+    )
+  })
+
+  it('stops at the next page while Enter is held', async () => {
+    await open()
+    await click(row('Git URL'))
+    await type('acme/web')
+    await press('Enter')
+    await press('Enter', { repeat: true })
+    expect(field().value).toBe('~/web')
+    expect(callsOf('harness::projects::clone')).toHaveLength(0)
   })
 
   it('fetches older versions later only when asked to', async () => {
@@ -471,6 +604,49 @@ describe('a service', () => {
     expect(field().value).toBe('acme/other')
   })
 
+  it('looks up the repository of an address', async () => {
+    await open()
+    await click(row('GitHub repository'))
+    await type('https://github.com/acme/web/blob/main/@acme/ui.ts')
+    await press('Enter')
+    expect(callsOf('github::repo::view')[0]).toMatchObject({ repo: 'acme/web' })
+    expect(field().value).toBe('~/web')
+  })
+
+  it('says when an address is another service’s', async () => {
+    await open()
+    await click(row('GitHub repository'))
+    await type('https://example.com/acme/web')
+    await press('Enter')
+    expect(toast()).toMatchObject({ title: 'Repository lookup failed' })
+    expect(callsOf('github::repo::view')).toHaveLength(0)
+  })
+
+  it('searches for words, not addresses', async () => {
+    engine.answers['github::search::repos'] = () => ({ value: [] })
+    await open({
+      capabilities: {
+        ...FULL,
+        repositorySources: [
+          { worker: 'github', canList: true, canSearch: true },
+        ],
+      },
+    })
+    await click(row('GitHub repository'))
+    await type('https://ada:key@github.com/acme/web')
+    // The list shows the repository the address is about.
+    expect(rows()).toEqual(['acme/web'])
+    await settle(350)
+    await type('https://ada:key')
+    await settle(350)
+    await type('shop')
+    await settle(350)
+    expect(callsOf('github::search::repos').map(({ query }) => query)).toEqual([
+      'acme/web',
+      'shop',
+    ])
+  })
+
   it('says when only the owner was typed', async () => {
     await open()
     await click(row('GitHub repository'))
@@ -517,6 +693,17 @@ describe('a new project', () => {
       name: 'notes',
       folder: '/home/ada/music',
     })
+  })
+
+  it('keeps the place chosen for it after going back', async () => {
+    await open()
+    await click(row('New project'))
+    await click(row('Folder'))
+    await type('~/music')
+    await press('Enter')
+    await goBack()
+    await click(row('New project'))
+    expect(shown()).toContain('Goes in /home/ada/music')
   })
 
   it('says why there is no first commit; the project is there', async () => {

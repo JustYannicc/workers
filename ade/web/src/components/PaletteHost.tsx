@@ -63,6 +63,7 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import type { PalettePage } from '@/lib/palette/open-request'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { formatRelative } from '@/lib/relative-age'
@@ -158,12 +159,6 @@ export interface PaletteWorkspace {
   step: (delta: 1 | -1) => void
   split: (side: 'left' | 'right') => void
   focusPane: (delta: 1 | -1) => void
-}
-
-export interface PalettePage {
-  page: 'add-project'
-  /** The unsent chat a project is being picked for. */
-  chatId?: string
 }
 
 export interface PaletteHostProps {

@@ -12,6 +12,25 @@ export interface PaletteOpenRequest {
   chatId?: string
 }
 
+export interface PalettePage {
+  page: 'add-project'
+  chatId?: string
+}
+
+/**
+ * The page the palette shows after `request`. Asked for again while it is
+ * open, one stays with the chat it was opened for.
+ */
+export function palettePageAfter(
+  shown: PalettePage | null,
+  { page, chatId }: PaletteOpenRequest,
+): PalettePage | null {
+  if (!page) return null
+  return shown?.page === page && chatId === undefined
+    ? shown
+    : { page, ...(chatId === undefined ? {} : { chatId }) }
+}
+
 type Listener = (request: PaletteOpenRequest) => void
 
 const listeners = new Set<Listener>()

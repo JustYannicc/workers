@@ -274,7 +274,10 @@ export function AskProject({
     if (composerId !== null) requestComposerFocus(composerId)
   }
 
-  /** What was pasted here is kept, and the chat moves once it has a project. */
+  /**
+   * What was pasted here is kept: in this chat, which moves once it has a
+   * project, or, from the quick dialog, in a new chat of its own.
+   */
   const addProject = () => {
     const { chatId } = asked
     if (chatId === null) {
