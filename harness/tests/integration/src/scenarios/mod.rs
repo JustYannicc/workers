@@ -35,6 +35,7 @@ mod function_contract_reuse;
 mod harness_crash_recovery;
 mod idempotency_key_collision;
 mod leaf_denied_control_plane;
+mod linked_items_branch;
 mod linked_items_created;
 mod linked_items_own_chat;
 mod linked_items_refresh;
@@ -112,6 +113,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         harness_crash_recovery::scenario(),
         idempotency_key_collision::scenario(),
         leaf_denied_control_plane::scenario(),
+        linked_items_branch::scenario(),
         linked_items_created::scenario(),
         linked_items_own_chat::scenario(),
         linked_items_refresh::scenario(),
@@ -157,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 67);
+        assert_eq!(fixtures.len(), 68);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
