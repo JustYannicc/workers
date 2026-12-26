@@ -1430,7 +1430,13 @@ export function carryLiveCall(
 export function applyEntryUpsert(
   messages: Message[],
   item: TranscriptItem,
-  opts?: { sessionId?: string; streaming?: boolean; working?: boolean },
+  opts?: {
+    sessionId?: string
+    streaming?: boolean
+    working?: boolean
+    /** News of a change, not a page read again: what is held is older. */
+    changed?: boolean
+  },
 ): Message[] {
   // function_result: fill the matching call row instead of inserting.
   if (item.message?.role === 'function_result') {
@@ -1465,7 +1471,7 @@ export function applyEntryUpsert(
           // output stays, and so does the settled label. A brief tells when
           // the result has changed since; the row then reads it again.
           row.output !== undefined &&
-          !(brief && isBriefOfAnother(brief, row.output))
+          !(brief && (opts?.changed || isBriefOfAnother(brief, row.output)))
             ? settled
             : {
                 ...settled,

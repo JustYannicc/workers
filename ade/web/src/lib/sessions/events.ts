@@ -1,5 +1,5 @@
 /**
- * Live observers of session-manager's six event functions: register a
+ * Live observers of session-manager's event functions: register a
  * browser-local handler, then observe the function with that handler as the
  * target. Delivery is at-least-once and unordered — consumers reconcile by
  * `revision` per entry and treat reads as the source of truth.
@@ -22,6 +22,7 @@ import type {
   MessageStreamedEvent,
   MessageUpdatedEvent,
   MetaUpdatedEvent,
+  ResultBriefEvent,
   SessionCreatedEvent,
   SessionDeletedEvent,
   SessionFunction,
@@ -142,11 +143,15 @@ export interface SessionTranscriptHandlers {
  * that has `session::on-message-streamed` sends only what each write changed,
  * put together here; the whole copies are then left out until the reply ends.
  * With an older one that observer never becomes active and nothing changes.
+ *
+ * In the same way, results of the functions in `briefResults` come from
+ * `session::on-result-brief`, a long one `elided` with its `brief`.
  */
 export function subscribeSessionTranscript(
   client: ClientSubset & Pick<IiiClient, 'call'>,
   sessionId: string,
   handlers: SessionTranscriptHandlers,
+  briefResults: readonly string[] = [],
 ): () => void {
   const filters = { 'input.session_id': { $eq: sessionId } }
   // Several chat panels can observe different sessions at once. Handler ids
@@ -177,57 +182,73 @@ export function subscribeSessionTranscript(
     handlers.onMessageUpdated(event)
   })
 
+  const onAdded = guard((event: MessageAddedEvent) => {
+    if (event.message)
+      replies.whole(
+        event.entry_id,
+        { revision: 0, message: event.message, origin: event.origin },
+        event.timestamp,
+      )
+    handlers.onMessageAdded(event)
+  })
+
   const offs: Array<() => void> = [() => replies.dispose()]
-  const updated: ReturnType<typeof bind>[] = []
   let pieces = false
-  let turn = 0
-  const observeUpdated = () => {
-    const older = [...updated]
-    const everyWrite = !pieces
-    updated.push(
-      bind(
-        client,
-        'session::on-message-updated',
-        everyWrite
-          ? filters
-          : { ...filters, 'input.message.streaming': { $ne: true } },
-        onUpdated,
-        `${scope}_${++turn}`,
-        older.length > 0
-          ? (state) => {
-              // Not before: a write in between would reach neither. One that
-              // is on its way to an old observer still arrives.
-              if (state !== 'active') return
-              for (const off of older) off(LATE_DELIVERY_MS)
-              // Without pieces a write may have reached no observer until now.
-              if (everyWrite) replies.readAgain()
-            }
-          : undefined,
-      ),
-    )
+  let briefs = false
+  /** Without the results that come in brief, once those do. */
+  const others = () =>
+    briefs
+      ? { ...filters, 'input.message.function_id': { $nin: briefResults } }
+      : filters
+  /**
+   * An observer whose filters change: `observe` starts one with today's, and
+   * the older ones end once it is confirmed. Not before: a write in between
+   * would reach neither. One on its way to an old observer still arrives.
+   */
+  const replaceable = <P>(
+    functionId: SessionFunction,
+    filtersNow: () => Record<string, unknown>,
+    onEvent: (event: P) => void,
+    onReplaced?: () => (() => void) | undefined,
+  ) => {
+    const observers: ReturnType<typeof bind>[] = []
+    offs.push(() => {
+      for (const off of observers) off()
+    })
+    return () => {
+      const older = [...observers]
+      const then = onReplaced?.()
+      observers.push(
+        bind(
+          client,
+          functionId,
+          filtersNow(),
+          onEvent,
+          `${scope}_${observers.length + 1}`,
+          older.length > 0
+            ? (state) => {
+                if (state !== 'active') return
+                for (const off of older) off(LATE_DELIVERY_MS)
+                then?.()
+              }
+            : undefined,
+        ),
+      )
+    }
   }
+  const observeAdded = replaceable('session::on-message-added', others, onAdded)
+  const observeUpdated = replaceable(
+    'session::on-message-updated',
+    () =>
+      pieces
+        ? { ...others(), 'input.message.streaming': { $ne: true } }
+        : others(),
+    onUpdated,
+    // Without pieces a write may have reached no observer until now.
+    () => (pieces ? undefined : () => replies.readAgain()),
+  )
   try {
-    offs.push(
-      bind(
-        client,
-        'session::on-message-added',
-        filters,
-        guard((event: MessageAddedEvent) => {
-          if (event.message)
-            replies.whole(
-              event.entry_id,
-              {
-                revision: 0,
-                message: event.message,
-                origin: event.origin,
-              },
-              event.timestamp,
-            )
-          handlers.onMessageAdded(event)
-        }),
-        scope,
-      ),
-    )
+    observeAdded()
     observeUpdated()
     offs.push(
       bind(
@@ -243,12 +264,32 @@ export function subscribeSessionTranscript(
         },
       ),
     )
+    if (briefResults.length > 0)
+      offs.push(
+        bind(
+          client,
+          'session::on-result-brief',
+          { ...filters, 'input.message.function_id': { $in: briefResults } },
+          guard((event: ResultBriefEvent) =>
+            event.revision > 0
+              ? handlers.onMessageUpdated(event)
+              : handlers.onMessageAdded(event),
+          ),
+          scope,
+          (state) => {
+            if (state === 'disposed' || briefs === (state === 'active')) return
+            briefs = state === 'active'
+            observeAdded()
+            observeUpdated()
+          },
+        ),
+      )
   } catch (error) {
     // A failed later observer must not leak the first into every retry.
-    for (const off of [...updated, ...offs]) off()
+    for (const off of offs) off()
     throw error
   }
   return () => {
-    for (const off of [...updated, ...offs]) off()
+    for (const off of offs) off()
   }
 }

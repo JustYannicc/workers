@@ -134,57 +134,61 @@ describe('transcript setup rollback', () => {
   )
 })
 
-describe('a reply that streams', () => {
-  const CHAT = 'session-a'
-  type State = 'pending' | 'active' | 'suspended'
-  /** A session-manager: it sends to the observers it has confirmed. */
-  function engine() {
-    const handlers = new Map<string, (payload: unknown) => void>()
-    const observers: {
-      source: ObserveSource
-      target: string
-      on: boolean
-      state?: (state: State) => void
-    }[] = []
-    const read = vi.fn()
-    const client = {
-      browserId: 'b',
-      call: read,
-      on: (id: string, handler: (payload: unknown) => void) => {
-        handlers.set(`${id}::b`, handler)
-        return () => handlers.delete(`${id}::b`)
-      },
-      observe: (
-        source: ObserveSource,
-        target: string,
-        _options: unknown,
-        state?: (state: State) => void,
-      ) => {
-        const observer = { source, target, on: true, state }
-        observers.push(observer)
-        return () => {
-          observer.on = false
-        }
-      },
-    } as unknown as Parameters<typeof subscribeSessionTranscript>[0]
-    const of = (kind: string) =>
-      observers.filter(
-        ({ source, on }) =>
-          on && source.function_id === `session::on-message-${kind}`,
-      )
-    const deliver = (target: string, event: object) =>
-      handlers.get(target)?.({ session_id: CHAT, timestamp: 1, ...event })
-    return {
-      client,
-      read,
-      of,
-      deliver,
-      handled: (target: string) => handlers.has(target),
-      send: (kind: string, event: object) => {
-        for (const { target } of of(kind)) deliver(target, event)
-      },
-    }
+const CHAT = 'session-a'
+type State = 'pending' | 'active' | 'suspended'
+/** A session-manager: it sends to the observers it has confirmed. */
+function engine() {
+  const handlers = new Map<string, (payload: unknown) => void>()
+  const observers: {
+    source: ObserveSource
+    target: string
+    on: boolean
+    state?: (state: State) => void
+  }[] = []
+  const read = vi.fn()
+  const client = {
+    browserId: 'b',
+    call: read,
+    on: (id: string, handler: (payload: unknown) => void) => {
+      handlers.set(`${id}::b`, handler)
+      return () => handlers.delete(`${id}::b`)
+    },
+    observe: (
+      source: ObserveSource,
+      target: string,
+      _options: unknown,
+      state?: (state: State) => void,
+    ) => {
+      const observer = { source, target, on: true, state }
+      observers.push(observer)
+      return () => {
+        observer.on = false
+      }
+    },
+  } as unknown as Parameters<typeof subscribeSessionTranscript>[0]
+  const of = (kind: string) =>
+    observers.filter(
+      ({ source, on }) =>
+        on &&
+        [`session::on-message-${kind}`, `session::on-${kind}`].includes(
+          source.function_id,
+        ),
+    )
+  const deliver = (target: string, event: object) =>
+    handlers.get(target)?.({ session_id: CHAT, timestamp: 1, ...event })
+  return {
+    client,
+    read,
+    of,
+    deliver,
+    handled: (target: string) => handlers.has(target),
+    send: (kind: string, event: object) => {
+      for (const { target } of of(kind)) deliver(target, event)
+    },
   }
+}
+
+describe('a reply that streams', () => {
   const reply = (text: string, streaming = true) => ({
     role: 'assistant',
     content: [{ type: 'text', text }],
@@ -434,5 +438,97 @@ describe('a reply that streams', () => {
       revision: 7,
       message: reply('so far'),
     })
+  })
+})
+
+describe('a long result in brief', () => {
+  const READS = ['coder::read-file']
+  const NOT_READS = { 'input.message.function_id': { $nin: READS } }
+  const result = (function_id = READS[0]) => ({
+    role: 'function_result',
+    function_call_id: 'c',
+    function_id,
+    content: [],
+    details: null,
+    is_error: false,
+  })
+  const open = (names?: string[]) => {
+    const sm = engine()
+    const onMessageAdded = vi.fn()
+    const onMessageUpdated = vi.fn()
+    const off = subscribeSessionTranscript(
+      sm.client,
+      CHAT,
+      { onMessageAdded, onMessageUpdated },
+      names,
+    )
+    return { ...sm, onMessageAdded, onMessageUpdated, off }
+  }
+
+  it('asks for the named functions only, and for nothing without a name', () => {
+    expect(open().of('result-brief')).toEqual([])
+    expect(open(READS).of('result-brief')[0].source.filters).toEqual({
+      'input.session_id': { $eq: CHAT },
+      'input.message.function_id': { $in: READS },
+    })
+  })
+
+  it('leaves the whole results out once briefs come, and not before', () => {
+    const { of } = open(READS)
+    of('result-brief')[0].state?.('pending')
+    expect(of('added')).toHaveLength(1)
+    of('result-brief')[0].state?.('active')
+    for (const kind of ['added', 'updated']) {
+      const [wide, narrow] = of(kind)
+      expect(wide.source.filters).not.toMatchObject(NOT_READS)
+      expect(narrow.source.filters).toMatchObject(NOT_READS)
+      // A result written now would reach neither.
+      narrow.state?.('suspended')
+      expect(of(kind)).toEqual([wide, narrow])
+      narrow.state?.('active')
+      expect(of(kind)).toEqual([narrow])
+    }
+    // The worker went away: everything whole again, from whoever comes next.
+    of('result-brief')[0].state?.('suspended')
+    for (const kind of ['added', 'updated']) {
+      const [, wide] = of(kind)
+      expect(wide.source.filters).not.toMatchObject(NOT_READS)
+    }
+  })
+
+  it('keeps out of the way of a reply that streams', () => {
+    const { of } = open(READS)
+    of('result-brief')[0].state?.('active')
+    of('streamed')[0].state?.('active')
+    expect(of('updated').at(-1)?.source.filters).toEqual({
+      'input.session_id': { $eq: CHAT },
+      ...NOT_READS,
+      'input.message.streaming': { $ne: true },
+    })
+  })
+
+  it('hands on a new result as added and a changed one as updated', () => {
+    const { of, send, deliver, onMessageAdded, onMessageUpdated, off } =
+      open(READS)
+    const event = {
+      entry_id: 'r',
+      parent_id: 'e',
+      message: result(),
+      elided: true,
+      brief: { bytes: 9_000, content: [], details: { matches: [] } },
+    }
+    send('result-brief', { ...event, revision: 0 })
+    expect(onMessageAdded).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining(event),
+    )
+    send('result-brief', { ...event, revision: 1 })
+    expect(onMessageUpdated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ brief: event.brief, revision: 1 }),
+    )
+    const [{ target }] = of('result-brief')
+    off()
+    expect(['added', 'updated', 'result-brief'].flatMap(of)).toEqual([])
+    deliver(target, { ...event, revision: 2 })
+    expect(onMessageUpdated).toHaveBeenCalledTimes(1)
   })
 })

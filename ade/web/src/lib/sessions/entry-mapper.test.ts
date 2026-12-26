@@ -2693,6 +2693,13 @@ describe('elided placeholders', () => {
       expect(row).toHaveProperty('output', undefined)
     })
 
+    it('drops the old output on news of a change, also of the same size', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900), { changed: true })
+      expect(row).toMatchObject({ unloaded: true, brief: { details: {} } })
+      expect(row).toHaveProperty('output', undefined)
+    })
+
     it('stays with its arguments when a later page leaves both out', () => {
       const held = transcriptToMessages([call, inBrief(900)])
       const page = [

@@ -163,6 +163,7 @@ export const SESSION_FUNCTIONS = [
   'session::on-message-added',
   'session::on-message-updated',
   'session::on-message-streamed',
+  'session::on-result-brief',
   'session::on-status-changed',
   'session::on-meta-updated',
   'session::on-deleted',
@@ -189,7 +190,7 @@ export type MessageAddedEvent = {
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
   timestamp: number
-}
+} & InBrief
 
 export type MessageUpdatedEvent = {
   session_id: string
@@ -198,6 +199,17 @@ export type MessageUpdatedEvent = {
   revision: number
   origin?: Record<string, unknown>
   timestamp: number
+} & InBrief
+
+/** A long result without its content and details, from `ResultBriefEvent`. */
+type InBrief = Pick<TranscriptItem, 'elided' | 'brief'>
+
+/**
+ * A function result was appended (`revision` 0) or changed. Newer than the
+ * other events: an older session-manager never sends it.
+ */
+export type ResultBriefEvent = MessageUpdatedEvent & {
+  parent_id: string | null
 }
 
 /**

@@ -2,7 +2,7 @@ import { expect, openSession, test } from './harness-stack'
 
 test.use({ scenario: 'streamed-text' })
 
-test('a long output is fetched when its row is opened, not with the chat or its group', async ({
+test('a long output is fetched when its row is opened, not with the chat, its group or live', async ({
   page,
   stack,
 }) => {
@@ -85,4 +85,28 @@ test('a long output is fetched when its row is opened, not with the chat or its 
   await calls.first().locator('[data-message-action="toggle-caret"]').click()
   await expect(calls.first()).toContainText('middle of beds')
   expect([...arrived]).toEqual(['beds'])
+
+  // One that arrives while the chat is open, once the engine has confirmed
+  // the observer that leaves whole results out.
+  await expect
+    .poll(async () => {
+      const { observers } = (await stack.invoke('engine::observers::list', {
+        include_internal: true,
+      })) as { observers: unknown[] }
+      return observers.filter((observer) => {
+        const row = JSON.stringify(observer)
+        return (
+          row.includes(session_id) &&
+          row.includes('on-message-added') &&
+          row.includes('"$nin"')
+        )
+      }).length
+    })
+    .toBe(1)
+  await read('third', ['weeds'])
+  await expect(calls.last()).toContainText('2 results')
+  expect([...arrived]).toEqual(['beds'])
+  await calls.last().locator('[data-message-action="toggle-caret"]').click()
+  await expect(calls.last()).toContainText('middle of weeds')
+  expect([...arrived]).toEqual(['beds', 'weeds'])
 })

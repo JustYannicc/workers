@@ -2123,6 +2123,7 @@ export function mergeHydratedTranscript(
     messages = inChainOrder(
       applyEntryUpsert(messages, u.item, {
         sessionId: opts.sessionId,
+        changed: u.updated,
         streaming: u.updated ? opts.working : undefined,
         working: opts.working,
       }),
@@ -3584,6 +3585,8 @@ export function useConversations(
               message: event.message,
               custom: event.custom,
               origin: event.origin,
+              elided: event.elided,
+              brief: event.brief,
             }
             hydrationBuffersRef.current
               .get(sessionId)
@@ -3616,6 +3619,8 @@ export function useConversations(
               entry_id: event.entry_id,
               message: event.message,
               origin: event.origin,
+              elided: event.elided,
+              brief: event.brief,
             }
             hydrationBuffersRef.current
               .get(sessionId)
@@ -3627,6 +3632,7 @@ export function useConversations(
                   messages: inChainOrder(
                     applyEntryUpsert(conversation.messages, item, {
                       sessionId,
+                      changed: true,
                       streaming: conversation.status === 'working',
                       working: conversation.status === 'working',
                     }),
@@ -3646,7 +3652,12 @@ export function useConversations(
             return
           let off: () => void
           try {
-            off = subscribeSessionTranscript(client, sessionId, handlers)
+            off = subscribeSessionTranscript(
+              client,
+              sessionId,
+              handlers,
+              briefFunctions(),
+            )
           } catch {
             if (cancelled || !stillWatched()) return
             failures.add(sessionId)
