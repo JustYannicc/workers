@@ -20,6 +20,17 @@
 
 ### Added
 
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and sending waits until it
+  is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
   one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
   folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
