@@ -57,8 +57,8 @@ use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus};
 mod results;
 mod streamed;
 
-use streamed::Streams;
 pub use results::{ON_RESULT_BRIEF_FN, ResultBriefEvent};
+use streamed::Streams;
 pub use streamed::{BlockChange, MessageStreamedEvent, ON_MESSAGE_STREAMED_FN};
 
 pub const ON_CREATED_FN: &str = "session::on-created";
