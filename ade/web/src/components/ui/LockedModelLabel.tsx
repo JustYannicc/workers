@@ -57,7 +57,7 @@ export function LockedModelLabel({
       >
         {label}
       </span>
-      {Icon ? <Lock aria-hidden className="size-3 shrink-0" /> : null}
+      {Icon ? <Lock aria-hidden className="size-4 shrink-0" /> : null}
     </PopoverTrigger>
   )
   return (
