@@ -219,6 +219,27 @@ const changed = () =>
     new Error('invocation_failed: changed: It is not what `was` says.'),
   )
 
+it('takes the edit that has the field, where a service has two', async () => {
+  const one = (field: string, more: object) =>
+    act('edit', {
+      input: { number: 12, ...more },
+      needs: [{ field, name: field, required: false }],
+    })
+  const can = [one('title', {}), one('description', { was: 'Old' })]
+  await open(answerWith({ can }))
+  await press('Edit the description')
+  await type('It reads the plan twice.')
+  await press('Save')
+  await wait()
+  expect(calls.runAction.mock.lastCall).toEqual([
+    can[1],
+    { description: 'It reads the plan twice.' },
+  ])
+  // The other way round the title still finds its own.
+  await open(answerWith({ can: [can[1], can[0]] }))
+  expect(button('Edit the title').getAttribute('aria-disabled')).toBeNull()
+})
+
 it('saves a description under the name the service has for it', async () => {
   const needs = ['title', 'description'].map((name) => ({
     field: name,

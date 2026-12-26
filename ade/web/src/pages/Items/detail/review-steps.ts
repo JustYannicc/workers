@@ -19,26 +19,39 @@ const needsText = ({ needs }: ItemAction) =>
       required && !values && (of ?? 'text') === 'text',
   )
 
-/** What a review can come to: the choices of `review`, and `approve`. */
+/**
+ * What a review can come to: the choices of `review`, and `approve`. Where a
+ * review can approve, that one is shown: it takes the comments along. Only
+ * while reviews are blocked the plain one stands in for it.
+ */
 export function verdictsOf(can: readonly ItemAction[]): Verdict[] {
   const review = findAction(can, 'review')
   const approve = findAction(can, 'approve')
   const field = review?.needs?.find(({ values }) => !!values)?.field
+  const choices = (review?.choices ?? []).filter(
+    ({ id }) => id !== 'approve' || !approve || !review?.blocked,
+  )
   return [
-    ...(review?.choices ?? []).map(({ id, name, needs }) => {
-      const action = {
-        ...(review as ItemAction),
-        needs: [...(review?.needs ?? []), ...(needs ?? [])],
+    ...choices.map(({ id, name, needs, input }) => {
+      const { choices, ...rest } = review as ItemAction
+      const action: ItemAction = {
+        ...rest,
+        // With words or without, it is an approval that is asked for and told.
+        ...(id === 'approve' ? { action: 'approve' } : {}),
+        // Its own part of the input belongs to it for good; without one the
+        // choice is a field, whose names the dialog takes from `choices`.
+        ...(input ? { input: { ...rest.input, ...input } } : { choices }),
+        needs: [...(rest.needs ?? []), ...(needs ?? [])],
       }
       return {
         id,
         name,
         action,
         needsText: needsText(action),
-        fixed: field ? { [field]: id } : {},
+        fixed: field && !input ? { [field]: id } : {},
       }
     }),
-    ...(approve
+    ...(approve && !choices.some(({ id }) => id === 'approve')
       ? [
           {
             id: 'approve',

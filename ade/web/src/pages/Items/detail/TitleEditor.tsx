@@ -1,9 +1,9 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
-import { findAction } from './allowed-actions'
 import { EditButton } from './EditButton'
 import { TITLE, useEdit } from './edits'
+import { editOf } from './files/actions'
 import { useItemActions } from './item-actions'
 
 /** The title, which can be changed in its place where the service allows it. */
@@ -11,8 +11,7 @@ export function TitleEditor() {
   const { answer, busy, drafts, run } = useItemActions()
   const { title } = answer.item
   const { edit: typed, ...typing } = useEdit(drafts, TITLE)
-  const edit = findAction(answer.can, 'edit')
-  const offered = edit?.needs?.some(({ field }) => field === 'title')
+  const edit = editOf(answer.can, 'title')
 
   if (!typed || !edit)
     return (
@@ -24,7 +23,7 @@ export function TitleEditor() {
           {title}
         </h2>
         <EditButton
-          action={offered ? edit : undefined}
+          action={edit}
           label="Edit the title"
           onClick={() => typing.begin(title)}
         />
