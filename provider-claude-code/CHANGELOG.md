@@ -31,6 +31,14 @@
 - **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
   settings, for that conversation. Before, Claude Code ran at the variable's.
 
+- **What a conversation may do, for its side chat** (chat-harnesses H38).
+  `claude-code::permissions::check { session_id, tool, input, allow? }`,
+  internal and read-only, says `allow`, `deny` or `ask` of a call nobody made
+  yet, in Claude Code's order: deny, ask, allow, mode. It allows only what the
+  rules, the mode and the command's own words prove, and a file that may not be
+  read is refused to every command that would show it. `runs` in the answer is
+  the command with what a file could make it run turned off: that one runs. The
+  harness's description declares `side_chats`.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
