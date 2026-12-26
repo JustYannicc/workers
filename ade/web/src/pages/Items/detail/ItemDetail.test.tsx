@@ -276,10 +276,49 @@ it('takes the own text for no other person’s when its answer got lost', async 
   await press('Save')
   await wait()
   await type('Mine, and more.')
-  answer = says('Mine.\r\n')
+  answer = { ...says('Mine.\r\n'), read_at: '2026-12-02T09:01:00Z' }
   await readAgain()
+  // Also when the editor is drawn anew and no longer knows what it sent.
+  await press('Description')
+  await press('Description')
   expect(field()?.value).toBe('Mine, and more.')
   expect(text()).not.toContain('Somebody has changed')
+})
+
+it('says when the title is another one by now, and keeps the typed one', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the title')
+  const box = () => document.querySelector<HTMLInputElement>('input')
+  await settle(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(box(), 'Mine')
+    box()?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(text()).not.toContain('by now')
+  answer = says('It reads the plan.', {}, { title: 'Theirs' })
+  await readAgain()
+  expect(box()?.value).toBe('Mine')
+  expect(text()).toContain('The title is “Theirs” by now.')
+  answer = says('It reads the plan.', {}, { title: 'Mine' })
+  await press('Save')
+  await wait()
+  expect(calls.runAction.mock.lastCall?.[1]).toEqual({ title: 'Mine' })
+  expect(box()).toBeNull()
+})
+
+it('takes a text back to its start for unchanged, whatever its line ends', async () => {
+  await open(says('One.\r\nTwo.'))
+  await press('Edit the description')
+  const start = field()?.value ?? ''
+  await type(`${start}!`)
+  await type(start)
+  expect((button('Save') as HTMLButtonElement).disabled).toBe(true)
+  const kept = () => localStorage.getItem('iii::items-review-drafts') ?? ''
+  expect(kept()).not.toContain('Two.')
+  await type('Two. And more.')
+  expect(kept()).toContain('Two.')
 })
 
 it('knows the start of the own long text again', async () => {

@@ -19,10 +19,14 @@ function keep(key: string, name: string, edit: Edit | null): void {
   })
 }
 
-/** Only what was sent goes: something written meanwhile stays. */
+/** As a text field gives it back. */
+export const lines = (text: string) => text.replaceAll('\r\n', '\n')
+
+/** `sent` is there now. Something written meanwhile stays, and began with it. */
 export function dropEdit(key: string, name: string, sent: string): void {
-  if (readDrafts(key).edits?.[name]?.text.trim() === sent.trim())
-    keep(key, name, null)
+  const text = readDrafts(key).edits?.[name]?.text
+  if (text === undefined) return
+  keep(key, name, text.trim() === sent.trim() ? null : { from: sent, text })
 }
 
 /** Whose text an `edit` sent, and that text. */
@@ -48,7 +52,7 @@ export function useEdit(key: string, name: string) {
   return {
     /** `null` while nobody changes it. */
     edit,
-    begin: setOpened,
+    begin: (text: string) => setOpened(lines(text)),
     write: (text: string) => {
       if (!edit) return
       const isSame = text === edit.from

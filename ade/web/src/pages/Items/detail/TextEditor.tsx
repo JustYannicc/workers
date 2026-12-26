@@ -2,14 +2,15 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import type { ItemAction, ItemText } from '../types'
+import { lines } from './edits'
 import { useItemActions } from './item-actions'
 
 /** What a service does to a text by itself is no change by somebody. */
-const plain = (text: string) => text.replaceAll('\r\n', '\n').trimEnd()
+const plain = (text: string) => lines(text).trimEnd()
 
 /**
  * Markdown that was there already, to be changed and saved. It stays open
- * while it can't be saved: what was typed is only here.
+ * while it can't be saved, so that the person can copy what was typed.
  */
 export function TextEditor({
   from,
@@ -50,7 +51,7 @@ export function TextEditor({
       ? edit.blocked?.why
       : `It can't be changed here any more. Copy yours, or look at it on ${service}.`
   const ready =
-    !busy && !why && text !== theirs && (allowEmpty || !!text.trim())
+    !busy && !why && text !== lines(theirs) && (allowEmpty || !!text.trim())
   return (
     <form
       className="min-w-0 space-y-2"
