@@ -255,14 +255,19 @@ impl Worker {
     /// app that shows the card's relay state hides it (permission-requests
     /// §6.3); an older app reads it.
     pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
-        self.notice_taken(id, message, question).await;
-    }
-
-    /// [`Self::notice_about`]; whether the Chat has it.
-    pub async fn notice_taken(&self, id: &str, message: &str, question: Option<&str>) -> bool {
         let turn = self.with(id, |s| s.turn_id()).flatten();
         let entry = notice_entry(id, turn.as_deref(), message, question);
-        self.write("session::append", entry).await.is_some()
+        self.write("session::append", entry).await;
+    }
+
+    /// Sends a notice the conversation keeps until the Chat has it
+    /// ([`crate::cli::sess::Sess::keep_notice`]). On disk first: a worker that ends right
+    /// after it was sent would write another one for the same.
+    pub(crate) async fn send_kept(self: &Arc<Self>, id: &str, notice: &Due) {
+        if let Err(error) = self.save_now().await {
+            tracing::warn!(session = %id, %error, "could not save a notice before it was sent");
+        }
+        self.send_due(id, notice).await;
     }
 
     /// What a slash command printed: one short line as a notice, more as a

@@ -1628,9 +1628,13 @@ impl Worker {
                             let line = format!(
                                 "Claude Code was stopped, so that it forgets the removed permission rules. Ended with it: {ended}."
                             );
-                            let taken = self.notice_taken(&id, &line, None).await;
-                            self.with(&id, |s| s.background.stop_named(taken));
-                            self.save_state();
+                            let notice = self.with(&id, |s| {
+                                s.background.stop_named(true);
+                                s.keep_notice(&line)
+                            });
+                            if let Some(notice) = notice {
+                                self.send_kept(&id, &notice).await;
+                            }
                         }
                     }
                     Ok(None) => {}

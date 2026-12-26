@@ -665,6 +665,16 @@ async fn a_planned_stop_speaks_for_what_it_ended_only_when_it_spoke() {
     }
 }
 
+// Prevents: a task said for itself just before the notice of a second stop names it, because
+// the first stop's time ran out.
+#[test]
+fn each_stop_waits_for_its_own_notice() {
+    let mut t = running(Kind::Shell, "b1", None);
+    t.stopping(1_000);
+    t.stopping(200_000);
+    assert_eq!(t.items[0].stop_until_ms, 200_000 + STOP_NOTICE_MS);
+}
+
 // Prevents: the notice of a stop, which names what ran then, silencing a task that ended
 // with an earlier stop nobody spoke for.
 #[tokio::test]

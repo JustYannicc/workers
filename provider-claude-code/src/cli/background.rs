@@ -1194,15 +1194,14 @@ impl Tracker {
             if !item.state.is_live() {
                 // It ended with an earlier stop: this one's notice does not name it.
                 item.stop_until_ms = 0;
-            } else if now >= item.stop_until_ms {
-                // Not longer for each try.
+            } else {
                 item.stop_until_ms = now.saturating_add(STOP_NOTICE_MS);
             }
         }
     }
 
-    /// Whether the Chat has a notice that names what the stop ended. If not, the stop
-    /// failed or nothing named them, and each is said for itself.
+    /// Whether a notice that names what the stop ended is on its way to the Chat. If not,
+    /// the stop failed or nothing named them, and each is said for itself.
     pub fn stop_named(&mut self, named: bool) {
         for item in self.items.iter_mut().filter(|i| i.stop_until_ms > 0) {
             item.told |= named;
@@ -2148,19 +2147,12 @@ impl Worker {
                 item.unsaid = None;
             }
             let notices = notices_for(&mut s.background, root, changes, now);
-            let turn = s.turn_id();
+            // Kept until the Chat has them.
             let lines: Vec<Due> = [left, lost]
                 .into_iter()
                 .flatten()
-                .map(|line| {
-                    let entry = crate::cli::chat::notice_entry(root, turn.as_deref(), &line, None);
-                    Due::new("session::append", entry)
-                })
+                .map(|line| s.keep_notice(&line))
                 .collect();
-            // Kept until the Chat has them, over a restart too.
-            for line in &lines {
-                s.keep_due(line.clone());
-            }
             (notices, save, lines)
         });
         let Some((notices, save, lines)) = result else {
@@ -2171,7 +2163,7 @@ impl Worker {
         }
         self.bg_emit(notices);
         for line in &lines {
-            self.send_due(root, line).await;
+            self.send_kept(root, line).await;
         }
     }
 
