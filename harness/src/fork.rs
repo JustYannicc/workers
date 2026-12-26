@@ -23,6 +23,7 @@ use crate::ask_store::AskState;
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::harnesses::{Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
 use crate::titles;
@@ -160,6 +161,15 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
                 from,
             ));
         }
+        // It may do what the conversation it consults may; a copy on its own
+        // would be judged by nothing.
+        if metadata.contains_key(side_chat::consult::SIDE_CHAT_CONSULTS) {
+            return Err(refused(
+                "cannot_fork",
+                "This side chat looks things up in its conversation and can't be forked. Fork the conversation instead.",
+                from,
+            ));
+        }
     }
     let wanted = given(req.entry_id);
     let named = given(req.title);
@@ -259,7 +269,20 @@ async fn cut(
 }
 
 async fn state_of(deps: &Deps, id: &str) -> Result<(Option<Base>, Unfinished), HarnessError> {
-    let base = Base::of(deps, id, "can't be forked yet").await?;
+    let (route, stored) = resolve_route(deps, None, Some(id)).await?;
+    if let Route::Foreign(target) = &route
+        && !target.fork
+    {
+        return Err(HarnessError::rejected(
+            "unsupported_by_harness",
+            format!(
+                "{} can't go on from an earlier message, so its chats can't be forked yet.",
+                target.name
+            ),
+            json!({ "harness": target.harness, "what": "fork" }),
+        ));
+    }
+    let base = Base::of(deps, id, route, stored).await?;
     let unfinished = Unfinished::of(deps, id, base.as_ref()).await?;
     Ok((base, unfinished))
 }
