@@ -20,7 +20,7 @@ operational contract).
 | `approval::set-mode` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | `manual` / `auto` / `full`. |
 | `approval::add-always-allow` / `remove-always-allow` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
 | `approval::approve-always` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
-| `approval::receipt::consume` | the released function's own worker (`harness` and `mcp-server` get `no_allow`) | `{ session_id, function_id, arguments, namespace? }` → `{ approved, decided_at?, refused? }` (`refused`: `no_allow` \| `used` \| `arguments_changed`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
+| `approval::receipt::consume` | the released function's own worker (`harness` and `mcp-server` get `no_allow`) | `{ session_id, function_id, arguments, namespace? }` → `{ approved, decided_at?, decided_by?, refused? }` (`refused`: `no_allow` \| `used` \| `arguments_changed` \| `decider_not_named`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
@@ -69,7 +69,9 @@ to forward to push/Slack payloads (arguments are redacted and clipped).
 A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
 `outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
-only), `session_metadata`, `resolved_at`.
+only), `decided_by` (the caller of `approval::resolve`, by the name the engine
+stamps; absent when no decision settled the call), `session_metadata`,
+`resolved_at`.
 
 ### Observing them
 
@@ -122,7 +124,9 @@ For a function that must not act unless a person allowed exactly this call
 
 1. Put the function in the floor's `always_ask`, so every call to it is held
    in every mode.
-2. At the top of its handler, call `approval::receipt::consume` with the
+2. Name the connections people allow from in the gate's `deciders`, such as
+   `iii-cli:call`. An allow by a caller only `*` admits is no proof.
+3. At the top of its handler, call `approval::receipt::consume` with the
    session (the harness's `__harness_session` metadata stamp), its own id,
    the arguments it received (as received; the engine's `_caller_worker_id`
    is ignored), and its namespace (absent for the implicit one). Refuse
@@ -153,11 +157,12 @@ re-stamps `fs_scope` on `shell::*` / `coder::*` calls).
 A receipt vouches for the arguments the gate intercepted, from its own copy
 of the call. The harness runs the arguments in its turn record, in public
 state, so a worker that rewrites them there makes `consume` refuse, never
-pass. Who records the allow is limited to the callers the gate's `deciders`
-names (by default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`).
-A name is a connection, not a person: an agent that runs `iii call` arrives as
-a person at a terminal does. Narrow the list to connections agents cannot use,
-and keep them from `state::*` writes. `harness` and `mcp-server` get `no_allow`
+pass. Only an allow by a caller that an entry of the gate's `deciders` other
+than `*` names counts: with the default `["*"]` a function that asks gets
+`decider_not_named`, so tell the operator to name one. `decided_by` is that
+caller; record it with what the function did. A name is a connection, not a person: an agent that runs `iii call` arrives as
+a person at a terminal does. Name only connections agents cannot use,
+and keep agents from `state::*` writes. `harness` and `mcp-server` get `no_allow`
 from `approval::receipt::consume` and take nothing; another
 caller can spend a receipt (refusing the call), never make one. Receipts
 live in one gate process: run one gate per engine.

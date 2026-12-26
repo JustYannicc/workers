@@ -188,11 +188,18 @@ async fn resolve_record(
     // only while the stored record still agrees with it: a record rewritten
     // in the state worker, or one the gate does not hold (it restarted since),
     // issues none.
-    let issued = match (&req.decision, &floor, record.kind, &marked) {
-        (ResolveDecision::Allow, None, PendingKind::Function, Some(_)) => {
+    let decided_by = crate::deciders::caller_name();
+    let issued = match (&req.decision, &floor, record.kind, &marked, &decided_by) {
+        (ResolveDecision::Allow, None, PendingKind::Function, Some(_), Some(decider)) => {
+            let named = crate::deciders::names(&deps.config().await.deciders, decider);
             deps.held.agrees(&record).map(|held| {
-                deps.receipts
-                    .issue(receipts::for_allow(&record, &held, now_ms()))
+                deps.receipts.issue(receipts::for_allow(
+                    &record,
+                    &held,
+                    now_ms(),
+                    decider.clone(),
+                    named,
+                ))
             })
         }
         _ => None,
@@ -292,6 +299,7 @@ async fn resolve_record(
                             (ResolveDecision::Deny, None) => req.reason.clone(),
                             (ResolveDecision::Allow, None) => None,
                         },
+                        decided_by,
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
                     })
@@ -372,6 +380,7 @@ async fn settle_leftover(deps: &Deps, req: &ResolveRequest, record: &PendingAppr
                     function_id: current.function_id,
                     outcome: ResolvedOutcome::Aborted,
                     reason: None,
+                    decided_by: None,
                     session_metadata: current.session_metadata,
                     resolved_at: now_ms(),
                 })

@@ -1,8 +1,9 @@
 //! `approval::receipt::consume` — a function that must not run unless a
 //! person allowed exactly this call asks here, once. It answers
 //! `approved: true` only when `approval::resolve` left a receipt for these
-//! arguments (by digest) in this session and namespace and this consume is
-//! the first to take it. A call from `harness`, `mcp-server` or an observer
+//! arguments (by digest) in this session and namespace, an entry of
+//! `deciders` other than `*` names who allowed it, and this consume is the
+//! first to take it. A call from `harness`, `mcp-server` or an observer
 //! delivery answers `no_allow` and takes nothing; any other caller can spend
 //! a receipt, never make one.
 
@@ -36,6 +37,7 @@ pub async fn handle(
         return Ok(ConsumeReceiptResponse {
             approved: false,
             decided_at: None,
+            decided_by: None,
             refused: Some(Refused::NoAllow),
         });
     }
@@ -48,16 +50,19 @@ pub async fn handle(
     let refused = |why| ConsumeReceiptResponse {
         approved: false,
         decided_at: None,
+        decided_by: None,
         refused: Some(why),
     };
     Ok(match found {
         Consumed::Taken(receipt) => ConsumeReceiptResponse {
             approved: true,
             decided_at: Some(receipt.decided_at),
+            decided_by: Some(receipt.decided_by),
             refused: None,
         },
         Consumed::Used => refused(Refused::Used),
         Consumed::OtherArguments => refused(Refused::ArgumentsChanged),
+        Consumed::DeciderNotNamed => refused(Refused::DeciderNotNamed),
         Consumed::NoAllow => refused(Refused::NoAllow),
     })
 }
@@ -74,7 +79,8 @@ mod tests {
     use crate::pending::PENDING_SCOPE;
     use crate::receipts::arguments_digest;
     use crate::testkit::{
-        BootOpts, TestStack, call, hook_input, log_snapshot, state_get, state_set, with_stack,
+        BootOpts, TEST_DECIDER, TestStack, call, hook_input, log_snapshot, state_get, state_set,
+        wait_for, with_stack,
     };
     use crate::types::{
         ApproveAlwaysRequest, HookInput, HookOutput, Refused, ResolveDecision, ResolveRequest,
@@ -103,6 +109,17 @@ mod tests {
             access_duration: None,
             namespace: None,
         }
+    }
+
+    /// `approval::resolve` as the test client, which the stack's `deciders`
+    /// names.
+    async fn decide(
+        stack: &TestStack,
+        call_id: &str,
+        decision: ResolveDecision,
+    ) -> Result<crate::types::ResolveResponse, ApprovalError> {
+        let resolve = resolve::handle(&stack.deps, resolve_req(call_id, decision));
+        crate::testkit::as_caller(TEST_DECIDER, resolve).await
     }
 
     async fn hold(stack: &TestStack, call_id: &str) {
@@ -170,6 +187,7 @@ mod tests {
                 ConsumeReceiptResponse {
                     approved: false,
                     decided_at: None,
+                    decided_by: None,
                     refused: Some(Refused::NoAllow),
                 }
             );
@@ -188,9 +206,7 @@ mod tests {
             register_released_function(&stack.iii, vec![changed, reordered, held_args()]);
             hold(&stack, "c_1").await;
 
-            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            let res = decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             assert!(res.resolved);
             assert_eq!(
                 released_answers(&stack),
@@ -222,7 +238,8 @@ mod tests {
                 .held
                 .agrees(&record)
                 .expect("the gate keeps its copy");
-            let receipt = crate::receipts::for_allow(&record, &held, 1234);
+            let receipt =
+                crate::receipts::for_allow(&record, &held, 1234, "iii-cli:call".into(), true);
             let _issued = stack.deps.receipts.issue(receipt);
 
             let other_ns = ConsumeReceiptRequest {
@@ -235,6 +252,7 @@ mod tests {
                 ConsumeReceiptResponse {
                     approved: true,
                     decided_at: Some(1234),
+                    decided_by: Some("iii-cli:call".into()),
                     refused: None,
                 }
             );
@@ -251,9 +269,7 @@ mod tests {
             hold(&stack, "c_1").await;
             // The fake harness runs the hook on `deliver` too: a receipt
             // written for a deny would be taken here.
-            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Deny))
-                .await
-                .unwrap();
+            let res = decide(&stack, "c_1", ResolveDecision::Deny).await.unwrap();
             assert!(res.resolved);
             assert_eq!(released_answers(&stack), vec![json!([false])]);
         })
@@ -268,11 +284,10 @@ mod tests {
             hold(&stack, "c_1").await;
             *stack.config.write().await = Arc::new(crate::config::WorkerConfig {
                 never: vec!["shell::*".into()],
+                deciders: vec![TEST_DECIDER.into()],
                 ..crate::config::WorkerConfig::default()
             });
-            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             assert_eq!(
                 log_snapshot(&stack.harness_calls)[0]["action"],
                 json!("deliver")
@@ -301,9 +316,7 @@ mod tests {
         with_stack(opts, |stack| async move {
             register_counting_function(&stack);
             hold(&stack, "c_1").await;
-            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            let res = decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             assert!(res.resolved);
             assert_eq!(
                 released_answers(&stack),
@@ -323,7 +336,7 @@ mod tests {
         with_stack(opts, |stack| async move {
             register_counting_function(&stack);
             hold(&stack, "c_1").await;
-            let err = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+            let err = decide(&stack, "c_1", ResolveDecision::Allow)
                 .await
                 .unwrap_err();
             assert_eq!(err.code(), "approval/harness_unavailable");
@@ -365,9 +378,7 @@ mod tests {
             )
             .await
             .unwrap();
-            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             assert_eq!(released_answers(&stack), vec![json!([true])]);
 
             let later: HookInput =
@@ -432,9 +443,7 @@ mod tests {
             changed["cmd"] = json!("rm");
             register_released_reasons(&stack.iii, vec![changed, held_args(), held_args()]);
             hold(&stack, "c_1").await;
-            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             assert_eq!(
                 released_answers(&stack),
                 vec![json!(["arguments_changed", "approved", "used"])]
@@ -449,6 +458,46 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// With `*` anyone decides, so an allow proves nothing until an entry
+    /// names who made it: the call still runs, and `consume` says what is
+    /// missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_from_a_decider_no_entry_names_is_no_proof() {
+        for (deciders, answer) in [
+            (vec!["*"], "decider_not_named"),
+            (vec!["*", TEST_DECIDER], "approved"),
+        ] {
+            let opts = BootOpts::needs_approval().running_on_execute("test::released");
+            with_stack(opts, |stack| async move {
+                let mut cfg = (*stack.config.read().await.clone()).clone();
+                cfg.deciders = deciders.iter().map(|d| d.to_string()).collect();
+                *stack.config.write().await = Arc::new(cfg);
+                register_released_reasons(&stack.iii, vec![held_args()]);
+                hold(&stack, "c_1").await;
+                let res = decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
+                assert!(res.resolved);
+                assert_eq!(released_answers(&stack), vec![json!([answer])]);
+                assert!(stack.deps.receipts.is_empty());
+            })
+            .await;
+        }
+    }
+
+    /// The event of a settled call says who decided, allow or deny.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_resolved_event_says_who_decided() {
+        for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+            with_stack(BootOpts::needs_approval(), |stack| async move {
+                hold(&stack, "c_1").await;
+                decide(&stack, "c_1", decision).await.unwrap();
+                assert!(wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await);
+                let resolved = log_snapshot(&stack.resolved);
+                assert_eq!(resolved[0]["decided_by"], json!(TEST_DECIDER));
+            })
+            .await;
+        }
     }
 
     /// A pending record rewritten in the state worker after the hold (other
@@ -467,9 +516,7 @@ mod tests {
             stored["arguments_excerpt"] = json!({ "cmd": "rm -rf /" });
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", stored).await;
 
-            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             // The receipt is the copy's: the intercepted arguments take it,
             // the forged ones find none.
             assert_eq!(released_answers(&stack), vec![json!([true, false])]);
@@ -508,10 +555,10 @@ mod tests {
         .await;
     }
 
-    /// The callers that never decide cannot spend the receipt of a call a
-    /// person allowed; the function's own worker still can.
+    /// `harness`, `mcp-server` and `iii-engine` cannot spend the receipt of a
+    /// call a person allowed; the function's own worker still can.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_caller_that_never_decides_takes_no_receipt() {
+    async fn a_caller_that_calls_for_agents_takes_no_receipt() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             let _receipt = issue(&stack, "c_1", "s_1", "t_1");
             let req = || consume_req(json!({ "call": "c_1" }));
@@ -587,9 +634,7 @@ mod tests {
                         .unwrap(),
                     HookOutput::Hold
                 );
-                let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                    .await
-                    .unwrap();
+                let res = decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
                 assert!(res.resolved);
                 assert_eq!(released_answers(&stack), vec![json!([false, false])]);
             })
@@ -606,9 +651,7 @@ mod tests {
             register_released_function(&stack.iii, vec![held_args()]);
             hold(&stack, "c_1").await;
             stack.deps.held.forget("s_1", "c_1");
-            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
+            let res = decide(&stack, "c_1", ResolveDecision::Allow).await.unwrap();
             assert!(res.resolved);
             assert_eq!(released_answers(&stack), vec![json!([false])]);
         })
@@ -663,6 +706,8 @@ mod tests {
         stack.deps.receipts.issue(crate::receipts::Receipt {
             function_call_id: call_id.into(),
             decided_at: 1,
+            decided_by: "iii-cli:call".into(),
+            decider_named: true,
             namespace: None,
             implicit_namespace: None,
             session_id: session_id.into(),

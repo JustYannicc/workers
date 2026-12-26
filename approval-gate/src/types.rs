@@ -295,6 +295,11 @@ pub struct PendingResolvedEvent {
     /// Operator-supplied on deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The caller of the `approval::resolve` that settled the call, by the
+    /// name the engine stamps (`caller.worker_name`): a connection, not a
+    /// person. Absent when no decision settled it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
     /// Tenancy routing, from the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_metadata: Option<JsonMap>,
@@ -625,12 +630,19 @@ pub struct ConsumeReceiptResponse {
     /// When the person allowed it, ms epoch. Present when `approved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
+    /// The caller that recorded the allow, by the name the engine stamps
+    /// (`caller.worker_name`): a connection, not a person. Present when
+    /// `approved`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
     /// Why not, when not `approved`: `no_allow` (no person's allow of this
     /// function in this session is in flight), `used` (an earlier consume
     /// took the receipt for these arguments in this namespace while its
-    /// release still runs; after the release ends the answer is `no_allow`)
-    /// or `arguments_changed` (a person allowed this function in this session
-    /// with other arguments).
+    /// release still runs; after the release ends the answer is `no_allow`),
+    /// `arguments_changed` (a person allowed this function in this session
+    /// with other arguments) or `decider_not_named` (this call was allowed,
+    /// by a caller that only `*` in the gate's `deciders` admits: name it
+    /// there).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<Refused>,
 }
@@ -642,6 +654,7 @@ pub enum Refused {
     NoAllow,
     Used,
     ArgumentsChanged,
+    DeciderNotNamed,
 }
 
 /// ms epoch now.

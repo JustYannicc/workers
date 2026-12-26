@@ -94,15 +94,17 @@ fn receipt_consume_is_the_documented_shape() {
         serde_json::to_value(ConsumeReceiptResponse {
             approved: true,
             decided_at: Some(5),
+            decided_by: Some("iii-cli:call".into()),
             refused: None,
         })
         .unwrap(),
-        json!({ "approved": true, "decided_at": 5 })
+        json!({ "approved": true, "decided_at": 5, "decided_by": "iii-cli:call" })
     );
     assert_eq!(
         serde_json::to_value(ConsumeReceiptResponse {
             approved: false,
             decided_at: None,
+            decided_by: None,
             refused: Some(approval_gate::types::Refused::ArgumentsChanged),
         })
         .unwrap(),

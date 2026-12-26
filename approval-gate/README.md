@@ -18,7 +18,7 @@ worker:
 3. **The decision plane** — `approval::resolve` plus the per-session settings
    RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
    only. A person's `allow` leaves a single-use receipt the released function
-   can take with `approval::receipt::consume`
+   can take with `approval::receipt::consume`, once `deciders` names who allows
    (see [Approval receipts](#approval-receipts)).
 4. **The pending inbox** — an **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two event
@@ -411,9 +411,10 @@ instead, from inside its handler:
 ```bash
 iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   arguments='{"to":"a","amount":10}'
-# → { "approved": true, "decided_at": 1765400000000 }   the first time
-# → { "approved": false, "refused": "used" }             again while it runs
-# → { "approved": false, "refused": "no_allow" }         once it has returned
+# → { "approved": true, "decided_at": 1765400000000, "decided_by": "iii-cli:call" }   the first time
+# → { "approved": false, "refused": "used" }               again while it runs
+# → { "approved": false, "refused": "no_allow" }           once it has returned
+# → { "approved": false, "refused": "decider_not_named" }  `deciders` is still ["*"]
 ```
 
 - **Who issues one.** Only `approval::resolve`, for a held `function` call a
@@ -425,6 +426,12 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   (`approved_always`), mode `full`, an `allow` rule and a policy `allow` issue
   none. "Approve always" releases the held call through `resolve`, so that
   call has one and the later calls the grant lets through do not.
+- **Whose allow counts.** Only that of a caller an entry of `deciders` other
+  than `*` names (see [Who decides](#who-decides)). With the default `["*"]`
+  anyone may decide, so an allow still releases the call but proves nothing:
+  `consume` answers `decider_not_named` and takes nothing. `["iii-cli:call"]`
+  makes allows from `iii call` count, `["*", "iii-cli:call"]` does so without
+  keeping others from deciding.
 - **Where.** In the gate's memory, keyed
   `<session_id>/<function_id>/<arguments_digest>`, never in the state worker:
   a state scope is writable by anything that can call `state::set`, so a
@@ -434,18 +441,21 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
 - **`consume`.** Takes `{ session_id, function_id, arguments, namespace? }`
   (`session_id` is the harness's `__harness_session` metadata stamp;
   `namespace` is the one the function runs in, absent for the implicit one)
-  and answers `{ approved, decided_at?, refused? }`, where `refused` says why
-  not: `no_allow` (no person's allow of this function in this session is in
+  and answers `{ approved, decided_at?, decided_by?, refused? }`. `decided_by`
+  is the caller that recorded the allow, by the name the engine stamps: write
+  it down with what the function did. `refused` says why not: `no_allow` (no person's allow of this function in this session is in
   flight), `used` (an earlier consume took the receipt for these arguments in
   this namespace while its release still runs; once the release ends the
-  answer is `no_allow`) or `arguments_changed` (a person allowed this
-  function in this session with other arguments).
+  answer is `no_allow`), `arguments_changed` (a person allowed this
+  function in this session with other arguments) or `decider_not_named` (this
+  call was allowed, by a caller only `*` admits).
   It digests
   `arguments`, then under one lock finds the receipt, checks the namespace and
   removes it: of any number of racing consumes, one answers `true`. Each allow
   issues its own receipt, so two allowed calls with identical arguments in one
   session are never answered `true` more than twice. When their releases
-  overlap, one may take the other's receipt, and the other is refused if the
+  overlap, one may take the other's receipt, also when a named decider allowed
+  only one of them, and the other is refused if the
   first release ends before it asks. A call from `harness`, `mcp-server` or an
   observer delivery answers `no_allow` and takes nothing; any other caller can spend a receipt (and so refuse a
   call), never make one.
@@ -485,7 +495,8 @@ turn, issues none, and a function that needs a receipt refuses that call.
 
 The inbox (`list-pending`, `get-pending`) shows the excerpt,
 `arguments_complete` and `held_by` from the copy and marks such a `function`
-record `held_by_gate: true`: allowing it gives a receipt for those arguments.
+record `held_by_gate: true`: a named decider's allow of it gives a receipt for
+those arguments.
 Any other `function` record shows `held_by_gate: false`, and allowing it issues
 none, then or later. A prompt built from `approval::on-pending-created` shows what the event
 carried when the call was held; it has no `held_by_gate`.
@@ -500,13 +511,19 @@ credential-named keys, while the receipt covers the whole arguments.
 `approval::gate`, `approval::get-pending` and `approval::receipt::consume`
 carry whole arguments, so nobody may observe them, and the gate turns off the
 SDK's trace payloads (`III_DISABLE_TRACE_PAYLOADS=1`, unless set otherwise).
+An observer of `approval::gate` or `approval::get-pending` from before
+receipts observes the two [event functions](#event-functions) instead:
+`approval::on-pending-created` for a call that was held and
+`approval::on-pending-resolved` for how it ended, both without whole
+arguments. A call the gate lets through or denies without holding it has no
+event.
 
 **Limits.**
 
-- A receipt says that a caller `deciders` admits allowed the call. With the
-  default that is any worker but `harness` and `mcp-server`, and an agent that
-  runs `iii call` too: a deployment that relies on receipts narrows the list
-  (see [Who decides](#who-decides)).
+- A receipt says that a connection `deciders` names allowed the call, not that
+  a person did. An agent that runs `iii call` arrives as a person at a terminal
+  does: where one runs, name only connections it cannot use (see
+  [Who decides](#who-decides)).
 - A gate that restarted has no copies: a person's allow still releases the
   call, without a receipt. Copies are dropped a day after the hold, and past
   10 000 the oldest goes; such a call is like one held before a restart.
@@ -541,7 +558,7 @@ are counted per function and reason) and unordered. Reconcile with one
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
 | `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, `arguments_complete`, `held_by`, session context: self-sufficient for notification copy |
-| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
+| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, decided_by?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny; `decided_by` is the caller of `approval::resolve`, by the name the engine stamps, absent when no decision settled the call. A call the floor refused although it was allowed says `deny` with the caller that allowed it |
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the

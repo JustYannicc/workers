@@ -36,6 +36,11 @@ pub struct Receipt {
     pub function_call_id: String,
     /// When the person allowed the call, ms epoch.
     pub decided_at: i64,
+    /// The caller that recorded the allow (`caller.worker_name`).
+    pub decided_by: String,
+    /// Whether an entry of `deciders` other than `*` names that caller. A
+    /// receipt without it proves nothing and is never taken.
+    pub decider_named: bool,
     /// The namespace the call was held in; absent from an older harness.
     pub namespace: Option<String>,
     /// Where a call without a namespace runs, as the held call said.
@@ -154,10 +159,14 @@ pub fn for_allow(
     record: &PendingApprovalRecord,
     held: &crate::held::Held,
     decided_at: i64,
+    decided_by: String,
+    decider_named: bool,
 ) -> Receipt {
     Receipt {
         function_call_id: record.function_call_id.clone(),
         decided_at,
+        decided_by,
+        decider_named,
         namespace: held.namespace.clone(),
         implicit_namespace: held.implicit_namespace.clone(),
         session_id: record.session_id.clone(),
@@ -190,6 +199,8 @@ pub enum Consumed {
     /// No receipt for these arguments, but one for this function in this
     /// session with other arguments.
     OtherArguments,
+    /// This call was allowed, by a caller only `*` in `deciders` admits.
+    DeciderNotNamed,
     /// No receipt for this function in this session.
     NoAllow,
 }
@@ -230,7 +241,8 @@ impl ReceiptStore {
 
     /// Take a receipt for this exact call, once. The oldest receipt for
     /// these arguments, in this namespace, is taken, so each allow answers
-    /// one consume; otherwise what was found instead.
+    /// one consume; otherwise what was found instead. One whose decider no
+    /// entry names stays where it is.
     pub fn consume(
         &self,
         session_id: &str,
@@ -241,7 +253,9 @@ impl ReceiptStore {
         let key = receipt_key(session_id, function_id, &arguments_digest(arguments));
         let mut inner = self.lock();
         if let Some(held) = inner.held.get_mut(&key)
-            && let Some(at) = held.iter().position(|r| r.covers_namespace(namespace))
+            && let Some(at) = held
+                .iter()
+                .position(|r| r.decider_named && r.covers_namespace(namespace))
         {
             let taken = held.remove(at);
             if held.is_empty() {
@@ -257,10 +271,14 @@ impl ReceiptStore {
         {
             return Consumed::Used;
         }
-        // A receipt for these arguments in another namespace: the arguments
-        // did not change, the namespace did, and no allow covers this one.
-        if inner.held.contains_key(&key) {
-            return Consumed::NoAllow;
+        // Receipts for these arguments are left: one here whose decider no
+        // entry names, or ones in another namespace, which cover no call here.
+        if let Some(held) = inner.held.get(&key) {
+            return if held.iter().any(|r| r.covers_namespace(namespace)) {
+                Consumed::DeciderNotNamed
+            } else {
+                Consumed::NoAllow
+            };
         }
         let prefix = receipt_key(session_id, function_id, "");
         if inner.held.keys().any(|held| held.starts_with(&prefix)) {
@@ -412,6 +430,8 @@ mod tests {
         Receipt {
             function_call_id: "c_1".into(),
             decided_at: 1,
+            decided_by: "iii-cli:call".into(),
+            decider_named: true,
             namespace: namespace.map(str::to_string),
             implicit_namespace: implicit.map(str::to_string),
             session_id: "s_1".into(),
@@ -555,6 +575,29 @@ mod tests {
                 .taken()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_receipt_whose_decider_no_entry_names_is_not_taken() {
+        let store = ReceiptStore::default();
+        let unnamed = store.issue(Receipt {
+            decider_named: false,
+            ..receipt(None, None)
+        });
+        let consume = || store.consume("s_1", "pay::send", &json!({}), None);
+        assert_eq!(consume(), Consumed::DeciderNotNamed);
+        assert_eq!(consume(), Consumed::DeciderNotNamed);
+        // Of two allows of the same call, the named decider's counts.
+        let _named = store.issue(Receipt {
+            function_call_id: "c_2".into(),
+            ..receipt(None, None)
+        });
+        assert_eq!(
+            consume().taken().map(|r| r.function_call_id),
+            Some("c_2".to_string())
+        );
+        drop(unnamed);
+        assert_eq!(consume(), Consumed::Used);
     }
 
     #[test]

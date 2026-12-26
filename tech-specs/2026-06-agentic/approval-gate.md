@@ -318,7 +318,11 @@ the record exists while the person is still deciding.
   (`action: "execute"`). The harness runs the function during that call. Key
   `<session_id>/<function_id>/<digest>`, the digest from the gate's own copy of the call (below);
   a call the gate holds no copy of gets no receipt. Value
-  `{ function_call_id, decided_at, namespace?, … }`.
+  `{ function_call_id, decided_at, decided_by, namespace?, … }`, `decided_by` the caller of
+  `approval::resolve` as the engine stamped it.
+- **Counts** only when an entry of `deciders` other than `*` names `decided_by`. Under `*` anyone may
+  decide, an agent's own connection included, so the allow releases the call but `consume` answers
+  `decider_not_named` and takes nothing.
 - **Held in the gate's memory, not in `state`.** A receipt lives for one harness call inside one
   `resolve`, so nothing about it must outlive the process; a state scope is writable by anything
   that can call `state::set`, agents with `state::*` included, so a receipt there could be forged.
@@ -354,14 +358,15 @@ grants as they are then). A later hook that holds the released call again releas
 receipt was withdrawn, so that call is refused too.
 
 **Using it.** A function that must not act unless a person approved exactly this call puts
-itself in the floor's `always_ask` (so every call is held, in every mode) and, at the top of its
+itself in the floor's `always_ask` (so every call is held, in every mode), has the connections people
+allow from named in `deciders` (an allow by a caller only `*` admits is no proof) and, at the top of its
 handler, calls `approval::receipt::consume` with its session (the harness stamps
 `__harness_session` on the call's metadata), its own id, the arguments it received and its
 namespace; it refuses unless `approved` is `true`. An `approved_always` grant lifts `always_ask`,
 and calls it lets through carry no receipt, so the function refuses them too. Each allow issues
 its own receipt, so two allowed calls with identical arguments in one session are never answered
-`true` more than twice; when their releases overlap, one may take the other's receipt and the other
-be refused. The receipt is withdrawn when the release call returns or the gate stops waiting for it (the
+`true` more than twice; when their releases overlap, one may take the other's receipt, also when a named
+decider allowed only one of them, and the other be refused. The receipt is withdrawn when the release call returns or the gate stops waiting for it (the
 SDK's default 30 s): consume first thing.
 
 **What it rests on.** At hold the gate keeps its own copy of the call in memory: the arguments it
@@ -374,7 +379,7 @@ hold's, with the same turn, function and namespace. The inbox shows the excerpt,
 caller in `deciders`. A gate that restarted has no copy, and copies are dropped a day after the hold
 or, past 10 000, oldest first: such a call is released without a receipt. The harness runs the
 arguments in its turn record, in public state, so a worker that rewrites them there makes `consume`
-refuse, never pass. Who records the allow is limited to the callers `deciders` names (see
+refuse, never pass. Whose allow counts is up to the entries of `deciders` (see
 [Who decides](#who-decides)); keep agents away from those connections and from `state::*` writes, as
 `always_ask` already requires. Receipts and copies live in one gate process: run one gate per engine.
 
@@ -639,6 +644,7 @@ type PendingResolvedEvent = {
   function_id: string;
   outcome: "allow" | "deny" | "timeout" | "aborted";
   reason?: string;              // operator-supplied on deny
+  decided_by?: string;          // the approval::resolve caller's stamped name; absent when no decision settled it
   session_metadata?: Record<string, unknown>;  // tenancy routing, from the record
   resolved_at: number;
 };
@@ -930,10 +936,12 @@ type ConsumeReceiptRequest = {
 type ConsumeReceiptResponse = {
   approved: boolean;               // true once, for the first consume of a live receipt
   decided_at?: number;             // ms epoch of the person's allow, when approved
+  decided_by?: string;             // the stamped name of the caller that recorded it, when approved
   // Why not, when not approved: no person's allow of this function in this session is in
   // flight; an earlier consume took this receipt (same namespace) while its release still
-  // runs (after it ends: no_allow); or a person allowed this function with other arguments.
-  refused?: "no_allow" | "used" | "arguments_changed";
+  // runs (after it ends: no_allow); a person allowed this function with other arguments; or
+  // this call was allowed by a caller only `*` in `deciders` admits.
+  refused?: "no_allow" | "used" | "arguments_changed" | "decider_not_named";
 };
 ```
 

@@ -31,7 +31,7 @@ optional policy function for calls no rule matched, under a deployment
 floor no mode lifts (`never`, `always_ask`); a decision
 plane (`approval::resolve` + settings RPCs, human/console-only), where a
 person's allow leaves a single-use receipt the released function can take
-(`approval::receipt::consume`); and an
+(`approval::receipt::consume`), once `deciders` names who allows; and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
 functions) that exists only while calls are held. It never executes the held
 function itself — on allow it asks the harness to release the call through

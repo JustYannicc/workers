@@ -93,22 +93,25 @@ pub fn admits(deciders: &[String], caller: Option<&str>) -> Result<(), String> {
     if never_decides(name) {
         return Err(format!("`{name}` never decides, whatever `deciders` says"));
     }
-    let listed = deciders.iter().any(|entry| {
-        if entry == ANY {
-            true
-        } else if is_prefix(entry) {
-            name.starts_with(entry.as_str())
-        } else {
-            name == entry
-        }
-    });
-    if listed {
+    if deciders.iter().any(|entry| entry == ANY) || names(deciders, name) {
         Ok(())
     } else {
         Err(format!(
             "`{name}` is not in the gate's `deciders`; decide with `iii call` or add the caller to `deciders`"
         ))
     }
+}
+
+/// Whether an entry other than `*` covers `name`: the operator chose this
+/// caller, rather than letting everyone decide.
+pub fn names(deciders: &[String], name: &str) -> bool {
+    deciders.iter().any(|entry| {
+        if is_prefix(entry) {
+            name.starts_with(entry.as_str())
+        } else {
+            entry != ANY && name == entry
+        }
+    })
 }
 
 /// Log, once per load, that a prefix entry admits every connection under it.
@@ -203,6 +206,17 @@ mod tests {
     fn the_engine_s_observer_deliveries_never_decide() {
         assert!(admits(&list(&["iii-"]), Some("iii-engine")).is_err());
         assert!(check(&list(&["iii-engine"])).is_err());
+    }
+
+    #[test]
+    fn the_wildcard_names_nobody() {
+        assert!(!names(&default_deciders(), "iii-cli:call"));
+        assert!(!names(&default_deciders(), ANY));
+        let mixed = list(&["*", "iii-cli:call", "browser:"]);
+        assert!(names(&mixed, "iii-cli:call"));
+        assert!(names(&mixed, "browser:93d38f18"));
+        assert!(!names(&mixed, "some-worker"));
+        assert!(admits(&mixed, Some("some-worker")).is_ok());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "description": "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once. Grants, mode full, allow rules and policy allows leave no receipt.",
+  "description": "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with who allowed it. Only an allow by a caller that an entry of the gate's deciders other than * names counts. Grants, mode full, allow rules and policy allows leave no receipt.",
   "function_id": "approval::receipt::consume",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -41,7 +41,8 @@
         "enum": [
           "no_allow",
           "used",
-          "arguments_changed"
+          "arguments_changed",
+          "decider_not_named"
         ],
         "type": "string"
       }
@@ -59,6 +60,13 @@
           "null"
         ]
       },
+      "decided_by": {
+        "description": "The caller that recorded the allow, by the name the engine stamps (`caller.worker_name`): a connection, not a person. Present when `approved`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "refused": {
         "anyOf": [
           {
@@ -68,7 +76,7 @@
             "type": "null"
           }
         ],
-        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`) or `arguments_changed` (a person allowed this function in this session with other arguments)."
+        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`), `arguments_changed` (a person allowed this function in this session with other arguments) or `decider_not_named` (this call was allowed, by a caller that only `*` in the gate's `deciders` admits: name it there)."
       }
     },
     "required": [

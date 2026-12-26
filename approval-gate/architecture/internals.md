@@ -271,7 +271,9 @@ copy's arguments through `redact::redact_secrets`. `held_by_gate` and
 when `HeldCalls::agrees`: the stored record has the same `pending_at`, turn,
 function and namespace; none for a record the gate holds no copy of) after the floor check and
 before `harness::function::resolve`, only for decision `allow`, no floor
-refusal and `kind: "function"`. `ReceiptStore::issue` returns an `Issued`
+refusal and `kind: "function"`. The receipt carries the caller of
+`approval::resolve` (`decided_by`) and whether an entry of `deciders` other
+than `*` names it at that moment (`deciders::names`). `ReceiptStore::issue` returns an `Issued`
 guard, dropped right after the harness call, success or not, and also if the
 handler is dropped mid-call. Its `Drop` removes its own receipt if nobody
 took it, never another allow's under the same key. The harness runs the
@@ -280,12 +282,13 @@ released function inside that call (`harness/src/deferred.rs`, the `execute` arm
 and issue nothing.
 
 `ReceiptStore::consume` digests the arguments it is given and, under the
-lock, takes the oldest receipt under the key whose namespace matches
+lock, takes the oldest receipt under the key whose decider is named and whose namespace matches
 (`Receipt::covers_namespace`: an absent namespace on either side is the
 implicit one); a receipt for another namespace stays. Otherwise it says what
 it found (`Consumed`): `Used` while a receipt taken under that key for the
 asked namespace is still in its release (the taken receipts are kept in the
-store and each leaves with its `Issued` guard), `OtherArguments` when another
+store and each leaves with its `Issued` guard), `DeciderNotNamed` when the only
+ones left here are by callers no entry names (they stay), `OtherArguments` when another
 receipt for that session and function is in flight, `NoAllow` else. The purges (`on-turn-completed`,
 `on-session-deleted`) call `ReceiptStore::purge`.
 
