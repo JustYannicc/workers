@@ -209,8 +209,10 @@ corrupt key fails safe.
 `effective_verbosity` and the thinking level (`src/thinking.rs`) take the
 per-chat KV override if present, else the global `WorkerConfig` value — strict
 precedence, no merge. `/thinking default` deletes the override key (reverting to
-global); `off` is a level like any other. A level the chat's model is known to
-lack is deleted with the next message, and the chat is told.
+global); `off` is a level like any other. A level only some models have, such as
+`max`, is deleted with the next message when the chat's model is known to lack
+it, and the chat is told. A word every provider knows (`low` to `xhigh`) stays:
+the provider takes the nearest level it has.
 
 ## 9. Trace correlation
 

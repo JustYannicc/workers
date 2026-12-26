@@ -1963,14 +1963,15 @@ impl App {
                 if let Some(mode) = self.pending_mode.take() {
                     self.mode_writes.pick(&id, &mode);
                 }
-                // The agent profile picked meanwhile may bring its own model.
-                let gone = self.fit_effort();
-                if !gone.is_empty() {
-                    self.notify(format!("Agent profile: {}{gone}", self.agent), Tone::Info);
-                }
                 id
             }
         };
+        // Another conversation or agent profile may have brought another model
+        // since the effort was picked.
+        let gone = self.fit_effort();
+        if !gone.is_empty() {
+            self.notify(format!("Model: {}{gone}", self.model_label()), Tone::Info);
+        }
         // No message reaches a new conversation before its chosen mode: while
         // that is pending it waits here, in order, behind the first one. A
         // recorded choice also holds it while approval-gate is not known to

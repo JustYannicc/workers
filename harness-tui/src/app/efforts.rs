@@ -128,9 +128,11 @@ impl App {
     }
 
     /// Takes back an effort the model does not have, and says so. Empty when
-    /// it stays, as with a model whose row is not here (yet).
+    /// it stays, as with a model whose row is not here (yet), and in a side
+    /// chat, which runs at its parent's.
     pub(super) fn fit_effort(&mut self) -> String {
-        let model = self.effort_model();
+        let aside = self.current_meta().and_then(SessionMeta::side_parent);
+        let model = self.effort_model().filter(|_| aside.is_none());
         let gone = (self.effort.clone()).filter(|level| model.is_some() && !has(model, level));
         let Some(level) = gone else {
             return String::new();
