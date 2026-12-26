@@ -56,6 +56,18 @@ describe('who is at work', () => {
     ).toMatchObject({ working: false, actionable: true })
   })
 
+  it('is one that goes on by itself after its limit, not one that stands there', () => {
+    const limited = chat('a', {
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit' },
+    })
+    expect(judged(limited)).toMatchObject({ working: false, actionable: true })
+    expect(judged({ ...limited, carriesOn: { untilMs: 9 } })).toMatchObject({
+      working: true,
+      actionable: false,
+    })
+  })
+
   it('is not one that only waits for an observer', () => {
     const waitingOn = { observers: 1, labels: ['the build'] }
     expect(judged(chat('a', { status: 'done', waitingOn })).working).toBe(false)

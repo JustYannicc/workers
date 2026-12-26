@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import type { Conversation } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import {
@@ -152,6 +153,26 @@ describe('ConversationRow row actions', () => {
     )
     // A plain finish that was seen rests.
     expect(renderRow('D', { status: 'done' })).toContain('data-activity="idle"')
+  })
+
+  it('says until when a chat waits for its limit', () => {
+    const untilMs = new Date().setHours(23, 59, 0, 0) + 86_400_000
+    const limited = {
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit' },
+      carriesOn: { untilMs },
+    } as const
+    const html = renderRow('Port the tests', limited)
+    const { short, long } = limitWaitRowWords(untilMs, { now: Date.now() })
+    expect(html).toContain('data-status="waiting"')
+    expect(html).toContain(short)
+    expect(html).toContain(`waiting: ${long.toLowerCase()}`)
+    expect(html).not.toContain('Limited')
+    const past = renderRow('Port the tests', {
+      ...limited,
+      carriesOn: { untilMs: 1 },
+    })
+    expect(past).toContain('Waits to carry on')
   })
 
   it('exposes a named menu trigger, and on a card a pin shortcut', () => {

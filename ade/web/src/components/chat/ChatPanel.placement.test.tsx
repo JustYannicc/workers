@@ -2,6 +2,10 @@
 import { act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import {
+  resetLimitWaitsForTests,
+  seedLimitWaitsForTests,
+} from '@/hooks/use-limit-waits'
 import type { Conversation } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 import type { ConversationSidebar } from '../sidebar/ConversationSidebar'
@@ -126,6 +130,7 @@ afterEach(async () => {
   tellListFailure(null)
   host.remove()
   localStorage.clear()
+  resetLimitWaitsForTests()
   vi.unstubAllGlobals()
 })
 
@@ -261,6 +266,28 @@ it('knows what waits on the person with the list out of sight too', async () => 
   expect(mocks.list).toBeUndefined()
   expect(listNeedsYou).toHaveBeenCalledOnce()
   expect(snoozeCommand()).toBeUndefined()
+})
+
+it('tells the list which chats go on after their limit, none that is archived', async () => {
+  const wait = (sessionId: string) => ({
+    sessionId,
+    turnId: 't',
+    state: 'waiting' as const,
+    resetsAtMs: 9,
+    dueAtMs: 9,
+    ownTry: false,
+    trying: false,
+    lastTriedAtMs: null,
+    canCarryOn: true,
+  })
+  await render([chat('a'), chat('b')], 'a', {
+    archivedConversations: { chats: [chat('filed')], below: [] },
+  })
+  await act(async () => seedLimitWaitsForTests([wait('b'), wait('filed')]))
+  const carriesOn = (chats: readonly Conversation[] = []) =>
+    chats.map((c) => c.carriesOn?.untilMs)
+  expect(carriesOn(list().conversations)).toEqual([undefined, 9])
+  expect(carriesOn(list().archive?.chats)).toEqual([undefined])
 })
 
 it('tells the list once it is known what waits on the person', async () => {
