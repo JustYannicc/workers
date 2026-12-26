@@ -235,6 +235,8 @@ depend on the app it can send as somebody else than the line says.
   as `NOT A PDF: A PROGRAM`. Where the bytes don't tell, that it wasn't recognised and
   that its contents can't be read. "with macros" where an archive names a part that
   Office keeps macros in; what lies compressed inside another archive isn't seen.
+- **A `file` that was handed on:** the same, when it was attached, taken or downloaded,
+  and of which page (see [Files that are handed on](#files-that-are-handed-on)).
 
 **What the line refuses** is refused after a yes too, and nothing is sent. The line
 and the error say what to do instead:
@@ -312,6 +314,39 @@ What remains:
 - An app that is given to other organisations may read one thread a minute, by
   Slack's limits. Answers and reactions then often fail with `limited`.
 
+## Files that are handed on
+
+An agent can't put a large file into a call, and nobody can read base64. So
+`slack::files::upload` also takes a `file` by reference:
+
+```json
+{ "filename": "plan.pdf", "file": { "key": "chats/9c1d…/0b9f…", "sha256": "5e88…", "size": 482113 },
+  "channel_id": "C0123ABC" }
+```
+
+[`outgoing::put`](https://github.com/JustYannicc/iii-workers/tree/main/workers/outgoing)
+puts a file of the agent's own chat into a storage bucket and answers these fields.
+Start the worker with `--files-from <bucket>` to take files from there. Without the
+flag a `file` is refused. The bucket is in no call and no setting, so nothing outside
+it can be named. Agents must not reach `storage::*` themselves.
+
+- **What a person reads** comes from the file and its note, not from the call, for example
+  `upload the file "plan.pdf" (a PDF, 482.1 KB, attached 2026-12-26 13:05 UTC)`, or
+  `a picture of "example.com/pricing", 2026-12-26 13:05 UTC`. The page's host is always
+  whole, and a picture or a download without a page is refused. Of a file over 1 MiB its
+  two ends are read for that.
+- **Before it is sent,** the call has to come from the chat the file is of, as the harness
+  says. Then all of the file is read, at most 50 MB. Its size and SHA-256 have to be the
+  call's, and its kind what the line said. Exactly these bytes are sent.
+- **Once Slack has it,** the file is deleted from the bucket, so each send needs an
+  `outgoing::put` of its own. After a failure it stays, and the same call can be made
+  again.
+- `unavailable` means that storage didn't answer: nothing was sent, and the line still
+  counts.
+
+Any worker can write to the bucket. Name, size and content are held by the call. The time
+and the page are not, so a worker that rewrites a note changes what is said of them.
+
 ## Functions
 
 Messaging — `slack::chat::post-message` · `update` · `delete` · `post-ephemeral`
@@ -323,8 +358,8 @@ Conversations — `slack::conversations::list` · `info` · `history` · `replie
 
 Reactions — `slack::reactions::add` · `remove` · `get`
 
-Files — `slack::files::upload` (reserve URL → upload bytes → finalize) · `info` ·
-`list` · `download`
+Files — `slack::files::upload` (`content`, `content_base64` or `file`; reserve URL →
+upload bytes → finalize) · `info` · `list` · `download`
 
 Users — `slack::users::list` · `conversations` · `info` · `lookup-by-email` ·
 `profile-get`

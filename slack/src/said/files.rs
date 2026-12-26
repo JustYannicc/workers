@@ -7,7 +7,7 @@ use super::look::Wants;
 use super::say::{NAMED, Say};
 use super::words::{Told, is_ts, told};
 use crate::clients::slack::Route;
-use crate::functions::files::UploadReq;
+use crate::functions::files::{Given, UploadReq};
 
 impl Request for UploadReq {
     type Params = Self;
@@ -23,7 +23,7 @@ impl Request for UploadReq {
 }
 
 /// `1.2 MB`: how large a file is, as Slack shows it.
-fn size(bytes: usize) -> String {
+pub fn size(bytes: usize) -> String {
     let tenths = |unit: usize| {
         let tenths = (bytes * 10 + unit / 2) / unit;
         format!("{}.{}", tenths / 10, tenths % 10)
@@ -45,8 +45,18 @@ impl UploadReq {
 impl Asks for UploadReq {
     const SHORTER: &'static str = "Shorten the file's name, or leave out title or initial_comment.";
     fn refused(&self) -> Option<&'static str> {
-        if self.bytes().is_err() {
-            return Some("It takes either content or content_base64, and that has to be readable.");
+        match self.given() {
+            Ok(Given::Handed(file)) => {
+                if let Some(why) = file.refused() {
+                    return Some(why.words());
+                }
+            }
+            Ok(Given::Here(_)) => {}
+            Err(_) => {
+                return Some(
+                    "It takes one of content, content_base64 and file, and that has to be readable.",
+                );
+            }
         }
         if self.filename.trim().is_empty() {
             return Some("The file has no name: give it a filename.");
@@ -69,6 +79,7 @@ impl Asks for UploadReq {
             channel: self.channel_id.clone(),
             people: people.take(NAMED).collect(),
             message: self.thread_ts.clone(),
+            file: self.file.clone().map(|file| (file, self.filename.clone())),
             ..Wants::default()
         }
     }
@@ -81,12 +92,20 @@ impl Asks for UploadReq {
     }
 
     fn line(&self, _: &str, say: &Say) -> Line {
-        let bytes = self.bytes().unwrap_or_default();
-        let size = size(bytes.len());
-        // What came as text can be read in the call.
-        let about = match self.content_base64 {
-            Some(_) => what(&self.filename, &bytes, &size),
-            None => size,
+        let about = match (self.given(), &say.facts.file) {
+            (Ok(Given::Handed(_)), Some(seen)) => {
+                format!("{}, {}", seen.about, seen.origin(say.brief))
+            }
+            (Ok(Given::Handed(file)), None) => {
+                let long = usize::try_from(file.size).unwrap_or(usize::MAX);
+                format!("{}, couldn't be looked at", size(long))
+            }
+            (Ok(Given::Here(bytes)), _) => match self.content_base64 {
+                Some(_) => what(&self.filename, &bytes, &size(bytes.len())),
+                // What came as text can be read in the call.
+                None => size(bytes.len()),
+            },
+            (Err(_), _) => String::new(),
         };
         let file = format!("upload the file {} ({about})", whole(&self.filename));
         let line = Line::default().own(file);

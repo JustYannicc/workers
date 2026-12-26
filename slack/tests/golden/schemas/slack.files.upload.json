@@ -3,6 +3,32 @@
   "function_id": "slack::files::upload",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileRef": {
+        "description": "A file that `outgoing::put` answered, unchanged.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "sha256": {
+            "description": "SHA-256 of the whole file, in lowercase hex.",
+            "type": "string"
+          },
+          "size": {
+            "description": "In bytes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "sha256",
+          "size"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
       "channel_id": {
         "description": "Channel id to share the file into.",
@@ -12,18 +38,29 @@
         ]
       },
       "content": {
-        "description": "UTF-8 text content. Provide this OR `content_base64`.",
+        "description": "UTF-8 text content. Provide this, `content_base64` or `file`.",
         "type": [
           "string",
           "null"
         ]
       },
       "content_base64": {
-        "description": "Base64-encoded binary content. Provide this OR `content`.",
+        "description": "Base64-encoded binary content. Provide this, `content` or `file`.",
         "type": [
           "string",
           "null"
         ]
+      },
+      "file": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/FileRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "A file of this chat, as `outgoing::put` answered it: its `key`, `sha256` and `size` here, and its `filename` as `filename`, all unchanged. At most 50 MB."
       },
       "filename": {
         "type": "string"

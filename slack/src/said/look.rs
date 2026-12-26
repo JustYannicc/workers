@@ -9,6 +9,7 @@ use futures_util::future::join_all;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::handed::{FileRef, Seen, Why};
 use super::words::laid_out;
 use crate::clients::slack::{self, Credentials, Failed, TokenKind};
 use crate::deps::Deps;
@@ -87,6 +88,8 @@ pub struct Wants {
     pub message: Option<String>,
     /// What the call writes over in `channel`.
     pub before: Option<Before>,
+    /// A file that was handed on, and the name the call gives it.
+    pub file: Option<(FileRef, String)>,
 }
 
 /// A text of a conversation that is replaced as a whole.
@@ -116,6 +119,9 @@ pub struct Facts {
     pub message: Option<Message>,
     /// The text that the call writes over.
     pub before: Option<String>,
+    pub file: Option<Seen>,
+    /// Why there is no such file.
+    pub no_file: Option<Why>,
 }
 
 impl Facts {
@@ -144,6 +150,7 @@ impl Facts {
             && !self.lacks(wants)
             && (wants.message.is_none() || self.message.is_some())
             && (wants.before.is_none() || self.before.is_some())
+            && (wants.file.is_none() || self.file.is_some())
     }
 
     /// The same with the texts as digests: what is remembered of a line keeps
@@ -160,6 +167,9 @@ impl Facts {
         }
         if let Some(before) = &mut self.before {
             digest(before);
+        }
+        if let Some(page) = self.file.as_mut().and_then(|file| file.page.as_mut()) {
+            digest(page);
         }
         self
     }
@@ -200,6 +210,13 @@ impl Facts {
                 gone,
                 "what it writes over can't be read again",
                 "what it writes over was changed",
+            ));
+        }
+        if let Some(gone) = moved(self.file.as_ref(), shown.file.as_ref()) {
+            return Some(either(
+                gone,
+                "the file can't be read again",
+                "the file, or what is known of it, is another one",
             ));
         }
         shown.people.iter().find_map(|(id, person)| {
@@ -469,7 +486,18 @@ pub async fn look(
         }
     };
     let people = join_all(wants.people.iter().take(PEOPLE).cloned().map(person));
-    tokio::join!(team, channel, message, people);
+    let file = async {
+        let (Some((file, name)), Some(files)) = (&wants.file, deps.files.get()) else {
+            return;
+        };
+        match files.look(file, name).await {
+            Ok(seen) => put(&|facts| facts.file = Some(seen.clone())),
+            // The line says that it couldn't be looked at.
+            Err(Why::Away) => {}
+            Err(why) => put(&|facts| facts.no_file = Some(why)),
+        }
+    };
+    tokio::join!(team, channel, message, people, file);
     limited
         .into_inner()
         .unwrap_or_else(|broken| broken.into_inner())
