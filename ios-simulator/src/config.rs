@@ -61,6 +61,10 @@ pub struct WorkerConfig {
     /// does it.
     #[schemars(range(max = 10080))]
     pub idle_shutdown_minutes: u32,
+    /// Other chats' agents wait until the chat that uses a simulator did
+    /// nothing there for so many minutes. 0 lets all of them act at any time.
+    #[schemars(range(max = 1440))]
+    pub chat_hold_minutes: u32,
     /// Memory (MB) that has to be free before a simulator starts. 0 doesn't
     /// look.
     #[schemars(range(max = 65536))]
@@ -90,6 +94,7 @@ impl Default for WorkerConfig {
             stream_quality: 70,
             max_recording_seconds: 600,
             idle_shutdown_minutes: 30,
+            chat_hold_minutes: 10,
             memory_per_device_mb: 1_500,
             min_free_disk_gb: 5,
             max_media_gb: 5,

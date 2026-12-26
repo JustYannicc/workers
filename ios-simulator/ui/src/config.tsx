@@ -19,6 +19,7 @@ const DEFAULTS = {
   max_booted_per_tenant: 2,
   max_devices_per_tenant: 10,
   idle_shutdown_minutes: 30,
+  chat_hold_minutes: 10,
   memory_per_device_mb: 1500,
   min_free_disk_gb: 5,
   max_media_gb: 5,
@@ -176,6 +177,9 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
           {number('max_devices_per_tenant', 'Simulators per tenant', 'Created through this worker.', [1, 500])}
           {number('idle_shutdown_minutes', 'Shut down unused ones after', 'Minutes, and only what an agent booted. 0 never.', [
             0, 10080,
+          ])}
+          {number('chat_hold_minutes', 'A chat keeps a simulator for', 'Minutes after its agent last did something. 0 lets every chat act at any time.', [
+            0, 1440,
           ])}
           {number('memory_per_device_mb', 'Free memory to boot', 'MB. 0 doesn’t look.', [0, 65536])}
           {number('min_free_disk_gb', 'Room to keep on the disk', 'GB. 0 doesn’t look.', [0, 1024])}

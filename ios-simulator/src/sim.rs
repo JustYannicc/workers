@@ -101,6 +101,7 @@ impl Sim {
         chats: Chats,
     ) -> Arc<Self> {
         Arc::new(Self {
+            controls: Controls::new(config.clone()),
             config,
             developer_dir,
             bridges,
@@ -108,7 +109,6 @@ impl Sim {
             device_locks: StdMutex::new(HashMap::new()),
             admission: Mutex::default(),
             recordings: Mutex::new(HashMap::new()),
-            controls: Arc::default(),
             chats,
             seen: Mutex::new(None),
             quiet_boots: StdMutex::new(HashSet::new()),

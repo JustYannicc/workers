@@ -3,17 +3,20 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use iii_sdk::{IIIClient, InitOptions, register_worker};
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
 use ios_simulator::bridge::Bridges;
 use ios_simulator::chat::Chats;
 use ios_simulator::config::WorkerConfig;
 use ios_simulator::control::{Caller, Doing};
 use ios_simulator::events::{Events, ON_DEVICE_CHANGED_FN};
+use ios_simulator::functions::register_all;
 use ios_simulator::sim::Sim;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -273,4 +276,169 @@ async fn a_boot_that_was_not_the_pages_hides_no_later_one() {
 
     watching.abort();
     mac.end().await;
+}
+
+/// A real engine and the real session-manager, both in a folder of their own.
+struct Real {
+    programs: Vec<Child>,
+    url: String,
+}
+
+impl Real {
+    fn start(dir: &Path) -> Self {
+        let program = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let url = format!("ws://127.0.0.1:{port}");
+        let config = json!({ "workers": [
+            { "name": "iii-worker-manager", "config": { "host": "127.0.0.1", "port": port } },
+            { "name": "configuration", "config": { "adapter": {
+                "name": "fs", "config": { "directory": dir.join("config") },
+            } } },
+        ] });
+        fs::write(dir.join("engine.yaml"), config.to_string()).unwrap();
+        let start = |mut command: Command| {
+            command
+                .current_dir(dir)
+                .env("III_TELEMETRY_ENABLED", "false")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.spawn().unwrap()
+        };
+        let mut engine = Command::new(program("III_ENGINE_BIN"));
+        engine.args(["--no-update-check", "--config", "engine.yaml"]);
+        let mut sessions = Command::new(program("SESSION_MANAGER_BIN"));
+        sessions.args(["--url", &url]);
+        Self {
+            programs: vec![start(engine), start(sessions)],
+            url,
+        }
+    }
+}
+
+/// A connection of its own to the engine: two of the same name are one worker.
+fn connect(url: &str, name: &str) -> IIIClient {
+    let metadata = WorkerMetadata {
+        name: name.to_string(),
+        ..WorkerMetadata::default()
+    };
+    register_worker(
+        url,
+        InitOptions {
+            metadata: Some(metadata),
+            ..InitOptions::default()
+        },
+    )
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        for program in &mut self.programs {
+            let _ = program.kill();
+            let _ = program.wait();
+        }
+    }
+}
+
+/// Call `id` as an agent of `session`, named the way the harness does it, or as
+/// a person.
+async fn call(
+    iii: &IIIClient,
+    session: Option<&str>,
+    id: &str,
+    input: Value,
+) -> Result<Value, String> {
+    let request = CallRequest::new(id, input);
+    let answer = match session {
+        Some(session) => {
+            let named = json!({ "__harness_session": session });
+            iii.call(request.metadata(named)).await
+        }
+        None => iii.call(request).await,
+    };
+    answer.map_err(|e| e.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs programs: III_ENGINE_BIN and SESSION_MANAGER_BIN"]
+async fn two_chats_and_a_sub_agent_on_one_simulator() {
+    LazyLock::force(&FOLDER);
+    let dir = FOLDER.join("two-chats");
+    fs::create_dir_all(dir.join("set")).unwrap();
+    let udid = "BBBBBBBB-0000-4000-8000-000000000000";
+    fs::write(dir.join("set").join(udid), "Shutdown").unwrap();
+    let real = Real::start(&dir);
+
+    let iii = Arc::new(connect(&real.url, "ios-simulator"));
+    let config = WorkerConfig {
+        data_dir: dir.join("data").to_string_lossy().into_owned(),
+        memory_per_device_mb: 0,
+        min_free_disk_gb: 0,
+        ..WorkerConfig::default()
+    };
+    let shared = config.clone().into_shared();
+    let events = Events::register(&iii);
+    let bridges = Bridges::new(events.clone());
+    let chats = Chats::new(iii.clone());
+    let sim = Sim::new(shared.clone(), dir.clone(), bridges, events, chats);
+    register_all(&iii, &sim);
+
+    let harness = connect(&real.url, "harness");
+    let since = std::time::Instant::now();
+    for id in ["session::list", "ios-simulator::devices::list"] {
+        while let Err(e) = call(&harness, None, id, json!({})).await {
+            assert!(since.elapsed() < PATIENCE, "{id} doesn't answer: {e}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let session = async |title: &str, metadata: Value| {
+        let input = json!({ "title": title, "metadata": metadata });
+        let made = call(&harness, None, "session::create", input)
+            .await
+            .unwrap();
+        made["session_id"].as_str().unwrap().to_string()
+    };
+    let login = session("Fix the login", json!({})).await;
+    let part = session("Look at the form", json!({ "parent_session_id": login })).await;
+    let other = session("Try the shop", json!({})).await;
+
+    let boot = json!({ "udid": udid });
+    call(&harness, Some(&login), "ios-simulator::devices::boot", boot)
+        .await
+        .unwrap();
+    let open = async |who: Option<&str>| {
+        let input = json!({ "udid": udid, "url": "https://example.com" });
+        call(&harness, who, "ios-simulator::open-url", input).await
+    };
+    // Its sub-agent goes on, another chat waits and reads for whom, and a
+    // person never waits.
+    open(Some(&part)).await.unwrap();
+    let refused = open(Some(&other)).await.unwrap_err();
+    assert!(
+        refused.contains("in use: the chat 'Fix the login'"),
+        "{refused}"
+    );
+    open(None).await.unwrap();
+    let list = call(
+        &harness,
+        Some(&other),
+        "ios-simulator::devices::list",
+        json!({}),
+    );
+    let used_by = &list.await.unwrap()["devices"][0]["used_by"];
+    assert_eq!(used_by["chat"]["id"], login.as_str(), "{used_by}");
+
+    // Without the hold nobody waits.
+    shared.store(Arc::new(WorkerConfig {
+        chat_hold_minutes: 0,
+        ..config
+    }));
+    open(Some(&other)).await.unwrap();
+    open(Some(&login)).await.unwrap();
+
+    harness.shutdown_async().await;
+    iii.shutdown_async().await;
 }

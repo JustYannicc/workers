@@ -102,8 +102,8 @@ agent can read it.
 
 **Between chats, the first one uses the simulator.** When an agent of one chat
 does something there, agents of other chats are refused with `in use: the chat
-'…' works on this simulator`, until that chat did nothing there for ten minutes or
-the simulator is shut down. They may still take screenshots. A sub-agent counts
+'…' works on this simulator`, until that chat did nothing there for
+`chat_hold_minutes` or the simulator is shut down. They may still take screenshots. A sub-agent counts
 as its chat, one whose chat can't be looked up waits for nobody, and a person
 never waits for an agent. `used_by` in
 `ios-simulator::devices::list` says which chat it is, and
@@ -143,6 +143,7 @@ page's settings action. Every field applies to the next operation.
 | `max_devices_per_tenant` | `10` | Simulators a tenant may own. In the Mac's own set only those created through the worker count: not Xcode's, and none from before it kept count. The list is in `data_dir`, so a new folder starts the count again |
 | `stream_fps` / `stream_max_dimension` / `stream_quality` | `30` / `1000` / `70` | Live view: frame rate cap, longest edge, JPEG quality |
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
+| `chat_hold_minutes` | `10` | Other chats' agents wait until the chat that uses a simulator did nothing there for so long; `0` lets all of them act |
 | `idle_shutdown_minutes` | `30` | Shut down what an agent booted and nobody used for so long; `0` never |
 | `memory_per_device_mb` | `1500` | Memory that has to be free before a boot; `0` doesn't look |
 | `min_free_disk_gb` | `5` | Room that stays free on the disk; `0` doesn't look |

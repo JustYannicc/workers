@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use crate::bridge::now_ms;
 use crate::chat::{Chat, Chats, calling_session};
+use crate::config::SharedConfig;
 use crate::room;
 
 /// One hold lasts at most this long: whoever has control renews it, and one
@@ -33,8 +34,6 @@ const ACT_ENDS_WITHIN: Duration = Duration::from_secs(5);
 const STOPPED: &str = "stopped: a person took control of this simulator";
 const BUSY: &str = "busy: a person has control of this simulator. Wait until `control` is gone \
 from ios-simulator::devices::list, then take a new screenshot: they may have changed the screen";
-/// A chat that did nothing on a simulator for so long doesn't use it any more.
-pub const FREE_AFTER: Duration = Duration::from_secs(10 * 60);
 const ENDING: &str = "this simulator is being shut down; try again in a moment";
 /// A simulator that started has taken its memory by then.
 const SETTLES_WITHIN: Duration = Duration::from_secs(60);
@@ -107,10 +106,12 @@ struct InUse {
 
 impl InUse {
     /// By both clocks: [`Instant`] stands still while the machine sleeps.
-    fn is_over(&self) -> bool {
-        let free_after = FREE_AFTER.as_millis() as i64;
-        self.acts == 0
-            && (self.last.elapsed() >= FREE_AFTER || now_ms() - self.last_ms >= free_after)
+    fn is_over(&self, hold: Duration) -> bool {
+        // Off: not even while it acts.
+        hold.is_zero()
+            || self.acts == 0
+                && (self.last.elapsed() >= hold
+                    || now_ms() - self.last_ms >= hold.as_millis() as i64)
     }
 }
 
@@ -118,8 +119,8 @@ impl InUse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct UseTold {
     pub chat: Chat,
-    /// When its agent last did something there. Ten minutes later the simulator is
-    /// free for other chats.
+    /// When its agent last did something there. `chat_hold_minutes` later the
+    /// simulator is free for other chats.
     pub last_ms: i64,
 }
 
@@ -138,10 +139,10 @@ struct Device {
 }
 
 /// Forget a simulator nothing is known of.
-fn tidy(devices: &mut HashMap<String, Device>, key: &str) {
+fn tidy(devices: &mut HashMap<String, Device>, key: &str, hold: Duration) {
     if devices
         .get(key)
-        .is_some_and(|d| d.acts == 0 && d.used().is_none() && !d.is_known())
+        .is_some_and(|d| d.acts == 0 && d.used(hold).is_none() && !d.is_known())
     {
         devices.remove(key);
     }
@@ -152,8 +153,8 @@ impl Device {
         self.hold.as_ref().filter(|h| h.until > Instant::now())
     }
 
-    fn used(&self) -> Option<&InUse> {
-        self.in_use.as_ref().filter(|u| !u.is_over())
+    fn used(&self, hold: Duration) -> Option<&InUse> {
+        self.in_use.as_ref().filter(|u| !u.is_over(hold))
     }
 
     /// Something has to be remembered of it after everybody left.
@@ -187,6 +188,7 @@ pub struct Asked {
 /// Control of every simulator, keyed `<tenant>/<udid>`.
 #[derive(Default)]
 pub struct Controls {
+    config: SharedConfig,
     devices: StdMutex<HashMap<String, Device>>,
     /// When a simulator was started, by its key.
     starts: StdMutex<HashMap<String, Instant>>,
@@ -276,13 +278,25 @@ impl Drop for Act {
                 device.in_use = None;
             }
         }
-        tidy(&mut devices, &self.key);
+        tidy(&mut devices, &self.key, self.controls.hold());
         drop(devices);
         self.controls.act_ended.notify_waiters();
     }
 }
 
 impl Controls {
+    pub fn new(config: SharedConfig) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            ..Self::default()
+        })
+    }
+
+    /// A chat that did nothing on a simulator for so long doesn't use it any more.
+    fn hold(&self) -> Duration {
+        Duration::from_secs(u64::from(self.config.load().chat_hold_minutes) * 60)
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Device>> {
         self.devices.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -305,14 +319,15 @@ impl Controls {
         if devices.get(key).is_some_and(|d| d.ending) {
             return Err(ENDING.into());
         }
+        let hold = self.hold();
         let using = caller
             .chat
-            .filter(|chat| chat.certain && doing == Doing::Using);
-        let before = devices.get(key).and_then(Device::used);
+            .filter(|chat| chat.certain && doing == Doing::Using && !hold.is_zero());
+        let before = devices.get(key).and_then(|d| d.used(hold));
         if let (Some(chat), Some(before)) = (using, before)
             && before.chat.id != chat.id
         {
-            return Err(in_use(before));
+            return Err(in_use(before, hold));
         }
         let (acts, did) = before.map_or((0, false), |b| (b.acts, b.did));
         let device = devices.entry(key.to_string()).or_default();
@@ -379,7 +394,7 @@ impl Controls {
     /// The chat that uses a simulator.
     pub fn user(&self, key: &str) -> Option<UseTold> {
         let devices = self.lock();
-        let used = devices.get(key)?.used()?;
+        let used = devices.get(key)?.used(self.hold())?;
         Some(UseTold {
             chat: used.chat.clone(),
             last_ms: used.last_ms,
@@ -394,7 +409,7 @@ impl Controls {
         let device = devices.entry(key.to_string()).or_default();
         device.agents = by_an_agent.then(Instant::now);
         device.given_up = None;
-        tidy(&mut devices, key);
+        tidy(&mut devices, key, self.hold());
         drop(devices);
         self.starts().insert(key.to_string(), Instant::now());
     }
@@ -432,7 +447,7 @@ impl Controls {
             device.agents = None;
             device.in_use = None;
         }
-        tidy(&mut devices, key);
+        tidy(&mut devices, key, self.hold());
         drop(devices);
         self.starts().remove(key);
     }
@@ -509,7 +524,7 @@ impl Controls {
             mine.is_none()
         };
         let control = device.held().map(|h| h.told(Some(holder)));
-        tidy(&mut devices, key);
+        tidy(&mut devices, key, self.hold());
         Asked { control, changed }
     }
 
@@ -540,7 +555,7 @@ impl Controls {
                 device.hold = None;
                 lapsed.push((key.clone(), "control"));
             }
-            if device.acts == 0 && device.in_use.is_some() && device.used().is_none() {
+            if device.acts == 0 && device.in_use.is_some() && device.used(self.hold()).is_none() {
                 device.in_use = None;
                 lapsed.push((key.clone(), "use"));
             }
@@ -566,7 +581,7 @@ fn may(device: Option<&Device>, caller: Caller<'_>) -> Result<(), String> {
     }
 }
 
-fn in_use(by: &InUse) -> String {
+fn in_use(by: &InUse, hold: Duration) -> String {
     let minutes = (now_ms() - by.last_ms) / 60_000;
     let when = match minutes {
         ..=0 => "just now".to_string(),
@@ -577,13 +592,14 @@ fn in_use(by: &InUse) -> String {
         "in use: {} works on this simulator (last {when}). Take another one from \
          ios-simulator::devices::list, or wait: it is free when that chat did nothing there for {} minutes",
         by.chat.called(),
-        FREE_AFTER.as_secs() / 60
+        hold.as_secs() / 60
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::WorkerConfig;
 
     const KEY: &str = "default/U1";
 
@@ -720,16 +736,32 @@ mod tests {
         assert!(c.begin(KEY, person("a"), Using).is_ok());
 
         // The first goes on, so the time counts from there.
-        tokio::time::advance(FREE_AFTER - Duration::from_secs(1)).await;
+        let hold = Duration::from_secs(10 * 60);
+        tokio::time::advance(hold - Duration::from_secs(1)).await;
         let long = c.begin(KEY, agent(&one), Using).unwrap();
         tokio::time::advance(Duration::from_secs(120)).await;
         drop(long);
-        tokio::time::advance(FREE_AFTER - Duration::from_secs(1)).await;
+        tokio::time::advance(hold - Duration::from_secs(1)).await;
         assert!(c.begin(KEY, agent(&two), Using).is_err());
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(c.user(KEY).is_none());
         assert_eq!(c.lapse(), [(KEY.to_string(), "use")]);
         assert!(c.begin(KEY, agent(&two), Using).unwrap().did());
+    }
+
+    #[test]
+    fn with_the_hold_off_no_chat_waits_for_another() {
+        let config = WorkerConfig {
+            chat_hold_minutes: 0,
+            ..WorkerConfig::default()
+        };
+        let c = Controls::new(config.into_shared());
+        let (one, two) = (chat("1"), chat("2"));
+        // Nobody is told that a chat began either.
+        let first = c.begin(KEY, agent(&one), Using).unwrap();
+        assert!(!first.did());
+        assert!(c.begin(KEY, agent(&two), Using).is_ok());
+        assert!(c.user(KEY).is_none());
     }
 
     #[test]
