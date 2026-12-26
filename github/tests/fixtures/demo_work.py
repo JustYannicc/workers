@@ -221,7 +221,7 @@ def reviewers(graph, now, item, method, given):
         item['teams'] = [t for t in item.get('teams', []) if t not in teams]
     elif item['author'] in people:
         raise Refusal(422, 'Review cannot be requested from pull request author.')
-    elif any(p not in ('ana', 'leo', 'mira') for p in people):
+    elif any(p not in ('ana', 'leo', 'mira') for p in people) or any(t != 'web' for t in teams):
         raise Refusal(422, 'Reviews may only be requested from collaborators. One or more of the users or teams you specified is not a collaborator of the acme/shop repository.')
     else:
         # Asked again, what they said before no longer counts as an answer.
@@ -252,7 +252,7 @@ def turn(item, now, state):
     return {'html_url': url_of(item)}
 
 
-def update(item, given):
+def update(item, now, given):
     # A push that comes after the worker looked.
     item['sha'] = item.pop('pushed', item['sha'])
     if given['expected_head_sha'] != oid(item['sha']):
@@ -262,6 +262,9 @@ def update(item, given):
     if not item.get('behind'):
         raise Refusal(422, 'There are no new commits on the base branch.')
     item.update(behind=False, sha='abcdef1')
+    who = {'name': 'ana', 'user': 'ana'}
+    item['talk'].append({'__typename': 'PullRequestCommit', 'createdAt': iso(now), 'commit': {
+        'oid': oid('abcdef1'), 'abbreviatedOid': 'abcdef1', 'messageHeadline': "Merge branch 'main'", 'committedDate': iso(now), 'author': who}})
     return {'message': 'Updating pull request branch.', 'url': url_of(item)}
 
 
@@ -314,7 +317,7 @@ def rest(graph, now, comment, path, method, stdin):
     if what == 'requested_reviewers':
         return reviewers(graph, now, item, method, given)
     if (method, what) == ('PUT', 'update-branch'):
-        return update(item, given)
+        return update(item, now, given)
     return None
 
 

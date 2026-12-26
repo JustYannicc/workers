@@ -609,10 +609,18 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         if id.starts_with("github::items::") {
             own.retain(|name, _| !CHOSEN.contains(&name.as_str()));
             if id == "github::items::read" {
-                own.insert("id".into(), json!("issue:ghe.example/acme/shop#1"));
+                // One that no call before has read: what is known isn't asked.
+                own.insert("id".into(), json!("issue:ghe.example/acme/shop#5"));
             }
-            if ["github::items::files", "github::items::file"].contains(&id) {
-                own.insert("id".into(), json!("pull_request:ghe.example/acme/shop#1"));
+            // For the same reason each of these has one of its own.
+            let read_alone = match id {
+                "github::items::files" => Some(6),
+                "github::items::file" => Some(7),
+                _ => None,
+            };
+            if let Some(number) = read_alone {
+                let id = format!("pull_request:ghe.example/acme/shop#{number}");
+                own.insert("id".into(), json!(id));
                 // That server's commits change nothing.
                 own.remove("commit");
             }
@@ -648,6 +656,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             }
             // Nobody is asked and let off in one call.
             "github::pr::reviewers" => full["remove"] = json!(["y"]),
+            // What was read before is what that server says, and not x.
+            "github::pr::edit" | "github::issue::edit" => {
+                full.as_object_mut().unwrap().remove("was");
+            }
             // What that server's comments say is x.
             "github::comment::edit" => full["body"] = json!("y"),
             "github::pr::revert" => full["number"] = json!(MERGED),

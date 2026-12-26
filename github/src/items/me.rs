@@ -126,7 +126,7 @@ pub(super) async fn me(cfg: &Config, host: Option<&str>) -> Result<Arc<Me>, Erro
     let me = read(&account, &answer.data["viewer"], since)
         .ok_or_else(|| failure("github_error", "GitHub did not say who is signed in"))?;
     // Another login's host must not be remembered for this one.
-    if who::find(cfg, host, true).await?.key != account.key {
+    if who::account_now(cfg, host).await?.key != account.key {
         return Err(who::changed());
     }
     let me = Arc::new(me);

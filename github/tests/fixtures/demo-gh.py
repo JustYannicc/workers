@@ -1391,7 +1391,8 @@ def main():
         try:
             only = state.get('fails_on')
             down = state.get('fails') or (only and only in stdin and 'gh: HTTP 500')
-            if down and 'rate_limit' not in argv:
+            # The token lies on this machine: gh asks nobody for it.
+            if down and 'rate_limit' not in argv and argv[:2] != ['auth', 'token']:
                 said = re.match(r'gh: (.*) \(HTTP (\d+)\)', down)
                 if said and argv[0] == 'api':
                     print(json.dumps({'message': said[1], 'status': said[2]}))

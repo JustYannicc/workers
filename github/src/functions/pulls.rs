@@ -11,11 +11,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::TextResponse;
 use super::commits::ask;
 use super::pr::{MergeMethod, MergeRequest};
 use super::steps::{half_done, unsent};
 use super::writes::{HEAD_MOVED, of_pull, send, whole_commit};
-use super::{TextResponse, argv};
 use crate::config::Config;
 use crate::reads::gh::{Repo, failure};
 use crate::repo;

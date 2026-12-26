@@ -147,8 +147,7 @@ async fn a_write_reaches_the_pages_that_show_it() {
     let pull = "pull_request:github.com/acme/shop#482";
     let either = json!(["issue:github.com/acme/shop#482", pull]);
     let heart = json!({ "number": 482, "node_id": "PR_shop_482", "reaction": "heart", "on": true });
-    let mut heard = 1;
-    for (function, more, items) in [
+    let writes = [
         (
             "github::pr::reviewers",
             json!({ "number": 482, "add": ["leo"] }),
@@ -165,13 +164,14 @@ async fn a_write_reaches_the_pages_that_show_it() {
             json!({ "branch": "x" }),
             json!([]),
         ),
-    ] {
+    ];
+    // One was heard before these.
+    for (heard, (function, more, items)) in (2..).zip(writes) {
         let mut payload = more;
         payload["repo"] = json!("acme/shop");
         let request = CallRequest::new(function, payload).namespace("github");
         let done = console.call(request.timeout(Duration::from_secs(20))).await;
         assert!(done.is_ok(), "{function}: {done:?}");
-        heard += 1;
         wait(|| written(&shop).len() == heard).await;
         let last = written(&shop).pop().unwrap();
         assert_eq!(last["input"]["items"], items, "{function}");

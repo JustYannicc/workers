@@ -347,7 +347,7 @@ pub(crate) async fn choices(cfg: &Config, r: &ChoicesRequest) -> Result<ChoicesR
                     return Ok(Names::default().answer(false, problems));
                 }
             };
-            let pull = Some(number).filter(|_| r.field == ChoiceOf::Reviewer);
+            let pull = (r.field == ChoiceOf::Reviewer).then_some(number);
             (vec![(host, vec![repo])], pull)
         }
         None if places.is_empty() => {

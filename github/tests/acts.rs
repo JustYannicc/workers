@@ -742,7 +742,7 @@ async fn out_of_draft_and_back_with_who_is_asked() {
     }
     assert_eq!(day.runs().len(), sent);
     // One of this organization goes, however it is written.
-    let team = ready(json!({ "reviewers": ["ACME/web"] })).await;
+    let team = ready(json!({ "reviewers": ["ACME/ghosts"] })).await;
     let why = team["not_asked"]["message"].as_str().unwrap();
     assert!(why.contains("not a collaborator of the acme/shop"), "{why}");
     ready(json!({ "undo": true })).await;

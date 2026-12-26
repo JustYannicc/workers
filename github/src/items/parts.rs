@@ -220,7 +220,7 @@ async fn read(
     // A list has a hundred rows at most. One that fails lets the others end.
     let (a, b, c, d) = tokio::join!(part(0), part(1), part(2), part(3));
     // What another login may see is not kept as this one's.
-    match who::find(cfg, host, true).await {
+    match who::account_now(cfg, host).await {
         Ok(account) if account.key == me.key => vec![a, b, c, d],
         Ok(_) => vec![Err(who::changed())],
         Err(e) => vec![Err(e)],

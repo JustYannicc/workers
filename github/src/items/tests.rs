@@ -221,9 +221,12 @@ async fn states_filters_and_order() {
         of(json!({ "filters": { "author": "app/acme-agent" }, "sort": "oldest" })).await,
         "#474 #482"
     );
-    // A place that somebody wrote among the words is none.
+    // A place that somebody wrote among the words is none. GitHub takes it for
+    // one more, and what it brings from there is left out.
     let sly = json!({ "search": "repo:acme/billing" });
-    assert_eq!(of(sly).await, "");
+    let own = of(json!({})).await;
+    assert!(!own.is_empty() && !own.contains("#209"), "{own}");
+    assert_eq!(of(sly).await, own);
 
     let issue = json!({ "kind": "issue", "filters": { "draft": true } });
     let got = listed(&day, issue).await.unwrap();

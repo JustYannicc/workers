@@ -76,12 +76,13 @@ async fn a_comment_that_fails_leaves_it_closed_and_says_so() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_draft_and_back() {
     let day = Day::new().await;
-    for (function, draft) in [("github::pr::draft", true), ("github::pr::ready", false)] {
-        let done = day.call(function, on(482, json!({}))).await;
-        assert_ne!(done["unchanged"], true, "{function}");
+    for draft in [true, false] {
+        let turn = on(482, json!({ "undo": draft }));
+        let done = day.call("github::pr::ready", turn.clone()).await;
+        assert_ne!(done["unchanged"], true, "{draft}");
         assert_eq!(day.item(482).await["card"]["pr"]["draft"], draft);
-        let again = day.call(function, on(482, json!({}))).await;
-        assert_eq!(again["unchanged"], true, "{function}: {again}");
+        let again = day.call("github::pr::ready", turn).await;
+        assert_eq!(again["unchanged"], true, "{draft}: {again}");
     }
     let (_, words) = day.refused("github::pr::ready", on(475, json!({}))).await;
     assert!(words.contains("is closed"), "{words}");
