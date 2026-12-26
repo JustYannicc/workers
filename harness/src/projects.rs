@@ -21,7 +21,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::error::HarnessError;
 use crate::json_file;
@@ -525,9 +525,17 @@ pub struct Written {
 #[derive(Clone, Default)]
 pub struct ProjectsStore {
     gate: Arc<Mutex<()>>,
+    scripts: Arc<Mutex<()>>,
 }
 
 impl ProjectsStore {
+    /// Held while a project's scripts are written and the yes to the changed
+    /// ones is dropped, and while a yes is stored, so that none of them sees
+    /// another half done ([`crate::confirmed_scripts`]).
+    pub(crate) async fn hold_scripts(&self) -> MutexGuard<'_, ()> {
+        self.scripts.lock().await
+    }
+
     pub async fn list(&self, file_path: &str) -> Result<ProjectsDocument, HarnessError> {
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
