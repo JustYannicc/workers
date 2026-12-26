@@ -216,8 +216,10 @@ async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage
 
 /// The held messages that go along with the person's message `text`: none when
 /// it is their answer to an open card, which is about the card alone, or when
-/// the cards cannot be read. An unreadable queue answers none too: they stay
-/// held, and the send that asked goes on without them.
+/// the cards cannot be read. Nor when one of the queue stands alone and a card
+/// waits for their next message, whatever it says: that is for the session that
+/// asked. An unreadable queue answers none too: they stay held, and the send
+/// that asked goes on without them.
 pub(crate) fn going_along<'a>(
     deps: &'a Deps,
     session_id: &'a str,
@@ -232,8 +234,12 @@ pub(crate) fn going_along<'a>(
                 return Vec::new();
             }
         };
+        let alone = rows.iter().any(|row| row.alone.is_some());
         rows.retain(|row| row.held);
-        if !rows.is_empty() && crate::ask_store::answers_open_card(deps, session_id, text).await {
+        if !rows.is_empty()
+            && (crate::ask_store::answers_open_card(deps, session_id, text).await
+                || (alone && crate::ask_store::waits_for_next_message(deps, session_id).await))
+        {
             rows.clear();
         }
         rows

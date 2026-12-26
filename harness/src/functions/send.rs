@@ -616,9 +616,11 @@ async fn handle_with_delivery_lock(
         // Read now: the Stop it was sent before may have come meanwhile.
         let arrives_held =
             entry_id.is_some_and(|id| deps.expected_held.has(&response.session_id, &id));
-        // One message per turn there: what was held follows the new one.
+        // One message per turn there: what was held follows the new one. When that waits, what
+        // goes on with it was let go before it.
         if let Some(at) = written_at.filter(|_| writes && !arrives_held)
             && response.deduplicated.is_none()
+            && response.queued.is_none()
         {
             let session_id = &response.session_id;
             if let Err(error) = crate::held_queue::follow(deps, session_id, &text, at).await {
@@ -883,14 +885,10 @@ async fn queue_clear(
     let Some(last) = last_turn(deps, session_id, target).await? else {
         return Ok(None);
     };
-    // Sent before a Stop that held the queue: it joins it, as in [`try_enqueue`].
-    let ran_then = last.running
-        || last
-            .stopped_at
-            .is_some_and(|at| written_at.is_some_and(|came| came < at));
+    // Sent before a Stop that held the queue: it joins it, whether a turn runs or not.
     let expected_held = || {
         deps.expected_held.has(session_id, line_id)
-            || (ran_then && deps.expected_held.came_before(session_id, written_at))
+            || deps.expected_held.came_before(session_id, written_at)
     };
     let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
     if !last.running && rows.is_empty() && !expected_held() {
@@ -2144,7 +2142,8 @@ async fn try_enqueue(
         })
     };
     let arrives_held = expected_held();
-    let place = crate::stands_alone::place_of_answer(deps, session_id, d.entry_id, d.message).await;
+    let person = d.releases_held().is_some();
+    let place = crate::stands_alone::place_of_answer(deps, session_id, d.entry_id, person).await;
     if existing.status != TurnStatus::Running
         && !existing.queue_next
         && !arrives_held

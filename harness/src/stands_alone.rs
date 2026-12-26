@@ -19,7 +19,6 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
 use crate::state::{QueuedMessage, claim_queued, delete_queued, enqueue_message, list_queued};
-use crate::types::message::AgentMessage;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Alone {
@@ -99,16 +98,16 @@ pub(crate) fn is_among<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a,
 
 /// The place in the queue (`queued_at`) of the answer to a card: before the first message
 /// that stands alone, because it is for the session that asked. `None` for any other
-/// message, and when nothing stands alone.
+/// message, and when nothing stands alone. `person`: they typed it.
 pub(crate) fn place_of_answer<'a>(
     deps: &'a Deps,
     session_id: &'a str,
     entry_id: Option<&'a str>,
-    message: &'a AgentMessage,
+    person: bool,
 ) -> BoxFuture<'a, Option<i64>> {
     Box::pin(async move {
         let first = first(deps, session_id).await?;
-        let answers = crate::ask_store::is_answer(deps, session_id, entry_id, message).await;
+        let answers = crate::ask_store::is_answer(deps, session_id, entry_id, person).await;
         answers.then_some(first.queued_at - 1)
     })
 }

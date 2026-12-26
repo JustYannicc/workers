@@ -1368,22 +1368,28 @@ pub(crate) async fn answers_open_card(deps: &Deps, session_id: &str, text: &str)
     })
 }
 
+/// Whether a card of `session_id` is open that the person's next message answers, whatever
+/// it says ([`settle_by_message`]). Unreadable cards count as none.
+pub(crate) async fn waits_for_next_message(deps: &Deps, session_id: &str) -> bool {
+    let entries = all(deps).await.unwrap_or_else(|error| {
+        tracing::warn!(session_id, %error, "could not look for open cards");
+        Vec::new()
+    });
+    entries.iter().any(|entry| {
+        entry.session_id == session_id && entry.is_open() && answered_by_next_message(entry)
+    })
+}
+
 /// Whether the message with the entry id `entry_id` answers a card of `session_id`: the
-/// harness delivers a card's answer, or the person's words have the form of one.
+/// harness delivers a card's answer, or a `person` typed it while one waits for that.
 pub(crate) async fn is_answer(
     deps: &Deps,
     session_id: &str,
     entry_id: Option<&str>,
-    message: &AgentMessage,
+    person: bool,
 ) -> bool {
-    if entry_id.is_some_and(is_ask_delivery) {
-        return true;
-    }
-    let AgentMessage::User(user) = message else {
-        return false;
-    };
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
-    answers_open_card(deps, session_id, &text).await
+    entry_id.is_some_and(is_ask_delivery)
+        || (person && waits_for_next_message(deps, session_id).await)
 }
 
 /// `entry` closed as answered by the person's message `text`: no answers

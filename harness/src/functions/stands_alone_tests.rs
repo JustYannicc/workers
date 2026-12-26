@@ -445,3 +445,25 @@ async fn a_cards_answer_goes_to_the_session_that_asked() {
         }
     }
 }
+
+// Prevents: an answer in the person's own words that waits behind a `/clear` its card
+// refused, and reaches only the session that never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_in_their_own_words_goes_to_the_session_that_asked() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    let card = serde_json::from_value(json!({ "questions": [{
+        "header": "Tree", "question": "Which tree should go by the gate?",
+        "options": [{ "label": "Pear" }, { "label": "Plum" }],
+    }] }));
+    crate::ask_store::accept_with(&stack.deps, "s", "t-s", "q1", &card.unwrap(), None)
+        .await
+        .unwrap();
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(queue(&stack).await, ["[clear]"]);
+
+    write(&stack, "The pear, please", "b").await;
+
+    assert_eq!(transcript(&stack).last().unwrap(), "b");
+    assert_eq!(queue(&stack).await, ["[clear]"]);
+    assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+}

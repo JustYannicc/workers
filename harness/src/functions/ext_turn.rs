@@ -672,9 +672,13 @@ pub async fn send(
                 Some(at) => release_before(deps, last.as_ref(), &message, at).await?,
                 None => Vec::new(),
             };
-            let place =
-                crate::stands_alone::place_of_answer(deps, &session_id, Some(&entry_id), &message)
-                    .await;
+            let place = crate::stands_alone::place_of_answer(
+                deps,
+                &session_id,
+                Some(&entry_id),
+                typed_at.is_some(),
+            )
+            .await;
             let row = QueuedMessage {
                 alone: None,
                 id,
@@ -696,18 +700,26 @@ pub async fn send(
                 return Err(error);
             }
             // The Stop may have come while the row was written.
-            if !arrives_held && expected_held(&session_id) {
-                let mut late = released.clone();
-                late.push(row.clone());
-                crate::held_queue::hold_again(deps, late).await;
-            }
+            let idle = behind_held || behind_alone;
+            let stopped = expected_held(&session_id)
+                || (idle
+                    && deps
+                        .cancels
+                        .stopped_since(&session_id, written_at)
+                        .is_some());
+            let mut together = released;
+            together.push(row.clone());
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
-            if behind_held {
+            if arrives_held {
+                // It waits for the person, with the rest.
+            } else if stopped {
+                crate::held_queue::hold_again(deps, together).await;
+            } else if behind_held {
                 if let Err(error) = start_idle(deps, &session_id).await {
                     tracing::warn!(%session_id, %error, "could not go on with the held messages");
-                    crate::held_queue::hold_again(deps, released).await;
+                    crate::held_queue::hold_again(deps, together).await;
                 }
             } else if behind_alone {
                 crate::stands_alone::go_on_later(deps, &session_id, true);

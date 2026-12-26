@@ -491,3 +491,37 @@ async fn a_spoken_message_does_not_wait_behind_a_held_clear() {
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
     assert_eq!(held(&stack).await, 1);
 }
+
+// Prevents: an agent that is busy asked twice to let go, for one message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_clear_is_tried_once_for_a_message() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    stack.data.lock().unwrap().release = json!({ "status": "busy", "reason": "background" });
+
+    write(&stack, "New topic", "k1").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
+// Prevents: a message given to the old session, ahead of a held `/clear`, because a Stop
+// from elsewhere came while it was on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_from_before_a_stop_waits_with_a_held_clear() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    let written_at = stack.deps.cancels.tick(None);
+    let asked_at = stack.deps.cancels.tick(None);
+    stack.deps.cancels.note_stop("s1", asked_at);
+
+    arrives_late(&stack, "New topic", "k1", written_at).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
