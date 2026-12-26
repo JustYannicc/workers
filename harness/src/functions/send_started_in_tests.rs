@@ -114,6 +114,12 @@ fn chat(chain: &[&str]) -> Value {
     json!({ "origin": "chat", "chain": chain })
 }
 
+/// By a client only its name speaks for, here or above.
+fn name_only(mut started_in: Value) -> Value {
+    started_in["name_only"] = json!(true);
+    started_in
+}
+
 /// Started by `worker`, for the first of `chain`.
 fn through(chain: &[&str], worker: &str) -> Value {
     json!({ "origin": "chat", "chain": chain, "worker": worker })
@@ -162,10 +168,19 @@ async fn each_start_gets_its_origin() {
     };
     stack.data.lock().unwrap().absent.insert("not-there".into());
     let cases = [
-        (browser(), origin("person")),
-        (from("ide-apple-4F2A-0a1b2c3d", "c"), origin("person")),
-        (from("iii-desktop-0a1b2c3d", "c"), origin("person")),
-        (from("harness-tui-0a1b2c3d", "c"), origin("person")),
+        (browser(), name_only(origin("person"))),
+        (
+            from("ide-apple-4F2A-0a1b2c3d", "c"),
+            name_only(origin("person")),
+        ),
+        (
+            from("iii-desktop-0a1b2c3d", "c"),
+            name_only(origin("person")),
+        ),
+        (
+            from("harness-tui-0a1b2c3d", "c"),
+            name_only(origin("person")),
+        ),
         // By what they registered, whatever they are called.
         (from("slack-support", OWN), origin("person")),
         (from("talk", OWN), origin("person")),
@@ -184,7 +199,7 @@ async fn each_start_gets_its_origin() {
         (from("reports", OWN), worker("reports")),
         (from("code-runner", OWN), worker("code-runner")),
         (call_of("other", OWN), chat(&["other"])),
-        (in_turn_of("other", browser()), chat(&["other"])),
+        (in_turn_of("other", browser()), name_only(chat(&["other"]))),
         (
             in_turn_of("other", from("cron-nightly", OWN)),
             chat(&["other"]),
@@ -237,7 +252,8 @@ async fn a_worker_that_names_a_chat_is_named_with_it() {
     assert_eq!(start(&stack, by("code-runner"), "second").await, second);
     // Below it, too.
     let below = start(&stack, in_turn_of("same", browser()), "below").await;
-    assert_eq!(below, through(&["same", "report"], "reports"));
+    let through_both = through(&["same", "report"], "reports");
+    assert_eq!(below, name_only(through_both));
 }
 
 /// The turn that calls spawns; a request can name any parent.
@@ -250,7 +266,7 @@ async fn a_spawn_is_the_turns_that_calls_it_and_a_direct_one_the_callers() {
     let named = json!({ "task": "say hi", "model": "m", "parent_session_id": "other",
         "session_id": "direct" });
     spawn_directly(&stack, browser(), named).await.unwrap();
-    assert_eq!(kept(&stack, "direct"), origin("person"));
+    assert_eq!(kept(&stack, "direct"), name_only(origin("person")));
 }
 
 async fn spawn_in_a_turn(
@@ -291,9 +307,10 @@ async fn spawn_directly(
 async fn a_chain_names_every_chat_above_and_outlives_them() {
     let stack = stack().await;
     start(&stack, browser(), "a").await;
-    assert_eq!(start(&stack, call_of("a", OWN), "b").await, chat(&["a"]));
+    let below = start(&stack, call_of("a", OWN), "b").await;
+    assert_eq!(below, name_only(chat(&["a"])));
     start(&stack, call_of("b", OWN), "c").await;
-    let whole = chat(&["c", "b", "a"]);
+    let whole = name_only(chat(&["c", "b", "a"]));
     assert_eq!(start(&stack, call_of("c", OWN), "d").await, whole);
     {
         let mut data = stack.data.lock().unwrap();
@@ -314,6 +331,44 @@ async fn a_chain_says_which_worker_started_its_last_chat() {
     assert_eq!(start(&stack, call_of("a", OWN), "b").await, below);
     let further = json!({ "origin": "chat", "chain": ["b", "a"], "worker": "reports" });
     assert_eq!(start(&stack, call_of("b", OWN), "c").await, further);
+}
+
+/// Prevents: a client that borrows a name losing that mark with the first
+/// agent below it, or where the chain is cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_only_a_name_speaks_for_shows_all_the_way_down() {
+    let stack = stack().await;
+    start(&stack, from("cc", OWN), "bridge").await;
+    let below = start(&stack, call_of("bridge", OWN), "known").await;
+    assert_eq!(below, chat(&["bridge"]));
+    let named = start(&stack, in_turn_of("bridge", browser()), "named").await;
+    assert_eq!(named, name_only(chat(&["bridge"])));
+    let worker = start(&stack, in_turn_of("named", from("reports", OWN)), "by").await;
+    assert_eq!(worker, name_only(through(&["named", "bridge"], "reports")));
+
+    let above: Vec<String> = (0..32).map(|n| format!("up-{n}")).collect();
+    let deep = json!({ "origin": "chat", "chain": above, "name_only": true });
+    put(&stack, "deep", deep);
+    let cut = start(&stack, call_of("deep", OWN), "deeper").await;
+    assert_eq!(
+        (&cut["chain_cut"], &cut["name_only"]),
+        (&json!(true), &json!(true))
+    );
+}
+
+/// Prevents: the mark going when the chat's place below another decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_in_a_chat_below_another_keeps_the_mark() {
+    let stack = stack().await;
+    let below = vec!["node".to_string()];
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .children
+        .insert("other".into(), below);
+    send_to(&stack, browser(), "node").await.unwrap();
+    assert_eq!(kept(&stack, "node"), name_only(chat(&["other"])));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -347,7 +402,7 @@ async fn only_the_worker_that_has_the_workflows_names_a_chat_in_metadata() {
         send_with(&stack, ctx, extra).await.unwrap();
         kept(&stack, new)
     };
-    assert_eq!(says(browser(), "asked").await, origin("person"));
+    assert_eq!(says(browser(), "asked").await, name_only(origin("person")));
     let other = from("workflow", OWN);
     assert_eq!(says(other, "named").await, worker("workflow"));
     // The run's own chat, not the one whose turn happened to move the run on.
@@ -371,12 +426,12 @@ async fn the_first_message_records_and_a_later_one_changes_nothing() {
         let existing = json!({ "session_id": there,
             "options": { "require_existing_session": true } });
         send_with(&stack, browser(), existing).await.unwrap();
-        assert_eq!(kept(&stack, there), origin("person"), "{there}");
+        assert_eq!(kept(&stack, there), name_only(origin("person")), "{there}");
         let before = asked(&stack);
         send_to(&stack, call_of("other", OWN), there).await.unwrap();
-        assert_eq!(kept(&stack, there), origin("person"), "{there}");
+        assert_eq!(kept(&stack, there), name_only(origin("person")), "{there}");
         let own = &stack.deps.hooks.started_in;
-        assert_eq!(told(&stack, own, there).await, origin("person"));
+        assert_eq!(told(&stack, own, there).await, name_only(origin("person")));
         assert_eq!(asked(&stack), before, "{there}");
     }
     let task = json!({ "task": "say hi", "model": "m", "session_id": "tasked" });
@@ -412,7 +467,10 @@ async fn a_session_id_used_again_is_another_chat() {
         .unwrap()
         .born
         .insert("again".into(), NEW - 1);
-    assert_eq!(start(&stack, browser(), "again").await, origin("person"));
+    assert_eq!(
+        start(&stack, browser(), "again").await,
+        name_only(origin("person"))
+    );
     // Deleted and made again, and nobody told the harness.
     stack.data.lock().unwrap().born.insert("again".into(), NEW);
     let after_a_restart = Records::default();
@@ -463,9 +521,15 @@ async fn a_record_that_cannot_be_read_is_unknown_until_it_can() {
     stack.data.lock().unwrap().down_scope = Some(SCOPE);
     assert_eq!(told(&stack, &records, "mine").await, origin("unknown"));
     stack.data.lock().unwrap().down_scope = None;
-    assert_eq!(told(&stack, &records, "mine").await, origin("person"));
+    assert_eq!(
+        told(&stack, &records, "mine").await,
+        name_only(origin("person"))
+    );
     let before = asked(&stack);
-    assert_eq!(told(&stack, &records, "mine").await, origin("person"));
+    assert_eq!(
+        told(&stack, &records, "mine").await,
+        name_only(origin("person"))
+    );
     assert_eq!(asked(&stack), before, "read once");
     // Nobody says when it was made.
     stack.data.lock().unwrap().made_at = None;
@@ -500,7 +564,7 @@ async fn a_start_that_cannot_be_recorded_is_refused() {
     }
     stack.data.lock().unwrap().down_scope = None;
     send_to(&stack, browser(), "ensured").await.unwrap();
-    assert_eq!(kept(&stack, "ensured"), origin("person"));
+    assert_eq!(kept(&stack, "ensured"), name_only(origin("person")));
 }
 
 /// Prevents: a machine's message to a chat an agent started making it a
@@ -561,15 +625,15 @@ async fn a_chat_this_send_makes_is_recorded_whatever_its_time() {
         data.absent.insert("spawned".into());
     }
     let ensured = start(&stack, browser(), "ensured").await;
-    assert_eq!(ensured, origin("person"));
+    assert_eq!(ensured, name_only(origin("person")));
     let task = json!({ "task": "say hi", "model": "m", "session_id": "spawned" });
     let spawned = spawn_directly(&stack, from("reports", OWN), task).await;
     assert!(!spawned.unwrap().reused);
     assert_eq!(kept(&stack, "spawned"), worker("reports"));
     send_with(&stack, browser(), json!({})).await.unwrap();
-    assert_eq!(kept(&stack, "created-child"), origin("person"));
+    assert_eq!(kept(&stack, "created-child"), name_only(origin("person")));
     let read = told(&stack, &Records::default(), "ensured").await;
-    assert_eq!(read, origin("person"));
+    assert_eq!(read, name_only(origin("person")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -592,6 +656,12 @@ async fn an_older_chat_is_unknown_where_the_store_forgets() {
     let own = &stack.deps.hooks.started_in;
     assert_eq!(told(&stack, own, "other").await, origin("unknown"));
     send_to(&stack, browser(), "other").await.unwrap();
-    assert_eq!(told(&stack, own, "other").await, origin("person"));
-    assert_eq!(start(&stack, browser(), "new").await, origin("person"));
+    assert_eq!(
+        told(&stack, own, "other").await,
+        name_only(origin("person"))
+    );
+    assert_eq!(
+        start(&stack, browser(), "new").await,
+        name_only(origin("person"))
+    );
 }

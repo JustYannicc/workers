@@ -85,6 +85,10 @@ pub struct StartedIn {
     /// one worker belongs in `worker`: that session may not be the first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chain_cut: bool,
+    /// This start, or one above it, was by a client that nothing speaks for but
+    /// the name it gave itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_only: bool,
 }
 
 impl StartedIn {
@@ -94,6 +98,7 @@ impl StartedIn {
             chain: Vec::new(),
             worker: None,
             chain_cut: false,
+            name_only: false,
         }
     }
 
@@ -147,7 +152,9 @@ pub(crate) async fn record(
         && started_in.origin == Origin::Person
         && let Some(above) = &made.below
     {
+        let name_only = started_in.name_only;
         started_in = by_chat(deps, above).await;
+        started_in.name_only |= name_only;
     }
     let row = Row {
         created_at,
@@ -201,6 +208,8 @@ pub(crate) async fn by_chat(deps: &Deps, chat: &str) -> StartedIn {
         // It says who started the last one, which a cut takes away.
         worker: above.worker.filter(|_| !too_long),
         chain_cut: too_long || above.chain_cut || above.origin == Origin::Unknown,
+        // Of any start above, also of one a cut takes away.
+        name_only: above.name_only,
         ..StartedIn::of(Origin::Chat)
     }
 }
@@ -276,13 +285,19 @@ pub(crate) async fn by_call(
     {
         let started_in = by_chat(deps, &chat).await;
         return if person {
-            started_in
+            StartedIn {
+                name_only: client || started_in.name_only,
+                ..started_in
+            }
         } else {
             through(started_in, worker)
         };
     }
     if person {
-        return StartedIn::of(Origin::Person);
+        return StartedIn {
+            name_only: client,
+            ..StartedIn::of(Origin::Person)
+        };
     }
     StartedIn {
         worker: Some(worker.to_string()),

@@ -2980,8 +2980,8 @@ iii.observe(
 #### Which chat started this one
 
 Every `on-pre-call` input carries `started_in { origin, chain, worker?,
-chain_cut? }`: whoever decides on a call, such as the approval gate, needs to
-know which chat started this one.
+chain_cut?, name_only? }`: whoever decides on a call, such as the approval gate,
+needs to know which chat started this one.
 
 | `origin` | The chat was started |
 |---|---|
@@ -3002,6 +3002,12 @@ chat and named the one it did it for. The chain names at most the 32 nearest.
 `chain_cut: true` says that its last session may not be the first: the chain was
 longer, that session's own start is `unknown`, or a second worker belongs in
 `worker`.
+
+`name_only: true` says that this start or one above it was by a client that
+nothing speaks for but the name it gave itself: the ADE, the iii apps,
+`harness-tui`. Its absence says nothing: what is above may be `unknown`,
+`unrecorded` or recorded before this field. It, too, is only there to hold a chat
+more strictly.
 
 The harness records this in its private state
 (`harness_started_in/<session_id>`), once, before the turn of the first

@@ -149,6 +149,10 @@
             "description": "The chain is cut, what started its last session is unknown, or more than one worker belongs in `worker`: that session may not be the first.",
             "type": "boolean"
           },
+          "name_only": {
+            "description": "This start, or one above it, was by a client that nothing speaks for but the name it gave itself.",
+            "type": "boolean"
+          },
           "origin": {
             "allOf": [
               {
@@ -303,6 +307,10 @@
           },
           "chain_cut": {
             "description": "The chain is cut, what started its last session is unknown, or more than one worker belongs in `worker`: that session may not be the first.",
+            "type": "boolean"
+          },
+          "name_only": {
+            "description": "This start, or one above it, was by a client that nothing speaks for but the name it gave itself.",
             "type": "boolean"
           },
           "origin": {
