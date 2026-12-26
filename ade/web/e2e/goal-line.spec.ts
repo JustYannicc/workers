@@ -63,8 +63,10 @@ test('a goal stands above the composer until it is met', async ({
 
 test('on a phone it stays inside the screen', async ({ page, stack }, info) => {
   const picture = pictures(page, info)
-  await page.setViewportSize({ width: 390, height: 844 })
+  // A phone hides the list of chats, so the chat is opened before.
+  await page.setViewportSize({ width: 1440, height: 900 })
   await openSession(page, stack)
+  await page.setViewportSize({ width: 390, height: 844 })
   const line = page.locator('[data-goal]')
   await goalSetter(stack)({
     status: 'paused',

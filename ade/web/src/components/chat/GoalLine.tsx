@@ -48,7 +48,7 @@ export function GoalLine({
       data-goal={goal.status}
       className="mb-1 flex min-w-0 items-center gap-1.5 px-1 font-inter text-xs text-ink-faint"
     >
-      <Target aria-hidden className="size-3.5 shrink-0" />
+      <Target aria-hidden className="size-4 shrink-0" />
       <Popover>
         <PopoverTrigger
           openOnHover
