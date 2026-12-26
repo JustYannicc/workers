@@ -40,7 +40,7 @@
   the turn opens with (`entry_id`, `text`, `attachments?`, `origin?`), so a hook
   can decide by what was written and which files came with it. They are read only when an observer judges the session.
   A refused message stays in the transcript, so the next turn's hook is asked
-  about it again, until a compaction summarises it.
+  about it again, until a turn answers it or a compaction summarises it.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
