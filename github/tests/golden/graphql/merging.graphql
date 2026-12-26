@@ -11,7 +11,7 @@ query($owner: String!, $name: String!, $number: Int!, $head: String!, $since: Gi
         title repository { id nameWithOwner } state isDraft headRefOid headRefName baseRefName mergeStateStatus isMergeQueueEnabled
         body closingIssuesReferences(first: 100) { totalCount nodes { repository { id } } } stack { id }
         author { ... on User { id } ... on Bot { id } } isCrossRepository headRepository { id } createdAt
-        baseRef { target { oid ... on Commit { tree { entries { name type mode oid } } } } } mergeable reviewDecision isInMergeQueue
+        baseRef { target { oid ... on Commit { tree { entries { name type mode oid } } } } from: associatedPullRequests(states: OPEN, first: 100) { totalCount nodes { repository { id nameWithOwner owner { id } } } } } mergeable reviewDecision isInMergeQueue
         autoMergeRequest(includeStack: true) { enabledAt }
         headRef {
           ever: associatedPullRequests { totalCount }

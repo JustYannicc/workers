@@ -118,6 +118,16 @@ fn beside_it(along: Option<&[u64]>, most: usize) -> String {
     fits.unwrap_or_default()
 }
 
+/// Which workflows did nothing for it.
+fn skipped(files: &[String]) -> String {
+    let names: Vec<String> = files.iter().map(|file| quoted(file, 60)).collect();
+    match files.len() {
+        0 => String::new(),
+        1 => format!(", {} was skipped", names[0]),
+        _ => format!(", {} were skipped", names.join(", ")),
+    }
+}
+
 /// Which files it changes that its checks run, in at most so many letters: with
 /// names, without, or not at all.
 fn hint(used: &[String], most: usize) -> String {
@@ -194,6 +204,11 @@ pub(super) fn line(
         how.push_str(UNCHECKED);
         left -= long(UNCHECKED);
     }
+    let skipped = skipped(&heard.skipped);
+    if left >= long(&skipped) {
+        how.push_str(&skipped);
+        left -= long(&skipped);
+    }
     let along = match keeps_commits || heard.queue == Some(true) {
         true => beside_it(heard.along.as_deref(), (of_along + left).min(60)),
         false => String::new(),
@@ -245,6 +260,7 @@ pub(super) fn sets_off(heard: &Heard) -> Option<String> {
     let unchecked = if heard.unchecked { UNCHECKED } else { "" };
     let along = beside_it(heard.along.as_deref(), usize::MAX);
     let hint = hint(&heard.used, usize::MAX);
-    let all = beside(heard, Some(false), Which::Any, usize::MAX) + &along + unchecked + &hint;
+    let all = beside(heard, Some(false), Which::Any, usize::MAX) + &along + unchecked;
+    let all = all + &skipped(&heard.skipped) + &hint;
     all.strip_prefix(", ").map(str::to_string)
 }

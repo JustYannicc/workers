@@ -41,7 +41,7 @@ pub(super) fn files(around: &Around) -> Vec<String> {
         }
     }
     let changed = |of: &[String]| {
-        let files = around.files.iter().filter(|file| of.contains(file));
+        let files = around.names().filter(|file| of.contains(file));
         files.cloned().collect::<Vec<_>>()
     };
     let mut all = changed(&named);

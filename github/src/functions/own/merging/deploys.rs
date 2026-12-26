@@ -15,7 +15,7 @@ use serde_json::Value;
 use serde_yaml_ng::Value as Yaml;
 
 use super::super::super::line::Deploys;
-use super::super::branches::{takes, touches};
+use super::super::branches::takes;
 use super::super::skipped::never_runs;
 use super::super::workflows::{self, on};
 use super::around::Around;
@@ -98,7 +98,7 @@ pub(super) fn after(around: &Around) -> (Vec<(&str, Yaml)>, bool) {
     let mut flows = Vec::new();
     let is_changed = |file: &str| {
         let path = format!(".github/workflows/{file}");
-        around.files.contains(&path)
+        around.names().any(|name| *name == path)
     };
     for (commit, is_brought) in [(around.into(), false), (around.newest(), true)] {
         let Some(read) = workflows::read(commit) else {
@@ -133,10 +133,7 @@ fn found(around: &Around, base: &str) -> (Vec<Found>, bool) {
         let Some(push) = on(flow, "push").filter(|_| is_on(file, flow)) else {
             continue;
         };
-        let starts = [
-            takes(push, base),
-            touches(push, &around.files, around.are_all),
-        ];
+        let starts = [takes(push, base), around.touches(push)];
         if starts.contains(&Some(false)) {
             continue;
         }
@@ -206,6 +203,19 @@ pub(super) enum Is {
     Yes,
 }
 
+/// Whether a workflow says neither by its name nor by its jobs that it is there for
+/// something else than a check, nor by an `if:` that it is for another repository.
+pub(super) fn is_check(around: &Around, file: &str) -> bool {
+    let (flows, _) = after(around);
+    let Some(n) = flows.iter().position(|(name, _)| *name == file) else {
+        return true;
+    };
+    let flow = &flows[n].1;
+    !is_foreign(flow, around.repository())
+        && !pulls::cleans(name_of(file, flow))
+        && deploys(&flows, n, Looks::Previews) != Is::Yes
+}
+
 /// Whether it wants another repository than the one it is in. Without the name of
 /// that nobody can tell.
 pub(super) fn is_foreign(flow: &Yaml, repository: Option<&str>) -> bool {
@@ -226,7 +236,12 @@ pub(super) fn deploys(flows: &[(&str, Yaml)], n: usize, looks: Looks) -> Is {
 /// Whether one of its jobs has an environment, also one in a file of the same folder
 /// that it calls. `seen`: each counts once, so that those which call each other come
 /// to an end.
-fn environment(flows: &[(&str, Yaml)], n: usize, looks: Looks, seen: &mut Vec<usize>) -> Is {
+pub(super) fn environment(
+    flows: &[(&str, Yaml)],
+    n: usize,
+    looks: Looks,
+    seen: &mut Vec<usize>,
+) -> Is {
     if seen.contains(&n) {
         return Is::No;
     }

@@ -131,12 +131,14 @@ pub(super) enum Stop {
     Later(String),
     /// A person decides.
     Asks(String),
+    /// The same, for a run that is not there: just after a push it may come.
+    Missing(String),
 }
 
 impl Stop {
     pub(super) fn why(&self) -> &str {
         match self {
-            Self::Later(why) | Self::Asks(why) => why,
+            Self::Later(why) | Self::Asks(why) | Self::Missing(why) => why,
         }
     }
 }
@@ -171,13 +173,35 @@ impl Whose<'_> {
 /// By hand anybody starts one, on whatever branch.
 const BY_HAND: &str = "workflow_dispatch";
 
-/// Whether a run is one of the workflow in this file, by an event that it listens to.
-fn is_of(run: &Value, listening: &Listening) -> bool {
-    let path = run["file"]["path"].as_str().unwrap_or_default();
-    let file = path.strip_prefix(".github/workflows/");
-    let events = file.and_then(|file| listening.files.get(file));
-    let event = run["event"].as_str();
-    events.is_some_and(|events| event.is_some_and(|event| events.contains(event)))
+/// The file and the event of a run.
+fn of_run(run: &Value) -> Option<(&str, &str)> {
+    let file = run["file"]["path"]
+        .as_str()?
+        .strip_prefix(".github/workflows/")?;
+    Some((file, run["event"].as_str()?))
+}
+
+/// Whether it is one of GitHub Actions for the branch of the pull request.
+fn is_ours(suite: &Value, whose: Whose) -> bool {
+    suite["app"]["databaseId"] == ACTIONS
+        && whose.branch.is_string()
+        && suite["branch"]["name"] == *whose.branch
+}
+
+/// The workflows of which each run was skipped as a whole, by an `if:` of their own.
+pub(super) fn skipped(commit: &Value, whose: Whose, listening: &Listening) -> Vec<String> {
+    let suites = all(&commit["checkSuites"]).unwrap_or_default();
+    let is_skipped = |file: &&String| {
+        let is_it = |suite: &&Value| {
+            let of = of_run(&suite["workflowRun"]);
+            is_ours(suite, whose)
+                && of
+                    .is_some_and(|(of, event)| of == file.as_str() && listening.is_run(file, event))
+        };
+        let mut its = suites.iter().filter(is_it).peekable();
+        its.peek().is_some() && its.all(|suite| suite["conclusion"] == "SKIPPED")
+    };
+    listening.files.keys().filter(is_skipped).cloned().collect()
 }
 
 /// Which check that has to be there is not, nor is it still going.
@@ -197,17 +221,14 @@ fn missing(commit: &Value, whose: Whose, wanted: Wanted) -> Option<String> {
     };
     let suites = all(&commit["checkSuites"]).unwrap_or_default();
     let ran = |file: &&String| {
-        let path = format!(".github/workflows/{file}");
         suites.iter().any(|suite| {
-            let run = &suite["workflowRun"];
-            suite["app"]["databaseId"] == ACTIONS
-                && whose.branch.is_string()
-                && suite["branch"]["name"] == *whose.branch
-                && run["file"]["path"] == path.as_str()
-                && is_of(run, listening)
+            let of = of_run(&suite["workflowRun"]);
+            is_ours(suite, whose)
+                && of
+                    .is_some_and(|(of, event)| of == file.as_str() && listening.is_run(file, event))
         })
     };
-    let file = quoted(listening.each.iter().find(|file| !ran(file))?, 60);
+    let file = quoted(listening.each.keys().find(|file| !ran(file))?, 60);
     Some(match is_bare {
         true => format!(
             "no check ran on its newest commit, and {file} listens to it, or nobody can tell"
@@ -249,7 +270,7 @@ pub(super) fn judge(commit: &Value, whose: Whose, wanted: Wanted) -> Result<(), 
         (Err(Stop::Later(why)), Some(missing)) => {
             return Err(Stop::Later(format!("{why}, and {missing}")));
         }
-        (Ok(()), Some(missing)) => return asks(missing),
+        (Ok(()), Some(missing)) => return Err(Stop::Missing(missing)),
         (later, None) => later?,
         (Err(stop), Some(_)) => return Err(stop),
     }
@@ -257,7 +278,9 @@ pub(super) fn judge(commit: &Value, whose: Whose, wanted: Wanted) -> Result<(), 
         let suite = &check["checkSuite"];
         let run = &suite["workflowRun"];
         let is_wanted = match wanted {
-            Wanted::These(listening) => is_of(run, listening),
+            Wanted::These(listening) => {
+                of_run(run).is_some_and(|(file, event)| listening.counts(file, event))
+            }
             _ => run["event"] != BY_HAND,
         };
         check["conclusion"] == "SUCCESS"

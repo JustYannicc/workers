@@ -1934,6 +1934,108 @@ async fn what_reaches_the_original_of_a_fork_asks() {
     }
 }
 
+/// What is pushed to a branch reaches each pull request that comes from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_asks_where_its_pull_request_goes_by_the_lists() {
+    let row = the_row("github::commit::create");
+    let other = the_row("github::branch::create");
+    let fork = |s: &mut Value| {
+        is_mine(s);
+        s["repos"]["shop"]["fork"] = json!(true);
+        s["upstream"] = json!([null]);
+    };
+    for (ask, refuse, list) in [
+        (json!(["mira/shop"]), json!([]), Some("ask")),
+        (json!(["mira/*"]), json!([]), Some("ask")),
+        (json!([]), json!(["Mira/Shop"]), Some("refuse")),
+        (json!([]), json!(["mira/*"]), Some("refuse")),
+        (json!(["acme/billing"]), json!(["acme/docs"]), None),
+    ] {
+        let (day, start) = a_day_with(json!({ "ask": ask, "refuse": refuse })).await;
+        let call = call_of(row, &mut start.clone());
+        let Some(list) = list else {
+            day.runs_it(&start, fork, row.id, &call).await;
+            continue;
+        };
+        let (ended, wrote) = day.tried(&start, fork, row.id, &call).await;
+        let said = ended.expect_err(row.id);
+        let words = format!("goes into mira/shop, which is on repository_rules.{list}");
+        assert!(
+            said.contains("ask_first") && said.contains(&words) && !wrote,
+            "{said}"
+        );
+        // Without that pull request it runs, a person may, and a new branch has none.
+        day.runs_it(&start, is_mine, row.id, &call).await;
+        day.runs_it(&start, fork, row.any, &call).await;
+        let new = call_of(other, &mut start.clone());
+        day.runs_it(&start, fork, other.id, &new).await;
+    }
+}
+
+/// Nobody is asked for a yes that changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_line_says_when_a_list_refuses_it() {
+    let words = "It is refused, whatever you answer.";
+    let pull = pull("acme/shop");
+    let merge = on_shop(
+        json!({ "number": 482, "method": "squash", "head_sha": HEAD, "base": "main" }),
+        json!({}),
+    );
+    for (refuse, is_refused) in [
+        ("acme/shop", true),
+        ("ACME/*", true),
+        ("shop", true),
+        ("acme/docs", false),
+    ] {
+        let (day, start) = a_day_with(json!({ "ask": [], "refuse": [refuse] })).await;
+        let mut calls = vec![
+            ("github::pr::create-any", pull.clone()),
+            ("github::pr::merge-any", merge.clone()),
+        ];
+        for id in [
+            "github::issue::create",
+            "github::issue::edit",
+            "github::pr::edit",
+        ] {
+            calls.push((the_row(id).any, call_of(the_row(id), &mut start.clone())));
+        }
+        for (any, call) in calls {
+            let describer = format!("{any}::describe");
+            let said = day.call(&describer, json!({ "arguments": call })).await;
+            let line = said["summary"].as_str().unwrap();
+            assert_eq!(line.contains(words), is_refused, "{refuse} {any}: {line}");
+        }
+        // The others go on there after a yes.
+        let comment = the_row("github::issue::comment");
+        let held = json!({ "arguments": call_of(comment, &mut start.clone()) });
+        let said = day.call(&format!("{}::describe", comment.any), held).await;
+        assert!(!said["summary"].as_str().unwrap().contains(words), "{said}");
+    }
+}
+
+/// It opens a pull request, and has no second function to ask about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revert_opens_nothing_where_the_lists_refuse_it() {
+    let revert = json!({ "repo": "acme/shop", "number": 475 });
+    let id = "github::pr::revert";
+    for (ask, refuse, wants) in [
+        (json!([]), json!(["acme/shop"]), Some("takes_none")),
+        (json!([]), json!(["acme/gone"]), Some("rules_unreadable")),
+        (json!(["acme/shop"]), json!([]), None),
+    ] {
+        let (day, start) = a_day_with(json!({ "ask": ask, "refuse": refuse })).await;
+        let Some(wants) = wants else {
+            day.runs_it(&start, |_| {}, id, &revert).await;
+            continue;
+        };
+        let (ended, wrote) = day.tried(&start, |_| {}, id, &revert).await;
+        let said = ended.expect_err(id);
+        assert!(said.contains(wants) && !wrote, "{said}");
+    }
+    let day = Day::new(json!({ "repository_rules": { "refuse": ["acme/shop"] } })).await;
+    day.call(id, revert).await;
+}
+
 /// gh takes both numbers there, and the line would say that it is an issue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pull_request_is_no_issue() {

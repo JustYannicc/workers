@@ -9,10 +9,10 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use serde_yaml_ng::Value as Yaml;
 
-use super::super::branches::{takes, touches};
+use super::super::branches::takes;
 use super::super::workflows::{self, OF_COMMIT, on};
 use super::around::{Around, has_type};
-use super::deploys::{Is, Looks, after, deploys, is_foreign, name_of, names};
+use super::deploys::{Is, Looks, after, deploys, environment, is_foreign, name_of, names};
 use crate::config::Config;
 use crate::reads::gh::graphql;
 use crate::repo::Repo;
@@ -107,8 +107,8 @@ struct Event<'a> {
     into: &'a str,
     /// The branch it comes from: a workflow that follows one goes by that.
     from: Option<&'a str>,
-    /// What it changes, and whether that is all: none when nobody looked.
-    files: Option<(&'a [String], bool)>,
+    /// What it changes: none when nobody looked.
+    files: Option<&'a Around>,
     looks: Looks,
     /// Where it happens, by the name GitHub has for it now.
     repository: Option<&'a str>,
@@ -122,7 +122,7 @@ fn started(event: &Event, sets: &[(&Flows, &[&str])], is_on: impl Fn(&str) -> bo
             return false;
         };
         let by_files = match event.files {
-            Some((files, are_all)) => touches(more, files, are_all),
+            Some(around) => around.touches(more),
             None => None,
         };
         let all = [
@@ -171,6 +171,11 @@ fn started(event: &Event, sets: &[(&Flows, &[&str])], is_on: impl Fn(&str) -> bo
     let mut all: Vec<String> = Vec::new();
     for (set, n) in found {
         let name = name((set, n));
+        // One that only takes away, by its name, unless it has an environment.
+        let is_real = || environment(sets[set].0, n, Looks::Real, &mut Vec::new()) == Is::Yes;
+        if event.kind == "closed" && cleans(name) && !is_real() {
+            continue;
+        }
         if deploys(sets[set].0, n, event.looks) != Is::No && all.iter().all(|known| known != name) {
             all.push(name.to_string());
         }
@@ -179,7 +184,7 @@ fn started(event: &Event, sets: &[(&Flows, &[&str])], is_on: impl Fn(&str) -> bo
 }
 
 /// Whether a word of its name says that it only takes away.
-fn cleans(name: &str) -> bool {
+pub(super) fn cleans(name: &str) -> bool {
     let name = name.to_lowercase();
     let mut words = name.split(|c: char| !c.is_alphanumeric());
     words.any(|word| CLEANS.iter().any(|clean| word.starts_with(clean)))
@@ -193,7 +198,7 @@ fn closed(around: &Around, base: &str) -> (Vec<String>, bool) {
         kind: "closed",
         into: base,
         from: around.head(),
-        files: Some((&around.files, around.are_all)),
+        files: Some(around),
         looks: Looks::Real,
         repository: around.repository(),
     };
@@ -201,8 +206,7 @@ fn closed(around: &Around, base: &str) -> (Vec<String>, bool) {
         (&now, &["pull_request", "pull_request_target"][..]),
         (&default, &["pull_request_target"]),
     ];
-    let mut all = started(&event, &sets, |file| around.is_on(file));
-    all.retain(|name| !cleans(name));
+    let all = started(&event, &sets, |file| around.is_on(file));
     (all, is_all && is_whole)
 }
 
@@ -342,9 +346,13 @@ mod tests {
             "Removes a deploy",
             "DESTROY release",
         ] {
-            let flow =
-                format!("name: {name}\non: {{ pull_request: {{ types: [closed] }} }}\n{LIVE}");
-            assert_eq!(one(&flow, into, &["a"]).0, [""; 0], "{name}");
+            let on = format!("name: {name}\non: {{ pull_request: {{ types: [closed] }} }}");
+            let preview = "jobs: { a: { environment: pr-preview } }";
+            // An environment says more than its name does.
+            for (jobs, wants) in [(JOB, 0), (preview, 0), (LIVE, 1)] {
+                let flow = format!("{on}\n{jobs}");
+                assert_eq!(one(&flow, into, &["a"]).0.len(), wants, "{name} {jobs}");
+            }
         }
         assert!(!cleans("Release nonstop") && !cleans("Deploy it"));
         // Where GitHub reads each event.

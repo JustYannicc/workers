@@ -88,6 +88,8 @@ pub(crate) struct Heard {
     pub unchecked: bool,
     /// Whether it closes issues of other repositories.
     pub elsewhere: Option<bool>,
+    /// Workflows that check it and were skipped as a whole.
+    pub skipped: Vec<String>,
     /// Files that it changes and that its checks run: a hint, as far as it is seen.
     pub used: Vec<String>,
     /// The other pull requests that are merged with it.

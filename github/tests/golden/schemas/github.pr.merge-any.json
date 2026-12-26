@@ -1,5 +1,5 @@
 {
-  "description": "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. Never gets past a protection of the branch.",
+  "description": "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. What GitHub shows as held back, or has not worked out yet, it refuses.",
   "function_id": "github::pr::merge-any",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

@@ -362,8 +362,11 @@ async fn another_workflow_is_no_stand_in_for_the_one_that_never_ran() {
     };
     let call = call(json!({}));
     let target = "pull_request_target";
-    day.runs_it(&start, with(target, json!([])), OPEN, &call)
+    let done = day
+        .tried(&start, with(target, json!([])), OPEN, &call)
         .await;
+    // It ran, and did nothing: that is said.
+    assert_eq!(done.0.unwrap()["sets_off"], "\"ci.yml\" was skipped");
     for (event, never, words) in [
         (target, json!(["ci.yml"]), "has no run of its newest commit"),
         (
@@ -376,7 +379,86 @@ async fn another_workflow_is_no_stand_in_for_the_one_that_never_ran() {
             .stays_open(&start, with(event, never), OPEN, &call)
             .await;
         assert!(said.contains("ask_first") && said.contains(words), "{said}");
+        // A push of a moment ago may have none yet.
+        let is_missing = words.starts_with("has no run");
+        assert_eq!(said.contains("try again in a minute"), is_missing, "{said}");
     }
+}
+
+/// A merge gives a new commit to each pull request that comes from the branch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_asks_where_its_branch_goes_by_the_lists() {
+    let fork = |s: &mut Value| {
+        // The stand-in has that pull request come from every branch, also from its own.
+        s["workflows"] = Value::Null;
+        the(s, 482)["checks"] = json!([]);
+        s["upstream"] = json!([null]);
+    };
+    let call = call(json!({}));
+    for (ask, refuse, list) in [
+        (json!(["mira/shop"]), json!([]), Some("ask")),
+        (json!([]), json!(["mira/*"]), Some("refuse")),
+        (json!([]), json!([]), None),
+    ] {
+        let rules = json!({ "ask": ask, "refuse": refuse });
+        let (day, start) = a_day(rules).await;
+        let Some(list) = list else {
+            day.runs_it(&start, fork, OPEN, &call).await;
+            let silent = |s: &mut Value| s["withheld_parts"] = json!(["r0.item.baseRef.from"]);
+            let said = day.stays_open(&start, silent, OPEN, &call).await;
+            assert!(said.contains("ask_first"), "{said}");
+            continue;
+        };
+        let said = day.stays_open(&start, fork, OPEN, &call).await;
+        let words = format!("goes into mira/shop, which is on repository_rules.{list}");
+        assert!(
+            said.contains("ask_first") && said.contains(&words),
+            "{said}"
+        );
+        let held = json!({ "arguments": read_as(json!({})), "within_ms": 4_000 });
+        day.change(|s| {
+            *s = start.clone();
+            fork(s);
+        });
+        let said = day.call("github::pr::merge-any::describe", held).await;
+        assert!(
+            said["summary"].as_str().unwrap().contains("It asks since"),
+            "{said}"
+        );
+        day.runs_it(&start, fork, ANY, &read_as(json!({}))).await;
+    }
+    // A bot that lands there does the same.
+    let mut rules = with_a_bot();
+    rules["ask"] = json!(["mira/shop"]);
+    let (day, start) = a_day(rules).await;
+    let up = |s: &mut Value| s["upstream"] = json!([null]);
+    let said = day.stays_open(&start, up, OPEN, &call).await;
+    assert!(said.contains("which is on repository_rules.ask"), "{said}");
+}
+
+/// One request tells what a renamed file was called.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_file_makes_nobody_ask() {
+    let (day, start) = a_day(listed()).await;
+    let with = |old: &str| {
+        let old = old.to_string();
+        move |s: &mut Value| {
+            s["workflows"]["web.yml"] = json!("on: { pull_request: { paths: ['web/**'] } }");
+            s["never_ran"] = json!(["web.yml"]);
+            let item = the(s, 482);
+            item["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["docs/new.md", "renamed", ""]));
+            item["moved_from"] = json!({ "docs/new.md": old });
+        }
+    };
+    let call = call(json!({}));
+    day.runs_it(&start, with("docs/old.md"), OPEN, &call).await;
+    let said = day
+        .stays_open(&start, with("web/old.md"), OPEN, &call)
+        .await;
+    assert!(said.contains("has no run"), "{said}");
 }
 
 /// It is said, and nobody is asked for it.
@@ -711,7 +793,9 @@ async fn what_a_merge_does_to_pull_requests_may_deploy() {
                 *s = start.clone();
                 change(s);
             });
-            if id == OPEN && read(&day.state())["upstream"].is_array() {
+            let state = read(&day.state());
+            let is_silent = state["withheld_parts"].is_array();
+            if id == OPEN && (is_silent || state["upstream"].is_array()) {
                 continue;
             }
             let base = the(&mut read(&day.state()), 482)["base"].clone();

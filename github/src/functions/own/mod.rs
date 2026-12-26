@@ -247,9 +247,14 @@ fn question(
     const PULLS: &str = "{ totalCount nodes { state baseRefName repository { id } autoMergeRequest(includeStack: true) { enabledAt } } }";
     if lets.is_some() && needs.branch.is_some() {
         takes.push_str(", $branch: String!, $base: String!");
+        // Also where each goes, for the lists.
+        let feeds = PULLS.replace(
+            "repository { id }",
+            "repository { id nameWithOwner owner { id } }",
+        );
         ask(&format!(
             "branch: ref(qualifiedName: $branch) {{
-      associatedPullRequests(states: OPEN, first: 100) {PULLS}
+      associatedPullRequests(states: OPEN, first: 100) {feeds}
     }}
     into: pullRequests(baseRefName: $base, states: OPEN, first: 100) {PULLS}"
         ));
@@ -768,7 +773,15 @@ async fn write<W: Write>(
     }
     if let Some(lets) = lets {
         let needs = call.needs();
-        // What a list says comes first: nothing else about the call matters then.
+        // What a list says comes first: nothing else about the call matters then. A
+        // branch that is not there has no pull request, and the write says so.
+        let branch = &there["branch"];
+        let feeds = needs.branch.is_some() && !branch.is_null();
+        let listed = listed.or_else(|| {
+            let lists = lists.as_ref().filter(|_| feeds)?;
+            let pulls = &branch["associatedPullRequests"];
+            lists.marks(&seen.data).reached(pulls)
+        });
         let why = listed.or_else(|| tells(&call).map(str::to_string));
         let mut why = why.or_else(|| judge(lets, &needs, &seen));
         if let (None, Some(told)) = (&why, needs.bot) {
@@ -916,6 +929,16 @@ async fn describe<W: Write>(iii: &IIIClient, cfg: &Config, held: Held) -> (Strin
     };
     let said = says(&call);
     let to = call.repo().clone();
+    if row.is_refused() {
+        let refused = tokio::time::timeout(within, rules::refused_by_name(iii, &to));
+        if let Some(why) = refused.await.ok().flatten() {
+            let line = format!(
+                "GitHub: {}. {why} It is refused, whatever you answer.",
+                row.any
+            );
+            return (line, false);
+        }
+    }
     let needs = call.needs();
     let bots = async {
         needs.bot?;

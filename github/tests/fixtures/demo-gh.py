@@ -635,7 +635,7 @@ class Graph:
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
-            files=[{'path': p, 'changeType': 'MODIFIED', 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
+            files=[{'path': p, 'changeType': 'RENAMED' if s == 'renamed' else 'MODIFIED', 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, s, _ in i['files']])
         return node
 
     def commits(self, i, checks):
@@ -673,7 +673,7 @@ class Graph:
 
     def upstream(self):
         """Pull requests of the original, when acme's repositories are forks."""
-        return [{'__typename': 'PullRequest', 'state': 'OPEN', 'baseRefName': 'main', 'repository': {'id': 'R_upstream', 'nameWithOwner': 'mira/shop'}, 'autoMergeRequest': auto} for auto in self.s.get('upstream', [])]
+        return [{'__typename': 'PullRequest', 'state': 'OPEN', 'baseRefName': 'main', 'repository': {'id': 'R_upstream', 'nameWithOwner': 'mira/shop', 'owner': {'id': 'U_mira'}}, 'autoMergeRequest': auto} for auto in self.s.get('upstream', [])]
 
     def pulls(self, repo, wanted):
         return [self.item(i) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and wanted(i)] + self.upstream()
@@ -943,12 +943,17 @@ def carry_out(graph, query, variables):
         return out
 
     def owner_of(login):
+        if login.lower() == 'mira':
+            return {'id': 'U_mira', 'login': 'mira'}
         return {'id': graph.owner(), 'login': 'acme'} if login.lower() == 'acme' else None
 
     def repository(owner, name):
         # Capitals change nothing, and a name from before a move is still answered.
         name = graph.s.get('moved', {}).get(name.lower(), name.lower())
-        r = graph.repo(name) if owner_of(owner) else None
+        if (owner.lower(), name) == ('mira', 'shop'):
+            # The original, when acme's repositories are forks.
+            return {'__typename': 'Repository', '__call__': True, 'id': 'R_upstream', 'nameWithOwner': 'mira/shop', 'owner': {'id': 'U_mira'}, 'object': lambda **_: None, 'ref': lambda **_: None}
+        r = graph.repo(name) if owner.lower() == 'acme' else None
         if r is None:
             errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve to a Repository with the name '{owner}/{name}'."})
             return None
@@ -1200,7 +1205,10 @@ def rest(state, graph, now, args, stdin):
         refuse(404, 'Not Found')
     what = m[3]
     url = f"https://github.com/acme/{item['repo']}/pull/{item['number']}"
-    if what == 'files':
+    if what == 'files' and 'previous_filename' in f.get('--jq', [''])[0]:
+        # What was renamed, by the name from before: `moved_from` has those.
+        print(json.dumps([item['moved_from'][p] for p, s, _ in item['files'] if s == 'renamed']))
+    elif what == 'files':
         print(json.dumps([{'filename': p, 'status': s, 'additions': sum(x.startswith('+') for x in d.split('\n')), 'deletions': sum(x.startswith('-') for x in d.split('\n')),
                            'patch': d, 'sha': item['sha']} for p, s, d in item['files']]))
     elif what == 'artifacts' or re.fullmatch(r'artifacts/\d+', what):

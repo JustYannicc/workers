@@ -10,6 +10,7 @@ use super::super::super::writes::{BASE_MOVED, HEAD_MOVED};
 use super::along::{self, Along};
 use super::around::{Around, Wanted};
 use super::checks::{self, Stop, Whose};
+use super::deploys::is_check;
 use super::github::{Github, of_github};
 use super::look::{About, Seen};
 use super::owner;
@@ -82,7 +83,7 @@ pub(super) fn cannot(
                     "a review is missing".into()
                 }
                 Ok(()) => "something that asks for is missing".into(),
-                Err(Stop::Later(why) | Stop::Asks(why)) => why,
+                Err(stop) => stop.why().to_string(),
             };
             not(&format!(
                 "The branch it goes into is protected, and {what}. {AUTO}{or}"
@@ -328,6 +329,18 @@ pub(super) fn changes_github(
     }
     let is_alone = !matches!(call.method, MergeMethod::Rebase);
     of_files.or(of_trees).filter(|_| is_alone)
+}
+
+/// The workflows that check it and were skipped as a whole.
+pub(super) fn skipped(seen: &Seen, around: Option<&Around>) -> Vec<String> {
+    let listening = around.and_then(|around| Some((around, around.listening()?)));
+    let Some((around, listening)) = listening else {
+        return Vec::new();
+    };
+    let item = seen.item();
+    let mut all = checks::skipped(newest(item), whose(item), &listening);
+    all.retain(|file| is_check(around, file));
+    all
 }
 
 /// Whether no check ran on it, where none had to.

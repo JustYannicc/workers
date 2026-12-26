@@ -202,19 +202,43 @@ fn register_text<Req>(
 ) where
     Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
 {
+    register_text_where(iii, cell, emitter, id, desc, build, false);
+}
+
+/// `is_refused`: it does nothing in a repository on `repository_rules.refuse`.
+fn register_text_where<Req>(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    emitter: &CalledEmitter,
+    id: &'static str,
+    desc: &'static str,
+    build: fn(&Req) -> Vec<String>,
+    is_refused: bool,
+) where
+    Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+{
+    let client = iii.clone();
     let cell = cell.clone();
     let emitter = emitter.clone();
     iii.register_function(
         id,
         RegisterFunction::new_async(move |req: Req| {
+            let client = client.clone();
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
                 let args = build(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
+                let to = repo.clone();
                 events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
                     let cfg = cell.read().await.clone();
+                    if is_refused {
+                        let to = to.unwrap_or_default().parse();
+                        let to =
+                            to.map_err(|why: &str| crate::reads::gh::failure("github_error", why))?;
+                        rules::refuse(&client, &cfg, &to).await?;
+                    }
                     let out = gh::run(&cfg, &args, None, None)
                         .await
                         .map_err(Error::from)?;
@@ -836,13 +860,15 @@ pub fn register_all(
         writes::DISMISS_DESC,
         writes::dismiss_args,
     );
-    register_text(
+    register_text_where(
         iii,
         cell,
         emitter,
         writes::REVERT_ID,
         writes::REVERT_DESC,
         writes::revert_args,
+        // It opens a pull request.
+        repository_rules,
     );
     register_viewed(iii, cell, emitter);
 }

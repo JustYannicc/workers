@@ -25,6 +25,10 @@ pub(super) enum About {
     Queue,
 }
 
+/// Where the open pull requests go that come from the branch it goes into: a merge
+/// gives each a new commit.
+const FEEDS: &str = "from: associatedPullRequests(states: OPEN, first: 100) { totalCount nodes { repository { id nameWithOwner owner { id } } } }";
+
 /// What a tree is told by.
 const ROOT: &str = "tree { entries { name type mode oid } }";
 
@@ -45,7 +49,7 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
         item.push_str(&format!(
             "
         author {{ ... on User {{ id }} ... on Bot {{ id }} }} isCrossRepository headRepository {{ id }} createdAt
-        baseRef {{ target {{ oid ... on Commit {{ {ROOT} }} }} }} mergeable reviewDecision isInMergeQueue
+        baseRef {{ target {{ oid ... on Commit {{ {ROOT} }} }} {} }} mergeable reviewDecision isInMergeQueue
         autoMergeRequest(includeStack: true) {{ enabledAt }}
         headRef {{
           ever: associatedPullRequests {{ totalCount }}
@@ -58,6 +62,7 @@ fn question(about: About, delete: bool, since: bool, on_host: bool) -> String {
         }} }}
         potentialMergeCommit {{ {ROOT} parents(first: 3) {{ nodes {{ oid {ROOT} }} }} }}
         commits(last: 1) {{ nodes {{ commit {{ {ROOT} {} }} }} }}",
+            FEEDS,
             checks::of_commit()
         ));
         asks.push_str(" owner { __typename id } defaultBranchRef { name }");
@@ -203,6 +208,10 @@ impl Seen {
     }
     pub(super) fn item(&self) -> &Value {
         &self.data["r0"]["item"]
+    }
+    /// The open pull requests that come from the branch it goes into.
+    pub(super) fn feeds(&self) -> &Value {
+        &self.item()["baseRef"]["from"]
     }
     /// Whether the pull request is still what `ends` says: what its commits are, and
     /// what is on the newest one, are two looks.

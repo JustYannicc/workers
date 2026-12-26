@@ -4,8 +4,9 @@
 //! It merges the commit that was looked at, or none. Everywhere else it refuses
 //! and names `github::pr::merge-any`, which a person is asked about.
 //!
-//! What GitHub leaves out of its answer counts against the merge. Neither of the
-//! two goes past a protection, and what GitHub has not worked out yet is refused.
+//! What GitHub leaves out of its answer counts against the merge. What it shows as
+//! held back, or has not worked out yet, both refuse. What changes in the moment after
+//! their last look, they don't see.
 
 mod along;
 mod around;
@@ -33,7 +34,7 @@ use serde_json::{Value, json};
 use self::along::Along;
 use self::around::Around;
 use self::checks::Stop;
-use self::decision::{cannot, changes_github, is_unchecked, judge};
+use self::decision::{cannot, changes_github, is_unchecked, judge, skipped};
 pub(super) use self::look::documents;
 use self::look::{AGAIN_AFTER, About, Ends, Seen, ends, is_working, look};
 use self::said::{TOO_LONG, Which, line, sets_off};
@@ -55,12 +56,15 @@ use crate::reads::who;
 use crate::repo::Repo;
 
 const ANY_ID: &str = "github::pr::merge-any";
-const ANY_DESC: &str = "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. Never gets past a protection of the branch.";
+const ANY_DESC: &str = "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. What GitHub shows as held back, or has not worked out yet, it refuses.";
 const DESCRIBE_ID: &str = "github::pr::merge-any::describe";
 const OPEN_DESCRIBE_ID: &str = "github::pr::merge::describe";
 const NOTHING: &str = "Nothing was merged.";
-/// So long the workflows around a pull request may take to be told.
+/// So long what is only said may take to be told, or what a person decided anyway.
 const AROUND: Duration = Duration::from_secs(5);
+/// So long the workflows around a pull request may take where a merge without a
+/// question rests on them.
+const RESTS: Duration = Duration::from_secs(15);
 
 /// What came of a merge.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -196,7 +200,20 @@ fn heard(
         along,
         deploys,
         used: around.map(used::files).unwrap_or_default(),
+        skipped: skipped(seen, around),
         ..Heard::default()
+    }
+}
+
+/// Where a list has something about a repository that the merge gives a new commit to,
+/// a person decides.
+fn reaching(standing: Standing, marks: &rules::Marks, seen: &Seen) -> Standing {
+    match standing {
+        Standing::Asks(_) => standing,
+        _ => match marks.reached(seen.feeds()) {
+            Some(why) => Standing::Asks(why),
+            None => standing,
+        },
     }
 }
 
@@ -250,7 +267,7 @@ async fn merge(
     // the lists are read, which may change while it waits.
     let _turn = turn(cfg, NOTHING).await?;
     let began = Instant::now();
-    let mut standing = rules::standing(iii, cfg, &written, asked, NOTHING).await?;
+    let (mut standing, marks) = rules::standing(iii, cfg, &written, asked, NOTHING).await?;
     if written.parts().0.is_some() {
         standing = Standing::Asks("it is on a host of its own".into());
     }
@@ -261,9 +278,10 @@ async fn merge(
     }
     let (about, bot) = match &standing {
         _ if asked => (About::Asked, None),
-        Standing::Queues(_, bot) => (About::Queue, Some(bot)),
+        Standing::Queues(_, bot) => (About::Queue, Some(bot.clone())),
         _ => (About::Merge, None),
     };
+    let bot = bot.as_ref();
     if bot.is_some() && (call.delete_branch.is_some() || call.auto.is_some()) {
         return Err(failure(
             "bot_decides",
@@ -279,6 +297,10 @@ async fn merge(
     if call.auto != Some(true) && is_working(&seen, rests) {
         tokio::time::sleep(AGAIN_AFTER).await;
         seen = look(cfg, &written, &call, about, label).await?;
+    }
+
+    if !asked {
+        standing = reaching(standing, &marks, &seen);
     }
 
     let any = asked.then_some(ANY_ID);
@@ -301,13 +323,15 @@ async fn merge(
         return Err(failure(code, format!("{NOTHING} {why}")));
     }
     let to = now.as_ref().unwrap_or(&written);
-    // It decides something only where no check ran, and holds nothing up for long.
+    // Which workflows listen decides whether it merges without a question. The rest is
+    // only said, and holds nothing up for long.
     let around = async {
         if about == About::Queue {
             return (None, None);
         }
         let looks = around::look(cfg, to, call.number);
-        let looked = tokio::time::timeout(AROUND, looks).await;
+        let most = if asked { AROUND } else { RESTS };
+        let looked = tokio::time::timeout(most, looks).await;
         let around = looked.ok().and_then(Result::ok);
         let listed = tokio::time::timeout(AROUND, rules::deploys(iii, to)).await;
         let listed = listed.ok().flatten();
@@ -315,7 +339,8 @@ async fn merge(
         (around, Some(deploys))
     };
     // Where a person decided, nobody has looked at its commits yet.
-    let until = tokio::time::Instant::now() + AROUND;
+    let most = if asked { AROUND } else { RESTS };
+    let until = tokio::time::Instant::now() + most;
     let along = async {
         let ends = match asked {
             true => ends_by(cfg, to, call.number, until).await,
@@ -366,6 +391,9 @@ async fn merge(
                 "`auto` waits only for what the branch requires, and not for this: {why}. Try again later, or ask a person first"
             ),
             Stop::Later(why) => format!("try again later, {why}. Or ask a person first"),
+            Stop::Missing(why) => format!(
+                "a person has to be asked first, {why}. Or try again in a minute, when it was just pushed"
+            ),
             Stop::Asks(why) => format!("a person has to be asked first, {why}"),
         };
         return Err(failure("ask_first", refusal(&first, &call, item)));
@@ -415,8 +443,12 @@ async fn describe(iii: &IIIClient, cfg: &Config, held: Held, which: Which) -> (S
     }
     let until = tokio::time::Instant::now() + within;
     let bot = tokio::time::timeout_at(until, rules::bots_by_name(iii, &call.repo));
+    let refused = tokio::time::timeout_at(until, rules::refused_by_name(iii, &call.repo));
     let heard = hear(iii, cfg, &call, until, which);
-    let (bot, heard) = tokio::join!(bot, heard);
+    let (bot, refused, heard) = tokio::join!(bot, refused, heard);
+    if let Some(why) = refused.ok().flatten() {
+        return refusal(why);
+    }
     let bot = bot.ok().flatten().map(|bots| !bots.is_empty());
     if which == Which::Any && heard.queue == Some(true) && call.auto != Some(true) {
         return refusal("The branch has a merge queue, so it needs `auto: true`.");
@@ -475,6 +507,10 @@ async fn hear(
     };
     let looks = tokio::join!(seen(About::Asked), whole, around, standing);
     let (first, whole, around, standing) = looks;
+    let standing = match (standing, &whole) {
+        (Some((standing, marks)), Some((seen, _))) => Some(reaching(standing, &marks, seen)),
+        (standing, _) => standing.map(|(standing, _)| standing),
+    };
     let (around, deploys) = around.unzip();
     let why = match (&standing, &whole) {
         // A bot lands there, which asks nobody.

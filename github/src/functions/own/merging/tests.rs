@@ -202,14 +202,20 @@ fn everything_has_to_hold_and_be_told() {
     ] {
         for value in [broken, Value::Null] {
             let got = merges(with(&at, value.clone()));
-            assert!(matches!(got, Err(Stop::Asks(_))), "{at} {value}: {got:?}");
+            assert!(
+                matches!(got, Err(Stop::Asks(_) | Stop::Missing(_))),
+                "{at} {value}: {got:?}"
+            );
         }
         let (parent, field) = at.rsplit_once('/').unwrap();
         let mut left_out = good();
         let parent = left_out.pointer_mut(parent).unwrap();
         parent.as_object_mut().unwrap().remove(field);
         let got = merges(left_out);
-        assert!(matches!(got, Err(Stop::Asks(_))), "no {at}: {got:?}");
+        assert!(
+            matches!(got, Err(Stop::Asks(_) | Stop::Missing(_))),
+            "no {at}: {got:?}"
+        );
     }
     for state in [
         "BLOCKED",
@@ -1324,6 +1330,135 @@ fn what_the_base_has_is_wanted() {
     }
 }
 
+/// The two events that take the code of the pull request stand in for each other, and
+/// the third one for neither.
+#[test]
+fn a_run_of_another_event_is_no_stand_in() {
+    let pull = "pull_request";
+    let target = "pull_request_target";
+    let got = |on: &str, event: &str| {
+        let mut data = good();
+        for at in [
+            format!("{COMMIT}/checkSuites/nodes/0/workflowRun/event"),
+            format!("{COMMIT}/statusCheckRollup/contexts/nodes/0/checkSuite/workflowRun/event"),
+        ] {
+            set(&mut data, &at, json!(event));
+        }
+        judged_with(&seen(data), json!({}), About::Merge, Some(&listening(on)))
+    };
+    for (on, event, runs) in [
+        ("on: [pull_request, pull_request_target]", pull, true),
+        ("on: [pull_request, pull_request_target]", target, false),
+        ("on: [push, pull_request_target]", "push", true),
+        ("on: [push, pull_request_target]", target, false),
+        ("on: [push, pull_request]", "push", true),
+        ("on: [push, pull_request]", pull, true),
+        ("on: pull_request_target", target, true),
+    ] {
+        let judged = got(on, event);
+        assert_eq!(judged.is_ok(), runs, "{on} {event}: {judged:?}");
+    }
+    // Nor does it when another workflow is the one that passed.
+    let beside = |event: &str| {
+        let triage = json!({ "event": target, "file": { "path": ".github/workflows/triage.yml" } });
+        let mut first = suite(5, "COMPLETED", json!("SKIPPED"), 0);
+        first["workflowRun"]["event"] = json!(event);
+        let mut second = suite(6, "COMPLETED", json!("SUCCESS"), 1);
+        second["workflowRun"] = triage.clone();
+        let mut green = check("Triage", "SUCCESS", 6);
+        green["checkSuite"]["workflowRun"] = triage;
+        let mut data = good();
+        let contexts = format!("{COMMIT}/statusCheckRollup/contexts");
+        set(&mut data, &contexts, list(vec![green]));
+        let suites = format!("{COMMIT}/checkSuites");
+        set(&mut data, &suites, list(vec![first, second]));
+        let flows = [
+            ("ci.yml", "on: [pull_request, pull_request_target]"),
+            ("triage.yml", "on: pull_request_target"),
+        ];
+        let mut around = around([&flows, &flows, &flows], &["docs/a.md"]);
+        around.data["r0"]["item"]["baseRef"]["target"]["oid"] = json!(BASE);
+        judged_with(&seen(data), json!({}), About::Merge, Some(&around))
+    };
+    assert_eq!(beside(pull), Ok(()));
+    asked_about(beside(target), "\"ci.yml\" has no run");
+    // One that comes with the opening alone is not missed, and nothing stands in for it.
+    let opened = "on: { pull_request: { types: [opened] }, pull_request_target: }";
+    asked_about(got(opened, target), "no check of GitHub Actions passed");
+    assert_eq!(got(opened, pull), Ok(()));
+}
+
+/// It decides nothing, and is told.
+#[test]
+fn a_workflow_that_was_skipped_as_a_whole_is_said() {
+    let of = |flow: &str, ended: &[&str]| {
+        let suites = (5..).zip(ended);
+        let suites = suites.map(|(run, ended)| suite(run, "COMPLETED", json!(ended), 0));
+        let data = with(&format!("{COMMIT}/checkSuites"), list(suites.collect()));
+        skipped(&seen(data), Some(&listening(flow)))
+    };
+    let ci = "name: CI\non: pull_request";
+    assert_eq!(of(ci, &["SKIPPED"]), ["ci.yml"]);
+    assert_eq!(of(ci, &["SKIPPED", "SKIPPED"]), ["ci.yml"]);
+    for ended in [&["SUCCESS"][..], &["SKIPPED", "SUCCESS"], &[]] {
+        assert_eq!(of(ci, ended), [""; 0], "{ended:?}");
+    }
+    // Not of what is no check: a deploy, a clean-up, and a copy of somebody else's.
+    for other in [
+        "name: Web preview\non: pull_request",
+        "name: Release\non: pull_request",
+        "name: Tear down\non: pull_request",
+        "name: CI\non: pull_request\njobs: { a: { if: \"github.repository == 'mira/shop'\" } }",
+        "name: CI\non: workflow_dispatch",
+    ] {
+        assert_eq!(of(other, &["SKIPPED"]), [""; 0], "{other}");
+    }
+    assert_eq!(skipped(&seen(good()), None), [""; 0]);
+    let shop = call(json!({ "number": 12345, "head_sha": HEAD, "base": "main" }));
+    let heard = |files: &[&str]| Heard {
+        skipped: files.iter().map(|file| file.to_string()).collect(),
+        deploys: Some(Deploys::default()),
+        github: Some(false),
+        elsewhere: Some(false),
+        along: Some(Vec::new()),
+        ..Heard::default()
+    };
+    let one = heard(&["ci.yml"]);
+    let said = line(&shop, &one, Some(false), Which::Any).unwrap();
+    assert!(
+        said.ends_with(", squashed, \"ci.yml\" was skipped"),
+        "{said}"
+    );
+    assert_eq!(sets_off(&one).unwrap(), "\"ci.yml\" was skipped");
+    let two = sets_off(&heard(&["a.yml", "b.yml"])).unwrap();
+    assert_eq!(two, "\"a.yml\", \"b.yml\" were skipped");
+}
+
+/// GitHub does not say which of the two names it goes by.
+#[test]
+fn a_renamed_file_counts_by_both_names() {
+    let of = |flow: &str, old: &str| {
+        let mut around = listening(flow);
+        around.files = vec!["docs/new.md".into()];
+        around.olds = vec![old.into()];
+        around.is_checked()
+    };
+    let web = "on: { pull_request: { paths: ['web/**'] } }";
+    let docs = "on: { pull_request: { paths: ['docs/**'] } }";
+    assert_eq!(of(web, "docs/old.md"), Some(false));
+    assert_eq!(of(web, "web/old.md"), None);
+    assert_eq!(of(docs, "docs/old.md"), Some(true));
+    let quiet = "on: { pull_request: { paths-ignore: ['docs/**'] } }";
+    assert_eq!(of(quiet, "docs/old.md"), Some(false));
+    assert_eq!(of(quiet, "web/old.md"), None);
+    // It was one of those that check it.
+    let mut around = listening("on: pull_request");
+    around.olds = vec![".github/workflows/ci.yml".into()];
+    assert_eq!(around.changes_github(), Some(true));
+    let got = judged_with(&seen(good()), json!({}), About::Merge, Some(&around));
+    asked_about(got, "it changes \"ci.yml\"");
+}
+
 /// Code scanning by GitHub's own setup has no file.
 #[test]
 fn a_scan_of_githubs_own_may_have_to_be_there() {
@@ -1437,7 +1572,9 @@ fn checked(more: Vec<Value>, mut suites: Vec<Value>) -> Result<(), Stop> {
 
 fn asked_about(got: Result<(), Stop>, name: &str) {
     match got {
-        Err(Stop::Asks(why)) => assert!(why.contains(name), "{name}: {why}"),
+        Err(Stop::Asks(why) | Stop::Missing(why)) => {
+            assert!(why.contains(name), "{name}: {why}");
+        }
         got => panic!("{name}: {got:?}"),
     }
 }

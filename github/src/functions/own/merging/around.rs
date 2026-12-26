@@ -13,7 +13,7 @@ use super::deploys::OF_PAST;
 use super::look::Ends;
 use super::pulls::OF_FROM;
 use crate::config::Config;
-use crate::reads::gh::{graphql, rest};
+use crate::reads::gh::{args, graphql, push_host, rest, run};
 use crate::repo::Repo;
 
 /// As many files as GitHub itself goes by for a filter of paths.
@@ -61,6 +61,8 @@ pub(super) struct Around {
     pub data: Value,
     /// The paths it changes, and whether these are all.
     pub files: Vec<String>,
+    /// What those that it renames were called before.
+    pub olds: Vec<String>,
     pub are_all: bool,
     /// There are more of them than were told, whatever their names were.
     pub is_cut: bool,
@@ -77,9 +79,10 @@ pub(super) struct Around {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Listening {
     pub files: BTreeMap<String, BTreeSet<&'static str>>,
-    /// Those that do so for each commit. One with `types: [opened]` alone says
-    /// nothing about a later one, so it can pass and is never missed.
-    pub each: BTreeSet<String>,
+    /// The same, with those events alone that come with each commit. One with
+    /// `types: [opened]` says nothing about a later one, so it can pass and is not
+    /// missed.
+    pub each: BTreeMap<String, BTreeSet<&'static str>>,
     is_sure: bool,
     /// Nothing else can be there: no scan of GitHub's own.
     is_all: bool,
@@ -97,7 +100,32 @@ pub(super) enum Wanted<'a> {
     Unknown,
 }
 
+/// From these GitHub takes the code of the pull request.
+const OF_ITS_CODE: [&str; 2] = ["push", "pull_request"];
+
+fn is_of_its_code(events: &BTreeSet<&str>) -> bool {
+    OF_ITS_CODE.iter().any(|event| events.contains(event))
+}
+
 impl Listening {
+    /// Whether a run says that this workflow looked at the commit. The two events that
+    /// take its code stand in for each other. `pull_request_target`, which takes that
+    /// of the default branch, stands in for neither.
+    pub(super) fn counts(&self, file: &str, event: &str) -> bool {
+        let events = self.files.get(file);
+        events.is_some_and(|events| {
+            events.contains(event) && (OF_ITS_CODE.contains(&event) || !is_of_its_code(events))
+        })
+    }
+
+    /// The same for one that has to be there with each commit.
+    pub(super) fn is_run(&self, file: &str, event: &str) -> bool {
+        let events = self.files.get(file);
+        let is_code = self.each.get(file).is_some_and(is_of_its_code);
+        events.is_some_and(|events| events.contains(event))
+            && (!is_code || OF_ITS_CODE.contains(&event))
+    }
+
     pub(super) fn wanted(&self) -> Wanted<'_> {
         match (self.files.is_empty(), self.is_all) {
             (false, _) => Wanted::These(self),
@@ -114,10 +142,25 @@ fn paths(files: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-/// GitHub does not say here what the name of a moved one was, and that counts too.
-fn has_moved(files: &Value) -> bool {
-    let nodes = files["nodes"].as_array();
-    nodes.is_none_or(|all| all.iter().any(|one| one["changeType"] == "RENAMED"))
+/// How many are renamed. GitHub does not say here what they were called before.
+fn moved(files: &Value) -> usize {
+    let nodes = files["nodes"].as_array().into_iter().flatten();
+    nodes.filter(|one| one["changeType"] == "RENAMED").count()
+}
+
+/// What they were called: one request, for which there have to be a hundred files at
+/// most.
+async fn olds(cfg: &Config, to: &Repo, number: u64) -> Option<Vec<String>> {
+    let (host, owner, name) = to.parts();
+    let path = format!("repos/{owner}/{name}/pulls/{number}/files?per_page=100");
+    const ASKS: &str = "[.[] | select(.status == \"renamed\") | .previous_filename]";
+    let mut args = args(["api", &path, "--jq", ASKS]);
+    push_host(&mut args, host);
+    let out = run(cfg, &args, None).await.ok()?;
+    if out.exit_code != Some(0) {
+        return None;
+    }
+    serde_json::from_str(out.stdout.trim()).ok()
 }
 
 pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around, Error> {
@@ -139,9 +182,9 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
     let mut list = data["r0"]["item"]["files"].clone();
     let head = data["r0"]["item"]["headRefOid"].clone();
     let total = list["totalCount"].as_u64().unwrap_or(u64::MAX);
-    let mut has_all_names = true;
+    let mut many = 0;
     while let Some(paths) = paths(&list) {
-        has_all_names &= !has_moved(&list);
+        many += moved(&list);
         around.files.extend(paths);
         let told = around.files.len();
         let after = list["pageInfo"]["endCursor"].as_str().map(str::to_string);
@@ -160,7 +203,10 @@ pub(super) async fn look(cfg: &Config, to: &Repo, number: u64) -> Result<Around,
         }
     }
     around.is_cut = around.files.len() as u64 != total;
-    around.are_all = has_all_names && !around.is_cut;
+    if many > 0 && !around.is_cut && total <= 100 {
+        around.olds = olds(cfg, to, number).await.unwrap_or_default();
+    }
+    around.are_all = around.olds.len() == many && !around.is_cut;
     around.data = data;
     Ok(around)
 }
@@ -218,13 +264,29 @@ impl Around {
         &self.item()["baseRef"]["from"]
     }
 
+    /// The names of all that it changes, also those from before.
+    pub(super) fn names(&self) -> impl Iterator<Item = &String> {
+        self.files.iter().chain(&self.olds)
+    }
+
+    /// Whether a workflow takes one of its files. Nobody says which name of a renamed
+    /// one GitHub goes by: where that matters nobody can tell.
+    pub(super) fn touches(&self, event: &Yaml) -> Option<bool> {
+        let now = touches(event, &self.files, self.are_all);
+        if self.olds.is_empty() {
+            return now;
+        }
+        let names: Vec<String> = self.names().cloned().collect();
+        now.filter(|_| touches(event, &names, self.are_all) == now)
+    }
+
     /// Whether one of its files is what GitHub runs by itself.
     pub(super) fn changes_github(&self) -> Option<bool> {
         let is_one = |path: &String| {
             let first = path.split('/').next().unwrap_or_default();
             first.eq_ignore_ascii_case(".github")
         };
-        match self.files.iter().any(is_one) {
+        match self.names().any(is_one) {
             true => Some(true),
             false => self.are_all.then_some(false),
         }
@@ -306,11 +368,7 @@ impl Around {
                     let Some(more) = on(flow, event) else {
                         continue;
                     };
-                    let parts = [
-                        is_by_push(more),
-                        takes(more, branch),
-                        touches(more, &self.files, self.are_all),
-                    ];
+                    let parts = [is_by_push(more), takes(more, branch), self.touches(more)];
                     let starts = if parts.contains(&Some(false)) {
                         Some(false)
                     } else {
@@ -332,7 +390,7 @@ impl Around {
                 .or_default()
                 .insert(*event);
             if is_each {
-                all.each.insert(file.to_string());
+                all.each.entry(file.to_string()).or_default().insert(*event);
             }
         }
     }
@@ -398,6 +456,7 @@ pub(super) mod tests {
                 }
             } }),
             files: files.iter().map(|file| file.to_string()).collect(),
+            olds: Vec::new(),
             are_all: true,
             is_cut: false,
             on: Some(BTreeMap::new()),
@@ -550,9 +609,9 @@ pub(super) mod tests {
             { "path": "a", "changeType": "MODIFIED" }, { "path": "b", "changeType": "ADDED" }
         ] });
         assert_eq!(paths(&files), Some(vec!["a".to_string(), "b".into()]));
-        assert!(!has_moved(&files));
+        assert_eq!(moved(&files), 0);
         files["nodes"][1]["changeType"] = json!("RENAMED");
-        assert!(has_moved(&files) && has_moved(&Value::Null));
+        assert_eq!((moved(&files), moved(&Value::Null)), (1, 0));
         assert_eq!(paths(&json!({ "nodes": [{ "path": null }] })), None);
     }
 }

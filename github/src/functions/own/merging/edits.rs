@@ -50,7 +50,7 @@ pub(super) fn changed(around: &Around) -> Option<String> {
         {
             return Some(what(&named(other)));
         }
-        if let Some(path) = around.files.iter().find(|path| is_in_action(path, &runs)) {
+        if let Some(path) = around.names().find(|path| is_in_action(path, &runs)) {
             return Some(what(&named(path)));
         }
         if may_change(around, &runs) {
@@ -67,7 +67,7 @@ pub(super) fn changed(around: &Around) -> Option<String> {
 /// since GitHub did not tell every name.
 fn is_changed(around: &Around, file: &str) -> Option<bool> {
     let path = format!("{WORKFLOWS}{file}");
-    if around.files.contains(&path) {
+    if around.names().any(|name| *name == path) {
         return Some(false);
     }
     if around.are_all {
@@ -112,7 +112,7 @@ fn may_change(around: &Around, runs: &Runs) -> bool {
         false => true,
         true => {
             let counts = |path: &String| path.starts_with(".github/") || is_manifest(path);
-            runs.is_unread && around.files.iter().any(counts)
+            runs.is_unread && around.names().any(counts)
         }
     }
 }

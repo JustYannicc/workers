@@ -17,7 +17,7 @@ query($owner: String!, $name: String!, $pushed: String!, $branch: String!, $base
       }
     } }
     branch: ref(qualifiedName: $branch) {
-      associatedPullRequests(states: OPEN, first: 100) { totalCount nodes { state baseRefName repository { id } autoMergeRequest(includeStack: true) { enabledAt } } }
+      associatedPullRequests(states: OPEN, first: 100) { totalCount nodes { state baseRefName repository { id nameWithOwner owner { id } } autoMergeRequest(includeStack: true) { enabledAt } } }
     }
     into: pullRequests(baseRefName: $base, states: OPEN, first: 100) { totalCount nodes { state baseRefName repository { id } autoMergeRequest(includeStack: true) { enabledAt } } }
   }

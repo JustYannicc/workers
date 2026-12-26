@@ -27,6 +27,8 @@
 //! Neither function lets the project's maintainers push to the head branch, as
 //! gh does by default: that is a right of its own, and nobody was asked.
 
+use std::time::Duration;
+
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde::Deserialize;
@@ -150,19 +152,23 @@ fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
     (query, Value::Object(vars))
 }
 
-/// `refuse` first, then whatever can't be told, then `ask`. `written` is the
-/// name in the call.
-fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete: bool) -> Place {
-    let there = &data["r0"];
-    // What is refused is so by its name too, while GitHub says nothing of it.
-    let is_named = |full: &str, entry: &Entry| match entry {
+/// Whether an entry has this name, without a look at GitHub.
+fn is_named(full: &str, entry: &Entry) -> bool {
+    match entry {
         Entry::Repo(owner, name) => full.eq_ignore_ascii_case(&format!("{owner}/{name}")),
         Entry::Owner(owner) => {
             let now = full.split('/').next().unwrap_or_default();
             now.eq_ignore_ascii_case(owner)
         }
         Entry::Unknown(_) => false,
-    };
+    }
+}
+
+/// `refuse` first, then whatever can't be told, then `ask`. `written` is the
+/// name in the call.
+fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete: bool) -> Place {
+    let there = &data["r0"];
+    // What is refused is so by its name too, while GitHub says nothing of it.
     if refuse.iter().any(|entry| is_named(written, entry)) {
         return Place::Closed(written.into());
     }
@@ -313,6 +319,77 @@ fn stopped(place: Place, written: &str, nothing: &str) -> Error {
     }
 }
 
+/// The ids of what the two lists have. What moves a branch gives a new commit to each
+/// open pull request that comes from it, also in the original of a fork, and there
+/// the lists may say that a person decides.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Marks(Vec<(String, &'static str)>);
+
+fn marks(data: &Value, refuse: &[Entry], ask: &[Entry]) -> Marks {
+    let lists = std::iter::repeat_n("refuse", refuse.len());
+    let lists = lists.chain(std::iter::repeat_n("ask", ask.len()));
+    let id = |n: usize| data[format!("r{n}")]["id"].as_str().map(str::to_string);
+    Marks(
+        (1..)
+            .zip(lists)
+            .filter_map(|(n, list)| Some((id(n)?, list)))
+            .collect(),
+    )
+}
+
+impl Marks {
+    /// Why a person is asked: `pulls` are all open pull requests from that branch,
+    /// each with its repository and the owner of that.
+    pub(crate) fn reached(&self, pulls: &Value) -> Option<String> {
+        let nodes = pulls["nodes"].as_array();
+        let Some(nodes) = nodes.filter(|nodes| pulls["totalCount"] == nodes.len()) else {
+            return Some(
+                "GitHub does not say which open pull requests come from that branch".into(),
+            );
+        };
+        nodes.iter().find_map(|pull| {
+            let there = &pull["repository"];
+            let ids = (there["id"].as_str(), there["owner"]["id"].as_str());
+            let ((Some(id), Some(owner)), Some(name)) = (ids, there["nameWithOwner"].as_str())
+            else {
+                return Some("GitHub does not say where a pull request from that branch goes".into());
+            };
+            let (_, list) = self.0.iter().find(|(mark, _)| mark == id || mark == owner)?;
+            Some(format!(
+                "an open pull request from that branch goes into {name}, which is on repository_rules.{list}"
+            ))
+        })
+    }
+}
+
+/// Why nothing is done there whatever a person says, as far as the name in the call
+/// shows it: for a line, which has no time to ask GitHub.
+pub(crate) async fn refused_by_name(iii: &IIIClient, to: &repo::Repo) -> Option<&'static str> {
+    let rules = fetch_config(iii).await.ok()?.repository_rules;
+    let refuse = entries(&rules.refuse);
+    let (_, owner, name) = to.parts();
+    let written = format!("{owner}/{name}");
+    if refuse.iter().any(|entry| is_named(&written, entry)) {
+        return Some(
+            "It is on repository_rules.refuse, where nothing is opened, edited or merged.",
+        );
+    }
+    let is_open = refuse.iter().any(Entry::is_unknown);
+    is_open.then_some("An entry of repository_rules.refuse can't be read, and it may be the one.")
+}
+
+/// An error where `refuse` has the repository, for what opens something there and has
+/// no second function to ask about.
+pub(crate) async fn refuse(iii: &IIIClient, cfg: &Config, to: &repo::Repo) -> Result<(), Error> {
+    let Some(lists) = Lists::of(iii, to, true, true, NOTHING).await? else {
+        return Ok(());
+    };
+    let (host, owner, name) = to.parts();
+    let (query, vars) = question(owner, name, &lists.refuse);
+    let found = graphql(cfg, host, &query, vars).await?;
+    lists.judge(&found.data, to, NOTHING).map(|_| ())
+}
+
 /// The lists as they count for one of the other writes. They are asked about in
 /// the one question that it has for GitHub anyway.
 pub(crate) struct Lists {
@@ -361,6 +438,10 @@ impl Lists {
     pub(crate) fn question(&self) -> (Vec<String>, Vec<String>, Map<String, Value>) {
         let all: Vec<Entry> = self.refuse.iter().chain(&self.ask).cloned().collect();
         about(&all)
+    }
+
+    pub(crate) fn marks(&self, data: &Value) -> Marks {
+        marks(data, &self.refuse, &self.ask)
     }
 
     /// Why a person is asked: none where nothing is in the way. An error where
@@ -469,14 +550,16 @@ pub(crate) async fn standing(
     to: &repo::Repo,
     asked: bool,
     nothing: &str,
-) -> Result<Standing, Error> {
+) -> Result<(Standing, Marks), Error> {
     let rules = lists(iii, to.as_str(), asked, nothing).await?;
     let (host, owner, name) = to.parts();
     let (query, vars) = question(owner, name, &of_merging(&rules).concat());
     let found = graphql(cfg, host, &query, vars).await?;
     let written = format!("{owner}/{name}");
     let stands = stand(&found.data, &written, &rules, host.is_some());
-    stands.map_err(|place| stopped(place, &written, nothing))
+    let stands = stands.map_err(|place| stopped(place, &written, nothing))?;
+    let marks = marks(&found.data, &entries(&rules.refuse), &entries(&rules.ask));
+    Ok((stands, marks))
 }
 
 /// The bots that land there, or why nobody can tell. Without a list of them none
@@ -622,7 +705,22 @@ pub(crate) fn describe(held: &Held) -> String {
         },
         Err(_) => "The call can't be read.",
     };
+    refusal(why)
+}
+
+fn refusal(why: &str) -> String {
     format!("GitHub: open a pull request. {why} It is refused, whatever you answer.")
+}
+
+/// The same, or that a list refuses it, when that is there in time.
+async fn describe_now(iii: &IIIClient, held: &Held) -> String {
+    let said = describe(held);
+    let Ok(Strict(call)) = Strict::<CreateRequest>::deserialize(&held.arguments) else {
+        return said;
+    };
+    let within = Duration::from_millis(held.within_ms.unwrap_or(300).min(4_000));
+    let refused = tokio::time::timeout(within, refused_by_name(iii, &call.repo)).await;
+    refused.ok().flatten().map_or(said, refusal)
 }
 
 /// Where it goes, whole or not at all; whom it tells, as many as fit and how
@@ -672,10 +770,12 @@ pub(crate) fn metadata() -> Value {
 }
 
 pub(crate) fn register_describe(iii: &IIIClient) {
+    let client = iii.clone();
     iii.register_function(
         DESCRIBE_ID,
-        iii_sdk::RegisterFunction::new(|held: Held| {
-            Ok::<_, Error>(json!({ "summary": describe(&held) }))
+        iii_sdk::RegisterFunction::new_async(move |held: Held| {
+            let client = client.clone();
+            async move { Ok::<_, Error>(json!({ "summary": describe_now(&client, &held).await })) }
         })
         .description(
             "Describes a call of github::pr::create-any in one line, for the person who approves it. Runs no gh.",
@@ -997,6 +1097,52 @@ mod tests {
         assert!(found(&both, |d| d["r1"]["nameWithOwner"] = json!("a/now")).is_err());
         assert!(found(&["a/*"], |_| {}).is_err());
         assert!(found(&["a"], |_| {}).is_err());
+    }
+
+    /// By id, and not by the names that GitHub gives.
+    #[test]
+    fn a_branch_counts_for_where_its_pull_requests_go() {
+        let data =
+            json!({ "r1": { "id": "R1" }, "r2": { "id": "O2" }, "r3": null, "r4": { "id": "R4" } });
+        let marks = marks(&data, &entries(&["a/a", "b/*"]), &entries(&["c/c", "d/d"]));
+        let pull = |id: &str, owner: &str| json!({ "repository": { "id": id, "nameWithOwner": "x/y", "owner": { "id": owner } } });
+        let reached = |pulls: Vec<Value>| {
+            marks.reached(&json!({ "totalCount": pulls.len(), "nodes": pulls }))
+        };
+        assert_eq!(reached(vec![]), None);
+        assert_eq!(reached(vec![pull("R9", "O9")]), None);
+        for (id, owner, list) in [
+            ("R1", "O9", "refuse"),
+            ("R9", "O2", "refuse"),
+            ("R4", "O9", "ask"),
+        ] {
+            let why = reached(vec![pull("R9", "O9"), pull(id, owner)]).unwrap();
+            assert!(
+                why.ends_with(&format!(
+                    "goes into x/y, which is on repository_rules.{list}"
+                )),
+                "{why}"
+            );
+        }
+        // Not told, or cut off.
+        for part in [
+            "/repository",
+            "/repository/id",
+            "/repository/nameWithOwner",
+            "/repository/owner",
+            "/repository/owner/id",
+        ] {
+            let mut one = pull("R9", "O9");
+            *one.pointer_mut(part).unwrap() = Value::Null;
+            assert!(reached(vec![one]).is_some(), "{part}");
+        }
+        for list in [
+            Value::Null,
+            json!({ "totalCount": 101, "nodes": [] }),
+            json!({ "nodes": [] }),
+        ] {
+            assert!(marks.reached(&list).is_some(), "{list}");
+        }
     }
 
     /// It may be the one of the call, and a yes would open it there: before all

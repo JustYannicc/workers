@@ -400,7 +400,9 @@ say counts as missing:
   branch and by an event that it listens to, and one of them passed. A green check
   of another workflow, a run by hand and a status of a bot say nothing about the one
   that is missing, for example after `[skip ci]` in a message. The error names its
-  file. One that was skipped by its own `if:` has run. One that starts only when a
+  file. A run by `pull_request_target`, which takes the code of the default branch,
+  says nothing about a `push` or a `pull_request` of the same file. One that was
+  skipped by its own `if:` has run, and that is said. One that starts only when a
   pull request is opened (`types: [opened]`) says nothing about a later commit: it
   can be the one that passed, and is not missed.
 - Those checks are its own: the branch never had another pull request, and this one
@@ -414,8 +416,8 @@ say counts as missing:
   where it was sent before. The worker reads the workflows at its newest commit, at the
   branch it goes into and at the default branch: which events they take, with which
   types, branches and paths, and whether they are switched off. What it can't tell
-  counts as one that listens, such as a path with `[a-z]`, a file that was renamed,
-  or more than 300 changed files. GitHub's own code scanning has no file: while that
+  counts as one that listens, such as a path with `[a-z]`, a file that was renamed
+  where only one of its two names fits, or more than 300 changed files. GitHub's own code scanning has no file: while that
   is on, one check has to be there. A check that is there has to be green all the
   same.
 - **`auto: true`** goes in by itself later, with whatever is pushed until then.
@@ -446,7 +448,8 @@ a merge waits for them. Who waits longer than
 
 **What is special about a merge is said, and decides nothing:** what it deploys,
 that it changes `.github` (what GitHub runs by itself, but for a workflow that checks
-the pull request), that no check ran, and which
+the pull request), that no check ran, or that a workflow which checks it was skipped
+as a whole, and which
 branch it goes into. `github::pr::merge` has a describer for that too,
 `github::pr::merge::describe`, so that a gate which asks can show it. A person who
 lets a chat merge by itself reads it in the answer: `sets_off` has the words, such as
@@ -473,7 +476,7 @@ The names of what it deploys come from here:
 - Workflows that start as the merge closes its pull request (`pull_request` with the
   type `closed`), by the same signs. "May deploy" is all that is said of one, since
   an `if:` in it mostly decides. One with a word like `clean`, `teardown` or `delete`
-  in its name is left out.
+  in its name is left out, unless it has an environment that is no preview.
 - Workflows of other pull requests: when the branch it goes into is itself what an
   open one comes from, that one gets a new commit (`synchronize`), also in the
   original of a fork. Again it is "may deploy", and here a preview counts.
@@ -520,8 +523,8 @@ A yes changes nothing about these, so nobody is asked for one: `not_mergeable`
 (closed, a draft, a conflict, or something that a protection asks for),
 `stacked` (one of GitHub's stacks, which can't be merged this way) and
 `not_ready` (GitHub still works it out: the worker waits two seconds and looks
-once more). Neither function ever goes past a protection, and what GitHub has not
-worked out yet is refused.
+once more). What GitHub shows as held back, or has not worked out yet, both functions
+refuse. What changes in the moment after their last look, they don't see.
 
 ### The other writes, by whose repository it is
 
@@ -535,7 +538,11 @@ whatever else is true, and `…-any` does not look at `ask`. As above that is so
 everywhere while a list is missing or can't be read, or GitHub has another name for
 an entry: without `ask: []` and `refuse: []` nothing here runs by itself. What
 counts is the repository that is written to, also for a pull request that the
-account opened elsewhere. On `refuse` `github::issue::create`, `github::pr::edit`,
+account opened elsewhere. **A branch counts for where its pull requests go, too:** a
+commit to it, or a merge into it, gives each open pull request that comes from it a
+new commit. So `github::commit::create` and `github::pr::merge` ask as well when one
+of those goes into a repository on `ask` or `refuse`, such as the original of a
+fork, or when GitHub does not say where they go. On `refuse` `github::issue::create`, `github::pr::edit`,
 `github::issue::edit` and the `-any` of each write nothing (`takes_none`), and
 nothing either while an entry of it says nothing (`rules_unreadable`). For the other
 functions `refuse` counts like `ask`: a person can still have one answer a question
@@ -544,7 +551,7 @@ there.
 | Function | Runs without a question |
 |---|---|
 | `github::branch::create` | in the account's own repositories. From a commit id only when that commit is in the history of the default branch: GitHub also finds those of a stranger's fork |
-| `github::commit::create` | in its own, but for any path under `.github/`. That a pull request elsewhere uses the branch changes nothing |
+| `github::commit::create` | in its own, but for any path under `.github/`. A pull request elsewhere that comes from the branch asks when it goes into a repository on one of the lists |
 | `github::pr::edit` | in its own, and on a pull request it opened elsewhere. Takes no labels |
 | `github::pr::label`, `github::issue::label` | in its own |
 | `github::pr::disable-auto-merge`, `github::run::cancel` | in its own |
@@ -665,6 +672,10 @@ approval gate is in between.
   `github::api`, `github::exec`,
   `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
   `github::setup::*` and `github::webhooks::*`.
+- Of these `github::pr::revert` opens nothing in a repository on `refuse`. The lists
+  don't count for the others, nor `ask` for this one.
+- Not said of a merge: workflows that listen to an issue which it closes, and those of
+  `closed` for the pull requests that are merged along, by the files of these.
 - **A commit can change a script that a workflow runs,** and the worker does not
   look for that. Only `.github/` asks, and with a merge it is said. What a merge
   brings runs in later workflows.
