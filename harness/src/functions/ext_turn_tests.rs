@@ -5098,3 +5098,40 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+// Prevents: another harness's agent started in the empty folder of a project
+// whose repository is still being cloned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_turn_waits_for_the_project_s_repository() {
+    use crate::projects::repository::{Adding, Repository};
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
+    let path = cfg.projects_file_path.clone();
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    let adding = Adding {
+        names: vec!["web".into()],
+        color: None,
+        folder: "/w/web".into(),
+        repository: Repository {
+            clone_id: Some("clone-1".into()),
+            path: Some("/w/web".into()),
+            ..Repository::default()
+        },
+    };
+    stack.deps.projects.add(&path, adding).await.unwrap();
+    let send = |root: &str| {
+        let options = json!({ "metadata": { "fs_scope": { "root": root } } });
+        let send = json!({ "session_id": "s1", "message": "hello", "options": options });
+        handle(&stack.deps, request(send))
+    };
+    let refused = send("/w/web").await.unwrap_err();
+    let code = refused.rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+    send("/w/other").await.unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}

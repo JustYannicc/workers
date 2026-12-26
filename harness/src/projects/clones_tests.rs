@@ -1,0 +1,62 @@
+use super::*;
+
+fn status(state: &str, started_at: u64, revision: u64) -> CloneStatus {
+    CloneStatus {
+        id: "clone-1".into(),
+        state: state.into(),
+        started_at,
+        revision,
+        ..CloneStatus::default()
+    }
+}
+
+#[test]
+fn an_event_that_comes_late_or_twice_changes_nothing() {
+    let clones = Clones::default();
+    assert!(clones.take(status("running", 1, 5), None));
+    assert!(!clones.take(status("running", 1, 5), None), "twice");
+    assert!(!clones.take(status("running", 1, 4), None), "late");
+    assert_eq!(clones.last("clone-1").unwrap().revision, 5);
+    assert!(clones.take(status("failed", 1, 6), None));
+    assert!(!clones.take(status("running", 1, 7), None), "after its end");
+    assert_eq!(clones.last("clone-1").unwrap().state, "failed");
+    // Another try.
+    assert!(clones.take(status("waiting", 2, 7), None));
+    assert!(
+        !clones.take(status("failed", 1, 6), None),
+        "of the first try"
+    );
+    assert_eq!(clones.last("clone-1").unwrap().state, "waiting");
+}
+
+#[test]
+fn an_answer_counts_unless_something_was_heard_meanwhile() {
+    let clones = Clones::default();
+    clones.take(status("running", 9, 500), None);
+    // The worker's clock was set back, and it counts from what it had kept.
+    std::thread::sleep(Duration::from_millis(5));
+    let asked = Instant::now();
+    assert!(clones.take(status("waiting", 3, 2), Some(asked)));
+    assert_eq!(clones.last("clone-1").unwrap().started_at, 3);
+
+    let asked = Instant::now();
+    std::thread::sleep(Duration::from_millis(5));
+    clones.take(status("failed", 3, 9), None);
+    assert!(!clones.take(status("running", 3, 8), Some(asked)));
+    assert_eq!(clones.last("clone-1").unwrap().state, "failed");
+}
+
+#[test]
+fn what_was_under_way_is_doubted_and_what_ended_is_not() {
+    let clones = Clones::default();
+    clones.take(status("running", 1, 1), None);
+    assert!(clones.is_fresh("clone-1"));
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(clones.doubt("clone-1", Instant::now()));
+    assert!(clones.last("clone-1").is_none());
+    assert!(!clones.is_fresh("clone-1"));
+    clones.take(status("stopped", 1, 2), None);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(!clones.doubt("clone-1", Instant::now()));
+    assert_eq!(clones.last("clone-1").unwrap().state, "stopped");
+}
