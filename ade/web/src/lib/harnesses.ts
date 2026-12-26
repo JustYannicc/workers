@@ -49,7 +49,7 @@ export interface HarnessCapabilities {
   switch_from: boolean
   /** A chat can enter this harness. */
   switch_to: boolean
-  /** A copy of one of its chats goes on in it: forks and side chats need it. */
+  /** A copy of one of its chats goes on in it: forking a chat needs it. */
   fork: boolean
   /**
    * It reports a conversation's background shells and monitors through
