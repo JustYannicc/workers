@@ -892,6 +892,7 @@ impl Worker {
                         session = %id, %error, %still,
                         "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
                     );
+                    self.with(id, |s| s.background.stop_named(false));
                     let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
                     self.wait_ready(id, &pane, expect, asking.as_deref())
                         .await?;
@@ -1257,7 +1258,7 @@ impl Worker {
         // A restart for a sign-in says so in words of its own, naming the
         // account it restarted on, what ended with it, and, for a turn
         // Claude Code started by itself, that it was asked to go on (D396).
-        match &sign_in_label {
+        let taken = match &sign_in_label {
             Some(label) => {
                 let wake = restart.is_some_and(|r| {
                     self.with(id, |s| {
@@ -1272,13 +1273,13 @@ impl Worker {
                 } else {
                     crate::cli::accounts::running_again(label, moving)
                 };
-                self.notice(id, &format!("{words}{ended}")).await
+                self.notice_taken(id, &format!("{words}{ended}"), None)
+                    .await
             }
-            None => self.notice(id, &line).await,
-        }
-        if names_tasks {
-            self.with(id, |s| s.background.told());
-        }
+            None => self.notice_taken(id, &line, None).await,
+        };
+        self.with(id, |s| s.background.stop_named(names_tasks && taken));
+        self.save_state();
         let pane = self
             .attach(id, &new_bg)
             .await

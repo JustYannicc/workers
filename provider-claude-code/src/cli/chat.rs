@@ -255,26 +255,14 @@ impl Worker {
     /// app that shows the card's relay state hides it (permission-requests
     /// §6.3); an older app reads it.
     pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
-        // A notice may quote a tool's input or the terminal: no hidden text,
-        // and none of Claude Code's sign-in words (`accounts.rs`).
-        let message = crate::cli::labels::sanitize(
-            &crate::cli::accounts::without_sign_in_words(message),
-            true,
-        );
-        let mut data = json!({ "reason": "info", "message": message });
-        if let Some(question) = question {
-            data["question_id"] = json!(question);
-        }
-        let mut payload = json!({
-            "session_id": id,
-            "entry_id": format!("cc_n_{}_{}", now_ms(), random_hex(3)),
-            "custom": { "custom_type": "notice", "data": data },
-        });
-        let origin = self.origin_of(id);
-        if !origin.is_null() {
-            payload["origin"] = origin;
-        }
-        self.write("session::append", payload).await;
+        self.notice_taken(id, message, question).await;
+    }
+
+    /// [`Self::notice_about`]; whether the Chat has it.
+    pub async fn notice_taken(&self, id: &str, message: &str, question: Option<&str>) -> bool {
+        let turn = self.with(id, |s| s.turn_id()).flatten();
+        let entry = notice_entry(id, turn.as_deref(), message, question);
+        self.write("session::append", entry).await.is_some()
     }
 
     /// What a slash command printed: one short line as a notice, more as a
@@ -300,6 +288,32 @@ impl Worker {
         )
         .await;
     }
+}
+
+/// The entry of a notice in the conversation `id`, whose turn `turn` runs.
+pub(crate) fn notice_entry(
+    id: &str,
+    turn: Option<&str>,
+    message: &str,
+    question: Option<&str>,
+) -> Value {
+    // A notice may quote a tool's input or the terminal: no hidden text,
+    // and none of Claude Code's sign-in words (`accounts.rs`).
+    let message =
+        crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
+    let mut data = json!({ "reason": "info", "message": message });
+    if let Some(question) = question {
+        data["question_id"] = json!(question);
+    }
+    let mut entry = json!({
+        "session_id": id,
+        "entry_id": format!("cc_n_{}_{}", now_ms(), random_hex(3)),
+        "custom": { "custom_type": "notice", "data": data },
+    });
+    if let Some(turn) = turn {
+        entry["origin"] = json!({ "turn_id": turn });
+    }
+    entry
 }
 
 /// Text without terminal colours and styles.

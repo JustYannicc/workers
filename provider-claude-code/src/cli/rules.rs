@@ -1615,6 +1615,7 @@ impl Worker {
                             }
                         };
                         if !stopped {
+                            self.with(&id, |s| s.background.stop_named(false));
                             // It may still run: its dialogs keep reaching the
                             // Chat (the terminal card watches the screen).
                             if attached && let Err(error) = self.attach(&id, &bg_id).await {
@@ -1627,8 +1628,9 @@ impl Worker {
                             let line = format!(
                                 "Claude Code was stopped, so that it forgets the removed permission rules. Ended with it: {ended}."
                             );
-                            self.notice(&id, &line).await;
-                            self.with(&id, |s| s.background.told());
+                            let taken = self.notice_taken(&id, &line, None).await;
+                            self.with(&id, |s| s.background.stop_named(taken));
+                            self.save_state();
                         }
                     }
                     Ok(None) => {}
