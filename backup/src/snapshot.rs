@@ -14,6 +14,32 @@ use copy::{
     OBJECTS, Source, below, broken_objects, check_links, copy_tree, is_sqlite, repair_objects,
 };
 
+/// The workers whose files only a stop can capture, by their folder in `data`.
+pub const STORES: [&str; 2] = ["state", "queue"];
+
+/// The stores that a coordinated snapshot will hold. Both create their folder
+/// when they start, so without one a store is not used or keeps its data
+/// elsewhere. Only the host knows which, and a snapshot must not hide it.
+pub fn stores(host: &Host) -> Result<Vec<String>> {
+    let mut held = Vec::new();
+    for name in STORES {
+        if host.omit_stores.iter().any(|omit| omit == name) {
+            continue;
+        }
+        ensure!(
+            host.project.join("data").join(name).is_dir(),
+            fault(
+                "STORE_MISSING",
+                format!(
+                    "there is no folder data/{name}, so the snapshot would lack what `{name}` holds; if this project does not use `{name}`, or keeps its data elsewhere and backs that up another way, add it to BACKUP_OMIT_STORES in the environment of the worker and of `backup --checkpoint`"
+                )
+            )
+        );
+        held.push(name.to_owned());
+    }
+    Ok(held)
+}
+
 /// How long a preparation waits for the checkpoint, in seconds.
 const PREPARED: u64 = 1800;
 
@@ -43,9 +69,11 @@ fn capture(host: &Host) -> Result<()> {
             "the backup was prepared more than 30 minutes ago or a newer one exists; call backup::prepare again"
         )
     );
+    let stores = stores(host)?;
     fs::remove_file(marker)?;
     let scratch = tempfile::tempdir_in(&host.home)?;
-    for name in ["state", "queue", "secrets"] {
+    let folders = || stores.iter().map(String::as_str).chain(["secrets"]);
+    for name in folders() {
         copy_tree(
             &host.project.join("data").join(name),
             &scratch.path().join(name),
@@ -58,7 +86,7 @@ fn capture(host: &Host) -> Result<()> {
     let elapsed = start.elapsed().as_millis() as u64;
     save(
         &scratch.path().join("checkpoint.json"),
-        &(id, now(), elapsed),
+        &(id, now(), elapsed, &stores),
     )?;
     let target = host.home.join("staged/project/data");
     ensure!(
@@ -68,7 +96,7 @@ fn capture(host: &Host) -> Result<()> {
             "the prepared copy is gone; call backup::prepare again"
         )
     );
-    for name in ["state", "queue", "secrets"] {
+    for name in folders() {
         if target.join(name).is_dir() {
             fs::remove_dir_all(target.join(name))?;
         }

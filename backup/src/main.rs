@@ -329,7 +329,7 @@ fn functions(service: Arc<Service>) {
         (
             "backup::finish",
             "Finish the shutdown backup",
-            "Archive the prepared backup with the state and queue that backup --checkpoint captured.",
+            "Archive the prepared backup with the state and queue that backup --checkpoint captured, without those left out in BACKUP_OMIT_STORES.",
             Job::Backup(Mode::Finish),
         ),
         (

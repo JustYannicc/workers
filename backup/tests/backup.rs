@@ -29,6 +29,7 @@ fn fixture() -> (TempDir, Host) {
         approved: vec![],
         prepare: None,
         omit_buckets: vec!["media".into()],
+        omit_stores: vec![],
     };
     host.initialize().unwrap();
     fs::create_dir_all(host.project.join("data")).unwrap();
@@ -355,8 +356,35 @@ fn online_copy_skips_live_state_and_queue_and_keeps_opaque_objects() {
 }
 
 #[test]
-fn stale_or_concurrent_checkpoint_cannot_replace_a_preparation() {
+fn the_lock_ends_with_its_guard_while_another_program_starts() {
     let (_dir, host) = fixture();
+    let lock = host.lock().unwrap();
+    // A program that is being started is a copy of this process for a moment,
+    // with the same open files. This one stays such a copy.
+    // SAFETY: the copy calls nothing but these two functions, which are safe
+    // after a fork, and it is ended and reaped below.
+    let copy = unsafe {
+        let pid = libc::fork();
+        if pid == 0 {
+            libc::sleep(30);
+            libc::_exit(0);
+        }
+        pid
+    };
+    assert!(copy > 0);
+    drop(lock);
+    let again = host.lock();
+    // SAFETY: the copy is not reaped yet, so its PID is its own.
+    unsafe {
+        libc::kill(copy, libc::SIGKILL);
+        libc::waitpid(copy, std::ptr::null_mut(), 0);
+    }
+    assert!(again.is_ok());
+}
+
+#[test]
+fn stale_or_concurrent_checkpoint_cannot_replace_a_preparation() {
+    let (_dir, mut host) = fixture();
     snapshot::stage(&host).unwrap();
     let marker = host.home.join("armed");
     let id = "a".repeat(64);
@@ -377,7 +405,25 @@ fn stale_or_concurrent_checkpoint_cannot_replace_a_preparation() {
     let lock = host.lock().unwrap();
     assert!(snapshot::checkpoint(&host).is_err());
     drop(lock);
+
+    // Without a store's folder the snapshot would lack it. The preparation
+    // stays, so that the host can say that this is meant.
+    let told = |host: &Host| {
+        let error = snapshot::checkpoint(host).unwrap_err();
+        let why = backup::fault::describe(&error);
+        assert_eq!(why.code, "STORE_MISSING");
+        why.message
+    };
+    assert!(told(&host).contains("data/state"));
+    fs::create_dir(host.project.join("data/state")).unwrap();
+    assert!(told(&host).contains("data/queue"));
+    host.omit_stores = vec!["queue".into()];
     snapshot::checkpoint(&host).unwrap();
+    let copy = host.home.join("staged");
+    assert!(copy.join("project/data/state").is_dir());
+    let record = fs::read(copy.join("checkpoint.json")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    assert_eq!(record[3], serde_json::json!(["state"]));
     assert!(snapshot::stage(&host).is_err());
     snapshot::clear(&host).unwrap();
     snapshot::stage(&host).unwrap();
@@ -389,6 +435,9 @@ fn coordinated_restore_keeps_checkpoint_and_does_not_reuse_it() {
     use backup::restic::Mode;
     real_restic();
     let (_dir, host) = fixture();
+    for name in snapshot::STORES {
+        fs::create_dir(host.project.join("data").join(name)).unwrap();
+    }
     let auth = Credentials {
         password: "fixture".into(),
         aws: None,

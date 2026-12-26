@@ -341,10 +341,15 @@ impl Repository<'_> {
             status.checkpoint = 0;
             status.checkpoint_ms = 0;
             status.coordinated_snapshot.clear();
+            status.coordinated_stores.clear();
             status.repository_id = fingerprint;
         }
         let staged = self.host.home.join("staged");
         let attempt = now();
+        if mode == Mode::Prepare {
+            // Before the project is stopped for it.
+            snapshot::stores(self.host)?;
+        }
         if !stopped {
             if let Some(program) = &self.host.prepare {
                 ensure!(
@@ -379,7 +384,7 @@ impl Repository<'_> {
                 "there is no checkpoint to finish; call backup::prepare, stop the project and run `backup --checkpoint` first".to_owned()
             };
             let bytes = fs::read(staged.join("checkpoint.json")).explain("NO_CHECKPOINT", none)?;
-            let (prepared_id, stamp, ms): (String, u64, u64) =
+            let (prepared_id, stamp, ms, stores): (String, u64, u64, Vec<String>) =
                 serde_json::from_slice(&bytes).explain("NO_CHECKPOINT", none)?;
             ensure!(
                 prepared_id == status.snapshot && stamp >= status.last_backup && stamp <= attempt,
@@ -390,6 +395,7 @@ impl Repository<'_> {
             );
             status.checkpoint = stamp;
             status.checkpoint_ms = ms;
+            status.coordinated_stores = stores;
         }
         let (id, bytes) = self.backup()?;
         self.rehearse(&id)?;

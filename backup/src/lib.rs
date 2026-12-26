@@ -100,6 +100,8 @@ pub struct Status {
     /// Capture time of the most recent coordinated recovery point, in Unix seconds.
     pub checkpoint: u64,
     pub coordinated_snapshot: String,
+    /// Which of `state` and `queue` that snapshot holds.
+    pub coordinated_stores: Vec<String>,
     pub repository_id: String,
     /// How long that capture took, in milliseconds.
     pub checkpoint_ms: u64,
@@ -154,6 +156,8 @@ pub struct Host {
     pub approved: Vec<String>,
     pub prepare: Option<PathBuf>,
     pub omit_buckets: Vec<String>,
+    /// Of `state` and `queue`, those that keep nothing in the project.
+    pub omit_stores: Vec<String>,
 }
 impl Host {
     pub fn load() -> Result<Self> {
@@ -182,6 +186,7 @@ impl Host {
             extra: json("BACKUP_EXTRA", "a JSON map of labels to paths")?,
             approved: json("BACKUP_DESTINATIONS", "a JSON array of addresses")?,
             omit_buckets: json("BACKUP_OMIT_BUCKETS", "a JSON array of names")?,
+            omit_stores: json("BACKUP_OMIT_STORES", "a JSON array of names")?,
             prepare: env::var_os("BACKUP_PREPARE").map(PathBuf::from),
         };
         for (name, path) in &host.extra {
@@ -195,6 +200,15 @@ impl Host {
                 )
             );
         }
+        ensure!(
+            host.omit_stores
+                .iter()
+                .all(|name| snapshot::STORES.contains(&name.as_str())),
+            fault(
+                "HOST_SETUP",
+                "BACKUP_OMIT_STORES may hold `state` and `queue`"
+            )
+        );
         for name in &host.omit_buckets {
             // An empty name would match every bucket.
             ensure!(
@@ -259,7 +273,7 @@ impl Host {
     }
     // The shutdown helper is a separate process. An in-memory mutex alone
     // cannot protect the staging area across a restart.
-    pub fn lock(&self) -> Result<fs::File> {
+    pub fn lock(&self) -> Result<Lock> {
         let file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -268,7 +282,7 @@ impl Host {
                 "cannot open the lock file in BACKUP_HOME".into()
             })?;
         match file.try_lock() {
-            Ok(()) => Ok(file),
+            Ok(()) => Ok(Lock(file)),
             Err(fs::TryLockError::WouldBlock) => Err(busy()),
             Err(fs::TryLockError::Error(error)) => Err(error).explain("HOST_SETUP", || {
                 "cannot lock the file `lock` in BACKUP_HOME".into()
@@ -288,6 +302,17 @@ impl Host {
         serde_json::from_slice(&bytes).explain("HOST_SETUP", unreadable)
     }
 }
+/// The lock on `BACKUP_HOME`, until it is dropped.
+pub struct Lock(fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that is being started just
+        // now shares it for a moment, and would keep the lock.
+        let _ = self.0.unlock();
+    }
+}
+
 pub fn busy() -> anyhow::Error {
     fault(
         "BUSY",

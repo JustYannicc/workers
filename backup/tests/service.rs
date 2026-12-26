@@ -722,6 +722,15 @@ async fn the_command_line_adds_state_and_queue_after_a_stop_or_discards_the_prep
     }
     let staged = fixture.project(".backup/staged");
     let mut worker = fixture.start().await;
+    // A store that is not there is noticed before the project is stopped.
+    let (queue, moved) = (fixture.project("data/queue"), fixture.project("moved"));
+    fs::rename(&queue, &moved).unwrap();
+    assert_eq!(
+        fixture.call(&mut worker, "backup::prepare").await,
+        Err("STORE_MISSING".into())
+    );
+    assert_eq!(fixture.log(), "");
+    fs::rename(&moved, &queue).unwrap();
     let prepared = fixture.call(&mut worker, "backup::prepare").await.unwrap();
     assert_eq!(prepared["coordinated_snapshot"], "");
     assert!(!staged.join("project/data/state").exists());
@@ -739,6 +748,7 @@ async fn the_command_line_adds_state_and_queue_after_a_stop_or_discards_the_prep
     let done = fixture.call(&mut worker, "backup::finish").await.unwrap();
     let id = done["coordinated_snapshot"].as_str().unwrap();
     assert_eq!(done["snapshot"], id);
+    assert_eq!(done["coordinated_stores"], json!(["state", "queue"]));
     for name in ["state", "queue"] {
         let file = fixture
             .restic("snapshots")

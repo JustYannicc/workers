@@ -28,6 +28,7 @@ fn stopping_ends_restic_and_removes_the_restored_copy() {
         approved: vec![],
         prepare: None,
         omit_buckets: vec![],
+        omit_stores: vec![],
     };
     host.initialize().unwrap();
     let begin = Instant::now();

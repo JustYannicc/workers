@@ -1,10 +1,12 @@
 //! A whole backup and recovery with nothing replaced: a released engine with
-//! its `configuration`, the `secrets` and `cron` workers of this repository,
-//! and restic. Only the external secret store is this test's own, because no
-//! worker here provides one.
+//! its `configuration`, the `secrets`, `cron`, `state` and `storage` workers of
+//! this repository, and restic. Only the external secret store is this test's
+//! own, because no worker here provides one.
 //!
 //! It needs the absolute paths `III_ENGINE_BIN`, `III_SECRETS_BIN`,
-//! `III_CRON_BIN` and `TEST_RESTIC`. CI runs it with `cargo test -- --ignored`.
+//! `III_CRON_BIN`, `III_STATE_BIN`, `III_STORAGE_BIN` and `TEST_RESTIC`. CI
+//! runs it with `cargo test -- --ignored`.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{Timelike, Utc};
 use iii_sdk::{
     CallRequest, IIIClient, InitOptions, RegisterFunction, errors::Error, register_worker,
@@ -20,7 +22,10 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -68,7 +73,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        for name in ["home", "engine", "project/data/state", "project/data/queue"] {
+        for name in ["home", "engine", "project/data/queue"] {
             fs::create_dir_all(dir.path().join(name)).unwrap();
         }
         let world = Self { dir, port };
@@ -113,6 +118,17 @@ impl World {
         Process(cmd.spawn().unwrap_or_else(|e| panic!("{name}: {e}")))
     }
 
+    /// `state` and `storage` with their data in `project`.
+    fn data_workers(&self, project: &Path) -> [Process; 2] {
+        [("state", "III_STATE_BIN"), ("storage", "III_STORAGE_BIN")].map(|(name, path)| {
+            let mut cmd = self.command(binary(path), "project");
+            self.start(
+                name,
+                cmd.current_dir(project).env("III_COMPOSE_DIR", project),
+            )
+        })
+    }
+
     fn backup(&self) -> Process {
         self.start(
             "backup",
@@ -121,7 +137,7 @@ impl World {
     }
 
     fn logs(&self) -> String {
-        ["engine", "secrets", "cron", "backup"]
+        ["engine", "secrets", "cron", "state", "storage", "backup"]
             .map(|name| {
                 let text = fs::read_to_string(self.path(&format!("{name}.log")));
                 format!("== {name}\n{}", text.unwrap_or_default())
@@ -191,6 +207,25 @@ fn stored(store: &Store, prefix: &str) -> String {
     item.unwrap_or_else(|| panic!("no {prefix}")).1.clone()
 }
 
+const OBJECTS: usize = 20;
+
+/// Replace every object of the bucket over and over, until `stop`. Each holds
+/// its own key and how many times it was written. Returns the last number.
+async fn replace(iii: Arc<IIIClient>, stop: Arc<AtomicBool>) -> usize {
+    let mut n = 0;
+    loop {
+        for key in 0..OBJECTS {
+            let body = STANDARD.encode(format!("{key}:{n}"));
+            let object = json!({"bucket":"files","key":format!("k/{key}"),"body_base64":body});
+            call(&iii, "storage::putObject", object).await.unwrap();
+        }
+        if stop.load(Ordering::Relaxed) {
+            return n;
+        }
+        n += 1;
+    }
+}
+
 fn number(path: &Path) -> i64 {
     let db = Connection::open(path).unwrap();
     db.query_row("SELECT n FROM t", [], |row| row.get(0))
@@ -198,7 +233,7 @@ fn number(path: &Path) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an iii engine, the secrets and cron workers and restic"]
+#[ignore = "needs an iii engine, four other workers and restic"]
 async fn a_lost_project_comes_back_from_the_repository_and_the_store_alone() {
     let world = World::new();
     let result = tokio::spawn(recovery(Arc::new(world))).await;
@@ -220,7 +255,6 @@ async fn recovery(world: Arc<World>) {
     let _logs = Logs(world.clone());
     let project = world.path("project");
     fs::write(project.join("worker-compose.yaml"), "containers: {}\n").unwrap();
-    fs::write(project.join("data/state/current"), "state-1").unwrap();
     fs::write(project.join("data/queue/current"), "queue-1").unwrap();
     let live = Connection::open(project.join("data/app.db")).unwrap();
     live.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES (41);")
@@ -234,7 +268,7 @@ async fn recovery(world: Arc<World>) {
         assert!(begin.elapsed() < Duration::from_secs(60), "no engine");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let iii = register_worker(
+    let iii = Arc::new(register_worker(
         &format!("ws://127.0.0.1:{}", world.port),
         InitOptions {
             metadata: Some(WorkerMetadata {
@@ -243,13 +277,26 @@ async fn recovery(world: Arc<World>) {
             }),
             ..InitOptions::default()
         },
-    );
+    ));
     let store = keep(&iii);
     let _secrets = world.start(
         "secrets",
         &mut world.command(binary("III_SECRETS_BIN"), "project"),
     );
     until(&iii, "secrets::list", |_| true).await;
+    let [state, storage] = world.data_workers(&project);
+    until(&iii, "state::list_groups", |_| true).await;
+    until(&iii, "storage::listBuckets", |_| true).await;
+    let settings = json!({"id":"storage","value":{
+        "providers":{"local":{"data_dir":"data/storage"}},
+        "buckets":{"files":{"provider":"local"}}}});
+    call(&iii, "configuration::set", settings).await.unwrap();
+    until(&iii, "storage::listBuckets", |list| {
+        list.to_string().contains("files")
+    })
+    .await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = tokio::spawn(replace(iii.clone(), stop.clone()));
 
     // Without an external store the worker says so, and writes nothing.
     let worker = world.backup();
@@ -302,8 +349,14 @@ async fn recovery(world: Arc<World>) {
 
     // A planned shutdown adds state and queue.
     call(&iii, "backup::prepare", json!({})).await.unwrap();
+    stop.store(true, Ordering::Relaxed);
+    let written = writer.await.unwrap();
+    assert!(written > 0);
+    // After the preparation, so that only the checkpoint can hold it.
+    let order = json!({"scope":"orders","key":"7","value":{"paid":true}});
+    call(&iii, "state::set", order).await.unwrap();
     worker.terminate();
-    fs::write(project.join("data/state/current"), "state-2").unwrap();
+    state.terminate();
     let checkpoint = world
         .command(env!("CARGO_BIN_EXE_backup"), "project")
         .arg("--checkpoint")
@@ -313,6 +366,7 @@ async fn recovery(world: Arc<World>) {
     let _worker = world.backup();
     until(&iii, "backup::status", |_| true).await;
     let full = call(&iii, "backup::finish", json!({})).await.unwrap();
+    assert_eq!(full["coordinated_stores"], json!(["state", "queue"]));
     let full = full["coordinated_snapshot"].as_str().unwrap();
 
     // From here on only the repository and the store are used.
@@ -336,9 +390,34 @@ async fn recovery(world: Arc<World>) {
     assert!(!copy.join("state").exists());
     let copy = restore(full);
     assert_eq!(number(&copy.join("app.db")), 41);
-    for (name, text) in [("state", "state-2"), ("queue", "queue-1")] {
-        let file = copy.join(name).join("current");
-        assert_eq!(fs::read_to_string(file).unwrap(), text);
+    let queue = fs::read_to_string(copy.join("queue/current")).unwrap();
+    assert_eq!(queue, "queue-1");
+
+    // The workers themselves read what was restored. The live data is gone, so
+    // that they cannot find it there instead.
+    storage.terminate();
+    fs::remove_dir_all(project.join("data")).unwrap();
+    let _restored = world.data_workers(copy.parent().unwrap());
+    until(&iii, "state::list_groups", |list| {
+        list.to_string().contains("orders")
+    })
+    .await;
+    let order = json!({"scope":"orders","key":"7"});
+    let order = call(&iii, "state::get", order).await.unwrap();
+    assert_eq!(order, json!({"paid":true}));
+    until(&iii, "storage::listBuckets", |list| {
+        list.to_string().contains("files")
+    })
+    .await;
+    for key in 0..OBJECTS {
+        let object = json!({"bucket":"files","key":format!("k/{key}")});
+        let object = call(&iii, "storage::getObject", object).await.unwrap();
+        let body = STANDARD
+            .decode(object["body_base64"].as_str().unwrap())
+            .unwrap();
+        let body = String::from_utf8(body).unwrap();
+        let n = body.strip_prefix(&format!("{key}:")).expect("its own data");
+        assert!(n.parse::<usize>().unwrap() <= written);
     }
 
     let keys = world.path("keys");
