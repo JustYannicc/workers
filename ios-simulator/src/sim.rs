@@ -77,7 +77,9 @@ pub struct Sim {
     pub bridges: Bridges,
     events: Arc<Events>,
     device_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
-    admission: Mutex<()>,
+    /// One creation or boot at a time. Holds the created simulators that could
+    /// neither be noted nor deleted again: they count all the same.
+    admission: Mutex<Vec<String>>,
     recordings: Mutex<HashMap<String, Recording>>,
     pub controls: Arc<Controls>,
     pub chats: Chats,
@@ -104,7 +106,7 @@ impl Sim {
             bridges,
             events,
             device_locks: StdMutex::new(HashMap::new()),
-            admission: Mutex::new(()),
+            admission: Mutex::default(),
             recordings: Mutex::new(HashMap::new()),
             controls: Arc::default(),
             chats,
@@ -321,7 +323,7 @@ impl Sim {
         self.disk_needed().met(None, free, &[])?;
         let cap = self.config.load().max_devices_per_tenant as usize;
         // Admission lock: two concurrent creates cannot both take the last slot.
-        let _admit = self.admission.lock().await;
+        let mut unnoted = self.admission.lock().await;
         if let Some(path) = &tenant.set.path {
             tokio::fs::create_dir_all(path)
                 .await
@@ -332,7 +334,8 @@ impl Sim {
         // holds Xcode's and the ones made by hand, which are nobody's quota.
         let shared = tenant.set.path.is_none();
         let mut owned = if shared {
-            still_there(tenant.made()?, &devices)
+            let made = tenant.made()?.into_iter().chain(unnoted.iter().cloned());
+            still_there(made, &devices)
         } else {
             devices.into_iter().map(|d| d.udid).collect()
         };
@@ -353,14 +356,16 @@ impl Sim {
                 // Kept, it would never count.
                 let gone = tenant.set.run(&["delete", &udid]).await;
                 self.poke.notify_one();
-                return Err(match gone {
-                    Ok(_) => format!("the new simulator was deleted again: {error}"),
-                    Err(e) => format!(
-                        "simulator {udid} was created and doesn't count: {error}; \
-                         deleting it failed too: {e}"
-                    ),
-                });
+                let Err(e) = gone else {
+                    return Err(format!("the new simulator was deleted again: {error}"));
+                };
+                let told = format!(
+                    "simulator {udid} was created, but {error}; deleting it failed too: {e}"
+                );
+                unnoted.push(udid);
+                return Err(told);
             }
+            unnoted.clear();
         }
         self.poke.notify_one();
         self.device(tenant, &udid).await
@@ -1137,7 +1142,7 @@ async fn xcode_is_at_work() -> bool {
 }
 
 /// The created simulators that were not deleted since.
-fn still_there(made: Vec<String>, devices: &[Device]) -> Vec<String> {
+fn still_there(made: impl IntoIterator<Item = String>, devices: &[Device]) -> Vec<String> {
     made.into_iter()
         .filter(|udid| devices.iter().any(|d| d.udid == *udid))
         .collect()
@@ -1246,7 +1251,7 @@ mod tests {
     #[test]
     fn xcodes_own_simulators_use_up_no_quota() {
         let devices: Vec<Device> = (0..12).map(device).collect();
-        assert!(still_there(vec![], &devices).is_empty());
+        assert!(still_there([], &devices).is_empty());
         // One of ours, and one of ours that is deleted.
         let made = vec![device(3).udid, device(99).udid];
         assert_eq!(still_there(made, &devices), vec![device(3).udid]);

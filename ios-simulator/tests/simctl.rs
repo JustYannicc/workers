@@ -22,7 +22,8 @@ mod support;
 use support::engine;
 
 /// `set/<udid>` holds a simulator's state. `refuse` makes the next boot fail
-/// with its text; `xcode-first` lets Xcode boot it a moment before.
+/// with its text; `xcode-first` lets Xcode boot it a moment before; `keep` makes
+/// deleting fail.
 const XCRUN: &str = r#"#!/bin/sh
 cd "$DEVELOPER_DIR" && shift || exit 1
 case "$1" in
@@ -44,7 +45,9 @@ boot)
   fi
   echo Booted > "set/$2" ;;
 shutdown) echo Shutdown > "set/$2" ;;
-delete) rm "set/$2" ;;
+delete)
+  if [ -e keep ]; then echo 'can not delete it' >&2; exit 1; fi
+  rm "set/$2" ;;
 esac
 "#;
 
@@ -178,7 +181,7 @@ async fn only_simulators_the_worker_created_use_up_the_quota() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_simulator_that_would_not_count_is_not_kept() {
+async fn a_simulator_that_can_not_be_noted_is_not_kept_or_counts() {
     LazyLock::force(&FOLDER);
     let mac = Mac::new(1).await;
     // The list can't be read.
@@ -194,8 +197,14 @@ async fn a_simulator_that_would_not_count_is_not_kept() {
     let refused = mac.create().await.unwrap_err();
     assert!(refused.contains("deleted again"), "{refused}");
     assert_eq!(mac.simulators(), 1);
+    // Nor deleted again: then it counts, with the one after it.
+    fs::write(mac.dir.join("keep"), "").unwrap();
+    let refused = mac.create().await.unwrap_err();
+    assert!(refused.contains("failed too"), "{refused}");
+    assert_eq!(mac.simulators(), 2);
     fs::remove_dir(&partial).unwrap();
     mac.create().await.unwrap();
+    assert!(mac.create().await.unwrap_err().contains("already owns 2"));
     mac.end().await;
 }
 
