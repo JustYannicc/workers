@@ -2142,10 +2142,14 @@ async fn serve_file(body: String) -> (String, tokio::task::JoinHandle<()>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_only_the_downloaded_file_knows_gets_its_efforts() {
     let engine = engine_or_skip!();
-    let file = json!({ "version": 1, "updated_at": "2999-01-01T00:00:00Z", "providers": {
-        "real": { "models": [{ "id": "live-1", "efforts": ["low", "zenith"], "thinking": true }] }
-    } });
-    let (url, server) = serve_file(file.to_string()).await;
+    let file = |level: &str| {
+        json!({ "version": 1, "updated_at": "2999-01-01T00:00:00Z", "providers": {
+            "real": { "models": [{ "id": "live-1", "efforts": ["low", level], "thinking": true }] }
+        } })
+        .to_string()
+    };
+    let (url, server) = serve_file(file("zenith")).await;
+    let (mirror, mirror_server) = serve_file(file("apex")).await;
 
     let first = register_worker(&engine.url, test_init_options());
     let router = register_router(first.clone()).await.expect("router boots");
@@ -2204,12 +2208,15 @@ async fn a_model_only_the_downloaded_file_knows_gets_its_efforts() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    let knows = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"] == "zenith";
+    let level = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"].clone();
 
     set_url(&url).await;
     changed.lock().unwrap().clear();
     llm_router::catalog::manifest_refresh::spawn(first.clone(), &router);
-    call_until(&first, "router::models::get", get.clone(), knows).await;
+    call_until(&first, "router::models::get", get.clone(), |row| {
+        level(row) == "zenith"
+    })
+    .await;
     let deadline = Instant::now() + Duration::from_secs(5);
     while !changed
         .lock()
@@ -2225,10 +2232,22 @@ async fn a_model_only_the_downloaded_file_knows_gets_its_efforts() {
     }
 
     let kept = json!({ "scope": "llm-router", "key": "model_manifest" });
-    call_until(&provider.iii, "state::get", kept, Value::is_string).await;
+    call_until(&provider.iii, "state::get", kept.clone(), Value::is_string).await;
+
+    // Another address is used at once, not with the next look at the clock.
+    set_url(&mirror).await;
+    call_until(&first, "router::models::get", get.clone(), |row| {
+        level(row) == "apex"
+    })
+    .await;
+    call_until(&provider.iii, "state::get", kept, |text| {
+        text.as_str().is_some_and(|text| text.contains("apex"))
+    })
+    .await;
 
     // Offline from here on: the next start reads the copy it kept.
     server.abort();
+    mirror_server.abort();
     set_url("").await;
     first.shutdown();
     let second = register_worker(&engine.url, test_init_options());
@@ -2236,7 +2255,10 @@ async fn a_model_only_the_downloaded_file_knows_gets_its_efforts() {
         .await
         .expect("router reboots");
     llm_router::catalog::manifest_refresh::spawn(second.clone(), &router);
-    call_until(&second, "router::models::get", get, knows).await;
+    call_until(&second, "router::models::get", get, |row| {
+        level(row) == "apex"
+    })
+    .await;
 
     provider.iii.shutdown();
     second.shutdown();
