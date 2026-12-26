@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
 mod refreshing;
+mod seeing;
 
 // ── addresses ──
 
@@ -347,6 +348,10 @@ struct Readers {
     calls: Vec<(String, Value)>,
     /// Happens to the sessions while the next call is out.
     meanwhile: Option<Meanwhile>,
+    /// The turn on record of each session.
+    turns: Sessions,
+    /// What the approval gate was asked. Its answer is one of `replies`.
+    gate: Vec<Value>,
 }
 
 enum Reply {
@@ -450,9 +455,21 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
-                    reader if reader.ends_with("::linked-items::read") => {
+                    "state::get" if data["scope"] == crate::state::TURN_SCOPE => {
+                        let turns = &asked.lock().unwrap().turns;
+                        let turn = turns.get(data["key"].as_str().unwrap());
+                        turn.cloned().unwrap_or_default()
+                    }
+                    reader
+                        if reader.ends_with("::linked-items::read")
+                            || reader == "approval::evaluate" =>
+                    {
                         let mut readers = asked.lock().unwrap();
-                        readers.calls.push((reader.to_string(), data.clone()));
+                        if reader == "approval::evaluate" {
+                            readers.gate.push(data.clone());
+                        } else {
+                            readers.calls.push((reader.to_string(), data.clone()));
+                        }
                         if let Some(meanwhile) = readers.meanwhile.take() {
                             meanwhile(&mut store);
                         }

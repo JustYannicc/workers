@@ -9,13 +9,15 @@
 //! root, a side chat's to its conversation. A second key ([`UNLINKED_KEY`])
 //! remembers what the person took off, so nothing automatic brings it back.
 //!
-//! How an item stands is asked of the worker it belongs to ([`refresh`]).
+//! How an item stands is asked of the worker it belongs to ([`refresh`]), and
+//! an agent is told what it could ask itself ([`seen`]).
 //!
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
 mod item;
 mod recognise;
 pub mod refresh;
+mod seen;
 
 #[cfg(test)]
 mod tests;
@@ -402,7 +404,7 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
     refresh::soon(deps, &session_id);
     Ok(LinkResponse {
         session_id,
-        items,
+        items: seen::by_caller(deps, items).await,
         skipped,
     })
 }
@@ -419,14 +421,17 @@ pub async fn unlink(deps: &Deps, req: UnlinkRequest) -> Result<LinksResponse, Ha
         Ok(())
     })
     .await?;
-    Ok(LinksResponse { session_id, items })
+    Ok(LinksResponse {
+        session_id,
+        items: seen::by_caller(deps, items).await,
+    })
 }
 
 pub async fn links(deps: &Deps, req: LinksRequest) -> Result<LinksResponse, HarnessError> {
     let (session_id, metadata) = holder(deps, &req.session_id).await?;
     Ok(LinksResponse {
         session_id,
-        items: Links::read(&metadata).items,
+        items: seen::by_caller(deps, Links::read(&metadata).items).await,
     })
 }
 
