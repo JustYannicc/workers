@@ -119,9 +119,24 @@ impl CardObjects {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardRequest {
     #[serde(flatten)]
+    #[schemars(with = "WorkerAskSchema")]
     pub ask: AskRequest,
     #[serde(flatten)]
     pub card: CardObjects,
+}
+
+/// The schema of a worker's question: a model's, and `takes_files`, which a
+/// model's own ask has no use for ([`AskRequest::takes_files`]).
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct WorkerAskSchema {
+    #[serde(flatten)]
+    ask: AskRequest,
+    /// Set it when your agent gets the files of an answer: their blocks come in
+    /// `answers[].attachments` of your `harness::answer`. Without it an answer
+    /// with files is refused. Defaults to false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    takes_files: bool,
 }
 
 impl CardRequest {

@@ -909,9 +909,23 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
     let answered_at = Some(deps.cancels.tick(None));
     loop {
         let stored = find(deps, &req.session_id, &req.question_id).await?;
+        // A settlement is written under this lock. Held from the look for one
+        // to the reservation, so a dismissal is seen here or finds the entry;
+        // let go before the delivery, which takes it itself.
+        let guard = match &stored {
+            Some(_) => None,
+            None => Some(deps.locks.guard(&req.session_id).await),
+        };
         let before = match &stored {
             Some(entry) => entry.clone(),
-            None => recorded(deps, &req).await?,
+            None => match recorded(deps, &req).await? {
+                Recorded::Open(entry) => *entry,
+                Recorded::Sent(outcome) => {
+                    drop(guard);
+                    keep_settlement(deps, &req, outcome).await;
+                    return Err(invalid("already answered"));
+                }
+            },
         };
         let reserved = match &before.secret {
             Some(card) => secret::reserve(deps, &before, card, req.clone()).await?,
@@ -921,7 +935,9 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
             answered_at,
             ..reserved
         };
-        if cas(deps, stored.as_ref(), &next).await? {
+        let reserved = cas(deps, stored.as_ref(), &next).await?;
+        drop(guard);
+        if reserved {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
             // A question without an entry was never on the Needs-you index.
@@ -933,15 +949,40 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
     }
 }
 
+/// A question asked before entries were stored, as the conversation shows it.
+enum Recorded {
+    Open(Box<Entry>),
+    /// A later message is what its card sent, and no settlement says so.
+    Sent(crate::ask_settlement::AskOutcome),
+}
+
+/// Record what the conversation showed of a question's card, so that every
+/// client closes it instead of offering it again. A write that fails is only
+/// logged: the next answer finds the same.
+async fn keep_settlement(
+    deps: &Deps,
+    req: &AnswerRequest,
+    outcome: crate::ask_settlement::AskOutcome,
+) {
+    let settlement = crate::ask_settlement::AskSettlement {
+        question_id: req.question_id.clone(),
+        outcome,
+        settled_at: AgentMessage::now_ms(),
+    };
+    if let Err(error) = crate::ask_settlement::settle(deps, &req.session_id, settlement).await {
+        tracing::warn!(session_id = %req.session_id, question_id = %req.question_id, %error, "an earlier answer was found in the conversation; its settlement is not kept");
+    }
+}
+
 /// The entry of a question asked before entries were stored, from the result
 /// its turn recorded in the conversation. Nothing is written here: the
 /// reservation of its answer is the first write, so of two answers one wins,
-/// as for any other question. Refused when it was answered: a settlement
-/// names it, or a later message is what its card sent. Refused too while
-/// nothing can take the answer, which would otherwise be reserved with no way
-/// back: the harness the conversation moved to is gone, or iii has no turn of
-/// it whose model an answer goes on with.
-async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessError> {
+/// as for any other question. The caller holds the session lock. Refused when
+/// a settlement names it, and while nothing can take the answer, which would
+/// otherwise be reserved with no way back: the harness the conversation moved
+/// to is gone, or iii has no turn of it whose model an answer goes on with.
+async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Recorded, HarnessError> {
+    use crate::ask_settlement::AskOutcome;
     let missing = || invalid("ask entry not found");
     let turn_id = req.turn_id.as_deref().ok_or_else(|| {
         invalid(
@@ -966,10 +1007,15 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessErro
         .iter()
         .filter_map(|row| message_after(row, entry.asked_at))
         .any(|(text, _)| text == EARLIER_DISMISS_TEXT);
-    if later.iter().any(|row| answers_card(&entry, row))
-        || (unnamed && dismissed_unnamed(deps, &entry, &settled).await?)
-    {
-        return Err(invalid("already answered"));
+    if let Some(sent) = later.iter().find(|row| answers_card(&entry, row)) {
+        return Ok(Recorded::Sent(if dismisses(&entry, sent) {
+            AskOutcome::Dismissed
+        } else {
+            AskOutcome::Answered
+        }));
+    }
+    if unnamed && dismissed_unnamed(deps, &entry, &settled).await? {
+        return Ok(Recorded::Sent(AskOutcome::Dismissed));
     }
     let (route, _) =
         crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
@@ -985,7 +1031,14 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Entry, HarnessErro
              write to the agent in the chat instead",
         ));
     }
-    Ok(entry)
+    Ok(Recorded::Open(Box::new(entry)))
+}
+
+/// Whether `row`, which the card of `entry` sent, dismisses it.
+fn dismisses(entry: &Entry, row: &crate::clients::session::LoadedEntry) -> bool {
+    matches!(&row.message, Some(AgentMessage::User(user))
+        if crate::types::content::ContentBlock::join_text(&user.content).trim()
+            == dismiss_text(&entry.questions))
 }
 
 /// Whether `row` is what the card of `entry` sent: its answer delivered by the
@@ -1099,6 +1152,10 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
+        // A side chat's own card: its call is held here.
+        Some(crate::side_chat::consult::judge::DELIVER_TO) => {
+            crate::side_chat::consult::judge::answered(deps, &entry).await
+        }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -1776,18 +1833,35 @@ fn was_open(entry: &Entry, sent_at: i64) -> bool {
 /// message as the answer, unless the message is the answer to the card of an
 /// agent that kept working. That agent may be told something else meanwhile, so
 /// its card closes only on a message with a line for each question, as the apps
-/// send an answer; of two such cards, on the one whose options the message names.
+/// send an answer. Such a message closes one card: the one whose options it
+/// names, else the one with the most questions. When two fit alike, all stay
+/// open for `harness::ask::answer`, which says which one it means.
 fn message_answers(open: &[&Entry], entry: &Entry, text: &str) -> bool {
-    if is_card_answer(entry, text) {
-        return true;
+    let any_named = open.iter().any(|card| is_card_answer(card, text));
+    let about_working = open
+        .iter()
+        .any(|card| card.keep_working && has_answer_lines(card, text));
+    if !about_working {
+        return if has_answer_lines(entry, text) {
+            is_card_answer(entry, text) || !any_named
+        } else {
+            !entry.keep_working
+        };
     }
-    if has_answer_lines(entry, text) {
-        return !open.iter().any(|other| is_card_answer(other, text));
-    }
-    !entry.keep_working
-        && !open
-            .iter()
-            .any(|other| other.keep_working && has_answer_lines(other, text))
+    let mut fits: Vec<&Entry> = open
+        .iter()
+        .copied()
+        .filter(|card| {
+            if any_named {
+                is_card_answer(card, text)
+            } else {
+                has_answer_lines(card, text)
+            }
+        })
+        .collect();
+    let most = fits.iter().map(|card| card.questions.len()).max();
+    fits.retain(|card| Some(card.questions.len()) == most);
+    matches!(fits[..], [only] if only.question_id == entry.question_id)
 }
 
 /// Whether `text` holds a `Header: ` line for each question of `entry`, in
@@ -2384,18 +2458,25 @@ async fn heal_session(
         Err(error) => return (settled, failed.or(Some(error))),
     };
     // The message a card was answered with keeps its header lines, so it is held
-    // against the closed cards too, all but the dismissed. By no time stamp: a
-    // message's own can be a client's, or that of an edit.
-    let told: Vec<&Entry> = cards
-        .iter()
-        .filter(|card| {
-            card.outcome != Some(Outcome::Dismissed)
-                && !records.iter().any(|r| {
+    // against the closed cards too. By no time stamp: a message's own can be a
+    // client's, or that of an edit. Only a dismissed card, which no message
+    // answered, has to have been open then: one that fitted two cards alike
+    // stays without an answer when one of them is dismissed afterwards.
+    let told_at = |sent_at: i64| -> Vec<&Entry> {
+        cards
+            .iter()
+            .filter(|card| {
+                let dismissed = records.iter().find(|r| {
                     r.question_id == card.question_id
                         && r.outcome == crate::ask_settlement::AskOutcome::Dismissed
-                })
-        })
-        .collect();
+                });
+                match dismissed {
+                    Some(record) => card.asked_at < sent_at && record.settled_at >= sent_at,
+                    None => card.outcome != Some(Outcome::Dismissed) || was_open(card, sent_at),
+                }
+            })
+            .collect()
+    };
     let mut seen = std::collections::HashMap::new();
     for card in &left {
         let anchor = crate::ids::function_result_entry_id(&card.turn_id, &card.question_id);
@@ -2408,7 +2489,7 @@ async fn heal_session(
             let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
-            if !message_answers(&told, card, &text) {
+            if !message_answers(&told_at(sent_at), card, &text) {
                 continue;
             }
             // Only a message from before stamps can go unstamped.

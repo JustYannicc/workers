@@ -12,6 +12,7 @@ mod ask_ends_turn;
 mod ask_keep_working;
 mod ask_open_answer;
 mod ask_secret_unavailable;
+mod ask_without_entry;
 mod autocompact_turn_end;
 mod binding_prefix_append_only;
 mod call_argument_contract;
@@ -92,6 +93,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         ask_keep_working::scenario(),
         ask_open_answer::scenario(),
         ask_secret_unavailable::scenario(),
+        ask_without_entry::scenario(),
         autocompact_turn_end::scenario(),
         binding_prefix_append_only::scenario(),
         child_discovery_granted::scenario(),

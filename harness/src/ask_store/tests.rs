@@ -174,6 +174,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         json!({"values": db.rows.values().collect::<Vec<_>>()})
                     }
                     "state::list" | "harness::state::list" => json!([]),
+                    "state::set" if scope == SCOPE => {
+                        db.rows.insert(key, data["value"].clone());
+                        json!({})
+                    }
                     "state::set" => {
                         record_message(&mut db, data);
                         db.state.insert((scope, key), data["value"].clone());
@@ -687,13 +691,49 @@ async fn a_question_without_an_entry_is_only_the_chats_own_and_unsettled() {
     };
     for (req, why) in [
         (ask("other", Some("t")), "ask entry not found"),
-        (ask("s", Some("elsewhere")), "already answered"),
         (ask("s", Some("t")), "already answered"),
         (ask("s", None), "send the `turn_id` of its card"),
     ] {
         let error = answer(&deps, req).await.unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
     }
+    // Unsettled, so that only the turn can refuse it.
+    db.lock().unwrap().rows.clear();
+    let wrong_turn = answer(&deps, ask("s", Some("elsewhere"))).await;
+    let error = wrong_turn.unwrap_err().to_string();
+    assert!(error.contains("ask entry not found"), "{error}");
+    assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+// Prevents: a dismissal that is being recorded while the card's first answer
+// looks for one, and an agent that gets the answer all the same.
+#[tokio::test]
+async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
+    let (deps, db, server) = fixture().await;
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), vec![asked_before_entries("q")]);
+    let req = AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    // The lock its writer holds.
+    let writing = deps.locks.guard("s").await;
+    let answering = tokio::spawn({
+        let deps = deps.clone();
+        async move { answer(&deps, req).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(all(&deps).await.unwrap().is_empty(), "nothing is reserved");
+    db.lock().unwrap().rows.insert(
+        "s".into(),
+        json!([{"question_id":"q","outcome":"dismissed","settled_at":1}]),
+    );
+    drop(writing);
+    let error = answering.await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("already answered"), "{error}");
     assert!(db.lock().unwrap().sends.is_empty());
     server.abort();
 }
@@ -741,17 +781,27 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
             ],
         );
     };
-    for sent in [
-        "Builds: Allow-list",
-        "Builds: (skipped)",
-        EARLIER_DISMISS_TEXT,
-        dismiss_text(&request(json!({})).questions).as_str(),
+    for (sent, outcome) in [
+        ("Builds: Allow-list", "answered"),
+        ("Builds: (skipped)", "answered"),
+        (EARLIER_DISMISS_TEXT, "dismissed"),
+        (
+            dismiss_text(&request(json!({})).questions).as_str(),
+            "dismissed",
+        ),
     ] {
         with(sent);
+        db.lock().unwrap().rows.clear();
         let error = answer(&deps, req()).await.unwrap_err().to_string();
         assert!(error.contains("already answered"), "{sent}: {error}");
         assert!(all(&deps).await.unwrap().is_empty());
+        // Kept, or the card would go on offering itself.
+        let kept = crate::ask_settlement::list(&deps, "s").await.unwrap();
+        assert_eq!(kept.len(), 1, "{sent}");
+        assert_eq!(json!(kept[0])["question_id"], "q", "{sent}");
+        assert_eq!(json!(kept[0])["outcome"], outcome, "{sent}");
     }
+    db.lock().unwrap().rows.clear();
     // One the harness delivered, whose entry is lost with the state store.
     let delivered = user_row(
         &crate::ids::idem_user_entry_id("ask:s/q"),
@@ -765,8 +815,20 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
         .insert("s".into(), vec![asked_before_entries("q"), delivered]);
     let error = answer(&deps, req()).await.unwrap_err().to_string();
     assert!(error.contains("already answered"), "{error}");
-    // Something else the person said is no answer.
+    // Something else the person said is no answer, nor is what another card
+    // sent, though this one could have sent the same words.
     with("What is the weather?");
+    let of_another = user_row(
+        &crate::ids::idem_user_entry_id("ask:s/other"),
+        "Builds: Allow-list",
+        3,
+        None,
+    );
+    {
+        let mut db = db.lock().unwrap();
+        db.rows.clear();
+        db.transcripts.get_mut("s").unwrap().push(of_another);
+    }
     assert_eq!(
         answer(&deps, req()).await.unwrap().state,
         AskState::Answered
@@ -1224,7 +1286,13 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
     assert_eq!(state_of(&db, "s", "other"), "answered");
     assert_eq!(state_of(&db, "s", "twin"), "open");
     assert_eq!(state_of(&db, "s", "last"), "open");
-    // Words of the person's own go to every card they have a line for.
+    // Words of the person's own that fit two cards alike close neither.
+    let words = "Scope: only the part that was asked for";
+    let settled = settle_by_message(&deps, "s", after, words).await.unwrap();
+    assert!(settled.is_empty());
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // They close the one card that has a line for more of them.
     let ended_on = json!({"questions":[
         {"header":"Scope","question":"Where?","options":[{"label":"Here"},{"label":"There"}]},
         {"header":"Tests","question":"Which?","options":[{"label":"All"},{"label":"None"}]}]});
@@ -1234,6 +1302,8 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
         .await
         .unwrap();
     assert_eq!(state_of(&db, "s", "both"), "answered");
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
     accept(&deps, "s", "t", "final", &request(json!({})))
         .await
         .unwrap();
@@ -1243,6 +1313,35 @@ async fn an_answer_with_lines_closes_only_the_card_it_answers() {
         .unwrap();
     assert_eq!(state_of(&db, "s", "final"), "answered");
     server.abort();
+}
+
+// Prevents: one answer closing two questions of agents that kept working, one of
+// them never answered.
+#[tokio::test]
+async fn an_answer_that_fits_two_working_cards_closes_neither() {
+    for text in ["Builds: Isolate", "Builds: whatever is faster"] {
+        let (deps, db, server) = fixture().await;
+        let working = request(json!({"keep_working": true}));
+        for question in ["one", "two"] {
+            accept(&deps, "s", "t", question, &working).await.unwrap();
+        }
+        let after = AgentMessage::now_ms() + 60_000;
+        let settled = settle_by_message(&deps, "s", after, text).await.unwrap();
+        assert!(settled.is_empty(), "{text}");
+        assert_eq!(state_of(&db, "s", "one"), "open");
+        assert_eq!(state_of(&db, "s", "two"), "open");
+        // Closed by name, the other is the only one left that it fits.
+        let req = json!({"session_id":"s","question_id":"one","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","choice":"Isolate"}]});
+        answer(&deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap();
+        let later = AgentMessage::now_ms() + 120_000;
+        let settled = settle_by_message(&deps, "s", later, text).await.unwrap();
+        assert_eq!(settled.len(), 1, "{text}");
+        assert_eq!(state_of(&db, "s", "two"), "answered");
+        server.abort();
+    }
 }
 
 // Prevents: the message that closed a working agent's card closing another one
@@ -1286,6 +1385,49 @@ async fn a_message_stays_the_answer_of_the_card_it_closed() {
     assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 1);
     let last = get(&deps, "s", "last").await.unwrap();
     assert_eq!(last.answer_text.as_deref(), Some("The whole repository"));
+    server.abort();
+}
+
+// Prevents: a message that fitted two cards alike closing one of them after all
+// once the other is dismissed and the harness starts again.
+#[tokio::test]
+async fn a_message_that_closed_neither_card_stays_no_answer() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    for question in ["one", "two"] {
+        accept(&deps, "s", "t", question, &working).await.unwrap();
+    }
+    let say = async |key: &str| {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let at = AgentMessage::now_ms();
+        let row = user_row(
+            &sent_with_key(&db, key, "s", true),
+            "Builds: Isolate",
+            at,
+            None,
+        );
+        let mut db = db.lock().unwrap();
+        db.transcripts.entry("s".into()).or_default().push(row);
+        at
+    };
+    let at = say("k1").await;
+    let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+    assert!(settle.await.unwrap().is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let req = json!({"session_id":"s","question_id":"one","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "one"), "dismissed");
+    // Looked at again: by a second try, and by the boot heal.
+    let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+    assert!(settle.await.unwrap().is_empty());
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "two"), "open");
+    // Said once more, it can only mean the card that is left.
+    say("k2").await;
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 1);
+    assert_eq!(state_of(&db, "s", "two"), "answered");
     server.abort();
 }
 
@@ -2891,6 +3033,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         effort: false,
         permissions: false,
         delegation: false,
+        side_chats: false,
     };
     deps.routes.remember(
         &deps.functions().await,
