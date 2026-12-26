@@ -22,6 +22,10 @@ export const CARRY_ON_DESCRIPTION =
 export const CARRIES_ON_LATER =
   'The chat carries on by itself once the limit is back.'
 
+/** The same card once the limit is back, and once the chat has gone past it. */
+export const CAN_GO_ON = 'The limit is back, so the chat can go on.'
+export const TRIED_SINCE = 'The chat has tried again since.'
+
 export const DONT_WAIT = "Don't wait"
 export const TRY_NOW = 'Try now'
 
@@ -36,6 +40,8 @@ export interface LimitWaitWords {
   actions: { action: LimitWaitAction; label: string }[]
   /** It carries on by itself: no failure, and nothing for the person to do. */
   waits: boolean
+  /** The time the provider named has passed. */
+  isBack: boolean
 }
 
 /** "at 23:00", "tomorrow 09:00", "Sat 09:00", "Nov 22". */
@@ -75,13 +81,14 @@ export function limitWaitWords(
     const verb = wait.ownTry ? 'Tries again' : 'Carries on'
     const line = waitLine(dueAtMs ?? 0, style, verb)
     const dontWait = { action: 'dont-wait', label: DONT_WAIT } as const
-    return { line, actions: [dontWait, tryNow], waits: true }
+    return { line, actions: [dontWait, tryNow], waits: true, isBack: false }
   }
 
   const ahead = resetsAtMs !== null && resetsAtMs > style.now
+  const isBack = resetsAtMs !== null && !ahead
   let line = REACHED
   if (ahead) line = `${REACHED}. Back ${until(resetsAtMs, style)}`
-  else if (resetsAtMs !== null)
+  else if (isBack)
     line =
       wait.state === 'late'
         ? `${IS_BACK} since ${past(resetsAtMs, style)}`
@@ -92,7 +99,7 @@ export function limitWaitWords(
         ? 'The limit still holds'
         : `The limit still holds. Last tried at ${past(lastTriedAtMs, style)}`
   // A button that couldn't keep its promise is worse than none.
-  if (!canCarryOn) return { line, actions: [], waits: false }
+  if (!canCarryOn) return { line, actions: [], waits: false, isBack }
   return {
     line,
     actions: ahead
@@ -105,6 +112,7 @@ export function limitWaitWords(
         ]
       : [tryNow],
     waits: false,
+    isBack,
   }
 }
 

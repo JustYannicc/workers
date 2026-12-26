@@ -30,8 +30,16 @@ import {
 } from '@/components/ui/CollapsibleCard'
 import { Fact, FactList } from '@/components/ui/FactCard'
 import { Card, CardHighlight } from '@/components/ui/Surface'
-import { LockedAccountContext, WaitingFailureContext } from '@/lib/limit-card'
-import { CARRIES_ON_LATER } from '@/lib/limit-wait-words'
+import {
+  LastFailureContext,
+  type LimitStands,
+  LockedAccountContext,
+} from '@/lib/limit-card'
+import {
+  CAN_GO_ON,
+  CARRIES_ON_LATER,
+  TRIED_SINCE,
+} from '@/lib/limit-wait-words'
 import { rememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
 import {
@@ -178,6 +186,14 @@ const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   iii: 'danger',
 }
 
+/** A usage limit nobody has to act on: what its card says instead of the steps. */
+const CALM_LIMIT: Record<LimitStands, string | null> = {
+  holds: null,
+  waits: CARRIES_ON_LATER,
+  back: CAN_GO_ON,
+  past: TRIED_SINCE,
+}
+
 function TurnFailureCard({ message }: { message: SystemMessage }) {
   const titleId = useId()
   const details = message.technicalDetails
@@ -194,9 +210,11 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         undefined)
       : undefined,
   })
-  const waits =
-    useContext(WaitingFailureContext) === message.id &&
-    presentation.category === 'usage-limit'
+  const last = useContext(LastFailureContext)
+  const calm =
+    last && presentation.category === 'usage-limit'
+      ? CALM_LIMIT[last.id === message.id ? last.stands : 'past']
+      : null
   const failure = message.failure
   const Icon = CATEGORY_ICON[presentation.category]
   // A transient failure is amber (it will pass); anything someone has to fix
@@ -259,7 +277,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
               aria-hidden
               className={cn(
                 'mt-0.5 size-4 shrink-0',
-                waits
+                calm
                   ? 'text-ink-faint'
                   : severity === 'warn'
                     ? 'text-warn'
@@ -287,7 +305,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
                 </div>
               ) : null}
             </div>
-            {waits ? null : (
+            {calm ? null : (
               <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
                 {presentation.ownerLabel}
               </Chip>
@@ -298,7 +316,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             data-failure-ownership
             className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
           >
-            {waits ? CARRIES_ON_LATER : presentation.ownership}
+            {calm ?? presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
@@ -319,7 +337,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             </ul>
           ) : null}
 
-          {waits ? null : (
+          {calm ? null : (
             <FailureSteps
               actions={presentation.actions}
               note={presentation.providerNote}

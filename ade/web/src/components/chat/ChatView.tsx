@@ -161,11 +161,12 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
+  LastFailureContext,
+  type LimitStands,
   LockedAccountContext,
   lastTurnFailure,
   limitCardModel,
   limitDismissed,
-  WaitingFailureContext,
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -1842,7 +1843,15 @@ export function ChatView({
     : null
   /** At its limit, but it carries on by itself: no failure, and no error. */
   const waitsForLimit = limitWait?.waits === true
-  const waitingFailure = waitsForLimit ? (lastFailure?.id ?? null) : null
+  let limitStands: LimitStands = 'holds'
+  if (waitsForLimit) limitStands = 'waits'
+  else if (limitWait?.isBack) limitStands = 'back'
+  else if (limitRecord?.trying) limitStands = 'past'
+  const lastFailureId = lastFailure?.id ?? null
+  const lastFailureStands = useMemo(
+    () => ({ id: lastFailureId, stands: limitStands }),
+    [lastFailureId, limitStands],
+  )
   const shownStatus = streamingIndicator
     ? 'working'
     : waitsForLimit
@@ -5039,7 +5048,7 @@ export function ChatView({
             <SideChatMarksContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
-                  <WaitingFailureContext.Provider value={waitingFailure}>
+                  <LastFailureContext.Provider value={lastFailureStands}>
                     <LockedAccountContext.Provider value={lockedAccount}>
                       <ReplyHarnessContext.Provider value={replyHarness}>
                         <BackgroundStoreContext.Provider
@@ -5152,7 +5161,7 @@ export function ChatView({
                         </BackgroundStoreContext.Provider>
                       </ReplyHarnessContext.Provider>
                     </LockedAccountContext.Provider>
-                  </WaitingFailureContext.Provider>
+                  </LastFailureContext.Provider>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
             </SideChatMarksContext.Provider>

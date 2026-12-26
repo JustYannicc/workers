@@ -322,6 +322,7 @@ it('a usage limit stands in the row with its buttons', async () => {
   const limit: LimitWaitEntry = {
     line: 'Usage limit reached. Carries on at 23:00',
     waits: true,
+    isBack: false,
     untilMs: 1,
     actions: [
       { action: 'dont-wait', label: "Don't wait" },

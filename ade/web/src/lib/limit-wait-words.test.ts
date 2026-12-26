@@ -68,6 +68,13 @@ describe('limitWaitWords', () => {
       'Try now',
     ])
     expect(says({ state: 'off' })).toEqual(['Usage limit reached', 'Try now'])
+    const isBack = (patch: Partial<LimitWait>) =>
+      limitWaitWords(wait(patch), style)?.isBack
+    expect(isBack({ state: 'off', resetsAtMs: now - 1 })).toBe(true)
+    expect(isBack({ state: 'off', resetsAtMs: tonight })).toBe(false)
+    expect(isBack({ state: 'off' })).toBe(false)
+    // It carries on by itself: that is what counts, not the time.
+    expect(isBack({ dueAtMs: now, resetsAtMs: now })).toBe(false)
   })
 
   it('offers no button that could not keep its promise', () => {

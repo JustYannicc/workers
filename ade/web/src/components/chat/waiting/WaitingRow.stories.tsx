@@ -131,6 +131,7 @@ export const NeedsYou: Story = {
 const limit: LimitWaitEntry = {
   line: 'Usage limit reached. Carries on at 23:00',
   waits: true,
+  isBack: false,
   untilMs: 1,
   actions: [
     { action: 'dont-wait', label: "Don't wait" },
@@ -155,6 +156,7 @@ export const AtItsLimitTomorrow: Story = {
         ...limit,
         line: 'Usage limit reached. Back tomorrow at 09:00',
         waits: false,
+        isBack: false,
         actions: [
           { action: 'carry-on', label: 'Carry on tomorrow 09:00' },
           { action: 'try-now', label: 'Try now' },

@@ -1,6 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { LockedAccountContext, WaitingFailureContext } from '@/lib/limit-card'
+import {
+  LastFailureContext,
+  type LimitStands,
+  LockedAccountContext,
+} from '@/lib/limit-card'
 import { rememberProviderList } from '@/lib/models-catalog'
 import type { SystemMessage } from '@/types/chat'
 import { Message } from './Message'
@@ -390,20 +394,46 @@ describe('SystemNotice · a Claude Code usage limit', () => {
   })
 
   it('is no failure that needs anybody while its chat carries on by itself', () => {
-    const waitingFor = (id: string) =>
-      renderToStaticMarkup(
-        <WaitingFailureContext.Provider value={id}>
-          <SystemNotice message={limit} />
-        </WaitingFailureContext.Provider>,
-      )
-    const calm = waitingFor(limit.id)
-    expect(calm).toContain('The chat carries on by itself')
-    expect(calm).not.toContain('Action needed')
-    expect(calm).not.toContain('Switch accounts')
-    expect(calm).not.toContain('text-alert')
-    // An older failure of the same chat stays what it was.
-    expect(waitingFor('another')).toBe(html(limit))
+    expectCalm(inChat(limit.id, 'waits'), 'The chat carries on by itself')
   })
+
+  it('asks for nothing any more once its limit is back, or behind the chat', () => {
+    expectCalm(inChat(limit.id, 'back'), 'The limit is back')
+    expectCalm(inChat(limit.id, 'past'), 'The chat has tried again since.')
+    // Answered since, or refused again: the later failure is the one that counts.
+    expectCalm(inChat(null, 'holds'), 'The chat has tried again since.')
+    expectCalm(
+      inChat('a later one', 'holds'),
+      'The chat has tried again since.',
+    )
+  })
+
+  it('asks for the person while its chat stands at it, and any other failure always does', () => {
+    expect(inChat(limit.id, 'holds')).toBe(html(limit))
+    const key: SystemMessage = {
+      ...limit,
+      failure: { summary: 'Invalid API key' },
+      technicalDetails: { code: 'router/provider_auth_expired' },
+    }
+    expect(inChat(null, 'holds', key)).toBe(html(key))
+  })
+
+  const inChat = (
+    id: string | null,
+    stands: LimitStands,
+    message: SystemMessage = limit,
+  ) =>
+    renderToStaticMarkup(
+      <LastFailureContext.Provider value={{ id, stands }}>
+        <SystemNotice message={message} />
+      </LastFailureContext.Provider>,
+    )
+  const expectCalm = (out: string, words: string) => {
+    expect(out).toContain(words)
+    expect(out).not.toContain('Action needed')
+    expect(out).not.toContain('Switch accounts')
+    expect(out).not.toContain('text-alert')
+  }
 
   const inLocked = (
     locked: 'side-chat' | 'sub-agent',

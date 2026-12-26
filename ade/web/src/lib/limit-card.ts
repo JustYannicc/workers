@@ -38,10 +38,20 @@ import type { Message, SystemMessage } from '@/types/chat'
 export const LockedAccountContext = createContext<LockedAccount>(null)
 
 /**
- * The failure row of a chat that carries on by itself when its limit is back:
- * nothing failed for good there, and nobody has to do anything.
+ * How a usage limit in the transcript stands by now. `holds`: the person has
+ * to do something; `waits`: the chat carries on by itself; `back`: it can go
+ * on; `past`: the chat has tried again since.
  */
-export const WaitingFailureContext = createContext<string | null>(null)
+export type LimitStands = 'holds' | 'waits' | 'back' | 'past'
+
+/**
+ * Set around a chat's transcript: the failure it ends with, if it does, and
+ * how that one stands. Every limit further up is past.
+ */
+export const LastFailureContext = createContext<{
+  id: string | null
+  stands: LimitStands
+} | null>(null)
 
 /** The last turn's failure: a `turn-failure` row with nothing but notices after it. */
 export function lastTurnFailure(
