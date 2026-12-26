@@ -407,8 +407,37 @@ impl std::io::Write for Log {
     }
 }
 
+/// Before any door opens. `tracing` caches for the whole process whether a log
+/// line is wanted and asks the thread that reaches it first; a parallel test
+/// with no subscriber of its own would switch the line off for the test that
+/// reads the log. A global subscriber that is always willing but does no work
+/// keeps every line wanted without the cost of a real sink, so it can't slow a
+/// timing-sensitive test. Setting it rebuilds the interest cache, undoing an
+/// earlier `never` from another test.
+fn logs_reach_tests() {
+    struct Always;
+    impl tracing::Subscriber for Always {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(Always);
+    });
+}
+
 #[tokio::test]
 async fn the_log_names_the_chat_and_never_the_key() {
+    logs_reach_tests();
     let log = Log::default();
     let to = log.clone();
     let subscriber = tracing_subscriber::fmt()

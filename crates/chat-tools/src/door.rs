@@ -27,7 +27,6 @@ use iii_connection_owner::{Answer, Connection, Process, is_owned_by_one_of};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
-use tracing::instrument::WithSubscriber;
 
 pub use self::listen::{LISTEN_FD, Listen};
 use crate::ChatTools;
@@ -100,7 +99,7 @@ impl Door {
             looks: Semaphore::new(LOOKS),
             refused: Mutex::default(),
         });
-        tokio::spawn(serve(inner.clone(), listener).with_current_subscriber());
+        tokio::spawn(serve(inner.clone(), listener));
         tracing::info!(port, "listening for the chats' agents");
         Ok(Self(inner))
     }
@@ -360,13 +359,10 @@ async fn serve(door: Arc<Inner>, listener: TcpListener) {
             continue;
         };
         let door = door.clone();
-        tokio::spawn(
-            async move {
-                connection(door, stream).await;
-                drop(slot);
-            }
-            .with_current_subscriber(),
-        );
+        tokio::spawn(async move {
+            connection(door, stream).await;
+            drop(slot);
+        });
     }
 }
 
