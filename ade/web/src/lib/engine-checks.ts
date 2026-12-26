@@ -128,13 +128,15 @@ async function inTurn(work: () => Promise<void>): Promise<void> {
 function readComputer(
   ref: NonNullable<SavedEngine['cloud']>,
 ): Promise<CloudComputer> {
+  const limit = new AbortController()
   return new Promise((resolve, reject) => {
-    const clock = setTimeout(
-      () => reject(new Error('late')),
-      ENGINE_CHECK_TIMEOUT_MS,
-    )
+    const clock = setTimeout(() => {
+      reject(new Error('late'))
+      // A request nobody waits for doesn't count against the next ones.
+      limit.abort()
+    }, ENGINE_CHECK_TIMEOUT_MS)
     cloud
-      .computer(ref.team, ref.computer)
+      .computer(ref.team, ref.computer, limit.signal)
       .then(resolve, reject)
       .finally(() => clearTimeout(clock))
   })

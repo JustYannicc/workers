@@ -331,4 +331,50 @@ describe('CloudPanel', () => {
     ).toEqual(['Small2 GiB', 'Medium4 GiB', 'Large6 GiB'])
     expect(host.querySelector('[role="alert"]')).toBeNull()
   })
+
+  it('shows a new computer the browser could not save, and makes no second one', async () => {
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: true,
+        teams: [{ id: 't1', name: 'Ada', personal: true }],
+        team_id: 't1',
+      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+      'POST /cloud/teams/t1/computers': () => ({
+        id: 'c1',
+        name: 'ada-dev',
+        url: 'https://ada-dev.iii.cloud',
+        engine_url: 'wss://ada-dev.iii.cloud/_iii/ws',
+        state: 'running',
+      }),
+    }
+    const onDone = vi.fn()
+    render(<CloudPanel onDone={onDone} />)
+    await settle()
+    click(button('New computer'))
+    await settle()
+    type(host.querySelector('input') as HTMLInputElement, 'ada-dev')
+    pinRawStores(
+      {
+        getItem: () => null,
+        setItem: () => {
+          throw new DOMException('full', 'QuotaExceededError')
+        },
+      } as unknown as Storage,
+      sessionStorage,
+    )
+    click(button('Create and open'))
+    await settle()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(switchEngine).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Not saved')
+    expect(host.textContent).toContain('ada-dev')
+    expect(() => button('Create and open')).toThrow()
+    pinRawStores(localStorage, sessionStorage)
+    click(button('Open'))
+    expect(switchEngine).toHaveBeenCalledTimes(1)
+    expect(
+      calls.filter((c) => c === 'POST /cloud/teams/t1/computers'),
+    ).toHaveLength(1)
+  })
 })

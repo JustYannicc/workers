@@ -246,6 +246,62 @@ describe('switching engines', () => {
     expect(loadSavedEngines()[0].url).toBe('ws://10.0.0.9:1')
   })
 
+  it.each([
+    ['switched off', { off: true }, /switched off/],
+    ['given another namespace', { namespace: 'other' }, /changed/],
+  ])('goes to none that was %s during the check', async (_, change, says) => {
+    __setReloadForTests(vi.fn())
+    upsertSavedEngine(engine)
+    __setEngineCheckDepsForTests({
+      register: (url, options) => {
+        upsertSavedEngine({ ...engine, ...change })
+        return fakeRegister({ socket: 'open', list: { workers: [] } })(
+          url,
+          options,
+        )
+      },
+    })
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    await switchEngine(target)
+    const state = getSwitchState()
+    expect(state.phase === 'failed' && state.message).toMatch(says)
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    // The other tab's change stands.
+    expect(loadSavedEngines()[0]).toMatchObject(change)
+  })
+
+  it('takes the choice back when the engine changes right before the reload', async () => {
+    vi.useFakeTimers()
+    const reload = vi.fn()
+    __setReloadForTests(reload)
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+    })
+    upsertSavedEngine(engine)
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    await switchEngine(target)
+    expect(getSwitchState().phase).toBe('connected')
+    upsertSavedEngine({ ...engine, url: 'ws://127.0.0.1:1' })
+    vi.advanceTimersByTime(ENGINE_SWITCH_SETTLE_MS)
+    expect(reload).not.toHaveBeenCalled()
+    expect(getSwitchState().phase).toBe('failed')
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+  })
+
+  it('remembers what was to be removed when the way home fails', async () => {
+    __setReloadForTests(vi.fn())
+    __setEngineCheckDepsForTests({ register: fakeRegister({ socket: 'fail' }) })
+    upsertSavedEngine(engine)
+    await switchEngine(engineChoices()[0], { removing: engine.id })
+    expect(getSwitchState()).toMatchObject({
+      phase: 'failed',
+      removing: engine.id,
+    })
+    expect(loadSavedEngines()).toHaveLength(1)
+  })
+
   it('stays on the current engine when the target does not answer', async () => {
     const reload = vi.fn()
     __setReloadForTests(reload)

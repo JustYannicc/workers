@@ -22,6 +22,7 @@ import {
   computerSettling,
 } from './cloud'
 import { markComputerGone } from './cloud-gone'
+import { editedElsewhere } from './edit-engine'
 import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
 import {
   type EngineChoice,
@@ -262,6 +263,8 @@ export type SwitchState =
       startable?: boolean
       /** Its iii Cloud computer was deleted: the overlay offers to remove it. */
       gone?: boolean
+      /** The engine this switch was to take out of the list. */
+      removing?: string
     }
 
 let state: SwitchState = { phase: 'idle' }
@@ -442,6 +445,25 @@ async function computerReady(
 }
 
 /**
+ * Why the saved engine `id` is no longer the one `checked`: another tab
+ * removed it, switched it off, or gave it another address, token or
+ * namespace. `null` while it is.
+ */
+function changedMeanwhile(
+  id: string,
+  checked: SavedEngine | undefined,
+): string | null {
+  const now = loadSavedEngines().find((e) => e.id === id)
+  if (!now || !checked) return 'This engine was removed in another tab.'
+  if (now.off) {
+    return `${now.name} is switched off. Switch it on in Settings › Engines.`
+  }
+  return editedElsewhere(checked, now)
+    ? 'This engine was changed in another tab. Try again.'
+    : null
+}
+
+/**
  * Move this tab onto `target`: check it, then save the choice and reload.
  * A failed check leaves this tab where it is and says why. An iii Cloud
  * computer must be running first; `start` starts a stopped one. `removing`
@@ -461,17 +483,24 @@ export async function switchEngine(
   }
   const mine = ++operation
   const live = () => operation === mine
+  /** "Try again" goes on with what was asked, a removal too. */
+  const fail = (message: string) =>
+    set({
+      phase: 'failed',
+      target,
+      message,
+      ...(removing ? { removing } : {}),
+    })
   set({ phase: start ? 'starting' : 'checking', target })
   const saved: SavedEngine | undefined = target.home
     ? undefined
     : loadSavedEngines().find((e) => e.id === target.id)
-  if (!target.home && !saved) {
-    set({
-      phase: 'failed',
-      target,
-      message: 'This engine was removed in another tab.',
-    })
-    return
+  if (!target.home) {
+    const problem = changedMeanwhile(target.id, saved)
+    if (problem) {
+      fail(problem)
+      return
+    }
   }
   if (saved?.cloud) {
     const blocked = await computerReady(target, saved.cloud, start, live)
@@ -485,40 +514,32 @@ export async function switchEngine(
   const result = await checkEngine(saved ?? HOME_ENGINE_ID)
   if (!live() || getSwitchState().phase !== 'checking') return
   if (!result.ok) {
-    set({ phase: 'failed', target, message: result.message })
+    fail(result.message)
     return
   }
-  // Found now and not pinned: remember where its project runs.
-  // The newest entry: another tab may have changed it during the check.
-  const now = saved && loadSavedEngines().find((e) => e.id === saved.id)
-  if (saved && !now) {
-    set({
-      phase: 'failed',
-      target,
-      message: 'This engine was removed in another tab.',
-    })
-    return
-  }
-  if (now && (now.url !== saved?.url || now.token !== saved.token)) {
-    // What was checked isn't what the page would load.
-    set({
-      phase: 'failed',
-      target,
-      message: 'This engine was changed in another tab. Try again.',
-    })
-    return
-  }
-  if (now && !now.namespace && result.namespace) {
-    upsertSavedEngine({ ...now, namespace: result.namespace })
+  /** The entry that was checked: the page loads this one or none. */
+  let approved = saved
+  if (saved) {
+    const problem = changedMeanwhile(saved.id, saved)
+    if (problem) {
+      fail(problem)
+      return
+    }
+    // Found now and not pinned: remember where its project runs.
+    if (!saved.namespace && result.namespace) {
+      const { namespace } = result
+      // On the newest entry: its name or icon may have changed.
+      const now = loadSavedEngines().find((e) => e.id === saved.id) ?? saved
+      if (upsertSavedEngine({ ...now, namespace })) {
+        approved = { ...saved, namespace }
+      }
+    }
   }
   const previous = bootEngineId()
   if (!setActiveEngine(target.id)) {
-    set({
-      phase: 'failed',
-      target,
-      message:
-        'This browser wouldn’t save the choice (private mode or full storage), so a reload would stay here.',
-    })
+    fail(
+      'This browser wouldn’t save the choice (private mode or full storage), so a reload would stay here.',
+    )
     return
   }
   const dropped = removing
@@ -527,7 +548,7 @@ export async function switchEngine(
   if (dropped) {
     if (!removeSavedEngine(dropped.id)) {
       setActiveEngine(previous)
-      set({ phase: 'failed', target, message: NOT_SAVED })
+      fail(NOT_SAVED)
       return
     }
     // Its keys go on the next load, once this page stops writing them.
@@ -542,6 +563,13 @@ export async function switchEngine(
   set({ phase: 'connected', target })
   setTimeout(() => {
     if (!live()) return
+    const problem = approved && changedMeanwhile(approved.id, approved)
+    if (problem) {
+      undoConnected?.()
+      undoConnected = null
+      fail(problem)
+      return
+    }
     reloadPage()
     // Still here a while later: the reload was refused or is stuck.
     setTimeout(() => {

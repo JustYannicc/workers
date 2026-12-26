@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
@@ -55,9 +55,13 @@ export function RemoveEngineDialog({
   const [allowed, setAllowed] = useState<Allowed>(NOTHING)
   const [action, setAction] = useState<CloudRemoval>('none')
 
+  /** What iii Cloud has done already, when the list then refused the change. */
+  const done = useRef<CloudRemoval>('none')
+
   useEffect(() => {
     setAllowed(NOTHING)
     setAction('none')
+    done.current = 'none'
     if (!ref) return
     let live = true
     void cloud.computer(ref.team, ref.computer).then(
@@ -132,6 +136,11 @@ export function RemoveEngineDialog({
           return Promise.reject(new Error(NOT_SAVED))
         }
         return (async () => {
+          // Done there already, and only the list was left to change.
+          if (done.current === action) {
+            if (!onRemoved(engine)) throw new Error(NOT_SAVED)
+            return
+          }
           try {
             if (action === 'delete') await cloud.remove(ref.team, ref.computer)
             else await cloud.power(ref.team, ref.computer, 'stop')
@@ -145,7 +154,12 @@ export function RemoveEngineDialog({
               )
             }
           }
-          if (!onRemoved(engine)) throw new Error(NOT_SAVED)
+          done.current = action
+          if (!onRemoved(engine)) {
+            throw new Error(
+              `iii Cloud ${action === 'delete' ? 'deleted' : 'stopped'} it, but it is still in the list. ${NOT_SAVED}`,
+            )
+          }
         })()
       }}
     />
