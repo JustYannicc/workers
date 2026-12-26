@@ -1,5 +1,5 @@
 /**
- * "Remove project" on a clone that failed or was stopped.
+ * "Remove project" on a clone that failed, was stopped or is not heard of.
  *
  * Taken from T3 Code (apps/web/src/hooks/useRemoveClonedProject.ts at
  * 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.

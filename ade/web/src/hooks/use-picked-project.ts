@@ -87,7 +87,7 @@ export function usePickedProject({
       dir: picked.dir,
       headline: `The project “${picked.place.name}” was deleted.`,
       detail: cloning.current
-        ? 'What you wrote is still here. Its folder was never made, so choose another project or folder.'
+        ? 'What you wrote is still here. Its folder may not be there, so choose another project or folder.'
         : `This chat keeps the folder ${tildePath(picked.dir)} and what you wrote.`,
     })
   }, [picked, left, deleted, chat, projectId, projects, onMoveToProject])

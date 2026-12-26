@@ -127,6 +127,16 @@ describe('a service', () => {
     expect(name('git@ssh-git.acme.test:a/web.git')).toBe('a/web')
     expect(name('git@github.com:a/web.git')).toBeNull()
     expect(name('a/web')).toBe('a/web')
+    // A group can have a dot, and groups below it.
+    expect(name('acme.io/platform/web')).toBe('acme.io/platform/web')
+    expect(name('git.acme.test/a/web')).toBe('a/web')
+    expect(name('github.com/acme/web')).toBeNull()
+    expect(name('https://www.git.acme.test/a/web')).toBe('a/web')
+    expect(
+      repositoryNameIn('gitlab', 'https://www.acme.test/a/web', [
+        'www.acme.test',
+      ]),
+    ).toBe('a/web')
   })
 
   it.each([

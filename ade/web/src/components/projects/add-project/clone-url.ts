@@ -140,6 +140,10 @@ export function withoutPastedLogin(
   return hasLoginLeft(url) ? null : { url, loginRemoved }
 }
 
+/** A host as it is compared: the web and SSH can have a word in front. */
+const plainHost = (host: string) =>
+  host.toLowerCase().replace(/^(?:www|(?:alt)?ssh)\./, '')
+
 /** Whose repositories are at the hosts everybody uses. */
 const PUBLIC_HOSTS: Record<string, readonly string[]> = {
   'github.com': ['github'],
@@ -178,15 +182,24 @@ export function repositoryNameIn(
   const cleaned = withoutPastedLogin(input)
   if (cleaned === null) return null
   const { url } = cleaned
-  const [, host, path] =
+  const known = hosts.map(plainHost)
+  const [, givenHost, path] =
     /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(url) ??
     /^(?:[^@/\s]+@)?([^:/\s]+\.[^:/\s]+):(?!\/\/)(.+)$/.exec(url) ??
     /^([^/\s]+\.[^/\s]+)\/([^/\s]+\/.+)$/.exec(url) ??
     []
-  if (!host) return /[:@]/.test(url) ? null : url
-  const plainHost = host.toLowerCase().replace(/^(?:www|(?:alt)?ssh)\./, '')
+  if (!givenHost) return /[:@]/.test(url) ? null : url
+  const host = plainHost(givenHost)
   const onTheWeb = !/^ssh:|^[^/]+@|^[^/]+:(?!\/\/)/i.test(url)
-  if (!isHostOf(source, plainHost, hosts, onTheWeb)) return null
+  if (!isHostOf(source, host, known, onTheWeb)) {
+    // `acme.io/platform/web` can be a group with a dot and one below it.
+    const isPath =
+      source === 'gitlab' &&
+      known.length > 0 &&
+      !/[:@]/.test(url) &&
+      !Object.hasOwn(PUBLIC_HOSTS, host)
+    return isPath ? url : null
+  }
   const name = path
     .split(/[?#]/, 1)[0]
     .split('/')

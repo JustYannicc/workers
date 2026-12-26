@@ -43,7 +43,8 @@ interface TrackedToast {
   readonly toastId: string | null
   readonly renderedKey: string
   readonly phase: Phase
-  readonly startedAt: number
+  /** `null`: so far only the harness spoke of it, which doesn't know when. */
+  readonly startedAt: number | null
 }
 
 export async function runCloneAction(
@@ -117,12 +118,14 @@ export function ProjectCloneToastCoordinator({
       const { id, name } = project
       const phase = projectClonePhase(clone)
       const viewing = isViewingProjectClone(id)
-      const tracked = toasts.current.get(id)
+      let tracked = toasts.current.get(id)
       // Without a revision nobody but the harness speaks of it: no new attempt.
       const startedAt =
-        clone.revision > 0
-          ? clone.started_at
-          : (tracked?.startedAt ?? clone.started_at)
+        clone.revision > 0 ? clone.started_at : (tracked?.startedAt ?? null)
+      if (tracked?.startedAt === null) {
+        tracked = { ...tracked, startedAt }
+        toasts.current.set(id, tracked)
+      }
       const rendered = { phase, startedAt, renderedKey: '' }
       if (viewing) silenceProjectCloneToasts(id)
       if (
@@ -143,9 +146,10 @@ export function ProjectCloneToastCoordinator({
             : projectCloneError(clone)
       const renderedKey = `${phase}:${name}:${description}`
       const sameAttempt = tracked?.startedAt === startedAt
-      if (sameAttempt && tracked.renderedKey === renderedKey) return
+      if (sameAttempt && tracked?.renderedKey === renderedKey) return
       // One that was closed comes back only for a failure.
       if (
+        tracked &&
         sameAttempt &&
         tracked.toastId === null &&
         tracked.renderedKey !== '' &&
