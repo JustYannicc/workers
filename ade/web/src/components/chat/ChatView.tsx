@@ -4969,7 +4969,9 @@ export function ChatView({
 
   // It speaks of the mode that shows, so not while none does.
   const permissionModePanel =
-    approvalSettings.loaded && approvalSettings.modeNotice ? (
+    approvalSettings.loaded &&
+    !permissionNote &&
+    approvalSettings.modeNotice ? (
       <PermissionModeNotice
         notice={approvalSettings.modeNotice}
         onDismiss={approvalSettings.dismissModeNotice}
