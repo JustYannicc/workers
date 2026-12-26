@@ -2,7 +2,7 @@
 // A service gives patches, and `ui/FileDiff` compares two whole files. So this
 // uses the same library's `CodeView`, which draws only the lines near the view.
 import { useDiffPrefs } from '@iii-workers/editor-prefs'
-import type { FileDiffMetadata } from '@pierre/diffs'
+import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Button } from '@/components/shadcn/button'
@@ -16,6 +16,8 @@ import type {
   FilesAnswer,
   ItemAnswer,
 } from '../../types'
+import { findAction } from '../allowed-actions'
+import { wayToComment } from './actions'
 import { CodeToolbar } from './CodeToolbar'
 import { CodeUnavailable } from './CodeUnavailable'
 import { CommitMenu, commitsOf } from './CommitMenu'
@@ -24,13 +26,18 @@ import { DiffView, type DiffViewHandle } from './DiffView'
 import { FileTree } from './FileTree'
 import { NO_FOLDS, withFold } from './folds'
 import { LostThreads } from './LostThreads'
-import { oldTextOf } from './lines'
+import { oldTextOf, onOf } from './lines'
+import { ReviewBar } from './ReviewBar'
+import {
+  changeDrafts,
+  draftsKey,
+  NO_DRAFTS,
+  type ReadDiff,
+  useDrafts,
+} from './review-drafts'
 import { useCodeFiles } from './use-code-files'
 import { useCodeItems } from './use-code-items'
-
-/** Ticked on the service, and not changed since. */
-const isViewed = ({ viewed, changed_since }: ChangedFile) =>
-  viewed === true && !changed_since
+import { useTicks } from './use-ticks'
 
 /** Below this the tree would leave no room for the code. */
 const TREE_MIN_WIDTH = 860
@@ -54,6 +61,7 @@ export function FilesTab({
 }) {
   const { item } = answer
   const head = item.branch?.head_sha
+  const drafts = draftsKey(worker, item.id)
   const [prefs] = useDiffPrefs()
   const [placeRef, narrow] = useContainerNarrow(TREE_MIN_WIDTH)
   const [treeOpen, setTreeOpen] = useState(true)
@@ -68,16 +76,22 @@ export function FilesTab({
   // One that a force-push took away counts as all of them.
   const commit = commits.find(({ sha }) => sha === chosen)
 
+  const { isViewed, hasChanged, tick } = useTicks(worker, item.id, setNotice)
   const code = useCodeFiles(worker, item.id, head, commit?.sha, visible)
-  const { query, files, problem, first, said, large, load } = code
+  const { query, files, problem, first, whole, said, large, load } = code
+  const read: ReadDiff = whole ?? { head_sha: head ?? '' }
+  const written = useDrafts(drafts)
   const hideWhitespace = whitespace ?? prefs.diffIgnoreWhitespace
-  const { items, lost } = useCodeItems({
+  const { items, lost, writingIsLost, again } = useCodeItems({
     files,
     large,
     threads: said.threads,
+    drafts: commit ? NO_DRAFTS : written,
+    read,
     folds,
     hideWhitespace,
     isViewed,
+    hasChanged,
   })
 
   const commitMenu = (
@@ -128,6 +142,9 @@ export function FilesTab({
       </div>
     )
 
+  const way = wayToComment(answer.can)
+  // Its lines have other numbers than those of the whole change.
+  const canComment = way !== null && !way.action.blocked && !commit
   const fold = (path: string, folded: boolean) =>
     setFolds((now) => withFold(now, path, folded))
   const select = (path: string) => {
@@ -140,8 +157,28 @@ export function FilesTab({
   }
   const context: Code = {
     answer,
+    drafts,
+    read,
+    again,
+    canComment: canComment && !written.writing,
     fold,
+    tick: (file, viewed) => {
+      setNotice(null)
+      // Folds with the tick, unless everything was folded or unfolded.
+      setFolds((now) => {
+        const own = new Map(now.own)
+        own.delete(file.path)
+        return now.all === null
+          ? { ...now, own }
+          : withFold(now, file.path, viewed)
+      })
+      tick(file, viewed)
+    },
     load,
+    choose: (path) => {
+      flushSync(() => fold(path, false))
+      view.current?.choose(path)
+    },
     next: {
       more: query.hasNextPage,
       loading: query.isFetchingNextPage,
@@ -151,6 +188,20 @@ export function FilesTab({
     },
   }
 
+  const comment = (path: string, range: SelectedLineRange) => {
+    const file = items.find(({ id }) => id === path)?.file
+    const found = file && onOf(file, range, first)
+    setNotice(
+      found
+        ? null
+        : 'A comment goes on lines of one changed part, not around it.',
+    )
+    if (found)
+      changeDrafts(drafts, (now) => ({
+        ...now,
+        writing: { ...found, body: '' },
+      }))
+  }
   const loadLines = async (diff: FileDiffMetadata) => {
     try {
       const { kind, text } = await callWorker<FileAnswer>(worker, 'file', {
@@ -181,7 +232,7 @@ export function FilesTab({
   }
   // Not when only the next part failed: that is said at the end.
   const isOldCode = problem !== null && !query.isFetchNextPageError
-  const hasTicks = files.some(({ viewed }) => viewed != null)
+  const hasTicks = files.some((file) => findAction(file.can, 'view_file'))
   const allFolded = items.every(({ collapsed }) => collapsed)
   return (
     <CodeContext value={context}>
@@ -231,6 +282,8 @@ export function FilesTab({
             ref={view}
             items={items}
             wrap={wrap}
+            canComment={context.canComment}
+            onComment={comment}
             onInView={setInView}
             loadLines={commit ? null : loadLines}
           />
@@ -240,6 +293,10 @@ export function FilesTab({
             </div>
           ) : null}
         </div>
+        <ReviewBar
+          way={way}
+          writingIsLost={writingIsLost || (!!commit && !!written.writing)}
+        />
       </div>
     </CodeContext>
   )
