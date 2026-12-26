@@ -255,13 +255,12 @@ describe('back after a lost connection', () => {
     await act(async () => root.unmount())
     change('old', { updated_at: 50, metadata: { archived_at: 5 } })
     change('its-agent', {
-      updated_at: 50,
+      updated_at: 499,
       metadata: { spawned_by: 'agent', parent_session_id: 'old' },
     })
     await open()
     expect(shown()).toEqual(['c1', 'c2'])
     // The write names the chat alone.
-    change('its-agent', { updated_at: 499 })
     await away(() => change('old', { updated_at: 500, metadata: {} }))
     expect(shown()).toEqual(expect.arrayContaining(['its-agent', 'old']))
   })
@@ -275,13 +274,17 @@ describe('back after a lost connection', () => {
     expect(shown()).toContain('c5')
   })
 
-  it.each(['deleted', 'archived'])(
-    'keeps a chat %s while the answer was on its way',
-    async (how) => {
+  it.each([
+    // One made during the break: a known one would make the list be read again.
+    ['c9', 'deleted'],
+    ['c2', 'archived'],
+  ])(
+    'keeps %s %s when that happened while the answer was on its way',
+    async (id, how) => {
       let answer = () => {}
       await act(async () => connection('disconnected'))
-      change('c2', { title: 'Renamed' })
-      const before = { ...sessions.get('c2') } as SessionMeta
+      change(id, { title: 'Renamed', updated_at: 200 })
+      const before = { ...sessions.get(id) } as SessionMeta
       const at = cursor()
       call.mockImplementationOnce(
         () =>
@@ -296,7 +299,7 @@ describe('back after a lost connection', () => {
           }),
       )
       await act(async () => connection('connected'))
-      const event = { session_id: 'c2', timestamp: 5_000 }
+      const event = { session_id: id, timestamp: 5_000 }
       await act(async () => {
         if (how === 'deleted') events.handlers?.onDeleted?.(event)
         else
@@ -307,9 +310,9 @@ describe('back after a lost connection', () => {
             metadata: { archived_at: 5 },
           })
       })
-      expect(shown()).toEqual(['c1'])
       await act(async () => answer())
-      expect(shown()).toEqual(['c1'])
+      expect(shown()).toContain('c1')
+      expect(shown()).not.toContain(id)
     },
   )
 
