@@ -43,9 +43,10 @@ configuration entry (`providers.opencode_go.api_key`, default endpoint
   `context_length_exceeded` → `context_overflow`, 5xx/network → `transient`,
   other 4xx → `permanent`. No transport retries here — the router owns
   retry policy.
-- **Model metadata:** discovery fetches the live id list from `GET /v1/models`
-  (the API carries no capability data) and enriches each id from a hardcoded
-  curated table (`src/curated.rs`) covering the maintainer's OpenCode Go
+- **Model metadata:** `GET /v1/models` lists each model with its name, limits,
+  effort levels and what it takes; embeddings and classifiers are left out.
+  Where a row leaves something open, a curated table fills it
+  (`src/curated.rs`), covering the maintainer's OpenCode Go
   subscription catalog — the 24 `opencode-go` entries on
   [models.dev](https://models.dev) (fetched 2026-08-03) plus `hy3-preview`,
   which models.dev does not list and which keeps conservative defaults —

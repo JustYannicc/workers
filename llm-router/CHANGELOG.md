@@ -4,6 +4,16 @@
 
 ### Added
 
+- **New models show while the router runs.** Every provider that lists its
+  models is asked again every 15 minutes (`settings.models_refresh_s`, `0` for
+  never). One that cannot be reached keeps the list it has, and one that loses
+  all its models at once is asked again every minute, five times. Update
+  `provider-github-copilot` too: an older one probes all its models on that
+  timer once a day, and a probe can cost a premium request.
+- **For provider workers:** `provider_scaffold::listed` reads what a row of a
+  vendor's list says about a model (name, limits, effort levels and their
+  default, what it takes), and `provider_scaffold::effort` holds a request's
+  effort against it.
 - **What can be chosen for a model, as one list.** A row of
   `router::models::list` carries `option_descriptors`: the effort, the speed
   and whatever comes later, each a choice or a switch with its label and

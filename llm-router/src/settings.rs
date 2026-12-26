@@ -26,7 +26,14 @@ pub struct RouterSettings {
     pub output_token_max: Option<u64>,
     /// Where the model file is downloaded from; `None` downloads nothing.
     pub model_manifest_url: Option<String>,
+    /// How often each provider is asked for its models again, in seconds;
+    /// zero never does.
+    pub models_refresh_s: u64,
 }
+
+/// Fifteen minutes: soon enough for a new model, rare enough for a provider
+/// whose list takes hundreds of requests (OpenRouter's speeds).
+pub const MODELS_REFRESH_S: u64 = 15 * 60;
 
 /// The file in this repository, so a new model needs an edit there and no release.
 pub const MODEL_MANIFEST_URL: &str =
@@ -42,6 +49,7 @@ impl Default for RouterSettings {
             retry_max: 2,
             output_token_max: None,
             model_manifest_url: Some(MODEL_MANIFEST_URL.to_string()),
+            models_refresh_s: MODELS_REFRESH_S,
         }
     }
 }
@@ -99,6 +107,7 @@ pub fn parse_settings(entry_value: &Value) -> RouterSettings {
         if let Some(url) = s.get("model_manifest_url").and_then(Value::as_str) {
             out.model_manifest_url = Some(url.trim().to_string()).filter(|url| !url.is_empty());
         }
+        out.models_refresh_s = pos_u64(s.get("models_refresh_s"), out.models_refresh_s);
     }
     out
 }

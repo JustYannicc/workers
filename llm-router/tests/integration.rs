@@ -2137,6 +2137,77 @@ async fn serve_file(body: String) -> (String, tokio::task::JoinHandle<()>) {
     (url, task)
 }
 
+/// A provider nobody here knows adds a model, and a level nobody knows, to its
+/// list: both show while the router runs, with no refresh asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_provider_adds_shows_while_the_router_runs() {
+    let engine = engine_or_skip!();
+    let host = register_worker(&engine.url, test_init_options());
+    let setting = json!({ "id": "llm-router", "value": { "settings": { "models_refresh_s": 1 } } });
+    let router = register_router(host.clone()).await.expect("router boots");
+    call(&host, "configuration::set", setting)
+        .await
+        .expect("setting saved");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while llm_router::config::state::snapshot(&router.config)
+        .settings()
+        .models_refresh_s
+        != 1
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the setting never reached the router"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let vendor = register_worker(&engine.url, test_init_options());
+    let row = |id: &str, efforts: Value| json!({ "id": id, "provider": "made-up", "context_window": 1000, "max_output_tokens": 100, "reasoning_efforts": efforts });
+    let first = json!([row("one", json!([{ "effort": "low" }]))]);
+    let listed = Arc::new(std::sync::Mutex::new(first.clone()));
+    let token = Arc::new(std::sync::Mutex::new(Value::Null));
+    let (iii, rows, held) = (vendor.clone(), listed.clone(), token.clone());
+    vendor.register_function(
+        "provider::made-up::refresh_models",
+        RegisterFunction::new_async(move |_: Value| {
+            let iii = iii.clone();
+            let models = rows.lock().unwrap().clone();
+            let token = held.lock().unwrap().clone();
+            async move {
+                let slice = json!({ "provider": "made-up", "token": token, "models": models });
+                call(&iii, "router::models::reconcile", slice).await
+            }
+        }),
+    );
+    let declaration = json!({ "id": "made-up", "supports_model_listing": true, "models": first });
+    let answer = call(&vendor, "router::provider::register", declaration)
+        .await
+        .expect("provider registers");
+    *token.lock().unwrap() = answer["registration_token"].clone();
+    llm_router::catalog::ask_again::spawn(host.clone(), &router);
+
+    let levels = json!([{ "effort": "low" }, { "effort": "warp", "description": "Goes on by itself", "default": true }]);
+    *listed.lock().unwrap() = json!([row("one", levels.clone()), row("two", levels)]);
+    let get = json!({ "provider": "made-up", "id": "two" });
+    let shows = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"] == "warp";
+    call_until(&host, "router::models::get", get, shows).await;
+    let all = call(
+        &host,
+        "router::models::list",
+        json!({ "provider": "made-up" }),
+    )
+    .await
+    .unwrap();
+    for model in all["models"].as_array().unwrap() {
+        let choice = &model["option_descriptors"][0]["options"][1];
+        let want = json!({ "id": "warp", "label": "Warp", "description": "Goes on by itself", "isDefault": true });
+        assert_eq!(*choice, want, "{all}");
+    }
+
+    vendor.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
 /// A model this build has never heard of gets its efforts from the downloaded
 /// file alone, observers hear of it, and the next start has it while offline.
 #[tokio::test(flavor = "multi_thread")]

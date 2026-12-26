@@ -157,7 +157,7 @@ pub async fn declare_with_backoff(iii: IIIClient) {
 /// next refresh.
 pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client, cache: BearerCache) {
     declare_with_backoff(iii.clone()).await;
-    match refresh_models(&iii, &http, &cache).await {
+    match refresh_models(&iii, &http, &cache, false).await {
         Ok(0) => println!(
             "[provider-github-copilot] catalog empty — sign in via provider::github-copilot::login::start"
         ),
@@ -229,7 +229,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                     let resp = out.await?;
                     if resp.status == crate::login::LoginStatus::Ok {
                         tokio::spawn(async move {
-                            match refresh_models(&iii, &http, &cache).await {
+                            match refresh_models(&iii, &http, &cache, false).await {
                                 Ok(count) => println!(
                                     "[provider-github-copilot] signed in; catalog refreshed: {count} models"
                                 ),

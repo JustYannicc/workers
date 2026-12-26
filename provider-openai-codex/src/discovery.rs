@@ -69,6 +69,9 @@ struct CodexModel {
     max_output_tokens: Option<u64>,
     #[serde(default)]
     supported_reasoning_levels: Vec<ReasoningLevel>,
+    /// The level the model runs at when a request names none.
+    #[serde(default)]
+    default_reasoning_level: Option<String>,
     #[serde(default)]
     input_modalities: Vec<String>,
     /// Faster tiers the account can request per model, e.g.
@@ -185,7 +188,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                     .map(|level| ReasoningEffort {
                         effort: level.effort.clone(),
                         description: level.description.clone(),
-                        default: false,
+                        default: model.default_reasoning_level.as_ref() == Some(&level.effort),
                     })
                     .collect()
             });
@@ -413,6 +416,7 @@ mod tests {
                 effort: "xhigh".into(),
                 description: Some("Extra high reasoning depth".into()),
             }],
+            default_reasoning_level: None,
             input_modalities: vec!["text".into(), "image".into()],
             service_tiers: vec![],
         }
@@ -511,15 +515,24 @@ mod tests {
                 description: None,
             })
             .collect();
+        terra.default_reasoning_level = Some("warp".into());
         let models = map_models(vec![terra]);
-        let efforts: Vec<&str> = models[0]
+        let efforts: Vec<(&str, bool)> = models[0]
             .reasoning_efforts
             .as_deref()
             .unwrap()
             .iter()
-            .map(|effort| effort.effort.as_str())
+            .map(|effort| (effort.effort.as_str(), effort.default))
             .collect();
-        assert_eq!(efforts, vec!["low", "warp", "xhigh", "max"]);
+        assert_eq!(
+            efforts,
+            [
+                ("low", false),
+                ("warp", true),
+                ("xhigh", false),
+                ("max", false)
+            ]
+        );
         assert_eq!(models[0].supports_xhigh, Some(true));
     }
 

@@ -6,7 +6,7 @@ mod support;
 
 use acp_client::options::SCOPE;
 use serde_json::{Value, json};
-use support::{Started, boot, boot_with, fast_run};
+use support::{Started, boot, boot_with, boot_with_options, eventually, fast_run};
 
 const MODELS: &str = "acp-fake::harness::models";
 const SET: &str = "acp-fake::harness::options::set";
@@ -171,6 +171,51 @@ async fn an_unknown_option_is_told_once_and_a_wrong_value_fails_the_turn() {
     }
     assert_eq!(prompts(), 2);
     assert!(sets(&s).is_empty());
+}
+
+// Prevents: a model or an effort the agent got since its probe showing only
+// after a chat ran in it, and a failed look taking a working agent away.
+#[tokio::test]
+async fn what_the_agent_gets_meanwhile_shows_without_a_chat() {
+    let mut script = script();
+    script["delete"] = json!(true);
+    let options = acp_client::manager::ManagerOptions {
+        lists_fresh: Some(std::time::Duration::ZERO),
+        ..support::options(fast_run(), None)
+    };
+    let s = boot_with_options(script.clone(), json!({}), json!({}), options).await;
+    let old = script["answers"]["session/new"]["result"]["configOptions"].clone();
+    let mut new = options_with_a_new_model(&old);
+    new[1] = select("level", "thought_level", "low", &["low", "warp"]);
+    script["answers"]["session/new"]["result"]["configOptions"] = new;
+    s.agent.rewrite(script);
+    let shows = || async {
+        let models = s.host.invoke(MODELS, json!({})).await.unwrap();
+        let rows = models["models"].as_array().unwrap();
+        let novel = rows.iter().any(|row| row["id"] == "novel");
+        let warp = |row: &Value| row["reasoning_efforts"][1]["effort"] == "warp";
+        novel && rows.iter().all(warp)
+    };
+    eventually("the new model and level show", shows).await;
+
+    // It fails now: what is known stays, and the agent stays ready.
+    let broken = json!({"error": {"code": -32603, "message": "broken"}});
+    s.agent
+        .rewrite(json!({"delete": true, "answers": {"initialize": broken}}));
+    let looks = s.log().len();
+    assert!(shows().await);
+    eventually("it was asked again", || async { s.log().len() > looks }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let cache = s.manager.cache("fake").await.unwrap();
+    assert_eq!(cache.status, acp_client::cache::ProbeStatus::Ready);
+    assert!(shows().await);
+}
+
+/// `options` with the model `novel` beside the others.
+fn options_with_a_new_model(options: &Value) -> Value {
+    let mut options = options.clone();
+    options[0] = select("model", "model", "big", &["big", "small", "novel"]);
+    options
 }
 
 // `warp` is a level nobody knows: it is sent because the model lists it.
