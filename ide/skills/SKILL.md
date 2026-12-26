@@ -122,9 +122,6 @@ agents, pair with the `skills` worker.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.
-- Before you start a second dev server, see in `shell::servers::list` whether one
-  runs already. When `shell::servers::stop-own` refuses one as not yours, ask the
-  person, who can stop it in the console.
 - `shell::config-status` *(operator/automation only — not agent-callable)*:
   report the last hot-reload outcome — `last_outcome` (`applied`/`rejected`),
   `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or
@@ -162,7 +159,6 @@ them. An agent observes through `harness::observe`
 - `shell::on-job-finished`, args `{ job_id? }`: called once when a
   background job finishes, is killed, or fails, with
   `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }`.
-  When a person stopped it, don't start it again unasked.
   Pass your own `job_id` to `shell::exec_bg` and observe it before starting
   the job, or observe the returned one: an observer added after its job
   finished receives the event while the job is retained. Read the output
