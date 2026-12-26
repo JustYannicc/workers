@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cli::bgproc;
+use crate::cli::sess::Due;
 use crate::cli::surface::{
     BACKGROUND_ON_CHANGED_ID, BackgroundListRequest, BackgroundReadRequest, BackgroundStopRequest,
 };
@@ -243,17 +244,11 @@ struct Runtime {
     /// Read the file to its end once, however long ago the item ended (it
     /// was restored, or learnt of while the worker was away).
     catch_up: bool,
-    /// Claude Code is being stopped, and the notice of that names what ends with it: until
-    /// then nothing is said of this one.
-    stop_until_ms: u64,
-    /// That notice named it.
-    told: bool,
-    /// How it ended, while the Chat has not been told.
-    unsaid: Option<Unsaid>,
 }
 
 /// An end of a task that nobody else tells the person of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Unsaid {
     /// Nobody saw it.
     Lost,
@@ -318,6 +313,16 @@ pub struct Item {
     /// carries it (`CLAUDE_CODE_SESSION_ID`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_session: Option<String>,
+    /// Claude Code is being stopped, and the notice of that names what ends with it: until
+    /// then nothing is said of this one.
+    #[serde(default)]
+    stop_until_ms: u64,
+    /// That notice named it.
+    #[serde(default)]
+    told: bool,
+    /// How it ended, while no line about it is on its way to the Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsaid: Option<Unsaid>,
     #[serde(skip)]
     rt: Runtime,
 }
@@ -382,6 +387,9 @@ impl Item {
             stop_by_user: false,
             file_done: false,
             claude_session: None,
+            stop_until_ms: 0,
+            told: false,
+            unsaid: None,
             rt: Runtime::default(),
         }
     }
@@ -777,6 +785,9 @@ impl Item {
             stop_by_user: self.stop_by_user,
             file_done: self.file_done,
             claude_session: self.claude_session.clone(),
+            stop_until_ms: self.stop_until_ms,
+            told: self.told,
+            unsaid: self.unsaid,
             rt: Runtime::default(),
         }
     }
@@ -1177,21 +1188,25 @@ impl Tracker {
     }
 
     /// Claude Code is about to be stopped: what runs now ends with it. Its notice names it
-    /// ([`Tracker::told`]), or nobody does and each is said for itself after a while.
+    /// ([`Tracker::stop_named`]), or nobody does and each is said for itself.
     pub fn stopping(&mut self, now: u64) {
-        for item in self.items.iter_mut().filter(|i| i.state.is_live()) {
-            // Not longer for each try.
-            if now >= item.rt.stop_until_ms {
-                item.rt.stop_until_ms = now.saturating_add(STOP_NOTICE_MS);
+        for item in &mut self.items {
+            if !item.state.is_live() {
+                // It ended with an earlier stop: this one's notice does not name it.
+                item.stop_until_ms = 0;
+            } else if now >= item.stop_until_ms {
+                // Not longer for each try.
+                item.stop_until_ms = now.saturating_add(STOP_NOTICE_MS);
             }
         }
     }
 
-    /// The Chat has the notice of the stop.
-    pub fn told(&mut self) {
-        for item in self.items.iter_mut().filter(|i| i.rt.stop_until_ms > 0) {
-            item.rt.told = true;
-            item.rt.unsaid = None;
+    /// Whether the Chat has a notice that names what the stop ended. If not, the stop
+    /// failed or nothing named them, and each is said for itself.
+    pub fn stop_named(&mut self, named: bool) {
+        for item in self.items.iter_mut().filter(|i| i.stop_until_ms > 0) {
+            item.told |= named;
+            item.stop_until_ms = 0;
         }
     }
 
@@ -1209,7 +1224,7 @@ impl Tracker {
     pub fn needs_tick(&self, now: u64) -> bool {
         self.items
             .iter()
-            .any(|i| i.state.is_live() || i.wants_file(now) || i.rt.dirty || i.rt.unsaid.is_some())
+            .any(|i| i.state.is_live() || i.wants_file(now) || i.rt.dirty || i.unsaid.is_some())
     }
 
     fn remember_dir(&mut self, output: &Path) {
@@ -1392,7 +1407,7 @@ impl Tracker {
         if item.finish(how, ctx.now, ctx.base) {
             // The notes come one by one: the next tick says them together.
             if left && !item.stopped_from_chat() {
-                item.rt.unsaid = Some(Unsaid::Left);
+                item.unsaid = Some(Unsaid::Left);
             }
             vec![(id, "state")]
         } else {
@@ -2120,20 +2135,33 @@ impl Worker {
             let items = &mut s.background.items;
             for item in items.iter_mut() {
                 if item.state == State::Lost && changes.iter().any(|(id, _)| id == &item.id) {
-                    item.rt.unsaid = Some(Unsaid::Lost);
+                    item.unsaid = Some(Unsaid::Lost);
                 }
-                if item.rt.told {
-                    item.rt.unsaid = None;
+                if item.told {
+                    item.unsaid = None;
                 }
             }
-            let due = |i: &&Item, how| i.rt.unsaid == Some(how) && now >= i.rt.stop_until_ms;
+            let due = |i: &&Item, how| i.unsaid == Some(how) && now >= i.stop_until_ms;
             let left = left_line(items.iter().filter(|i| due(i, Unsaid::Left)));
             let lost = lost_line(items.iter().filter(|i| due(i, Unsaid::Lost)));
-            for item in items.iter_mut().filter(|i| now >= i.rt.stop_until_ms) {
-                item.rt.unsaid = None;
+            for item in items.iter_mut().filter(|i| now >= i.stop_until_ms) {
+                item.unsaid = None;
             }
             let notices = notices_for(&mut s.background, root, changes, now);
-            (notices, save, [left, lost])
+            let turn = s.turn_id();
+            let lines: Vec<Due> = [left, lost]
+                .into_iter()
+                .flatten()
+                .map(|line| {
+                    let entry = crate::cli::chat::notice_entry(root, turn.as_deref(), &line, None);
+                    Due::new("session::append", entry)
+                })
+                .collect();
+            // Kept until the Chat has them, over a restart too.
+            for line in &lines {
+                s.keep_due(line.clone());
+            }
+            (notices, save, lines)
         });
         let Some((notices, save, lines)) = result else {
             return;
@@ -2142,8 +2170,8 @@ impl Worker {
             self.save_state();
         }
         self.bg_emit(notices);
-        for line in lines.into_iter().flatten() {
-            self.notice(root, &line).await;
+        for line in &lines {
+            self.send_due(root, line).await;
         }
     }
 

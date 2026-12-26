@@ -429,6 +429,8 @@ impl Worker {
             me.with(id, |s| {
                 s.account = before.clone();
                 s.switch_to = None;
+                // Claude Code goes on, and its background commands with it.
+                s.background.stop_named(false);
             });
             me.save_state();
         };

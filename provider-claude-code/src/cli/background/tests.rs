@@ -628,32 +628,90 @@ async fn what_ended_with_the_last_process_is_said_once() {
     assert_eq!(crate::cli::worker::tests_support::notices(&w), [LEFT]);
 }
 
+/// What `w` said of tasks in the chat.
+fn said(w: &Worker) -> Vec<String> {
+    crate::cli::worker::tests_support::notices(w)
+}
+
 // Prevents: a task said again that the notice of a restart named, and one never said
-// because that restart broke off before its notice.
+// because that restart broke off before its notice; either also over a restart of the
+// worker.
 #[tokio::test]
 async fn a_planned_stop_speaks_for_what_it_ended_only_when_it_spoke() {
-    for told in [true, false] {
+    for (named, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
         let dir = tempfile::tempdir().unwrap();
         let w = two_tasks(dir.path());
+        let restart = || {
+            if restarts {
+                w.with("s1", |s| {
+                    let saved = serde_json::to_value(s.background.stored()).unwrap();
+                    s.background = serde_json::from_value(saved).unwrap();
+                    s.background.restore(now_ms());
+                });
+            }
+        };
         w.with("s1", |s| s.background.stopping(now_ms()));
+        restart();
         left_behind(&w);
         w.bg_tick("s1").await;
-        let said = || crate::cli::worker::tests_support::notices(&w);
-        assert!(said().is_empty(), "the notice of the stop comes first");
+        assert!(said(&w).is_empty(), "the notice of the stop comes first");
 
-        if told {
-            w.with("s1", |s| s.background.told());
-        }
-        // Later.
-        w.with("s1", |s| {
-            for item in &mut s.background.items {
-                item.rt.stop_until_ms = 1;
-            }
-        });
+        w.with("s1", |s| s.background.stop_named(named));
+        restart();
         w.bg_tick("s1").await;
 
-        assert_eq!(said(), if told { vec![] } else { vec![LEFT] });
+        let expected: &[&str] = if named { &[] } else { &[LEFT] };
+        assert_eq!(said(&w), expected, "restarts: {restarts}");
     }
+}
+
+// Prevents: the notice of a stop, which names what ran then, silencing a task that ended
+// with an earlier stop nobody spoke for.
+#[tokio::test]
+async fn a_stop_does_not_speak_for_an_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = two_tasks(dir.path());
+    w.with("s1", |s| s.background.stopping(now_ms()));
+    left_behind(&w);
+    w.with("s1", |s| {
+        s.background
+            .items
+            .extend(running(Kind::Shell, "b2", None).items);
+        s.background.stopping(now_ms());
+        s.background.stop_named(true);
+    });
+
+    w.bg_tick("s1").await;
+
+    assert_eq!(said(&w), [LEFT]);
+}
+
+// Prevents: a line lost, or in the chat twice, because the chat could not be written to
+// when it was due.
+#[tokio::test]
+async fn a_line_goes_again_until_the_chat_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = two_tasks(dir.path());
+    crate::cli::worker::tests_support::reply(
+        &w,
+        "session::append",
+        |_| json!({ "__error": "function_not_found" }),
+    );
+    left_behind(&w);
+    w.bg_tick("s1").await;
+    let kept = || w.with("s1", |s| s.due.clone()).unwrap();
+    assert_eq!(kept().len(), 1);
+    let line = kept().remove(0);
+    assert_eq!(line.payload["custom"]["data"]["message"], LEFT);
+
+    crate::cli::worker::tests_support::reply(&w, "session::append", |_| json!({}));
+    record_calls(&w);
+    w.bg_tick("s1").await;
+    assert!(said(&w).is_empty(), "not a second line");
+    assert!(w.send_due("s1", &line).await);
+
+    assert_eq!(said(&w), [LEFT]);
+    assert!(kept().is_empty());
 }
 
 fn read(id: &str, after: Option<u64>, limit: Option<u64>) -> BackgroundReadRequest {
