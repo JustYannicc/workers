@@ -132,7 +132,7 @@ const setState =
 
 /** Labels and people are added and taken away, never sent as a whole list. */
 function edit(input: WriteInput) {
-  const { id, title, body } = input
+  const { id, title, body, was } = input
   const item = rowOf(id)
   const detail = detailOf(item)
   const row: Partial<Item> = {}
@@ -144,6 +144,8 @@ function edit(input: WriteInput) {
   ) => (list ?? []).filter((one) => !names.includes(one.id ?? one.name))
 
   if (title !== undefined) row.title = wanted(title)
+  if (body !== undefined && was !== undefined && was !== detail.body.value)
+    throw failure('changed', 'The description is not what `was` says.')
   if (body !== undefined) more.body = { ...detail.body, value: String(body) }
   if (input.add_labels || input.remove_labels) {
     const colors = new Map(
@@ -257,7 +259,7 @@ function inTalk(
 /** What is changed or deleted is what the person saw. */
 const seen = (entry: Talk | TalkReply, was: unknown) => {
   if (was !== undefined && was !== entry.body?.value)
-    throw invalid('Somebody changed this comment in the meantime.')
+    throw failure('changed', 'That comment says something else than `was`.')
 }
 
 function merge(input: WriteInput) {

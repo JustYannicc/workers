@@ -1,4 +1,4 @@
-import type { Item, ItemAction, Need } from '../types'
+import type { Item, ItemAction, ItemText, Need } from '../types'
 import { me } from './basics.ts'
 import type { Detail } from './details.ts'
 
@@ -63,13 +63,14 @@ function whyNot({ merge, state, checks, review }: Item): ItemAction['blocked'] {
 }
 
 /** What can be set on every item, open or not. */
-function settings(prefix: string, id: string, cut: boolean): ItemAction[] {
+function settings(prefix: string, id: string, body: ItemText): ItemAction[] {
+  const cut = body.cut === true
   const edit = `${prefix}::edit`
   return [
     act(
       'edit',
       edit,
-      { id },
+      { id, was: body.value },
       {
         // With only the start of a text, saving it would delete the rest.
         needs: [
@@ -135,7 +136,7 @@ function ofPull(item: Item, detail: Detail): ItemAction[] {
         blocked: detail.locked ? { why: 'Its conversation is locked.' } : null,
       },
     ),
-    ...settings(PULL, id, detail.body.cut === true),
+    ...settings(PULL, id, detail.body),
   ]
   if (!open) {
     if (item.state.category === 'merged')
@@ -277,7 +278,7 @@ function ofIssue(item: Item, detail: Detail): ItemAction[] {
         needs: [need('body', 'Comment', true)],
       },
     ),
-    ...settings(ISSUE, id, detail.body.cut === true),
+    ...settings(ISSUE, id, detail.body),
   ]
   if (state.category === 'closed')
     return [...all, act('reopen', `${ISSUE}::reopen`, { id })]

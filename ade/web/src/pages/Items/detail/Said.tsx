@@ -74,7 +74,7 @@ export function SaidBody({
           value={from}
           label="Edit the comment"
           busy={!!busy}
-          changed={value !== from}
+          now={value}
           onCancel={() => setFrom(null)}
           onSave={(text) =>
             void run(edit, { [textField(edit)]: text }, entry.id).then(
