@@ -835,10 +835,12 @@ mod demo {
         let mut day = Day::new().await;
         let of = |kind: &str, host: &str, scope: &str, key: &str| json!({ "id": format!("{scope}#{key}"), "kind": kind, "host": host, "scope": scope, "key": key });
         let ask = |items: Vec<Value>| asked::<linked::LinkedRequest>(json!({ "items": items }));
+        // Those that go to GitHub: gh says whose token it has by itself.
         let calls = |day: &Day| {
             let state = std::fs::read_to_string(&day.state).unwrap();
             let state: Value = serde_json::from_str(&state).unwrap();
-            state["calls"].as_array().map_or(0, Vec::len)
+            let calls = state["calls"].as_array().unwrap();
+            calls.iter().filter(|call| call[0] != "auth").count()
         };
         let shop = |kind, key| of(kind, "github.com", "acme/shop", key);
         let items = vec![
