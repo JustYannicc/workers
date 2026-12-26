@@ -450,6 +450,7 @@ async fn open_card(
         },
         expires_in_min: None,
         on_expiry: Default::default(),
+        keep_working: false,
     };
     let card = CardObjects {
         permission: Some(card),
