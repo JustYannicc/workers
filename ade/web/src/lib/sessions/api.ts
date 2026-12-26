@@ -406,7 +406,10 @@ export async function fetchTranscriptTail(
     limit: number
     beforeEntryId?: string
     untilEntryId?: string
-    /** Functions whose long results may come as a brief (`briefFunctions`). */
+    /**
+     * Functions whose long results may come as a brief (`briefFunctions`).
+     * Given, also empty, every result says its revision.
+     */
     briefResults?: readonly string[]
     timeoutMs?: number
   },
@@ -425,9 +428,7 @@ export async function fetchTranscriptTail(
       include_image_data: false,
       ...(opts.beforeEntryId ? { before_entry_id: opts.beforeEntryId } : {}),
       ...(opts.untilEntryId ? { until_entry_id: opts.untilEntryId } : {}),
-      ...(opts.briefResults?.length
-        ? { brief_results: opts.briefResults }
-        : {}),
+      ...(opts.briefResults ? { brief_results: opts.briefResults } : {}),
     },
     opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
   )
@@ -479,9 +480,7 @@ export async function fetchTranscriptRange(
         session_id: sessionId,
         ...selection,
         include_image_data: false,
-        ...(opts?.briefResults?.length
-          ? { brief_results: opts.briefResults }
-          : {}),
+        ...(opts?.briefResults ? { brief_results: opts.briefResults } : {}),
         ...(cursor ? { cursor } : {}),
       },
       opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,

@@ -403,7 +403,7 @@ Boot rules (see `main.rs` header for the full sequence):
 - **Invalid bridge `config` ⇒ fatal.** A bridge without a `url` fails at parse
   time, so a misconfigured bridge never silently falls back to writing a local
   fs store.
-- Registration order: the seven event functions + the internal
+- Registration order: the eight event functions + the internal
   `session::store::on-events` feed (all registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the

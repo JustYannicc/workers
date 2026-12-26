@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationLoadNotice } from '@/components/chat/ConversationLoadNotice'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import {
+  fetchTranscriptRange,
   fetchTranscriptTail,
   getSession,
   listSessions,
@@ -13,7 +14,11 @@ import {
   type SessionTranscriptHandlers,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
-import type { MessageAddedEvent, SessionMeta } from '@/lib/sessions/types'
+import type {
+  MessageAddedEvent,
+  SessionMeta,
+  TranscriptItem,
+} from '@/lib/sessions/types'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -22,6 +27,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   listSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
+  fetchTranscriptRange: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: () => () => {},
@@ -422,5 +428,71 @@ describe('transcript subscription recovery', () => {
         expect.objectContaining({ content: 'Current callback' }),
       ]),
     )
+  })
+})
+
+describe('a row that is opened while its group is being read', () => {
+  const result = (extra: Partial<TranscriptItem>): TranscriptItem => ({
+    entry_id: 'e2',
+    revision: 0,
+    message: {
+      role: 'function_result',
+      function_call_id: 'fc_1',
+      function_id: 'coder::read-file',
+      content: [],
+      details: null,
+      is_error: false,
+      timestamp: 3,
+    },
+    ...extra,
+  })
+  const inBrief = result({
+    elided: true,
+    brief: { bytes: 9_000, content: [], details: null },
+  })
+  const whole = result({})
+
+  it.each([
+    ['first', 0, 1],
+    ['last', 1, 0],
+  ])('gets its own whole result, also when that comes %s', async (_, a, b) => {
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [result({ elided: true })],
+      hasMore: false,
+    })
+    const reads = [deferred<TranscriptItem[]>(), deferred<TranscriptItem[]>()]
+    vi.mocked(fetchTranscriptRange)
+      .mockReturnValueOnce(reads[1].promise)
+      .mockReturnValueOnce(reads[0].promise)
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const row = () =>
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0]
+    expect(row()).toMatchObject({ unloaded: true })
+
+    const group = api.loadActivityEntries(meta.session_id, ['e2'], {
+      closed: true,
+    })
+    const opened = api.loadActivityEntries(meta.session_id, ['e2'])
+    // The group opened again waits for what is on its way.
+    void api.loadActivityEntries(meta.session_id, ['e2'], { closed: true })
+    expect(
+      vi.mocked(fetchTranscriptRange).mock.calls.map(([, , opts]) => opts),
+    ).toEqual([
+      { briefResults: expect.arrayContaining(['coder::read-file']) },
+      { briefResults: [] },
+    ])
+    const answers = [[whole], [inBrief]]
+    for (const n of [a, b]) {
+      await act(async () => reads[n].resolve(answers[n]))
+    }
+    expect(await Promise.all([group, opened])).toEqual([true, true])
+    expect(row()).toMatchObject({
+      unloaded: false,
+      output: { content: [], details: null },
+    })
+    expect(row()).not.toHaveProperty('brief.bytes')
   })
 })

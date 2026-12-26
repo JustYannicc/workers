@@ -18,8 +18,8 @@
   worker the state of a call (declined and stopped included) and the sentence for it.
 - **A long output is fetched when its row is opened.** A chat page brings a brief of it: enough for the
   closed row's exit code or count, and so does a result that arrives while the chat is open. Opening a
-  group no longer fetches every output in it. For file reads
-  and searches so far; a renderer agrees for its functions with `rowFromBrief`. Failed and running calls
+  group no longer fetches every output in it. For reading, searching and listing files so far; a
+  renderer agrees for its functions with `rowFromBrief`. Failed and running calls
   and pictures shown in the chat come whole as before, and so does everything from an older
   `session-manager`.
 - **A call the turn left without a result no longer wears a green tick.** It says "No result: the

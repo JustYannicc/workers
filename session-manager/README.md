@@ -351,15 +351,17 @@ as `session::on-message-updated`, with that filter too.
 
 A window that shows a result as one closed row doesn't need 200 kB of output
 for it. `session::on-result-brief` is sent for every function result, appended
-or changed: one over 2 kB that did not fail has empty `content`, null `details`
-and `elided: true`, and a `brief` with both cut down (texts to their first and
-last line, lists to their first items, no pictures) and the full size in
-`bytes`. It is the item `session::messages-tail` and `session::messages-range`
+or changed. One over 2 kB that did not fail, and is at most half as long that
+way, has empty `content`, null `details` and `elided: true`, and a `brief` with
+both cut down (texts to their first and last line, lists to their first items,
+no pictures) and the full size in `bytes`. It is the item `session::messages-tail` and `session::messages-range`
 return for `brief_results`. Whoever opens the row reads the whole result with
 `session::messages-range { entry_ids }`.
 
 The observer names the functions whose brief is enough for it, and leaves them
-out of the whole copies:
+out of the whole copies. Observe the briefs first, and leave the functions out
+once that observer is active: before that, a result would reach neither. With an
+older session-manager it never becomes active.
 
 ```rust
 let brief = json!(["shell::exec"]);

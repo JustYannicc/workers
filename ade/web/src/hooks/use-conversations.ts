@@ -101,7 +101,7 @@ import {
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
 } from '@/lib/sessions/api'
-import { briefFunctions, isBriefOfAnother } from '@/lib/sessions/brief-rows'
+import { briefFunctions } from '@/lib/sessions/brief-rows'
 import {
   type DeleteSessionTreeOptions,
   deleteSessionTree,
@@ -2123,7 +2123,6 @@ export function mergeHydratedTranscript(
     messages = inChainOrder(
       applyEntryUpsert(messages, u.item, {
         sessionId: opts.sessionId,
-        changed: u.updated,
         streaming: u.updated ? opts.working : undefined,
         working: opts.working,
       }),
@@ -2150,11 +2149,10 @@ export function mergeHydratedTranscript(
     )
     if (own) takenOver.add(own.id)
     // The page has a brief of the output this window holds whole.
-    const { brief } = m
     const whole =
-      brief &&
+      m.brief &&
       same.find(
-        (l) => l.output !== undefined && !isBriefOfAnother(brief, l.output),
+        (l) => l.output !== undefined && l.resultRevision === m.resultRevision,
       )
     if (whole)
       return {
@@ -2164,7 +2162,7 @@ export function mergeHydratedTranscript(
         unloaded: false,
         brief: undefined,
       }
-    if (isCallSettled(m) && (brief || own?.output === undefined)) return m
+    if (isCallSettled(m) && (m.brief || own?.output === undefined)) return m
     if (own) return carryLiveCall(m, own)
     const held = same.find(
       (l) => belongsToEntry(l.id, entryId) && l.pendingApproval,
@@ -3587,6 +3585,7 @@ export function useConversations(
               origin: event.origin,
               elided: event.elided,
               brief: event.brief,
+              revision: 0,
             }
             hydrationBuffersRef.current
               .get(sessionId)
@@ -3621,6 +3620,7 @@ export function useConversations(
               origin: event.origin,
               elided: event.elided,
               brief: event.brief,
+              revision: event.revision,
             }
             hydrationBuffersRef.current
               .get(sessionId)
@@ -3632,7 +3632,6 @@ export function useConversations(
                   messages: inChainOrder(
                     applyEntryUpsert(conversation.messages, item, {
                       sessionId,
-                      changed: true,
                       streaming: conversation.status === 'working',
                       working: conversation.status === 'working',
                     }),
@@ -4755,7 +4754,7 @@ export function useConversations(
             const items = await fetchTranscriptRange(
               id,
               { entryIds: wanted },
-              closed ? { briefResults: briefFunctions() } : undefined,
+              { briefResults: closed ? briefFunctions() : [] },
             )
             // Whole entries replace their placeholders by entry id; a result
             // pairs into its row by call id. Nothing here marks running: the

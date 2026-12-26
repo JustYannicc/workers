@@ -1332,8 +1332,9 @@ describe('mergeHydratedTranscript', () => {
         timestamp: 2,
       },
     }
-    const result = (lines: number): TranscriptItem => ({
+    const result = (lines: number, revision = 0): TranscriptItem => ({
       entry_id: 'e2',
+      revision,
       message: {
         role: 'function_result',
         function_call_id: 'fc_1',
@@ -1344,7 +1345,7 @@ describe('mergeHydratedTranscript', () => {
         timestamp: 3,
       },
     })
-    const inBrief = (lines: number): TranscriptItem => {
+    const inBrief = (lines: number, revision: number): TranscriptItem => {
       const { message } = result(lines)
       if (message?.role !== 'function_result') throw new Error('no result')
       return {
@@ -1352,18 +1353,19 @@ describe('mergeHydratedTranscript', () => {
         message: { ...message, content: [], details: null },
         elided: true,
         brief: briefOf(message) ?? undefined,
+        revision,
       }
     }
-    const merge = (lines: number, id?: string) =>
+    const merge = (revision: number, id?: string) =>
       mergeHydratedTranscript(
-        toMessages([call, inBrief(lines)]),
+        toMessages([call, inBrief(900, revision)]),
         toMessages([call, result(900)]).map((m) => (id ? { ...m, id } : m)),
         [],
         opts,
       )
 
     it('keeps the output of a row that was opened', () => {
-      expect(merge(900)).toEqual([
+      expect(merge(0)).toEqual([
         expect.objectContaining({
           unloaded: false,
           brief: undefined,
@@ -1376,13 +1378,13 @@ describe('mergeHydratedTranscript', () => {
     })
 
     it('takes over the row an approval made, with its output', () => {
-      expect(merge(900, 'local')).toEqual([
+      expect(merge(0, 'local')).toEqual([
         expect.objectContaining({ id: 'e1:0', unloaded: false }),
       ])
     })
 
     it('drops it when the result has changed since', () => {
-      for (const rows of [merge(901), merge(901, 'local')]) {
+      for (const rows of [merge(1), merge(1, 'local')]) {
         expect(rows).toEqual([expect.objectContaining({ unloaded: true })])
         expect(rows[0]).not.toHaveProperty('output')
       }

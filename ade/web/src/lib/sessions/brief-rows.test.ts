@@ -2,12 +2,7 @@ import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { describe, expect, it } from 'vitest'
 import { resultSummary } from '@/components/function-call/row-summary'
 import type { FunctionCallRenderer } from '@/types/injectable-ui'
-import {
-  briefFunctions,
-  briefOutput,
-  isBriefOfAnother,
-  OWN_BRIEF_ROWS,
-} from './brief-rows'
+import { briefFunctions, briefOutput, OWN_BRIEF_ROWS } from './brief-rows'
 
 const line = 'const answer = 42 // a line of the file\n'
 const entry = (n: number) => ({
@@ -127,23 +122,14 @@ describe('briefFunctions', () => {
     })
     expect(briefFunctions([broken])).toEqual([])
   })
-})
 
-describe('isBriefOfAnother', () => {
-  const output = (text: string) => ({
-    content: [{ type: 'text', text }],
-    details: null,
-  })
-  const brief = briefOf(output(`Grüße 👋\n${line.repeat(90)}`))
-
-  it('tells a result that has changed from the one held', () => {
-    if (!brief) throw new Error('no brief')
-    expect(
-      isBriefOfAnother(brief, output(`Grüße 👋\n${line.repeat(90)}`)),
-    ).toBe(false)
-    expect(
-      isBriefOfAnother(brief, output(`Grüße 👋\n${line.repeat(91)}`)),
-    ).toBe(true)
-    expect(isBriefOfAnother(brief, { error: { message: 'no' } })).toBe(true)
+  // It is asked before every read of a chat: a throw here would load none.
+  it('takes no harm from a renderer that names them in another shape', () => {
+    for (const rowFromBrief of [true, new Set(['orders::list']), {}, [7]])
+      expect(
+        briefFunctions([
+          renderer({ rowSummary: () => null, rowFromBrief } as never),
+        ]),
+      ).toEqual(OWN_BRIEF_ROWS)
   })
 })

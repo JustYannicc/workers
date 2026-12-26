@@ -143,6 +143,8 @@ export type TranscriptItem = {
   origin?: Record<string, unknown>
   elided?: boolean
   brief?: ResultBrief
+  /** Of a function result, when the read asked with `brief_results`. */
+  revision?: number
 }
 
 /**

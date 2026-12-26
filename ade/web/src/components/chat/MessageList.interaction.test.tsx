@@ -153,6 +153,7 @@ describe('historical call details hydration', () => {
       ...placeholder,
       id: 'e_brief:0',
       functionCallId: 'brief-call',
+      functionId: 'coder::search',
       resultEntryId: 'e_brief_result',
       input: { path: 'a.ts' },
       brief: { bytes: 9_000, content: [], details: { matches: [null, null] } },
@@ -168,6 +169,19 @@ describe('historical call details hydration', () => {
     // Opening the row asks for its whole output.
     await click(title)
     expect(load).toHaveBeenLastCalledWith(['e_brief', 'e_brief_result'])
+  })
+
+  // The page was read before the renderer was here that words this function.
+  it('fetches a result whose row nobody says can do with its brief', async () => {
+    const load = vi.fn()
+    const row = {
+      ...placeholder,
+      functionId: 'orders::list',
+      input: {},
+      brief: { bytes: 9_000, content: [], details: null },
+    }
+    await render([row], load)
+    expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
   })
 
   it('does not request a loaded call, then asks once if it is elided again', async () => {

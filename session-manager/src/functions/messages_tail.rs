@@ -62,13 +62,19 @@ pub struct TailItem {
     /// `agent_call` wrapper call keeps its string `function` + `description`
     /// label and drops `payload`), `function_result` messages keep `function_call_id` + `is_error` with
     /// `content: []` and `details: null`, thinking is dropped, text is kept.
-    /// `session::messages-range` returns the whole entry.
+    /// Also true on a result whose `brief` came instead of its content and
+    /// details. `session::messages-range` returns the whole entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elided: Option<bool>,
-    /// With `elided`, on a result asked for with `brief_results` that is long
-    /// (over 2 kB) and did not fail: what a one-line view of it needs.
+    /// With `elided`, on a result asked for with `brief_results` that is over
+    /// 2 kB, did not fail and is at most half as long this way: what a
+    /// one-line view of it needs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief: Option<ResultBrief>,
+    /// The message's revision, on a function result read with `brief_results`:
+    /// whether an output the reader holds is still the current one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
