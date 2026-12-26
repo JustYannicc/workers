@@ -104,6 +104,10 @@ impl Shop {
         confirmed(&list.projects[0])
     }
 
+    async fn file(&self) -> String {
+        self.stack.deps.cfg().await.projects_file_path.clone()
+    }
+
     fn unreadable(&self) {
         let key = (SCOPE.to_string(), self.id.clone());
         let mut data = self.stack.data.lock().unwrap();
@@ -204,7 +208,7 @@ async fn a_yes_and_an_edit_at_the_same_time_end_with_what_the_project_holds() {
     let key = (SCOPE.to_string(), shop.id.clone());
     let row = json!({ "project_id": shop.id, "scripts": { "setup": old.digest() } });
     shop.stack.data.lock().unwrap().state.insert(key, row);
-    prune(deps, &shop.id).await.unwrap();
+    prune(deps, &shop.file().await, &shop.id).await.unwrap();
     assert!(shop.row().is_null());
 }
 
@@ -226,12 +230,14 @@ async fn a_script_changed_and_changed_back_at_once_is_asked_again() {
 async fn a_yes_an_edit_and_a_delete_wait_for_each_other() {
     let shop = Shop::new().await;
     let deps = &shop.stack.deps;
+    let file = shop.file().await;
     let moment = std::time::Duration::from_millis(100);
 
     let held = deps.projects.hold_scripts().await;
     let nothing_yet = async {
         tokio::time::sleep(moment).await;
-        let (_, project) = stored(deps, &shop.id).await.unwrap().unwrap();
+        let now = stored(deps, &file, &shop.id).await.unwrap();
+        let (_, project) = now.unwrap();
         assert_eq!(project.scripts[0]["command"], "make");
         assert!(shop.row().is_null());
         drop(held);
@@ -247,7 +253,8 @@ async fn a_yes_an_edit_and_a_delete_wait_for_each_other() {
     let held = deps.projects.hold_scripts().await;
     let still_there = async {
         tokio::time::sleep(moment).await;
-        assert!(stored(deps, &shop.id).await.unwrap().is_some());
+        let now = stored(deps, &file, &shop.id).await.unwrap();
+        assert!(now.is_some());
         assert!(!shop.row().is_null());
         drop(held);
     };
@@ -255,6 +262,21 @@ async fn a_yes_an_edit_and_a_delete_wait_for_each_other() {
     let (gone, ()) = tokio::join!(projects::delete(deps, gone), still_there);
     gone.unwrap();
     assert!(shop.row().is_null());
+}
+
+// Prevents: the yes to a project's scripts lost because the setting named
+// another projects file before the clean-up was through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clean_up_goes_by_the_file_that_was_written() {
+    let shop = Shop::new().await;
+    let deps = &shop.stack.deps;
+    shop.confirm(&[("setup", "make")]).await.unwrap();
+    let file = shop.file().await;
+    let mut cfg = (*deps.cfg().await).clone();
+    cfg.projects_file_path = format!("{file}.other");
+    crate::configuration::apply_config(&deps.config, cfg).await;
+    forget_changed(deps, &file, &shop.id).await;
+    assert!(!shop.row().is_null());
 }
 
 // Prevents: a yes that stays because something else about the edit failed.
@@ -370,8 +392,13 @@ async fn a_confirmed_in_a_request_or_a_record_counts_for_nothing() {
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
     assert!(shop.listed().await.is_empty());
 
-    // A store that can't be read confirms nothing, and the list still answers.
+    // A row that can't be read confirms nothing, and leaves the others alone.
     shop.confirm(&[("setup", "make")]).await.unwrap();
+    let key = (SCOPE.to_string(), "another".to_string());
+    let broken = json!({ "project_id": 7 });
+    let state = shop.stack.data.clone();
+    state.lock().unwrap().state.insert(key, broken);
+    assert_eq!(shop.listed().await, ["setup"]);
     shop.unreadable();
     assert!(shop.listed().await.is_empty());
 }
