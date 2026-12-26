@@ -10,10 +10,10 @@ use super::super::super::writes::{BASE_MOVED, HEAD_MOVED};
 use super::along::{self, Along};
 use super::around::{Around, Wanted};
 use super::checks::{self, Stop, Whose};
-use super::closing;
 use super::github::{Github, of_github};
 use super::look::{About, Seen};
 use super::owner;
+use super::{closing, edits};
 
 /// What a person's yes would not change either: the code, and the words.
 pub(super) fn cannot(
@@ -224,6 +224,9 @@ fn itself(
     if seen.ends.is_some() && around.is_some() && of_these.is_none() {
         let why = "something was pushed while it was looked at";
         return Err(Stop::Later(why.into()));
+    }
+    if let Some(why) = of_these.and_then(edits::changed) {
+        return asks(&why);
     }
     let listening = of_these.and_then(Around::listening);
     let wanted = match &listening {

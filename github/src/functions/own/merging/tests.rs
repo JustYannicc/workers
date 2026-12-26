@@ -1239,6 +1239,41 @@ fn each_workflow_that_listens_has_to_have_run() {
     assert!(matches!(auto(&[going]), Err(Stop::Later(_))));
 }
 
+/// Whatever the pull request makes of it: what the branch it goes into has is wanted.
+#[test]
+fn what_the_base_has_is_wanted() {
+    let none = {
+        let mut data = with(&format!("{COMMIT}/statusCheckRollup"), Value::Null);
+        set(
+            &mut data,
+            &format!("{COMMIT}/checkSuites"),
+            list(Vec::new()),
+        );
+        seen(data)
+    };
+    for event in ["pull_request", "push"] {
+        let base = format!("on: {event}");
+        let base = [("ci.yml", base.as_str())];
+        for now in [
+            None,
+            Some(format!("on: {{ {event}: {{ branches: [next] }} }}")),
+            Some(format!(
+                "on: {{ {event}: {{ paths-ignore: ['docs/**'] }} }}"
+            )),
+        ] {
+            let newest: Vec<_> = now.iter().map(|now| ("ci.yml", now.as_str())).collect();
+            // The list of its files does not have it: the branch it goes into is newer.
+            let mut around = around([&newest, &base, &base], &["docs/a.md"]);
+            around.data["r0"]["item"]["baseRef"]["target"]["oid"] = json!(BASE);
+            let judged = || judged_with(&none, json!({}), About::Merge, Some(&around));
+            asked_about(judged(), "no check ran");
+            around.files.push(".github/workflows/ci.yml".into());
+            let green = judged_with(&seen(good()), json!({}), About::Merge, Some(&around));
+            asked_about(green, "it changes \"ci.yml\", which checks it");
+        }
+    }
+}
+
 /// Code scanning by GitHub's own setup has no file.
 #[test]
 fn a_scan_of_githubs_own_may_have_to_be_there() {

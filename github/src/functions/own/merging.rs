@@ -13,6 +13,7 @@ mod checks;
 pub(super) mod closing;
 mod decision;
 mod deploys;
+mod edits;
 mod github;
 mod landing;
 mod look;
@@ -505,7 +506,7 @@ async fn hear(
 
 fn open_desc() -> String {
     format!(
-        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository and merges no pull request of somebody else along, and merges the commit that head_sha names, which it needs. What it deploys and whether it changes .github decides nothing: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
+        "{MERGE_DESC} Runs only in repositories that nobody but the signed-in account can write to, for a pull request of that account with every check finished and green, that closes no issue of another repository and merges no pull request of somebody else along, and merges the commit that head_sha names, which it needs. What it deploys decides nothing, and neither does a change under .github, unless it is one of a workflow that checks the pull request, which asks: `sets_off` in its answer says that, and its describer before. With `auto` it merges later, with whatever is pushed by then, and nobody notices who gets write access meanwhile. Everywhere else it refuses with ask_first and names {ANY_ID}, which asks a person. In a repository on repository_rules.queue a bot lands: there it writes the bot's comment and label, and answers queued."
     )
 }
 

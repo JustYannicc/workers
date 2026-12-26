@@ -379,6 +379,59 @@ async fn another_workflow_is_no_stand_in_for_the_one_that_never_ran() {
     }
 }
 
+/// The pull request brings another `ci.yml`, or none, and all that ran is green.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_the_workflow_that_checks_it_asks() {
+    let (day, start) = a_day(listed()).await;
+    let brings = |on: &str, now: Option<String>, path: &str| {
+        let (flow, path) = (
+            format!("on: {on}\njobs: {{ a: {{ steps: [{{ uses: ./.github/actions/setup }}] }} }}"),
+            path.to_string(),
+        );
+        move |s: &mut Value| {
+            s["workflows"] = json!({ "ci.yml": flow });
+            let mut newest = json!({ "triage.yml": "on: pull_request_target" });
+            if let Some(now) = &now {
+                newest["ci.yml"] = json!(now);
+            }
+            s["workflows_at"] = json!({ HEAD: newest });
+            let files = the(s, 482)["files"].as_array_mut().unwrap();
+            files.push(json!([path, "modified", ""]));
+        }
+    };
+    let call = call(json!({}));
+    let ci = ".github/workflows/ci.yml";
+    let words = "which checks it";
+    for on in ["pull_request", "push"] {
+        for now in [
+            // Deleted, for other branches, for other files, and with nothing in it.
+            None,
+            Some(format!("on: {{ {on}: {{ branches: [next] }} }}")),
+            Some(format!("on: {{ {on}: {{ paths-ignore: ['**'] }} }}")),
+            Some(format!("on: {on}\njobs: {{ a: {{ if: false }} }}")),
+        ] {
+            let with = brings(on, now, ci);
+            let said = day.stays_open(&start, &with, OPEN, &call).await;
+            assert!(said.contains("ask_first") && said.contains(words), "{said}");
+            let read = read_as(json!({}));
+            day.runs_it(&start, with, ANY, &read).await;
+        }
+    }
+    let only_opened = Some("on: { pull_request: { types: [opened] } }".to_string());
+    let with = brings("pull_request", only_opened, ci);
+    let said = day.stays_open(&start, with, OPEN, &call).await;
+    assert!(said.contains(words), "{said}");
+    // An action that it runs, and any other change under `.github`.
+    let same = Some(
+        "on: pull_request\njobs: { a: { steps: [{ uses: ./.github/actions/setup }] } }".to_string(),
+    );
+    let with = brings("pull_request", same.clone(), ".github/actions/setup/run.sh");
+    let said = day.stays_open(&start, with, OPEN, &call).await;
+    assert!(said.contains("runs to check it"), "{said}");
+    let with = brings("pull_request", same, ".github/dependabot.yml");
+    day.runs_it(&start, with, OPEN, &call).await;
+}
+
 /// Every page of them is looked at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_check_on_a_later_page_counts() {

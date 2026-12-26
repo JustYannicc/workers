@@ -406,6 +406,10 @@ say counts as missing:
 - Those checks are its own: the branch never had another pull request, and this one
   was never sent to another branch.
 - It was opened, opened again or made ready for review more than a minute ago.
+- **It changes no workflow that checks it.** One that changes, renames or deletes
+  such a workflow of the branch it goes into asks, and so does one that changes a
+  workflow or an action of the same repository which that one runs. A first
+  `ci.yml`, and any other change under `.github`, asks nobody.
 - **Where no workflow listens to it, no check is needed,** nor does it matter then
   where it was sent before. The worker reads the workflows at its newest commit, at the
   branch it goes into and at the default branch: which events they take, with which
@@ -441,7 +445,8 @@ a merge waits for them. Who waits longer than
 `default_timeout_ms` is refused with `busy`, and nothing was written.
 
 **What is special about a merge is said, and decides nothing:** what it deploys,
-that it changes `.github` (what GitHub runs by itself), that no check ran, and which
+that it changes `.github` (what GitHub runs by itself, but for a workflow that checks
+the pull request), that no check ran, and which
 branch it goes into. `github::pr::merge` has a describer for that too,
 `github::pr::merge::describe`, so that a gate which asks can show it. A person who
 lets a chat merge by itself reads it in the answer: `sets_off` has the words, such as
@@ -658,6 +663,8 @@ approval gate is in between.
 - **A commit can change a script that a workflow runs,** and the worker does not
   look for that. Only `.github/` asks, and with a merge it is said. What a merge
   brings runs in later workflows.
+- The scripts that the CI runs are part of the pull request, and nobody looks at
+  whether they still test anything.
 - A check can only show what it tests, and with the base it had then. A workflow
   that tests nothing is green too, and one with `checks: write` can put a green
   check of GitHub Actions on a commit itself.

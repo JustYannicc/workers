@@ -249,8 +249,19 @@ impl Around {
     }
 
     /// What starts by itself with a push to the pull request, so that a check of it
-    /// has to be there. None when nobody can tell.
+    /// has to be there. None when nobody can tell. What the branch it goes into has
+    /// counts for each event, whatever the pull request makes of it.
     pub(super) fn listening(&self) -> Option<Listening> {
+        self.at([true; 3])
+    }
+
+    /// The same by what the branch it goes into has.
+    pub(super) fn at_base(&self) -> Option<Listening> {
+        self.at([false, true, false])
+    }
+
+    /// At its newest commit, at the branch it goes into, and at the default branch.
+    fn at(&self, places: [bool; 3]) -> Option<Listening> {
         let base = self.base()?;
         let head = self.head()?;
         let mut all = Listening {
@@ -262,11 +273,14 @@ impl Around {
         // one it goes into until December 2025, and from what is pushed.
         let of_pull = ("pull_request", base);
         let of_target = ("pull_request_target", base);
-        for (commit, events) in [
-            (self.newest(), &[of_pull, ("push", head)][..]),
-            (self.into(), &[of_pull, of_target]),
+        let of_push = ("push", head);
+        let all_of_them = [
+            (self.newest(), &[of_pull, of_push][..]),
+            (self.into(), &[of_pull, of_target, of_push]),
             (&self.data["r0"]["default"], &[of_target]),
-        ] {
+        ];
+        let wanted = all_of_them.into_iter().zip(places);
+        for (commit, events) in wanted.filter_map(|(one, is)| is.then_some(one)) {
             for (file, flow) in workflows::read(commit)? {
                 if self.is_on(file) {
                     self.hears(file, flow.as_ref(), events, &mut all);
@@ -395,7 +409,7 @@ pub(super) mod tests {
     fn a_workflow_that_checks_it_is_found() {
         for (flow, places, wants) in [
             ("on: pull_request", [true, true, false], Some(true)),
-            ("on: [push]", [true, false, false], Some(true)),
+            ("on: [push]", [true, true, false], Some(true)),
             ("on: { push: { branches: [main] } }", [true; 3], Some(false)),
             ("on: { push: { tags: ['v*'] } }", [true; 3], Some(false)),
             ("on: pull_request_target", [false, true, true], Some(true)),
