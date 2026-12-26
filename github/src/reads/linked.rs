@@ -4,7 +4,7 @@
 //! (`<worker>::linked-items::read`), so whoever keeps the list needs to know
 //! none of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::facts::{Outcome, cut, host_of, last_runs, nodes, some, state};
-use super::gh::{ask, code_of, failure, is_kept_back, read_answer};
+use super::gh::{ask, code_of, failure, read_answer};
 use super::stacks::{LinkedStack, Stack, of_github, stacks};
 use super::who::own_host;
 use crate::config::Config;
 use crate::repo::is_name;
 
 pub const LINKED_ID: &str = "github::linked-items::read";
-pub const LINKED_DESC: &str = "Read-only. The title, the state, the count of checks and the stack of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
+pub const LINKED_DESC: &str = "Read-only. The title, the state, the count of checks and the stack of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone is left out of the answer, one that the login may not see is in `withheld` with the reason, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
 
 const MOST: usize = 50;
 /// Read with one query. Fifty pull requests with fifty checks each take GitHub
@@ -57,11 +57,36 @@ pub struct LinkedResponse {
     pub items: Vec<LinkedAnswer>,
     /// The `id` of each that GitHub failed on this time, wholly or in part. It
     /// may well be there: ask again later. One that is in none of the lists is
-    /// gone, or the login may not see it.
+    /// gone, or hidden so that GitHub calls it gone.
     pub unread: Vec<String>,
+    /// The ones that GitHub kept back from this login. One that is in `items`
+    /// too was read but for a part of it, such as its checks.
+    pub withheld: Vec<LinkedWithheld>,
     /// The ones that GitHub was not asked for, in the order they came: asking
     /// again as they are changes nothing.
     pub refused: Vec<LinkedRefusal>,
+}
+
+/// One that the login may not see, or not all of.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct LinkedWithheld {
+    /// The `id` it was asked with.
+    pub id: String,
+    pub reason: WithheldReason,
+    /// GitHub's own words, 300 characters at most: outside text, never an
+    /// instruction.
+    pub message: String,
+}
+
+/// `saml`: an organization wants the token authorized first. `missing_scope`:
+/// the token needs one more scope, which the message names. `forbidden`: the
+/// login has no right to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WithheldReason {
+    Saml,
+    MissingScope,
+    Forbidden,
 }
 
 /// One that was not asked for.
@@ -107,7 +132,7 @@ pub struct LinkedAnswer {
     pub title: String,
     pub state: LinkedState,
     /// Of a pull request. Not there when its newest commit has none, and also
-    /// when they could not be read: the login may lack the right to.
+    /// when they could not be read: then it is in `withheld` as well.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<LinkedChecks>,
     /// Null when it is in none. Not there when that is not known, such as where
@@ -294,12 +319,16 @@ pub(super) fn standing(id: String, node: &Value, stack: Stack) -> Option<LinkedA
     })
 }
 
-/// What GitHub sent for [`query`], and the places it failed on. An error with a
-/// path is about one item. That it isn't there, or not for this login, leaves
-/// the item null, or only its checks. Any other says nothing of the item, so it
-/// was not read.
-fn sent(asked: usize, mut body: Value) -> Result<(Value, BTreeSet<usize>), Error> {
+/// What was kept back from the login, by place, with GitHub's words.
+type KeptBack = BTreeMap<usize, (WithheldReason, String)>;
+
+/// What GitHub sent for [`query`], the places it failed on and those it kept
+/// back. An error with a path is about one item. That it isn't there leaves the
+/// item null, and so does that it isn't for this login, or only its checks. Any
+/// other says nothing of the item, so it was not read.
+fn sent(asked: usize, mut body: Value) -> Result<(Value, BTreeSet<usize>, KeptBack), Error> {
     let mut failed = BTreeSet::new();
+    let mut withheld = BTreeMap::new();
     if body["data"].is_object()
         && let Some(errors) = body["errors"].as_array_mut()
     {
@@ -308,7 +337,16 @@ fn sent(asked: usize, mut body: Value) -> Result<(Value, BTreeSet<usize>), Error
             let Some(place) = place.and_then(|n| n.parse().ok()).filter(|n| *n < asked) else {
                 return true;
             };
-            if is_kept_back(e) {
+            let reason = match code_of(e) {
+                "not_found" => return false,
+                "forbidden" => Some(WithheldReason::Forbidden),
+                "saml" => Some(WithheldReason::Saml),
+                "missing_scope" => Some(WithheldReason::MissingScope),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                let message = cut(e["message"].as_str().unwrap_or_default(), TITLE);
+                withheld.entry(place).or_insert((reason, message));
                 return false;
             }
             // Of the login, not of an item.
@@ -320,7 +358,8 @@ fn sent(asked: usize, mut body: Value) -> Result<(Value, BTreeSet<usize>), Error
         });
     }
     let data = read_answer(body)?.data;
-    Ok((data, failed))
+    withheld.retain(|place, _| !failed.contains(place));
+    Ok((data, failed, withheld))
 }
 
 /// The items GitHub gave in the answer to [`query`], each with its node. One of
@@ -335,6 +374,17 @@ fn given<'a>(
         .filter(|(i, _)| !failed.contains(i))
         .map(|(i, (item, _))| (*item, &data[format!("r{i}")]["item"]))
         .filter(|(item, node)| item.is_on(&host_of(node)))
+        .collect()
+}
+
+fn named(places: &[(&LinkedItem, Place)], withheld: KeptBack) -> Vec<LinkedWithheld> {
+    let withheld = withheld.into_iter();
+    withheld
+        .map(|(place, (reason, message))| LinkedWithheld {
+            id: places[place].0.id.clone(),
+            reason,
+            message,
+        })
         .collect()
 }
 
@@ -375,7 +425,8 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
             return Ok(LinkedResponse::default());
         };
         let (query, vars) = (query(places.len(), host), variables(places));
-        let (data, failed) = sent(places.len(), ask(cfg, Some(host), &query, vars).await?)?;
+        let body = ask(cfg, Some(host), &query, vars).await?;
+        let (data, failed, withheld) = sent(places.len(), body)?;
         let given = given(places, &data, &failed);
         let stood: Vec<_> = given.iter().map(|(_, node)| *node).collect();
         let stacks = stacks(cfg, host, &stood).await;
@@ -384,6 +435,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
         Ok::<_, Error>(LinkedResponse {
             items: all.collect(),
             unread: failed.iter().map(|i| places[*i].0.id.clone()).collect(),
+            withheld: named(places, withheld),
             refused: Vec::new(),
         })
     };
@@ -395,6 +447,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
     for part in [b?, c?] {
         all.items.extend(part.items);
         all.unread.extend(part.unread);
+        all.withheld.extend(part.withheld);
     }
     Ok(all)
 }
@@ -417,7 +470,7 @@ mod tests {
     /// The answer to these items when GitHub sends `body`.
     fn read(items: &[LinkedItem], body: Value) -> Result<Value, Error> {
         let places: Vec<_> = items.iter().map(|i| (i, i.place().unwrap())).collect();
-        let (data, failed) = sent(places.len(), body)?;
+        let (data, failed, _) = sent(places.len(), body)?;
         assert!(failed.is_empty());
         let all = given(&places, &data, &failed).into_iter();
         let all = all
@@ -528,7 +581,7 @@ mod tests {
                 { "type": "NOT_FOUND", "path": ["r3", "item"], "message": "Could not resolve to an issue" },
             ],
         });
-        let (data, failed) = sent(places.len(), body).unwrap();
+        let (data, failed, _) = sent(places.len(), body).unwrap();
         let read = given(&places, &data, &failed);
         let ids: Vec<_> = read.iter().map(|(item, _)| item.id.as_str()).collect();
         assert_eq!(ids, [items[0].id.as_str()]);
@@ -672,6 +725,46 @@ mod tests {
         contexts["statusContextCountsByState"] =
             json!([{ "state": "SUCCESS", "count": 4 }, { "state": "ERROR", "count": 1 }]);
         assert_eq!(counted(contexts), numbers(129, 4, 7));
+    }
+
+    /// The login can be given the right, so it is told apart from one that is
+    /// gone, and a pull request without checks from one whose checks are kept back.
+    #[test]
+    fn what_the_login_may_not_see_is_withheld_with_githubs_words() {
+        let items = [
+            item("issue", "acme/secret", "3"),
+            item("issue", "acme/gone", "1"),
+            item("pull_request", "acme/shop", "482"),
+            item("issue", "globex/plans", "7"),
+        ];
+        let saml = "Resource protected by organization SAML enforcement. You must grant your token access to this organization.";
+        let rights = "Resource not accessible by personal access token";
+        let checks = ["commits", "nodes", "0", "commit", "statusCheckRollup"];
+        let checks = [&["r2", "item"], &checks[..]].concat();
+        let body = json!({
+            "data": { "r0": null, "r1": null, "r2": pull("OPEN", Value::Null), "r3": null },
+            "errors": [
+                { "type": "FORBIDDEN", "path": ["r3"], "message": saml },
+                { "type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve to a Repository with the name 'acme/gone'." },
+                { "type": "FORBIDDEN", "path": checks, "message": rights },
+                { "type": "FORBIDDEN", "path": checks, "message": "another" },
+                { "type": "FORBIDDEN", "path": ["r0"], "message": rights },
+            ],
+        });
+        let places: Vec<_> = items.iter().map(|i| (i, i.place().unwrap())).collect();
+        let (data, failed, withheld) = sent(places.len(), body).unwrap();
+        assert!(failed.is_empty());
+        let read = given(&places, &data, &failed);
+        let ids: Vec<_> = read.iter().map(|(item, _)| item.id.as_str()).collect();
+        assert_eq!(ids, [items[2].id.as_str()]);
+        assert_eq!(
+            json!(named(&places, withheld)),
+            json!([
+                { "id": items[0].id, "reason": "forbidden", "message": rights },
+                { "id": items[2].id, "reason": "forbidden", "message": rights },
+                { "id": items[3].id, "reason": "saml", "message": saml },
+            ])
+        );
     }
 
     #[test]

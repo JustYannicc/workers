@@ -499,9 +499,14 @@ another worker with items of its own can answer the same as
   neutral ones are in none of the numbers, cancelled ones are in `failed`. Past
   a hundred they are GitHub's counts, which have every run of a check. An issue
   has no `checks`; a pull request has none when there are none, and also when
-  they could not be read, since the login may lack the right to.
-- One that is gone, or that the login may not see, is left out. When GitHub
-  gives no answer to one of the queries, the call fails.
+  they could not be read: then it is in `withheld` as well.
+- One that is gone is left out. When GitHub gives no answer to one of the
+  queries, the call fails.
+- `withheld` has each that GitHub kept back from the login, as
+  `{ id, reason, message }`: `saml` when an organization wants the token
+  authorized first, `missing_scope`, or `forbidden`, with GitHub's own words. One
+  that is in `items` too was read but for a part of it, such as its checks. A
+  repository that is hidden altogether counts as gone, since GitHub says no more.
 - `unread` has the `id` of each that GitHub failed on this time, wholly or in
   part ("Something went wrong…"): it may well be there, so ask again later.
 - `refused` has each that GitHub was not asked for, as `{ id, reason, message }`:

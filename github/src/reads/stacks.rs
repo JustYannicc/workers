@@ -2,13 +2,16 @@
 //! open pull requests of its repository make. GitHub says nothing of a chain, so
 //! one that is not sure is not told.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::facts::{nodes, some};
+use super::facts::{cut, nodes, some};
 use super::gh::graphql;
 use crate::config::Config;
 
@@ -162,6 +165,21 @@ fn chain(node: &Value, others: &Value) -> Stack {
     }))
 }
 
+/// Whether the log didn't say this of this host within the last hour: a chat's
+/// items are read after each of its turns.
+fn is_news(host: &str, code: &str) -> bool {
+    static TOLD: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+    const FOR: Duration = Duration::from_secs(3_600);
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    told.retain(|_, at| at.elapsed() < FOR);
+    let this = format!("{host} {code}");
+    let is_news = !told.contains_key(&this);
+    if is_news {
+        told.insert(this, Instant::now());
+    }
+    is_news
+}
+
 /// The stacks of these, with one more query when others decide some of them.
 /// Without its answer those are not known, and the rest still is.
 pub(super) async fn stacks(cfg: &Config, host: &str, items: &[&Value]) -> Vec<Stack> {
@@ -180,12 +198,25 @@ pub(super) async fn stacks(cfg: &Config, host: &str, items: &[&Value]) -> Vec<St
             vars.insert(format!("b{i}"), json!(main));
         }
         let query = chains_query(repos.len(), host);
-        let answer = graphql(cfg, Some(host), &query, Value::Object(vars)).await;
-        // With something kept back, a chain could look shorter than it is.
-        if let Ok(answer) = answer
-            && answer.problems.is_empty()
+        let why = match graphql(cfg, Some(host), &query, Value::Object(vars)).await {
+            Ok(answer) if answer.problems.is_empty() => {
+                found = answer.data;
+                None
+            }
+            // With something kept back, a chain could look shorter than it is.
+            Ok(mut answer) => {
+                let first = answer.problems.swap_remove(0);
+                Some((first.code, first.message))
+            }
+            Err(Error::Remote { code, message, .. }) => Some((code, message)),
+            Err(other) => Some(("failed".to_string(), other.to_string())),
+        };
+        if let Some((code, message)) = why
+            && is_news(host, &code)
         {
-            found = answer.data;
+            let repositories: Vec<_> = repos.iter().map(|(repo, _)| *repo).collect();
+            let message = cut(&message, 300);
+            tracing::warn!(%host, ?repositories, %code, %message, "the stacks of linked pull requests are not known");
         }
     }
     let of = |node: &Value| {
@@ -202,6 +233,13 @@ pub(super) async fn stacks(cfg: &Config, host: &str, items: &[&Value]) -> Vec<St
 mod tests {
     use super::super::linked::linked;
     use super::*;
+
+    #[test]
+    fn the_log_says_the_same_of_a_host_once() {
+        let said = ["rate_limited", "rate_limited", "saml"].map(|code| is_news("one.test", code));
+        assert_eq!(said, [true, false, true]);
+        assert!(is_news("two.test", "saml"));
+    }
 
     /// An open pull request into `base`.
     fn open(number: u64, base: &str) -> Value {
