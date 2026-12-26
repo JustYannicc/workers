@@ -2415,6 +2415,11 @@ harness can pick, grouped, in the shape of llm-router's catalogue:
 passes rows through, but drops the picks: without the field a client uses
 `thinking_level` and `provider_options`.
 
+A worker of another harness puts `option_descriptors` on its rows only if it
+reads `model_options` in `<namespace>::harness::turn`: the list is how it says
+so. One that lists none still gets a picked effort as `thinking_level`, if that
+has a word for it.
+
 For `iii` they are llm-router's `router::provider::list` and
 `router::models::list` (chat models), rows passed through in the router's
 order, so a client parses them as it parsed the router's. Another harness with
