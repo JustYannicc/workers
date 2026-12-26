@@ -65,7 +65,14 @@ it('has one script for new worktrees, and keeps what it does not know', () => {
   expect(withSetupScript(moved, 'check', false)[1]).toEqual(check)
 })
 
-it('sends trimmed scripts, leaves out empty rows and names a half one', () => {
+it('sends a command as it was typed', () => {
+  const spaces = { ...check, command: 'echo foo\\ ' }
+  expect(sentProjectScripts([spaces])).toEqual([spaces])
+  const nothing = { ...check, command: ' ' }
+  expect(projectScriptsError(sentProjectScripts([nothing]))).toBeTruthy()
+})
+
+it('sends trimmed names, leaves out empty rows and names a half one', () => {
   const blank = { id: 'b', name: ' ', command: '' }
   const sent = sentProjectScripts([{ ...check, name: ' Check ' }, blank])
   expect(sent).toEqual([check])

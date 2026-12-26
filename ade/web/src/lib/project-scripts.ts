@@ -168,7 +168,10 @@ export function withSetupScript(
   })
 }
 
-/** The list as it is sent: trimmed, without the rows nothing was typed in. */
+/**
+ * The list as it is sent, without the rows nothing was typed in. A command stays
+ * as it was typed: a shell can need the spaces at its ends.
+ */
 export function sentProjectScripts(
   scripts: readonly ProjectScript[],
 ): ProjectScript[] {
@@ -176,16 +179,15 @@ export function sentProjectScripts(
     .map((script) => ({
       ...script,
       name: script.name.trim(),
-      command: script.command.trim(),
     }))
-    .filter((script) => script.name || script.command)
+    .filter((script) => script.name || script.command.trim())
 }
 
 /** What the harness would refuse, said before it is asked. */
 export function projectScriptsError(
   sent: readonly ProjectScript[],
 ): string | undefined {
-  return sent.some((script) => !script.name || !script.command)
+  return sent.some((script) => !script.name || !script.command.trim())
     ? 'Each script needs a name and a command'
     : undefined
 }
