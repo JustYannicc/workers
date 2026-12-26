@@ -137,7 +137,15 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Request<T> {
 
 impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
-        Error::Handler(failure.to_string())
+        match failure {
+            // With the code that every worker with watches uses for it.
+            Failure::NotFound => Error::Remote {
+                code: "watch_not_found".into(),
+                message: failure.to_string(),
+                stacktrace: None,
+            },
+            other => Error::Handler(other.to_string()),
+        }
     }
 }
 

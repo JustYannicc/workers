@@ -60,7 +60,7 @@ impl std::fmt::Display for Failure {
                 f,
                 "WATCH_ID_IN_USE: this watch_id is another page, part or text; choose a new one"
             ),
-            Self::NotFound => write!(f, "NOT_FOUND: no watch has this watch_id"),
+            Self::NotFound => write!(f, "no watch has this watch_id"),
             Self::TooMany => write!(
                 f,
                 "TOO_MANY_WATCHES: {MAX_WATCHES} watches are running; stop one with web::page::unwatch"
