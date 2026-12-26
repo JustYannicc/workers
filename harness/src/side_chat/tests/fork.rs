@@ -235,6 +235,20 @@ async fn a_side_chat_forks_into_an_ordinary_chat() {
     assert_eq!(forked.meta["forked_from"], json!(side));
 }
 
+// Prevents: a chat that does what another conversation may do, with nothing
+// left to judge it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_that_consults_its_conversation_is_not_forked() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    fake.data.lock().unwrap().codex["capabilities"]["side_chats"] = json!(true);
+    let side = fake.open().await.session_id;
+    let error = fake.fork(json!({ "session_id": side })).await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
+    assert!(fake.calls_to("session::fork").is_empty());
+    // Its conversation can be.
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+}
+
 // Prevents: a copy that is there before its words are, so that what is typed
 // into it meanwhile and the words replace each other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
