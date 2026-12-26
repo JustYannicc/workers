@@ -54,7 +54,7 @@ caller's own, so a surface can show where the call runs), denormalized
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
 and, for a `filesystem_access` hold, `access_request`. `needs_human` is there
 when the agent asked for a person: its reason in its own words, on one line and
-clipped, not redacted. The optional
+clipped. The harness masks secrets of a known shape in it; others are not masked. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.

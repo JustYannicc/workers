@@ -291,8 +291,8 @@ would let the call run, by mode, grant, rule or policy, the gate holds it
 instead; a call that is denied or held anyway stays so. The pending record
 carries the reason as `needs_human`: one line, at most 300 characters, empty
 when the agent gave none. Those
-are the agent's own words, not redacted: show them as the agent's, and as
-text. The field only adds a question. An agent that leaves it out gets what
+are the agent's own words: show them as the agent's, and as text. The harness
+masks secrets of a known shape in them, but can miss some. The field only adds a question. An agent that leaves it out gets what
 this deployment decides, and no value says that a call needs no person.
 
 When the configuration entry omits `rules`, the gate denies only this
