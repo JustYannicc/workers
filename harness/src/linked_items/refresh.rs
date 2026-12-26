@@ -34,6 +34,8 @@ const READ_TIMEOUT_MS: u64 = 25_000;
 /// The log says once in this long that a worker's answers about a chat are not
 /// as agreed: a chat is read after each turn.
 const TOLD_FOR: Duration = Duration::from_secs(3_600);
+const NOT_AS_AGREED: &str =
+    "what a worker says about linked items is not as agreed, and that part is not taken";
 
 // ── when ──
 
@@ -256,13 +258,13 @@ async fn read_with(
         }
     }
     // The log tells the worker's author what is not taken; nothing else would.
-    if let Some(first) = faults.first()
-        && deps.linked_readings.tells(&key, asked)
-    {
-        tracing::warn!(
-            session_id = %chat, %reader, count = faults.len(), first = %one_line(first, 200),
-            "what a worker says about linked items is not as agreed, and that part is not taken"
-        );
+    if let Some(first) = faults.first() {
+        let (count, first) = (faults.len(), one_line(first, 300));
+        if deps.linked_readings.tells(&key, asked) {
+            tracing::warn!(session_id = %chat, %reader, count, %first, "{NOT_AS_AGREED}");
+        } else {
+            tracing::debug!(session_id = %chat, %reader, count, %first, "{NOT_AS_AGREED}");
+        }
     }
     if news.is_empty() {
         return Ok(());
@@ -277,7 +279,7 @@ async fn read_with(
 
 /// One item of a reader's answer: outside text.
 #[derive(Deserialize)]
-struct Answer {
+pub(super) struct Answer {
     id: String,
     title: String,
     state: ItemState,
@@ -295,7 +297,7 @@ fn said<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Value>, D::Error> 
 
 impl Answer {
     /// `item` as this answer has it. What is not as agreed goes to `faults`.
-    fn on(&self, item: &LinkedItem, faults: &mut Vec<String>) -> LinkedItem {
+    pub(super) fn on(&self, item: &LinkedItem, faults: &mut Vec<String>) -> LinkedItem {
         let mut item = item.clone();
         item.title = item::title_line(Some(self.title.as_str())).or(item.title);
         item.state = Some(self.state.trimmed());
@@ -317,8 +319,18 @@ impl Answer {
     }
 }
 
+/// Why something is not as agreed, without what it was: an address in it can
+/// hold a sign-in, and this goes to the log.
+fn why(error: serde_json::Error) -> String {
+    let error = error.to_string();
+    match error.rsplit_once(", expected ") {
+        Some((_, wanted)) => format!("expected {wanted}"),
+        None => error,
+    }
+}
+
 fn checks(said: &Value) -> Result<ItemChecks, String> {
-    let checks = ItemChecks::deserialize(said).map_err(|error| error.to_string())?;
+    let checks = ItemChecks::deserialize(said).map_err(why)?;
     if !checks.adds_up() {
         return Err("`total` is not the sum of the other three".into());
     }
@@ -326,7 +338,7 @@ fn checks(said: &Value) -> Result<ItemChecks, String> {
 }
 
 fn stack(said: &Value) -> Result<ItemStack, String> {
-    let stack = ItemStack::deserialize(said).map_err(|error| error.to_string())?;
+    let stack = ItemStack::deserialize(said).map_err(why)?;
     stack.checked().map_err(|error| error.to_string())
 }
 
@@ -337,8 +349,10 @@ fn agreed<T>(
     said: Result<T, String>,
     faults: &mut Vec<String>,
 ) -> Option<T> {
-    said.inspect_err(|error| faults.push(format!("{}, `{field}`: {error}", item.id)))
-        .ok()
+    said.inspect_err(|error| {
+        faults.push(format!("{}, `{field}`: {error}", one_line(&item.id, 100)));
+    })
+    .ok()
 }
 
 async fn ask(
@@ -365,27 +379,33 @@ async fn ask(
         .call(request)
         .await
         .map_err(|error| error.to_string())?;
+    Ok(taken(&response, &items, faults))
+}
+
+/// The answers in `response` that are as agreed; any other counts as left out
+/// and goes to `faults`. `asked` is what the worker was asked for.
+pub(super) fn taken(response: &Value, asked: &[Value], faults: &mut Vec<String>) -> Vec<Answer> {
     let Some(answers) = response["items"].as_array() else {
         faults.push("the answer has no `items`".into());
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    // One that is not as agreed counts as left out.
     let mut taken = Vec::new();
     for answer in answers {
         if !answer.is_object() {
-            // Not what it is: an address can hold a sign-in.
             faults.push("one of `items` is no object".into());
             continue;
         }
         match Answer::deserialize(answer) {
             Ok(answer) => taken.push(answer),
             Err(error) => {
-                let id = answer["id"].as_str().unwrap_or("one without an `id`");
-                faults.push(format!("{}: {error}", one_line(id, 100)));
+                let known = asked.iter().any(|item| item["id"] == answer["id"]);
+                let id = answer["id"].as_str().filter(|_| known);
+                let id = one_line(id.unwrap_or("one nobody asked for"), 100);
+                faults.push(format!("{id}: {}", why(error)));
             }
         }
     }
-    Ok(taken)
+    taken
 }
 
 impl Links {
