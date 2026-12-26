@@ -439,8 +439,8 @@ pub fn register_event_functions(iii: &IIIClient) {
             Ok::<_, Error>(event.event)
         })
         .description(
-            "A function result was appended or changed. One over 2 kB that did not fail comes \
-             elided with a `brief`, as from session::messages-tail with brief_results; read the \
+            "A function result was appended or changed. One over 2 kB that did not fail, and is \
+             at most half as long that way, comes elided with a `brief`, as from session::messages-tail with brief_results; read the \
              whole one with session::messages-range. Observe it with filters on \
              input.session_id, input.session_metadata.<key> and input.message.function_id \
              ($in the functions whose brief is enough), and leave those out with $nin on \
