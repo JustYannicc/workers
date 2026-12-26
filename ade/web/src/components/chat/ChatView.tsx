@@ -4368,11 +4368,13 @@ export function ChatView({
         view !== null && view.querySelector('[data-approval-actions]') !== null
       )
     }
-    const answerApproval = (action: 'approve' | 'deny' | 'always-allow') => {
-      const row = focusedRow()
-      const waiting = Array.from(
+    const waitingCalls = () =>
+      Array.from(
         viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
       )
+    const answerApproval = (action: 'approve' | 'deny' | 'always-allow') => {
+      const row = focusedRow()
+      const waiting = waitingCalls()
       // The focused row if it is waiting; else the only waiting call. Two
       // waiting calls and no focus is a choice the keyboard must not make.
       const scope = row?.querySelector('[data-approval-actions]')
@@ -4457,13 +4459,15 @@ export function ChatView({
         title: 'Always allow this function',
         detail: 'Approve it now and stop asking',
         keywords: ['allow', 'permission', 'session', 'trust'],
-        // Not every waiting call offers it.
-        enabled: () =>
-          Boolean(
-            viewRef.current?.querySelector(
-              '[data-message-action="always-allow"]',
-            ),
-          ),
+        // Not every waiting call offers it, and with several of them the
+        // palette cannot tell which one is meant.
+        enabled: () => {
+          const [call, ...others] = waitingCalls()
+          return (
+            others.length === 0 &&
+            Boolean(call?.querySelector('[data-message-action="always-allow"]'))
+          )
+        },
         run: () => answerApproval('always-allow'),
       },
       {
