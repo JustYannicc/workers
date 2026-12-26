@@ -18,6 +18,7 @@ mod files;
 pub mod handed;
 mod kinds;
 pub mod line;
+mod links;
 pub mod look;
 mod messages;
 mod places;
