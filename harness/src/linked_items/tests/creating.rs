@@ -334,6 +334,7 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
         "set -euo pipefail\ncat body.md\ngh pr create -F body.md\nmake",
         "set -o errexit; cat body.md; gh pr create -F body.md; make",
         "bash -euo pipefail -c 'cat body.md; gh pr create -F body.md; make'",
+        "bash -c 'set -e; cat body.md; gh pr create -F body.md; make'",
         "cat body.md; gh pr create -F body.md || exit 1; make",
         "cat body.md; gh pr create -F body.md; test $? = 0",
         "cat body.md; gh pr create -F body.md; [ \"$?\" = 0 ]",
