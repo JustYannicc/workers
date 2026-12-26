@@ -189,6 +189,20 @@ export function thinkingChoices(entry: ModelEntry | undefined): ThinkingLevel[] 
   return entry?.levels.map((level) => level.value) ?? []
 }
 
+/** The choices of the thinking field. A level that is set but not listed stays in it, or it would read as the default. */
+export function thinkingOptions(
+  entry: ModelEntry | undefined,
+  current: ThinkingLevel | null,
+): Array<{ value: string; label: string }> {
+  const listed = thinkingChoices(entry)
+  if (listed.length === 0) return []
+  const levels = current === null || listed.includes(current) ? listed : [current, ...listed]
+  return [
+    { value: PROVIDER_DEFAULT, label: 'Provider default' },
+    ...levels.map((level) => ({ value: level, label: levelLabel(level, entry) })),
+  ]
+}
+
 export interface Draft {
   enabled: boolean
   modelKey: string | null

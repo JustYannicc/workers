@@ -58,7 +58,11 @@ export function levelLabel(value: string | undefined, levels: Level[] | null | u
   return level?.label ?? KNOWN.find((known) => known.value === value)?.label ?? value
 }
 
-/** `value`, or the default where the model picked next does not have it. */
+/**
+ * `value`, or the default where the model picked next does not have it. A model
+ * whose row is not here (yet) keeps it.
+ */
 export function levelFor(value: string, levels: Level[] | null | undefined): string {
+  if (levels === undefined) return value
   return levelChoices(levels).some((choice) => choice.value === value) ? value : MODEL_DEFAULT.value
 }

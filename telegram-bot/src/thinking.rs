@@ -28,8 +28,7 @@ pub fn parse(word: &str) -> Option<String> {
 
 /// The levels `model` lists, in its order. Empty: it says that it has none.
 fn levels(model: Option<&Model>) -> Vec<String> {
-    let described = model.map(|model| &model.option_descriptors[..]);
-    let Some(described) = described.filter(|options| !options.is_empty()) else {
+    let Some(described) = model.and_then(|model| model.option_descriptors.as_deref()) else {
         return match model.is_some_and(|model| model.supports_thinking == Some(false)) {
             true => Vec::new(),
             false => SHARED.map(str::to_string).to_vec(),
@@ -46,10 +45,11 @@ fn levels(model: Option<&Model>) -> Vec<String> {
 }
 
 /// `thinking_level` and `provider_options` of a send at `level`: the exact
-/// word for the model's provider, and the shared one where there is one.
+/// word for the model's provider, and the shared one where there is one. None is
+/// said too: the harness keeps the last message's level where both are missing.
 pub fn options(level: Option<&str>, provider: &str) -> (Option<String>, Option<Value>) {
     let Some(level) = level else {
-        return (None, None);
+        return (None, Some(json!({})));
     };
     let shared = SHARED.contains(&level).then(|| level.to_string());
     let exact = (level != "off").then(|| json!({ provider: { "reasoning_effort": level } }));
@@ -68,14 +68,17 @@ pub async fn shown(deps: &Deps, chat_id: i64, cfg: &WorkerConfig) -> String {
     level.unwrap_or_else(|| "default".to_string())
 }
 
-async fn listed(deps: &Deps, model: Option<&ModelRef>, cfg: &WorkerConfig) -> Vec<String> {
+/// What the router says about `model`; `None` when it can't be asked or has no such model.
+async fn row(deps: &Deps, model: &ModelRef, cfg: &WorkerConfig) -> Option<Model> {
     let models = router::list_models(&deps.iii, cfg.timeout_ms).await;
-    let models = models.unwrap_or_default();
-    let row = model.and_then(|model| {
-        let mut rows = models.iter();
-        rows.find(|row| row.id == model.id && row.provider == model.provider)
-    });
-    levels(row)
+    let mut rows = models.unwrap_or_default().into_iter();
+    rows.find(|row| row.id == model.id && row.provider == model.provider)
+}
+
+/// Whether a message may carry a level of a model's own. A model nobody can say
+/// anything about is no reason to lose a choice.
+fn may_send(level: &str, row: Option<&Model>) -> bool {
+    row.is_none() || levels(row).iter().any(|own| own == level)
 }
 
 /// The level a message to `model` goes out at. One only another model has is
@@ -87,10 +90,7 @@ pub async fn for_message(
     model: &ModelRef,
 ) -> Option<String> {
     let level = effective(deps, chat_id, cfg).await?;
-    // Every provider maps a shared word to the nearest level it has.
-    let has =
-        SHARED.contains(&level.as_str()) || listed(deps, Some(model), cfg).await.contains(&level);
-    if has {
+    if SHARED.contains(&level.as_str()) || may_send(&level, row(deps, model, cfg).await.as_ref()) {
         return Some(level);
     }
     let own = kv::chat_thinking_level_override(deps, chat_id).await;
@@ -121,7 +121,11 @@ pub async fn command(
 ) -> Result<(), Error> {
     let model = kv::chat_model(deps, chat_id).await;
     let model = model.or_else(|| cfg.default_model.clone());
-    let levels = listed(deps, model.as_ref(), cfg).await;
+    let row = match &model {
+        Some(model) => row(deps, model, cfg).await,
+        None => None,
+    };
+    let levels = levels(row.as_ref());
     let choices = match levels.is_empty() {
         true => "This model has no thinking levels.".to_string(),
         false => format!("Use: /thinking default|{}", levels.join("|")),
@@ -172,6 +176,7 @@ mod tests {
         assert_eq!(levels(None), SHARED);
         let none = model(json!({ "option_descriptors": [{ "id": "fastMode" }] }));
         assert!(levels(Some(&none)).is_empty());
+        assert!(levels(Some(&model(json!({ "option_descriptors": [] })))).is_empty());
         assert!(levels(Some(&model(json!({ "supports_thinking": false })))).is_empty());
     }
 
@@ -182,7 +187,19 @@ mod tests {
         assert_eq!(options(Some("high"), "p"), (high, exact("high")));
         assert_eq!(options(Some("warp"), "p"), (None, exact("warp")));
         assert_eq!(options(Some("off"), "p"), (Some("off".to_string()), None));
-        assert_eq!(options(None, "p"), (None, None));
+        // Prevents: `/thinking default` going on at the level of the message before.
+        assert_eq!(options(None, "p"), (None, Some(json!({}))));
+    }
+
+    // Prevents: a router that is away for a moment costing the chat its level.
+    #[test]
+    fn only_a_model_that_is_known_to_lack_a_level_loses_it() {
+        let low = model(json!({ "option_descriptors": [
+            { "id": "effort", "role": "reasoning", "options": [{ "id": "low" }] },
+        ] }));
+        assert!(!may_send("warp", Some(&low)));
+        assert!(may_send("low", Some(&low)));
+        assert!(may_send("warp", None));
     }
 
     #[test]

@@ -29,7 +29,7 @@ functions_allow:
 
 2. Message the bot on Telegram. The worker long-polls `getUpdates` in the background; user text is sent to `harness::send` with update-id idempotency; assistant output streams back via `session::on-message-updated` edits.
 
-Commands: `/start` (new session + model picker or default model), `/stop` (cancel turn), `/model` (re-pick model), `/help`, `/thinking` (the levels the chat's model has, or set one; `default` goes back to the model's own), `/verbosity` (transcript detail), `/settings`.
+Commands: `/start` (new session + model picker or default model), `/stop` (cancel turn), `/model` (re-pick model), `/help`, `/thinking` (the levels the chat's model has, or set one; `default` goes back to `default_thinking_level`, else the model's own), `/verbosity` (transcript detail), `/settings`.
 
 Each `/start` clears the chat's active harness session. The next message after model selection creates a fresh session (harness-assigned ID); later messages continue that session until the next `/start`.
 

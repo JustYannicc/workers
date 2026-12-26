@@ -903,9 +903,10 @@ pub struct ModelInfo {
     pub display_name: Option<String>,
     #[serde(default)]
     pub context_window: Option<u64>,
-    /// What can be chosen for the model, its effort levels among it.
+    /// What can be chosen for the model, its effort levels among it. An older
+    /// router does not say.
     #[serde(default)]
-    pub option_descriptors: Vec<Value>,
+    pub option_descriptors: Option<Vec<Value>>,
 }
 
 impl ModelInfo {

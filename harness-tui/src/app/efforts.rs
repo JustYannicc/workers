@@ -17,16 +17,15 @@ fn item(value: &str, detail: &str) -> PickItem {
 
 /// Default, then every level `model` lists, in its order and words.
 fn choices(model: Option<&ModelInfo>) -> Vec<PickItem> {
-    let row = model.map(|model| &model.option_descriptors[..]);
-    let listed = (row.into_iter().flatten())
-        .find(|option| option["role"] == "reasoning")
-        .and_then(|option| option["options"].as_array());
     let mut items = vec![item(DEFAULT, "the provider decides")];
-    let Some(listed) = listed else {
+    let Some(row) = model.and_then(|model| model.option_descriptors.as_deref()) else {
         items.extend(SHARED.map(|level| item(level, "")));
         return items;
     };
-    for level in listed {
+    let listed = (row.iter())
+        .find(|option| option["role"] == "reasoning")
+        .and_then(|option| option["options"].as_array());
+    for level in listed.into_iter().flatten() {
         let Some(id) = level["id"].as_str().filter(|id| *id != DEFAULT) else {
             continue;
         };
@@ -72,21 +71,34 @@ impl App {
         models.iter().find(|model| model.key() == key)
     }
 
-    /// The model whose levels are shown: one nobody picked is the default one,
-    /// as in a message.
+    /// The model whose levels are shown: one nobody picked is the agent
+    /// profile's own, else the default one, as in a message.
     fn effort_model(&self) -> Option<&ModelInfo> {
-        let named = self.model.is_some()
-            || self
-                .current_meta()
-                .and_then(SessionMeta::model_key)
-                .is_some()
-            || self.agent_info().is_some_and(|agent| agent.model.is_some());
-        if named {
+        let on_one = self.current_meta().and_then(SessionMeta::model_key);
+        if self.model.is_some() || on_one.is_some() {
             return self.listed_model();
+        }
+        if let Some(named) = self.agent_info().and_then(|agent| agent.model.as_deref()) {
+            return self.model_named(named);
         }
         let (provider, id) = self.default_model()?;
         let mut models = self.connection.catalog.models.iter();
         models.find(|model| model.provider == provider && model.id == id)
+    }
+
+    /// The provider of the agent profile's own model.
+    pub(super) fn agent_provider(&self) -> Option<String> {
+        let named = self.agent_info()?.model.as_deref()?;
+        if let Some((provider, _)) = named.split_once("::") {
+            return Some(provider.to_string());
+        }
+        Some(self.model_named(named)?.provider.clone())
+    }
+
+    /// The row of a model written with its provider or without.
+    fn model_named(&self, name: &str) -> Option<&ModelInfo> {
+        let mut models = self.connection.catalog.models.iter();
+        models.find(|model| model.key() == name || model.id == name)
     }
 
     pub(super) fn open_efforts(&mut self) {
@@ -109,14 +121,22 @@ impl App {
 
     /// Takes the picked model. An effort it does not have goes to its default.
     pub(super) fn use_model(&mut self, key: String) {
-        let mut told = format!("Model: {}", short_model(&key));
+        let told = format!("Model: {}", short_model(&key));
         self.model = Some(key);
-        let gone = (self.effort.clone()).filter(|level| !has(self.listed_model(), level));
-        if let Some(level) = gone {
-            told.push_str(&format!(". It has no effort \"{level}\": at its default"));
-            self.effort = Some(DEFAULT.to_string());
-        }
-        self.notify(told, Tone::Info);
+        let gone = self.fit_effort();
+        self.notify(format!("{told}{gone}"), Tone::Info);
+    }
+
+    /// Takes back an effort the model does not have, and says so. Empty when
+    /// it stays, as with a model whose row is not here (yet).
+    pub(super) fn fit_effort(&mut self) -> String {
+        let model = self.effort_model();
+        let gone = (self.effort.clone()).filter(|level| model.is_some() && !has(model, level));
+        let Some(level) = gone else {
+            return String::new();
+        };
+        self.effort = Some(DEFAULT.to_string());
+        format!(". It has no effort \"{level}\": at its default")
     }
 }
 
@@ -154,8 +174,51 @@ mod tests {
         ];
         assert_eq!(shown, want.map(|(a, b)| (a.to_string(), b.to_string())));
         assert!(has(Some(&model), "warp") && !has(Some(&model), "high"));
-        // A row that lists nothing, as from an older router.
+        // An older router's row says nothing; an empty list says there are none.
         assert!(has(None, "high") && !has(None, "warp"));
+        assert!(has(Some(&self::model(json!({}))), "high"));
+        assert_eq!(
+            choices(Some(&self::model(json!({ "option_descriptors": [] })))).len(),
+            1
+        );
+    }
+
+    // Prevents: "max" shown in the header and sent to nobody, or to a model without it.
+    #[tokio::test]
+    async fn an_agent_profile_with_its_own_model_decides_which_efforts_there_are() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let engine = Engine::offline(tx.clone());
+        let writer = drafts::Writer::spawn(engine.clone());
+        let config = Config {
+            cwd: "/work".into(),
+            session: None,
+            model: None,
+            agent: "own".into(),
+            vim: true,
+        };
+        let mut app = App::new(engine, tx, &config, &writer);
+        app.agents = serde_json::from_value(json!([
+            { "id": "own", "model": "p::m" }, { "id": "bare", "model": "m" }, { "id": "default" },
+        ]))
+        .unwrap();
+        app.effort = Some("warp".to_string());
+        // Nothing is known about the model yet, so nothing is taken back.
+        assert_eq!(app.fit_effort(), "");
+        let levels =
+            |id: &str| json!([{ "id": "effort", "role": "reasoning", "options": [{ "id": id }] }]);
+        app.connection.catalog.models =
+            vec![model(json!({ "option_descriptors": levels("warp") }))];
+        assert_eq!(app.fit_effort(), "");
+        assert_eq!(app.agent_provider().as_deref(), Some("p"));
+        app.agent = "bare".to_string();
+        assert_eq!(app.agent_provider().as_deref(), Some("p"));
+        app.agent = "default".to_string();
+        assert_eq!(app.agent_provider(), None);
+
+        app.agent = "own".to_string();
+        app.connection.catalog.models = vec![model(json!({ "option_descriptors": levels("low") }))];
+        assert!(app.fit_effort().contains("no effort \"warp\""));
+        assert_eq!(app.effort.as_deref(), Some("default"));
     }
 
     #[test]

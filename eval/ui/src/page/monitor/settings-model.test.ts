@@ -33,6 +33,7 @@ import {
   sameModel,
   savedNotice,
   thinkingChoices,
+  thinkingOptions,
   toMonitorModel,
   triageHint,
   triageWarning,
@@ -123,6 +124,15 @@ describe('thinkingChoices and pickModel', () => {
     const entry = buildCatalog(listed, null).byKey.get(modelKey('anthropic', 'claude-sonnet-5-5'))!
     expect(thinkingChoices(entry)).toEqual(['low', 'warp'])
     expect(levelLabel('warp', entry)).toBe('Warp')
+    // Saved before the model listed its own: it shows as what it is, not as the default.
+    expect(thinkingOptions(entry, 'minimal').map((option) => option.label)).toEqual([
+      'Provider default',
+      'Minimal',
+      'Low',
+      'Warp',
+    ])
+    expect(thinkingOptions(entry, 'low')).toHaveLength(3)
+    expect(thinkingOptions(undefined, 'low')).toEqual([])
 
     const base = { model: 'claude-sonnet-5-5', provider: 'anthropic' }
     const saved = { ...base, thinking_level: 'low', provider_options: { anthropic: { speed: 'fast' } } }

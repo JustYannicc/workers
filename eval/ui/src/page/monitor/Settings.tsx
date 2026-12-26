@@ -51,6 +51,7 @@ import {
   runningHint,
   savedNotice,
   thinkingChoices,
+  thinkingOptions,
   toMonitorModel,
   triageHint,
   triageWarning,
@@ -395,14 +396,7 @@ export function MonitorSettings({
                     value={thinkingValue}
                     disabled={thinkingDisabled}
                     placeholder={thinkingPlaceholder}
-                    options={
-                      choices.length > 0
-                        ? [
-                            { value: PROVIDER_DEFAULT, label: 'Provider default' },
-                            ...choices.map((level) => ({ value: level, label: levelLabel(level, entry) })),
-                          ]
-                        : []
-                    }
+                    options={thinkingOptions(entry, draft.thinking)}
                     onChange={(value) => {
                       // The shared Select reports '' on mount when the draft has no level; that is not a choice.
                       if (!value) return

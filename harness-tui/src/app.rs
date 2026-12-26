@@ -1963,6 +1963,11 @@ impl App {
                 if let Some(mode) = self.pending_mode.take() {
                     self.mode_writes.pick(&id, &mode);
                 }
+                // The agent profile picked meanwhile may bring its own model.
+                let gone = self.fit_effort();
+                if !gone.is_empty() {
+                    self.notify(format!("Agent profile: {}{gone}", self.agent), Tone::Info);
+                }
                 id
             }
         };
@@ -2209,12 +2214,14 @@ impl App {
         if fresh {
             options["agent"] = json!(self.agent);
         }
+        let of_agent = || self.agent_provider().filter(|_| fresh);
         let provider = model.as_ref().map(|(p, _)| p.clone()).or_else(|| {
             self.sessions
                 .row(&session_id)
                 .and_then(SessionMeta::model_key)
                 .and_then(|k| k.split_once("::"))
                 .map(|(p, _)| p.to_string())
+                .or_else(of_agent)
         });
         if let Some((provider, model)) = &model {
             request["provider"] = json!(provider);
@@ -2764,7 +2771,8 @@ impl App {
                 let applies_now = self.current.is_none() || self.fresh;
                 self.agent = value;
                 if applies_now {
-                    self.notify(format!("Agent profile: {}", self.agent), Tone::Info);
+                    let gone = self.fit_effort();
+                    self.notify(format!("Agent profile: {}{gone}", self.agent), Tone::Info);
                 } else {
                     self.notify(
                         format!(

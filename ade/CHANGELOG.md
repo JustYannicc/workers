@@ -5,7 +5,8 @@
 ### Changed
 
 - **A kit's example prompt can name any effort level.** The wizard sets it where the chosen model
-  lists it. Before, a prompt could name only six, so not `max`.
+  lists it. Before, a prompt could name only six, so not `max`. The level in the settings of the
+  Telegram bot and of the Codex worker is a text field now, for the same reason.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

@@ -42,5 +42,7 @@ describe('the levels Generate can run at', () => {
   it('leave a level behind that the next model does not have', () => {
     expect(levelFor('high', levelsOf(row))).toBe('default')
     expect(levelFor('warp', levelsOf(row))).toBe('warp')
+    // Prevents: a pick made before the list is read taking the level away.
+    expect(levelFor('warp', undefined)).toBe('warp')
   })
 })
