@@ -400,6 +400,26 @@ describe('back after a lost connection', () => {
     await act(async () => api.olderConversations.read(['c4']))
     expect(shown()).toContain('c4')
   })
+
+  it('misses no chat any more after a break, also one it was reading again', async () => {
+    unreadable.add('c4')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => api.olderConversations.read(['c4']))
+    await act(async () => void (await vi.advanceTimersByTimeAsync(62_000)))
+    expect(api.olderConversations.unread).toEqual(['c4'])
+    await act(async () => api.olderConversations.readUnread())
+    expect(api.olderConversations.readingUnread).toBe(true)
+
+    unreadable.clear()
+    await away()
+    expect(asked()).not.toContain('session::list')
+    expect(api.olderConversations).toMatchObject({
+      unread: [],
+      readingUnread: false,
+    })
+    await act(async () => api.olderConversations.read(['c4']))
+    expect(shown()).toContain('c4')
+  })
 })
 
 describe('changedRowsToTake', () => {

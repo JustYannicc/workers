@@ -3051,6 +3051,22 @@ export function useConversations(
               .map((conversation) => conversation.id),
           ]),
         ]
+        // What is read from here on is newer than any event of the lost
+        // connection. By its date alone a move to a project would look older:
+        // it leaves the session's `updated_at` as it is (`touch: false`).
+        setConversations((current) =>
+          current.map((conversation) =>
+            conversation.draft ||
+            (conversation.serverMetadataUpdatedAt === undefined &&
+              conversation.serverStatusUpdatedAt === undefined)
+              ? conversation
+              : {
+                  ...conversation,
+                  serverMetadataUpdatedAt: undefined,
+                  serverStatusUpdatedAt: undefined,
+                },
+          ),
+        )
         const readTranscriptsAgain = (ids: readonly string[]) => {
           if (ids.length === 0) return
           const again = new Set(ids)
@@ -3080,22 +3096,6 @@ export function useConversations(
             ),
           )
         }
-        // What is read from here on is newer than any event of the lost
-        // connection. By its date alone a pin or a move would look older:
-        // they leave the session's `updated_at` as it is.
-        setConversations((current) =>
-          current.map((conversation) =>
-            conversation.draft ||
-            (conversation.serverMetadataUpdatedAt === undefined &&
-              conversation.serverStatusUpdatedAt === undefined)
-              ? conversation
-              : {
-                  ...conversation,
-                  serverMetadataUpdatedAt: undefined,
-                  serverStatusUpdatedAt: undefined,
-                },
-          ),
-        )
         const since = changesCursorRef.current
         // Transcripts already read wait for word on whether they changed.
         const read = new Set(
