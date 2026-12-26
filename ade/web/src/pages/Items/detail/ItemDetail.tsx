@@ -9,7 +9,7 @@ import { problemOf } from '../api/calls'
 import { lookAgain } from '../api/fresh'
 import { itemKey, useItem, useItemSources } from '../api/queries'
 import { SharedHints } from '../list/hint'
-import type { ItemRow, Problem } from '../types'
+import type { ItemAnswer, ItemRow, Problem } from '../types'
 import { Clock, useNow } from './Ago'
 import { DetailGhost, RowCrumbs } from './Ghosts'
 import { IssueDetail } from './IssueDetail'
@@ -141,12 +141,24 @@ export function ItemDetail({
   return (
     <Clock>
       <SharedHints>
-        {answer ? (
+        {answer && latest ? (
           <ItemActionsProvider
             worker={worker}
             answer={answer}
+            latest={latest}
             service={service}
+            // With two accounts at one host nobody knows which one wrote.
+            me={here.length === 1 ? here[0].me : null}
             moved={moved}
+            readAgain={async () => {
+              void queries.invalidateQueries({
+                queryKey: ['items', 'threads', worker, id],
+              })
+              const queryKey = itemKey(worker, id)
+              await lookAgain(queries, queryKey)
+              const state = queries.getQueryState<ItemAnswer>(queryKey)
+              return state?.status === 'success' ? (state.data ?? null) : null
+            }}
           >
             {answer.item.kind === 'issue' ? (
               <IssueDetail {...props} />

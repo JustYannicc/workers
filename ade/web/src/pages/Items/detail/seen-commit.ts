@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ItemAnswer } from '../types'
+import type { ItemAction, ItemAnswer } from '../types'
 
 /** What a push, or another base, does to what the person has read. */
 export function movedTo(
@@ -13,11 +13,24 @@ export function movedTo(
   return before.base === now.base ? null : 'base'
 }
 
+/** An `edit` is about no commit, also when the text it carries names one. */
+const names = (action: ItemAction, sha: string) =>
+  action.action !== 'edit' && JSON.stringify(action.input).includes(sha)
+
+/** The same action in another reading, whatever commit it is for. */
+function actionKey(action: ItemAction, headSha?: string): string {
+  const input = JSON.stringify(action.input)
+  return `${action.action} ${headSha ? input.replaceAll(headSha, '') : input}`
+}
+
 /**
- * The newest answer with the commit the person has seen: the code and its
- * checks stay, what people wrote goes on.
+ * The newest answer with the commit the person has seen: the code, its checks
+ * and what an action is about stay, what people wrote goes on. An action for
+ * the new commit isn't there before that is loaded.
  */
 export function keepSeen(seen: ItemAnswer, latest: ItemAnswer): ItemAnswer {
+  const head = latest.item.branch?.head_sha ?? ''
+  const seenHead = seen.item.branch?.head_sha
   return {
     ...latest,
     item: {
@@ -32,6 +45,16 @@ export function keepSeen(seen: ItemAnswer, latest: ItemAnswer): ItemAnswer {
           : seen.item.merge,
     },
     checks: seen.checks,
+    can: latest.can.flatMap((action) => {
+      if (!names(action, head)) return [action]
+      const key = actionKey(action, head)
+      const before = seen.can.find(
+        (candidate) => actionKey(candidate, seenHead) === key,
+      )
+      return before
+        ? [{ ...action, input: before.input, also: before.also }]
+        : []
+    }),
   }
 }
 

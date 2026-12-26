@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { subscribeObserved } from '@/lib/observe-events'
 import type {
@@ -158,7 +158,7 @@ export const threadsKey = (
 /**
  * The threads and ticks as they are now, without the patches: those can't
  * change for one commit, and are far more to send. Starts with what the first
- * part of the files had, and is read again after an event.
+ * part of the files had, and is read again after a write or an event.
  */
 export function useItemThreads(
   worker: string,
@@ -185,6 +185,19 @@ export function useItemThreads(
     refetchOnWindowFocus: true,
     retry: false,
   })
+}
+
+/** What the code tab has read of them; asks for nothing itself. */
+export function useReadThreads(
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+): FilesAnswer | undefined {
+  const queries = useQueryClient()
+  return useSyncExternalStore(
+    (listener) => queries.getQueryCache().subscribe(listener),
+    () => queries.getQueryData<FilesAnswer>(threadsKey(worker, id, headSha)),
+  )
 }
 
 /** Reads again what a worker says has changed. */

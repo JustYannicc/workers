@@ -1,7 +1,7 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 import { getIiiClient } from '@/lib/iii-client'
-import type { Problem, ProblemCode } from '../types'
+import type { ItemAction, Problem, ProblemCode } from '../types'
 
 const LIST = '::items::list'
 
@@ -18,7 +18,7 @@ export async function findItemWorkers(): Promise<string[]> {
 const LISTS = {
   sources: ['sources'],
   list: ['items', 'problems'],
-  read: ['talk', 'unread', 'problems'],
+  read: ['talk', 'can', 'unread', 'problems'],
   files: ['files', 'threads', 'problems'],
   file: [],
   choices: ['choices', 'problems'],
@@ -54,9 +54,11 @@ const CODES: readonly ProblemCode[] = [
   'half_done',
   'merge_unknown',
   'offline',
+  'changed',
 ]
 
-const CODE_FIRST = new RegExp(`\\b(${CODES.join('|')}): `)
+/** At the start or behind the engine's own words: "has changed: …" is none. */
+const CODE_FIRST = new RegExp(`(?:^|: )(${CODES.join('|')}): `)
 
 const codeOf = (error: unknown): string | null => {
   const code = (error as { code?: unknown } | null)?.code
@@ -71,7 +73,12 @@ const codeOf = (error: unknown): string | null => {
 export function problemOf(error: unknown): Problem {
   const message = errorMessage(error)
   const named = CODE_FIRST.exec(message)
-  const words = named ? message.slice(named.index + named[0].length) : message
+  // Some say it twice: `errorMessage` puts an error's code first as well.
+  const words = named
+    ? message
+        .slice(named.index + named[0].length)
+        .replace(new RegExp(`^(?:${named[1]}: )+`), '')
+    : message
   const own = codeOf(error)
   const code =
     CODES.find((name) => name === own) ??
@@ -80,4 +87,41 @@ export function problemOf(error: unknown): Problem {
       ? 'timeout'
       : 'unavailable')
   return { code, message: words }
+}
+
+/** The last two are the engine's, when the worker went away in the middle. */
+const LOST = new Set([
+  'unavailable',
+  'STREAM_CLOSED',
+  'invocation_stopped',
+  'invocation_error',
+])
+
+/**
+ * No answer came back, or the worker got none itself: a write may have been
+ * done all the same. Any other code is a refusal, also one not known here.
+ */
+export function gotNoAnswer(error: unknown): boolean {
+  const message = errorMessage(error)
+  // `offline`: no connection was made, so nothing was sent.
+  const { code } = problemOf(error)
+  if (code === 'timeout') return true
+  if (code !== 'unavailable') return false
+  // The worker's own word for it, whatever code the engine gave the failure.
+  if (CODE_FIRST.exec(message)?.[1] === 'unavailable') return true
+  const own = codeOf(error)
+  return own === null || LOST.has(own)
+}
+
+/**
+ * Does what an answer's `can` offers. Never repeated by itself: after a
+ * failure the caller reads the item again and says what became of it.
+ */
+export async function runAction<Answer = unknown>(
+  { function_id, input }: Pick<ItemAction, 'function_id' | 'input'>,
+  extra: Record<string, unknown> = {},
+): Promise<Answer> {
+  const client = await getIiiClient()
+  // The fixed part last: nothing filled in may change what it is about.
+  return client.call<Answer>(function_id, { ...extra, ...input })
 }
