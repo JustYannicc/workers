@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::types::{AgentMessage, SessionEntry};
+use crate::types::AgentMessage;
 
 /// Results up to this size (JSON bytes of `content` and `details`) are sent
 /// whole. Half of the tool results of coding agents are.
@@ -40,25 +40,18 @@ pub struct ResultBrief {
     pub details: Value,
 }
 
-/// The brief of the tool result `entry` holds, when it is one of `functions`,
-/// did not fail, is long, and gets much shorter that way.
-pub(crate) fn of(entry: &SessionEntry, functions: &[String]) -> Option<ResultBrief> {
-    let SessionEntry::Message { message, .. } = entry else {
-        return None;
-    };
+/// The brief of `message`, when it is a tool result that did not fail, is
+/// long, and gets much shorter that way.
+pub(crate) fn of(message: &AgentMessage) -> Option<ResultBrief> {
     let AgentMessage::FunctionResult {
-        function_id,
         content,
         details,
         is_error: false,
         ..
-    } = &**message
+    } = message
     else {
         return None;
     };
-    if !functions.contains(function_id) {
-        return None;
-    }
     let details = details.to_value().ok()?;
     let content = content
         .iter()
@@ -66,7 +59,12 @@ pub(crate) fn of(entry: &SessionEntry, functions: &[String]) -> Option<ResultBri
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     let bytes = size(&content, &details);
-    if bytes <= WHOLE_UP_TO || failed(&details) {
+    // Also when a part of it does, as in `{ job: { exit_code: 1 } }`.
+    let parts = details.as_object();
+    if bytes <= WHOLE_UP_TO
+        || failed(&details)
+        || parts.is_some_and(|parts| parts.values().any(failed))
+    {
         return None;
     }
     let content: Vec<Value> = content.iter().map(|block| cut(block, 0)).collect();
@@ -94,13 +92,15 @@ fn failed(value: &Value) -> bool {
         Value::String(text) => !text.is_empty(),
         _ => true,
     });
-    let code = value.get("exit_code").and_then(Value::as_i64);
+    // Killed, or not over: there is no exit code.
+    let code = value.get("exit_code").or_else(|| value.get("exitCode"));
     let status = value.get("status").and_then(Value::as_str);
     error
         || is("is_error", true)
         || is("success", false)
         || is("ok", false)
-        || code.is_some_and(|code| code != 0)
+        || is("timed_out", true)
+        || code.is_some_and(|code| code.as_i64() != Some(0))
         || matches!(status, Some("failed" | "error" | "timeout" | "denied"))
 }
 
@@ -164,20 +164,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn entry(message: Value) -> SessionEntry {
-        serde_json::from_value(json!({
-            "kind": "message", "id": "e", "parent_id": null, "timestamp": 1, "message": message
-        }))
-        .unwrap()
-    }
-
     fn result(content: Value, details: Value) -> Value {
         json!({ "role": "function_result", "function_call_id": "c", "function_id": "shell::exec",
             "content": content, "details": details, "is_error": false, "timestamp": 1 })
     }
 
     fn brief(message: Value) -> Option<ResultBrief> {
-        of(&entry(message), &["shell::exec".into()])
+        of(&serde_json::from_value(message).unwrap())
     }
 
     fn text(text: &str) -> Value {
@@ -207,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_a_failed_and_an_unasked_result_have_none() {
+    fn a_short_and_a_failed_result_have_none() {
         let long = "x".repeat(5_000);
         assert_eq!(brief(result(text("ok"), json!({ "exit_code": 0 }))), None);
         assert_eq!(brief(result(text(&long), json!({ "exit_code": 1 }))), None);
@@ -215,15 +208,15 @@ mod tests {
             json!({ "error": { "message": "no" } }),
             json!({ "success": false }),
             json!({ "status": "failed" }),
+            json!({ "exit_code": null, "timed_out": true }),
+            json!({ "job": { "exitCode": 2 } }),
         ] {
             assert_eq!(brief(result(text(&long), details)), None);
         }
         let mut error = result(text(&long), Value::Null);
         error["is_error"] = json!(true);
         assert_eq!(brief(error), None);
-        let other = entry(result(text(&long), Value::Null));
-        assert_eq!(of(&other, &["shell::fs::ls".into()]), None);
-        assert!(of(&other, &["shell::exec".into()]).is_some());
+        assert!(brief(result(text(&long), Value::Null)).is_some());
     }
 
     #[test]
