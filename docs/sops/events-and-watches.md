@@ -78,7 +78,9 @@ answers for all watches at once. An observer may filter on more, such as
 | Is for another thing | Refuses |
 
 Keep an ended watch for a while (a week is a good number), so that
-`watch-status` can still say why it ended.
+`watch-status` can still say why it ended. For a `watch_id` that it does not
+know, `watch-status` fails with the code `watch_not_found`, and with that code
+for nothing else: whoever shows a watch takes it for gone then.
 
 **Answer of `watch`, `unwatch` and `watch-status`:**
 
