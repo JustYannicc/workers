@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   FolderInput,
   Layers,
   Pencil,
@@ -20,9 +21,28 @@ import {
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
 import { NO_PROJECT } from '@/lib/backend/projects'
+import { useChatWindowEntry } from '@/lib/chat-windows-context'
+import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SnoozeMenuEntry } from './RowSnooze'
+
+/** "Open in its own window", where this browser can. */
+function ChatWindowItem({ conversation }: { conversation: Conversation }) {
+  const entry = useChatWindowEntry(conversation)
+  if (!entry) return null
+  return (
+    <ChatMenuItem disabled={entry.disabled} onClick={entry.run}>
+      <AppWindow aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        {entry.label}
+        {entry.hint ? (
+          <span className="text-xs text-ink-faint">{entry.hint}</span>
+        ) : null}
+      </span>
+    </ChatMenuItem>
+  )
+}
 
 /** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
 export function ConversationRowMenu({
@@ -105,6 +125,7 @@ export function ConversationRowMenu({
         <PinIcon aria-hidden />
         {pinned ? 'Unpin' : 'Pin'}
       </ChatMenuItem>
+      <ChatWindowItem conversation={conversation} />
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
       {group ? (
         <ChatMenuItem onClick={group.onAsk}>

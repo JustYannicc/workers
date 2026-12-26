@@ -183,6 +183,29 @@ it('without a model, the message is still in the composer', async () => {
   expect(notices().join()).toContain('select a model')
 })
 
+it('keeps the record of a first message until it is back, then lets it go', async () => {
+  const order: string[] = []
+  const { setDraftText } = mocks.ctx as {
+    setDraftText: (id: string, text: string) => void
+  }
+  Object.assign(mocks.ctx as object, {
+    beginFirstSend: () => order.push('begins'),
+    endFirstSend: () => order.push('ended'),
+    setDraftText: (id: string, text: string) => {
+      order.push(text ? 'written' : 'emptied')
+      setDraftText(id, text)
+    },
+  })
+  const unsent = { ...chat, model: null, messages: [], draft: true }
+  await open({ ...unsent, started: false }, { stream: vi.fn() })
+  await write('The very first question')
+  order.length = 0
+  await send()
+  // Emptied by the send, not by the person: the record is told before.
+  expect(order.slice(0, 4)).toEqual(['begins', 'emptied', 'ended', 'written'])
+  expect(editor().textContent).toContain('The very first question')
+})
+
 const working = { ...chat, status: 'working' as const }
 
 it('a message the queue refuses is back in the composer, and says why', async () => {
@@ -457,7 +480,7 @@ it('a refusal that comes after a Stop still brings the message back', async () =
       _model: string,
       options?: ChatStreamOptions,
     ) {
-      refuse = (error) => options?.onSendFailed?.(error)
+      refuse = (error) => options?.onSendEnded?.(error)
       await new Promise<void>((resolve) =>
         options?.signal?.addEventListener('abort', () => resolve()),
       )

@@ -60,6 +60,8 @@ import {
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
 import { asleepChats } from '@/lib/chat-snooze'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { useChatWindows } from '@/lib/chat-windows-context'
 import {
   attachToChat,
   claimDraftSend,
@@ -82,6 +84,7 @@ import { saveNewChatNoProject } from '@/lib/storage'
 import { offerUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -192,6 +195,7 @@ export function ChatPanel({
     draftGroups = NO_DRAFT_GROUPS,
     missingConversationIds,
     restoreDraft,
+    openConversationInPanel,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -460,8 +464,14 @@ export function ChatPanel({
     if (mobileViewport && displayedId && !stay) setNarrowView('chat')
   }, [displayedId, mobileViewport])
 
+  const chatWindows = useChatWindows()
   const handleDiscardDraft = useCallback(
     (id: string, keyboard: boolean) => {
+      // Its own window holds the draft, and would save it over this again.
+      if (chatWindows && chatWindows.place(id) !== 'here') {
+        chatWindows.open(id)
+        return
+      }
       const discarded = discardDraft(id)
       if (!discarded) return
       const { replacement } = discarded
@@ -481,7 +491,7 @@ export function ChatPanel({
         focus: keyboard,
       })
     },
-    [discardDraft],
+    [chatWindows, discardDraft],
   )
 
   // An outside request to show a chat (a setup wizard example, a page that
@@ -542,6 +552,8 @@ export function ChatPanel({
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
       const id = createNew({ text: draft.text, title: draft.title })
       showInPane(id)
+      // A chat's own window has no other pane for it than one beside.
+      if (chatWindowSession() !== null) openConversationInPanel(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
       // dialog's pickers (which may have overridden them) apply after.
@@ -574,6 +586,7 @@ export function ChatPanel({
       setWorkingDir,
       chooseNoProject,
       setDraftAttachments,
+      openConversationInPanel,
     ],
   )
 
@@ -952,59 +965,65 @@ export function ChatPanel({
         ) : null}
 
         {showChat && displayedConversation ? (
-          <ChatView
-            key={displayedConversation.id}
+          <ChatUnlessInItsWindow
             conversation={displayedConversation}
-            backend={backend}
-            modelOptions={modelOptions}
-            catalogLoading={catalogLoading}
-            density={density}
-            // The header is the chat's title: no tab row. Chats switch from
-            // the sidebar or the palette (⌘K), so the title gets the room.
-            panelTitle={displayedConversation.title || 'New chat'}
-            onRequestClose={onRequestClose}
-            commands={commands}
+            onClose={onRequestClose}
             onBack={narrow && !pinned ? handleBack : undefined}
-            onUpdateModel={setModel}
-            onUpdateThinkingLevel={setThinkingLevel}
-            onUpdateSpeed={setSpeed}
-            onUpdateWorkingDir={setWorkingDir}
-            onStartNewChat={handleNewChat}
-            onAppendMessage={appendMessage}
-            onPatchMessage={updateMessage}
-            onCompactConversation={compactConversation}
-            asideSide={panelSide === 'right' ? 'left' : 'right'}
-            statusLine={
-              <>
-                <UndoNoticeAway
-                  here={() =>
-                    ownKey === undefined
-                      ? !pinned || !hasChatPane()
-                      : isChatPaneLead(ownKey)
-                  }
-                />
-                {openSnooze && displayedId ? (
-                  <SnoozedLine
-                    snooze={openSnooze}
-                    onWake={(keyboard) => {
-                      snooze.wake([displayedId])
-                      if (keyboard)
-                        requestComposerFocus(composerForSession(displayedId))
-                    }}
+          >
+            <ChatView
+              key={displayedConversation.id}
+              conversation={displayedConversation}
+              backend={backend}
+              modelOptions={modelOptions}
+              catalogLoading={catalogLoading}
+              density={density}
+              // The header is the chat's title: no tab row. Chats switch from
+              // the sidebar or the palette (⌘K), so the title gets the room.
+              panelTitle={displayedConversation.title || 'New chat'}
+              onRequestClose={onRequestClose}
+              commands={commands}
+              onBack={narrow && !pinned ? handleBack : undefined}
+              onUpdateModel={setModel}
+              onUpdateThinkingLevel={setThinkingLevel}
+              onUpdateSpeed={setSpeed}
+              onUpdateWorkingDir={setWorkingDir}
+              onStartNewChat={handleNewChat}
+              onAppendMessage={appendMessage}
+              onPatchMessage={updateMessage}
+              onCompactConversation={compactConversation}
+              asideSide={panelSide === 'right' ? 'left' : 'right'}
+              statusLine={
+                <>
+                  <UndoNoticeAway
+                    here={() =>
+                      ownKey === undefined
+                        ? !pinned || !hasChatPane()
+                        : isChatPaneLead(ownKey)
+                    }
                   />
-                ) : joins ? (
-                  <p
-                    data-joins-group=""
-                    className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
-                  >
-                    In group{' '}
-                    {chatGroupsOf(groupedChats).find((g) => g.id === joins.id)
-                      ?.name ?? joins.name}
-                  </p>
-                ) : null}
-              </>
-            }
-          />
+                  {openSnooze && displayedId ? (
+                    <SnoozedLine
+                      snooze={openSnooze}
+                      onWake={(keyboard) => {
+                        snooze.wake([displayedId])
+                        if (keyboard)
+                          requestComposerFocus(composerForSession(displayedId))
+                      }}
+                    />
+                  ) : joins ? (
+                    <p
+                      data-joins-group=""
+                      className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
+                    >
+                      In group{' '}
+                      {chatGroupsOf(groupedChats).find((g) => g.id === joins.id)
+                        ?.name ?? joins.name}
+                    </p>
+                  ) : null}
+                </>
+              }
+            />
+          </ChatUnlessInItsWindow>
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />

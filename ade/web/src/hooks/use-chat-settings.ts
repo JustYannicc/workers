@@ -23,6 +23,11 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import { parseCarryOnSetting } from '@/lib/limit-waits'
 import {
+  type PhoneNotices,
+  parsePhoneNotices,
+  rawNotices,
+} from '@/lib/notices/phone'
+import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
   skipPermissionsPatch,
@@ -135,6 +140,21 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+/* ── notices (`lib/notices/phone.ts`) ── */
+
+/** Shown at once; the harness's answer or, refused, what it still has wins. */
+async function setNotices(patch: Partial<PhoneNotices>): Promise<void> {
+  const before = state.settings
+  if (before) set({ ...before, notices: { ...rawNotices(before), ...patch } })
+  try {
+    set(await setChatSettings({ notices: patch }))
+  } catch (err) {
+    if (before) set(before)
+    void read()
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -185,6 +205,10 @@ export interface ChatSettingsApi {
    */
   carryOn: boolean | null
   setCarryOn: (on: boolean) => Promise<void>
+  /** Notices on the phone; null where nobody offers a way to one. */
+  phoneNotices: PhoneNotices | null
+  /** A rejection is thrown back with the shown value restored. */
+  setPhoneNotices: (patch: Partial<PhoneNotices>) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -244,6 +268,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
           throw err
         }
       },
+      phoneNotices: parsePhoneNotices(current.settings),
+      setPhoneNotices: setNotices,
     }),
     [available, current],
   )

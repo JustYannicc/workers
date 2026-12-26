@@ -727,6 +727,22 @@ describe('unsent text in a started chat', () => {
     expect(fileIds()).toEqual(['old', 'new'])
   })
 
+  it('keeps what was typed last when nobody knows whether it was saved', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session('and by two')])
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await boot()
+    const type = async (text: string) => {
+      await act(async () => api.setDraftText('s_1', text))
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    }
+    await type('and by two, or three')
+    // Back to what the chat came with, and the answer to that gets lost.
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('timed out'))
+    await type('and by two')
+    await sentElsewhere('something else', session('and by two, or three'))
+    expect(api.getDraftText('s_1')).toBe('and by two')
+  })
+
   it('does not bring back a file that was sent here', async () => {
     const old = { ...session(), draft_attachments: [parked('old')] }
     vi.mocked(listSessions).mockResolvedValue([old])
