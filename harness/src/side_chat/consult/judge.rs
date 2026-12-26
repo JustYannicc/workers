@@ -432,6 +432,7 @@ async fn open_card(
                     .to_string(),
             }),
             recommended: false,
+            preview: None,
         })
         .collect();
     let request = AskRequest {
