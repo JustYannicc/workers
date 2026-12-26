@@ -49,12 +49,15 @@ It answers with:
 - `titles`: the titles of the chats the report points at, by id. A title can
   hold words of the chat's first message.
 - `unread_chats`: how many chats could not be read and are not counted. The
-  worker's log says why.
+  worker's log says how many, and why the first of them could not.
 
 The function is internal: the page and you call it, agents are not offered it.
 It counts every chat of a person in the store, like the chat list, and does not
 tell people apart. Where several people share one session manager, whoever may
-call it sees the numbers of all of them.
+call it sees the numbers of all of them. An agent that finds it anyway needs your
+yes, as it does for `session::list` and `session::messages`: the approval gate
+has no rule for any of them. If you add one for those, add one for
+`wrapped::report`.
 
 ## What counts
 
@@ -64,8 +67,8 @@ call it sees the numbers of all of them.
   [`harness/contracts/typed-messages.json`](../harness/contracts/typed-messages.json).
   Messages from agents, observers, scripts and other workers are none, and
   neither are the answer to a question card and the ADE's rounds of auto-fix.
-  Rounds and answers from before December 2026 still count, because they went out
-  like typed messages. Messages from Slack, Telegram and voice calls are left out
+  Only the key decides: rounds and answers from clients older than December 2026
+  went out with the key of a typed message, so they count. Messages from Slack, Telegram and voice calls are left out
   too: a shared bot would count your colleagues' as yours. A command a harness
   takes as a message, such as `/compact` in Claude Code, counts. Several messages
   in one chat within two seconds of each other are one prompt.

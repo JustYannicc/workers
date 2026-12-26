@@ -54,20 +54,43 @@ const parentOf = ({ metadata, forked_from }: Session): string | null => {
   return typeof parent === 'string' && parent !== '' ? parent : null
 }
 
-/** An id the session manager made up, as it does for every message it copies into a fork. */
+/** An id the session manager made up: for each message a fork copies or an import brings, and for one sent without a key. */
 const isMadeUp = (entryId: string) => /^e_[0-9a-f]{32}$/.test(entryId)
 
-/** Where a fork's own messages begin, behind the ones copied into it. No clock is asked: one may run ahead. */
-function ownFrom({ forked_from, created_at }: Session, entries: readonly Entry[]): number {
-  if (!forked_from) return 0
-  const named = entries.findIndex(({ entry_id }) => !isMadeUp(entry_id))
-  if (named < 0) return entries.length
-  // A message sent without a key has a made-up id too. Its answer is the first one with a name.
-  const before = entries[named - 1]?.message
-  return before && before.role !== 'assistant' && before.timestamp >= created_at ? named - 1 : named
+/**
+ * Where a chat's own messages begin, behind those copied into a fork or brought
+ * by an import. A clock that ran ahead can make a copied one look new, so the
+ * time only decides where nothing better is known.
+ */
+function ownFrom({ forked_from, metadata, created_at }: Session, entries: readonly Entry[], parent?: readonly Entry[]) {
+  if (!forked_from && !metadata?.imported_at) return 0
+  // An answer has the time of the machine it was stored on, so up to the last one from before the chat all are copied.
+  let own =
+    1 +
+    entries.findLastIndex(
+      ({ entry_id, message }) => isMadeUp(entry_id) && message?.role === 'assistant' && message.timestamp < created_at,
+    )
+  // A fork begins with what its parent begins with.
+  let same = 0
+  while (same < entries.length && isMadeUp(entries[same]!.entry_id) && isSame(entries[same]!, parent?.[same])) same += 1
+  own = Math.max(own, same)
+  for (; own < entries.length; own += 1) {
+    const { entry_id, message } = entries[own]!
+    if (!isMadeUp(entry_id)) break
+    if (!message || message.timestamp < created_at) continue
+    // An import brings no usage, so an answer with one is new.
+    if (forked_from ? parent || message.role !== 'assistant' : message.usage) break
+  }
+  // What that answer in an import was to.
+  const before = entries[own - 1]
+  const isAsked = before?.message && before.message.role !== 'assistant' && before.message.timestamp >= created_at
+  return !forked_from && isAsked && own < entries.length ? own - 1 : own
 }
 
-/** Whether an entry comes from another tool. An import keeps its times, and never names one after a key. */
+const isSame = (a: Entry, b: Entry | undefined) =>
+  b !== undefined && a.message?.role === b.message?.role && a.message?.timestamp === b.message?.timestamp
+
+/** Whether an entry tells of a time before the chat was taken over from another tool. */
 const isImported = ({ metadata, created_at }: Session, entryId: string, at: number): boolean =>
   Boolean(metadata?.imported_at) && at < created_at && !entryId.startsWith('e_idem_')
 
@@ -99,6 +122,7 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
   /** The models a chat used, by when: who handed a task on. */
   const used = new Map<string, { at: number; model: number | undefined }[]>()
   const started: { session: Session; to: number | undefined }[] = []
+  const entriesOf = new Map(chats.map(({ session, entries }) => [session.session_id, entries]))
 
   for (const { session, entries } of chats) {
     const t = threads.push(session.session_id) - 1
@@ -115,15 +139,16 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
         const startedAt = Math.max(turn.startedAt, from)
         const endedAt = Math.min(turn.endedAt, until)
         const isCut = startedAt !== turn.startedAt || endedAt !== turn.endedAt
-        // A long one may have waited for the person. Cut at New Year it would look like a short one.
-        const isTooLong = turn.endedAt - turn.startedAt > LONGEST_WORKING_RUN_HOURS * HOUR_MS
-        if (endedAt > startedAt && !(isCut && isTooLong)) history.turns.push([t, startedAt, endedAt])
+        // Cut at New Year, one that was open for too long to be all work would look like a short one.
+        const isTooLong = isCut && turn.endedAt - turn.startedAt > LONGEST_WORKING_RUN_HOURS * HOUR_MS
+        if (endedAt > startedAt) history.turns.push(isTooLong ? [t, startedAt, endedAt, true] : [t, startedAt, endedAt])
       }
       turn = null
     }
     /** Waiting for an answer that says which model they went to. */
     let waiting: Prompt[] = []
-    for (const { entry_id, message } of entries.slice(ownFrom(session, entries))) {
+    const own = ownFrom(session, entries, entriesOf.get(session.forked_from ?? ''))
+    for (const { entry_id, message } of entries.slice(own)) {
       if (!message) continue
       const at = message.timestamp
       if (isImported(session, entry_id, at)) continue

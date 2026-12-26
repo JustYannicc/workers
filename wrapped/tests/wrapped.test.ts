@@ -189,3 +189,35 @@ test('says why no chat could be read', async () => {
   const { call } = store([prompts('a', at('2026-03-01T08:00:00Z'), 1)], ['a'])
   await assert.rejects(createWrapped(call, () => NOW)({}), /session-manager.*: gone at "…"$/)
 })
+
+test('counts for two time zones take turns, and the second reads no chat again', async () => {
+  const { call, calls } = store([
+    prompts('a', at('2026-03-01T08:00:00Z'), 1),
+    prompts('b', at('2026-04-01T08:00:00Z'), 1),
+  ])
+  let open = 0
+  let most = 0
+  const slow = async (id: string, payload: Record<string, any>) => {
+    if (id === 'session::list') most = Math.max(most, ++open)
+    await new Promise(setImmediate)
+    const answer = await call(id, payload)
+    if (id === 'session::list') open -= 1
+    return answer
+  }
+  const wrapped = createWrapped(slow, () => NOW)
+  const zones = ['Europe/Zurich', 'Asia/Tokyo']
+  const reports = await Promise.all(zones.map((time_zone) => wrapped({ time_zone })))
+  assert.deepEqual(
+    reports.map(({ report }) => report.prompts),
+    [2, 2],
+  )
+  assert.equal(most, 1)
+  assert.equal(calls.filter(({ id }) => id === 'session::messages').length, 2)
+})
+
+test('a count that fails does not hold up the next one', async () => {
+  const { call } = store([prompts('a', at('2026-03-01T08:00:00Z'), 1)], ['a'])
+  const wrapped = createWrapped(call, () => NOW)
+  const [broken, empty] = await Promise.allSettled([wrapped({}), wrapped({ year: 2025 })])
+  assert.deepEqual([broken.status, empty.status], ['rejected', 'fulfilled'])
+})

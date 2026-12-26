@@ -37,7 +37,9 @@ export function busiestMoment(spans: readonly Span[]): Report['peak'] {
 }
 
 export const workingRuns = (turns: readonly Turn[]) =>
-  turns.filter(({ startedAt, endedAt }) => endedAt - startedAt <= LONGEST_WORKING_RUN_HOURS * HOUR_MS)
+  turns.filter(
+    ({ startedAt, endedAt, isTooLong }) => !isTooLong && endedAt - startedAt <= LONGEST_WORKING_RUN_HOURS * HOUR_MS,
+  )
 
 export function busiestBreak(prompts: readonly Typed[], turns: readonly Turn[]): Report['away'] {
   let best: Report['away']

@@ -47,7 +47,9 @@ export function buildReport(history: History, year: number, timeZone: string): R
     lastSent.set(t, at)
     return gap < 2_000 ? [] : [{ threadId: thread(t), sentAt: at, family, model: model(m), ...localOf(at) }]
   })
-  const turns = history.turns.map(([t, startedAt, endedAt]): Turn => ({ threadId: thread(t), startedAt, endedAt }))
+  const turns = history.turns.map(
+    ([t, startedAt, endedAt, isTooLong = false]): Turn => ({ threadId: thread(t), startedAt, endedAt, isTooLong }),
+  )
   const ownThreads = new Set(prompts.map(({ threadId }) => threadId))
   const first = prompts[0]
   const last = prompts.at(-1)
