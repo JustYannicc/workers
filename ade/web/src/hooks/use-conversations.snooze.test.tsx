@@ -18,6 +18,7 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { seedChatSettingsForTests } from './use-chat-settings'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -291,6 +292,26 @@ it('a sleeping chat does not ring when its turn ends, but when it needs the pers
   expect(rang()).toEqual(['b'])
   await ends('a', { status: 'error' })
   expect(rang()).toEqual(['b', 'a'])
+  // At its usage limit it goes on by itself, where chats do.
+  const limit = {
+    status: 'error',
+    status_failure: { code: 'llm.usage_limit' },
+  }
+  const settings = (carry_on: boolean) =>
+    act(async () =>
+      seedChatSettingsForTests({
+        limits: { carry_on },
+        descriptions: {},
+      } as never),
+    )
+  await settings(true)
+  await ends('a', { status: 'working', previous_status: 'error' })
+  await ends('a', { ...limit, timestamp: 200 })
+  expect(rang()).toHaveLength(2)
+  await settings(false)
+  await ends('a', { ...limit, timestamp: 300 })
+  expect(rang()).toEqual(['b', 'a', 'a'])
+  await settings(null as never)
 })
 
 it('an engine without snooze is asked for nothing, and shows none', async () => {

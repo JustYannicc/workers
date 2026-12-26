@@ -123,6 +123,15 @@ describe('who is asleep', () => {
     expect(asleep(chat('a', { snoozed, status: 'done' }))).toEqual(['a'])
     expect(failed(AT - 1)).toEqual(['a'])
     expect(failed(AT + 1)).toEqual([])
+    // At a limit it goes on after by itself nothing failed.
+    const waits = { status: 'error', carriesOn: { untilMs: LATER } } as const
+    const heard = AT + 1
+    const waiting = chat('a', {
+      snoozed,
+      ...waits,
+      statusSince: { status: 'error', since: 1, at: heard, reasonSince: 1 },
+    })
+    expect(asleep(waiting)).toEqual(['a'])
   })
 })
 
@@ -169,6 +178,14 @@ it('a turn that failed or asks wakes its chat, one that is done does not', () =>
     true,
   )
   expect(endWakes({ status: 'done' })).toBe(false)
+  // At a limit it goes on after, where chats do.
+  const limited = {
+    status: 'error',
+    statusFailure: { code: 'llm.usage_limit' },
+  } as const
+  expect(endWakes(limited, true)).toBe(false)
+  expect(endWakes(limited, false)).toBe(true)
+  expect(endWakes({ status: 'error' }, true)).toBe(true)
 })
 
 it('an undo brings back the earlier time, and none that has passed', () => {

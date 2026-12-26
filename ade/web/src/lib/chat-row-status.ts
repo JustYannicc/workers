@@ -7,7 +7,8 @@ import type { Conversation } from '@/types/chat'
  */
 export type RowStatus =
   | 'working'
-  /** On an observer, a sub-agent or a call: nothing for the reader to do. */
+  /** On an observer, a sub-agent, a call or a limit that comes back: nothing
+   *  for the reader to do. */
   | 'waiting'
   | 'approval'
   | 'input'
@@ -35,6 +36,7 @@ const STATUS_OF_ACTIVITY: Readonly<Record<RowActivity, RowStatus | null>> = {
   stopping: 'working',
   pending: 'waiting',
   observer: 'waiting',
+  'limit-wait': 'waiting',
   approval: 'approval',
   question: 'input',
   limited: 'limited',

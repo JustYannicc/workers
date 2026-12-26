@@ -2,6 +2,11 @@
 import { act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
+import {
+  resetLimitWaitsForTests,
+  seedLimitWaitsForTests,
+} from '@/hooks/use-limit-waits'
 import type { Conversation } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 import type { ConversationSidebar } from '../sidebar/ConversationSidebar'
@@ -40,6 +45,7 @@ vi.mock('./ChatView', () => ({
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { setPageSidebarCollapsed } from '@/components/ui/PageSidebar'
+import { asleepChats } from '@/lib/chat-snooze'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { tellListFailure } from '@/lib/list-failure'
 import { currentUndo } from '@/lib/undo-offers'
@@ -126,6 +132,7 @@ afterEach(async () => {
   tellListFailure(null)
   host.remove()
   localStorage.clear()
+  resetLimitWaitsForTests()
   vi.unstubAllGlobals()
 })
 
@@ -261,6 +268,66 @@ it('knows what waits on the person with the list out of sight too', async () => 
   expect(mocks.list).toBeUndefined()
   expect(listNeedsYou).toHaveBeenCalledOnce()
   expect(snoozeCommand()).toBeUndefined()
+})
+
+const wait = (sessionId: string) => ({
+  sessionId,
+  turnId: 't',
+  state: 'waiting' as const,
+  resetsAtMs: 9,
+  dueAtMs: 9,
+  ownTry: false,
+  trying: false,
+  lastTriedAtMs: null,
+  canCarryOn: true,
+})
+
+it('shows a chat at its limit as waiting before its time is known', async () => {
+  const settings = (carry_on: boolean) =>
+    ({ limits: { carry_on }, descriptions: {} }) as never
+  const at = (id: string) => list().conversations.find((c) => c.id === id)
+  const limited = (id: string) =>
+    chat(id, {
+      snoozed: { at: 1 },
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit' },
+      statusSince: { status: 'error', since: 5, at: 5, reasonSince: 5 },
+    })
+  vi.useFakeTimers()
+  try {
+    seedChatSettingsForTests(settings(true))
+    await render([chat('a'), limited('b')], 'a')
+    expect(at('b')?.carriesOn).toEqual({})
+    // It sleeps on meanwhile, and still does with its time.
+    expect(asleepChats(list().conversations, 9).has('b')).toBe(true)
+    await act(async () => seedLimitWaitsForTests([wait('b')]))
+    expect(at('b')?.carriesOn).toEqual({ untilMs: 9 })
+    await act(async () => seedLimitWaitsForTests([]))
+    expect(at('b')?.carriesOn).toBeUndefined()
+    // Without a record the failure stands after a moment.
+    await render([chat('a'), limited('c')], 'a')
+    expect(at('c')?.carriesOn).toEqual({})
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)))
+    expect(at('c')?.carriesOn).toBeUndefined()
+    // Where chats don't carry on, it is "Limited" at once.
+    seedChatSettingsForTests(settings(false))
+    await render([chat('a'), limited('d')], 'a')
+    expect(at('d')?.carriesOn).toBeUndefined()
+  } finally {
+    seedChatSettingsForTests(null)
+    vi.useRealTimers()
+  }
+})
+
+it('tells the list which chats go on after their limit, none that is archived', async () => {
+  await render([chat('a'), chat('b')], 'a', {
+    archivedConversations: { chats: [chat('filed')], below: [] },
+  })
+  await act(async () => seedLimitWaitsForTests([wait('b'), wait('filed')]))
+  const carriesOn = (chats: readonly Conversation[] = []) =>
+    chats.map((c) => c.carriesOn?.untilMs)
+  expect(carriesOn(list().conversations)).toEqual([undefined, 9])
+  expect(carriesOn(list().archive?.chats)).toEqual([undefined])
 })
 
 it('tells the list once it is known what waits on the person', async () => {
