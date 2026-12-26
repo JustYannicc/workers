@@ -32,6 +32,7 @@ import {
   markArriving,
   mixedContentError,
   NOT_SAVED,
+  rememberChoice,
   removeSavedEngine,
   type SavedEngine,
   setActiveEngine,
@@ -297,6 +298,9 @@ let operation = 0
 /** Undo a switch whose reload never came, back to the engine in use. */
 let undoConnected: (() => void) | null = null
 
+/** Load the page on the engine that was checked, if it still is that one. */
+let finishConnected: (() => void) | null = null
+
 /** Leave a failed switch, or stop waiting for a computer to start. */
 export function cancelSwitch(): void {
   if (state.phase === 'failed' || state.phase === 'starting') {
@@ -314,7 +318,13 @@ export function stayAfterSwitch(): void {
   operation++
   undoConnected?.()
   undoConnected = null
+  finishConnected = null
   set({ phase: 'idle' })
+}
+
+/** The reload a switch ends with, also from the overlay's button. */
+export function finishSwitch(): void {
+  if (state.phase === 'connected') finishConnected?.()
 }
 
 let reloadPage = () => window.location.reload()
@@ -520,22 +530,27 @@ export async function switchEngine(
   /** The entry that was checked: the page loads this one or none. */
   let approved = saved
   if (saved) {
+    // Found now and not pinned: remember where its project runs. Another tab
+    // may have found the same just before.
+    const { namespace } = result
+    const found =
+      !saved.namespace && namespace ? { ...saved, namespace } : undefined
     const problem = changedMeanwhile(saved.id, saved)
-    if (problem) {
+    if (problem && !(found && !changedMeanwhile(saved.id, found))) {
       fail(problem)
       return
     }
-    // Found now and not pinned: remember where its project runs.
-    if (!saved.namespace && result.namespace) {
-      const { namespace } = result
+    if (found) {
       // On the newest entry: its name or icon may have changed.
       const now = loadSavedEngines().find((e) => e.id === saved.id) ?? saved
-      if (upsertSavedEngine({ ...now, namespace })) {
-        approved = { ...saved, namespace }
+      if (!upsertSavedEngine({ ...now, namespace })) {
+        fail(NOT_SAVED)
+        return
       }
+      approved = found
     }
   }
-  const previous = bootEngineId()
+  const takeBack = rememberChoice(bootEngineId())
   if (!setActiveEngine(target.id)) {
     fail(
       'This browser wouldn’t save the choice (private mode or full storage), so a reload would stay here.',
@@ -545,32 +560,34 @@ export async function switchEngine(
   const dropped = removing
     ? loadSavedEngines().find((e) => e.id === removing)
     : undefined
-  if (dropped) {
-    if (!removeSavedEngine(dropped.id)) {
-      setActiveEngine(previous)
-      fail(NOT_SAVED)
-      return
-    }
-    // Its keys go on the next load, once this page stops writing them.
-    forgetEngineStorageLater(dropped.id)
+  if (dropped && !removeSavedEngine(dropped.id)) {
+    takeBack(target.id)
+    fail(NOT_SAVED)
+    return
   }
   undoConnected = () => {
     if (dropped) upsertSavedEngine(dropped)
-    setActiveEngine(previous)
+    takeBack(target.id)
     takeArriving()
+  }
+  finishConnected = () => {
+    const problem = approved && changedMeanwhile(approved.id, approved)
+    if (problem) {
+      undoConnected?.()
+      undoConnected = null
+      finishConnected = null
+      fail(problem)
+      return
+    }
+    // Its keys go on the next load, once this page stops writing them.
+    if (dropped) forgetEngineStorageLater(dropped.id)
+    reloadPage()
   }
   markArriving(target.name)
   set({ phase: 'connected', target })
   setTimeout(() => {
     if (!live()) return
-    const problem = approved && changedMeanwhile(approved.id, approved)
-    if (problem) {
-      undoConnected?.()
-      undoConnected = null
-      fail(problem)
-      return
-    }
-    reloadPage()
+    finishSwitch()
     // Still here a while later: the reload was refused or is stuck.
     setTimeout(() => {
       if (live() && state.phase === 'connected') {
@@ -584,5 +601,6 @@ export async function switchEngine(
 export function __resetSwitchForTests() {
   operation++
   undoConnected = null
+  finishConnected = null
   set({ phase: 'idle' })
 }

@@ -11,6 +11,7 @@ import { getDefaultBackend } from '@/lib/backend'
 import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
 import {
   cancelSwitch,
+  finishSwitch,
   stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
@@ -215,7 +216,7 @@ function EngineSwitchOverlay() {
             <Button type="button" variant="secondary" onClick={stayAfterSwitch}>
               Stay here
             </Button>
-            <Button type="button" onClick={() => window.location.reload()}>
+            <Button type="button" onClick={finishSwitch}>
               Reload
             </Button>
           </>
