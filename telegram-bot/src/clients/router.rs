@@ -19,6 +19,9 @@ pub struct Model {
     pub display_name: Option<String>,
     #[serde(default)]
     pub supports_thinking: Option<bool>,
+    /// What can be chosen for the model, its thinking levels among it.
+    #[serde(default)]
+    pub option_descriptors: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

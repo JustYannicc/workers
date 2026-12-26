@@ -116,7 +116,7 @@ sandbox:
 
 commit_messages:             # the Commit panel's Generate button (read live on every call)
   model: null                # router model id ("provider::model" or bare); null = the chat's default model, passed by the panel
-  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override
+  thinking: low              # a level of the model, such as low or max; "default" sends no reasoning override
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
 code:
@@ -347,7 +347,7 @@ provider on `llm-router` first.
   panel passes the chat's default model), else `NO_MODEL`. `provider::model`
   is split on the first `::` into the router's `provider` and `model`; a bare
   id sends only `model`.
-- **Thinking**: sent to the router as `thinking_level`; `default` omits it.
+- **Thinking**: one of the model's levels, sent in its own word to the model's provider, and as `thinking_level` where the router has a word for it; `default` sends neither.
 - **Prompt**: a fixed system prompt (imperative summary of at most 72
   characters, optional 72-column body, no preamble or fences) followed by
   `commit_messages.instructions` under "The repository's own instructions win
@@ -362,6 +362,7 @@ Errors carry `{ code, message }`:
 |---|---|
 | `NO_MODEL` | `commit_messages.model` is unset and no `fallback_model` was passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
+| `LEVEL_NEEDS_PROVIDER` | `commit_messages.thinking` is a level only the model's provider knows (such as `max`), and the model is a bare id: write it as `provider::model`. |
 | `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
 | `EMPTY_MESSAGE` | The model answered with no text. |
 
