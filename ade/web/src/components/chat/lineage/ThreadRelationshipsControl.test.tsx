@@ -34,6 +34,8 @@ function draw(
   states: Record<string, Conversation['status']>,
   link: Partial<Conversation> = {},
   each: Partial<Conversation> = {},
+  /** Agents this tab has not loaded, with what the engine says of them. */
+  engine: Record<string, string> = {},
 ) {
   const main = { ...chat('main', 'done'), ...link }
   const lineage = deriveLineage({
@@ -43,6 +45,12 @@ function draw(
       ...each,
     })),
     connectionState: 'connected',
+    engineSubagents: Object.entries(engine).map(([session_id, status]) => ({
+      session_id,
+      title: session_id,
+      status,
+      started_at_ms: 1,
+    })),
   })
   act(() =>
     root.render(
@@ -142,6 +150,34 @@ describe('a list in use', () => {
     wait(300)
     draw({ a2: 'done', a3: 'working' })
     expect(ids()).toEqual(['a3'])
+  })
+
+  it('holds the rows in an open "Previous agents" too', () => {
+    const family = (...ids: string[]) =>
+      act(() => {
+        const under = ids.map((id) => ({ ...chat(id, 'done'), parentId: 'a1' }))
+        const lineage = deriveLineage({
+          conversation: chat('main', 'done'),
+          conversations: [chat('a1', 'done'), ...under],
+          connectionState: 'connected',
+        })
+        root.render(
+          <TooltipProvider>
+            <ThreadRelationshipsPanel
+              lineage={lineage}
+              onOpenConversation={open}
+            />
+          </TooltipProvider>,
+        )
+      })
+    family('b2')
+    act(() => pressable('Previous agents')?.click())
+    expect(ids()).toEqual(['a1', 'b2'])
+    pointer('pointerover', row('a1'))
+    family('b1', 'b2')
+    expect(ids()).toEqual(['a1', 'b2'])
+    act(() => pressable('Show 1 new')?.click())
+    expect(ids()).toEqual(['a1', 'b1', 'b2'])
   })
 
   it('offers a chat that arrives meanwhile below the others', () => {
@@ -272,6 +308,22 @@ describe('stopping a sub-agent', () => {
     // Still at work, so still in its place, but there is nothing more to press.
     expect(ids()).toEqual(['a1'])
     expect(stopButton('a1')?.disabled).toBe(true)
+  })
+
+  it('waits for one only the engine knows, until its turn has ended', async () => {
+    mocks.call.mockResolvedValue({ stopping: true })
+    const engine = (status: string) => draw({}, {}, {}, { a1: status })
+    engine('running')
+    await press('a1')
+    expect(stopButton('a1')?.disabled).toBe(true)
+    engine('running')
+    expect(stopButton('a1')?.disabled).toBe(true)
+    engine('cancelled')
+    act(() => pressable('Previous agents')?.click())
+    expect(stopButton('a1')).toBeNull()
+    // Started again since: it can be stopped again.
+    engine('running')
+    expect(stopButton('a1')?.disabled).toBe(false)
   })
 
   it('takes one that finished in the meantime as stopped', async () => {

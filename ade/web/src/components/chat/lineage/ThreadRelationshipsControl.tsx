@@ -202,7 +202,7 @@ export function ThreadRelationshipsPanel({
   const [openId, setOpenId] = useState<string | null>(null)
   const { graph, rows, truncated, unloaded } = lineage
   const listRef = useRef<HTMLDivElement>(null)
-  const stop = useStopSubagent()
+  const stop = useStopSubagent(graph)
   const catalog = useHarnessCatalog(useKnownChatCapabilities().harnesses)
   const { places, holdProps, update } = useHeldPlaces(rows, listRef)
 
@@ -251,9 +251,7 @@ export function ThreadRelationshipsPanel({
     finished = false,
   ): ReactNode => {
     const { threadId } = row
-    const below = finished
-      ? { current: row.children, previous: [] }
-      : placeRows(row.children, places)
+    const below = placeRows(row.children, places, { flat: finished })
     const thread = graph.nodes.get(threadId)?.thread ?? null
     const kind = lineageRowKind(lineage, row)
     const more = unloaded.get(threadId)
