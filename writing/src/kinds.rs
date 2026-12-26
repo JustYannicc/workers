@@ -52,7 +52,7 @@ pub struct Running {
 
 pub type RunningKinds = BTreeMap<String, Running>;
 
-/// A `writing_kind` that doesn't count, for the worker's author.
+/// A `writing_kind` that is invalid, for the worker's author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Refused {
     /// The kind it is about, when that much can be read.
@@ -106,7 +106,7 @@ fn parse(response: &Value) -> (RunningKinds, Vec<Refused>) {
             Err(error) => error.to_string(),
         };
         let function = row["function_id"].as_str().unwrap_or_default().to_string();
-        tracing::warn!(%function, %problem, "its writing_kind doesn't count");
+        tracing::warn!(%function, %problem, "its writing_kind is invalid");
         refused.push(Refused {
             id: described["id"].as_str().map(str::to_string),
             function,
@@ -183,7 +183,7 @@ pub struct KindsRequest {}
 pub struct KindsResponse {
     /// Every kind a running worker brings or the settings name, by id.
     pub kinds: Vec<KindRow>,
-    /// The `writing_kind` declarations that don't count, and why.
+    /// The invalid `writing_kind` declarations, and why.
     pub refused: Vec<Refused>,
     /// `false` when the engine didn't answer: these are the last ones it named,
     /// and one with `running: false` may well run.

@@ -28,7 +28,7 @@ fn kinds_are_read_from_the_metadata_of_functions() {
     assert_eq!(kinds["commit"].worker, "a");
     assert_eq!(kinds[TITLE].worker, "writing");
 
-    // Each one that doesn't count says where it is and what is wrong.
+    // Each invalid one says where it is and what is wrong.
     let named: Vec<_> = refused
         .iter()
         .map(|row| (&*row.function, row.id.as_deref()))
@@ -43,6 +43,21 @@ fn kinds_are_read_from_the_metadata_of_functions() {
     );
     for (row, word) in refused.iter().zip(["lowercase", "label", "max_char"]) {
         assert!(row.problem.contains(word), "{row:?}");
+    }
+}
+
+/// Prevents a worker's mistake from taking a kind that another one brings.
+#[test]
+fn a_broken_declaration_leaves_a_whole_one_of_the_same_kind() {
+    let mut broken = kind("commit", "Broken");
+    broken["max_char"] = json!(80);
+    for ids in [["a::one", "b::two"], ["b::two", "a::one"]] {
+        let (kinds, refused) = parse(&json!({ "functions": [
+            row(ids[0], "x", broken.clone()),
+            row(ids[1], "y", kind("commit", "Whole")),
+        ] }));
+        assert_eq!(kinds["commit"].kind.label, "Whole");
+        assert_eq!(refused.len(), 1);
     }
 }
 

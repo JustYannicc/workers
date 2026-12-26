@@ -110,7 +110,7 @@ pub async fn write(
         // Its rules are there, but can't be read. The caller's own
         // instructions don't stand in for them.
         return Err(WritingError::UnknownKind(format!(
-            "the writing_kind \"{}\" of {} doesn't count: {}",
+            "the writing_kind \"{}\" of {} is invalid: {}",
             request.kind, row.function, row.problem
         )));
     }

@@ -51,7 +51,7 @@ With `previous_title`, the title a conversation has now, `text` is that conversa
 
 ### Drafts
 
-`kind` says what to write, as the id of a kind. A kind that no running worker brings is refused with `writing/unknown_kind`, unless the call has `instructions` that say what to write. `text` is the material, such as a diff, notes or a conversation; over the limit of the kind, 60,000 characters when it names none, it keeps its start and its end. `instructions` are extra rules for this one call.
+`kind` says what to write, as the id of a kind. A kind that no running worker brings is refused with `writing/unknown_kind`, unless the call has `instructions` that say what to write. When its `writing_kind` is invalid, it is refused even then. `text` is the material, such as a diff, notes or a conversation; over the limit of the kind, 60,000 characters when it names none, it keeps its start and its end. `instructions` are extra rules for this one call.
 
 `previous` is a draft to change. `change` says how: `shorter`, or `again` for another version. Without `change`, the draft is changed to follow `instructions`.
 
@@ -70,7 +70,7 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 }
 ```
 
-`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut. A field that doesn't exist is refused, so that a misspelled limit isn't missing without a word: such a kind doesn't count, `writing::kinds` names it under `refused` with what is wrong, and a draft of it fails with `writing/unknown_kind` and the same reason, also with `instructions`.
+`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut. A field that doesn't exist is refused, so that a misspelled limit isn't missing without a word: `writing::kinds` names such a declaration under `refused` with what is wrong. Unless another function brings the kind, a draft of it fails with `writing/unknown_kind` and the same reason, also with `instructions`.
 
 This worker lists the functions at most every 15 seconds, and sooner when a draft needs a kind it doesn't know yet, so nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced.
 
@@ -85,7 +85,7 @@ The error's `code` says what to do:
 | `writing/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, or the engine didn't list the kinds | Try again later, a limited number of times |
 | `writing/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
 | `writing/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
-| `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is refused | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
+| `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 While the worker is stopped, the engine answers `function_not_found`. Treat it like `writing/no_model`.
 
