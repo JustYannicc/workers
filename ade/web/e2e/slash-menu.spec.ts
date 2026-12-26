@@ -81,14 +81,20 @@ test('lists, finds, and carries out what the page does itself', async ({
   await expect(
     side.locator('[data-message-role="user"]').filter({ hasText: 'not eight' }),
   ).toHaveCount(1)
-  await expect(transcript).not.toContainText('not eight')
+  // The chat it left names it under the reply, and got no message.
+  await expect(transcript).toContainText('Sidechat from here')
+  await expect(
+    transcript
+      .locator('[data-message-role="user"]')
+      .filter({ hasText: 'not eight' }),
+  ).toHaveCount(0)
   await expect(input).toHaveText('')
   await picture('5-side')
 
   // On a phone the menu hangs above the composer, inside the screen.
   await page.getByRole('button', { name: 'Back to context' }).click()
-  await page.setViewportSize({ width: 390, height: 844 })
   await openSession(page, stack)
+  await page.setViewportSize({ width: 390, height: 844 })
   await input.click()
   await page.keyboard.type('/')
   await expect(row(page, 'model')).toBeVisible()

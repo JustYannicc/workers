@@ -34,7 +34,7 @@ export function FreshSessionDivider() {
   return (
     <TranscriptDivider
       label="New session"
-      icon={<Eraser aria-hidden className="size-3.5 shrink-0" />}
+      icon={<Eraser aria-hidden className="size-4 shrink-0" />}
     />
   )
 }
