@@ -79,11 +79,7 @@ impl Line {
     /// The line with the most in it that fits. None when what may not be cut has
     /// no room.
     pub fn fit(&self) -> Option<String> {
-        let names = self.0.iter().map(|part| match part {
-            Part::Telling { names, .. } => names.len().min(NAMES),
-            _ => 0,
-        });
-        let names = names.max().unwrap_or(0);
+        let names = self.most_names();
         for least in [READABLE, LEAST] {
             for names in (0..=names).rev() {
                 // A short text may have room whole and none when it is cut.
@@ -102,11 +98,26 @@ impl Line {
         None
     }
 
+    /// As many names as it may show.
+    fn most_names(&self) -> usize {
+        let names = self.0.iter().map(|part| match part {
+            Part::Telling { names, .. } => names.len().min(NAMES),
+            _ => 0,
+        });
+        names.max().unwrap_or(0)
+    }
+
     /// How many characters it is too long at its shortest.
     pub fn over(&self) -> usize {
-        let long = |most| -> usize { self.pieces(most, 0).map(|next| next.chars().count()).sum() };
-        let least = (LEAST..=LEAST + LENGTH).map(long).min().unwrap_or(0);
-        least.saturating_sub(LINE)
+        let long = |most, names| -> usize {
+            let pieces = self.pieces(most, names);
+            pieces.map(|next| next.chars().count()).sum()
+        };
+        // How many names stand in it changes nothing about the texts.
+        let names = (0..=self.most_names()).min_by_key(|names| long(LEAST, *names));
+        let names = names.unwrap_or(0);
+        let least = (LEAST..=LEAST + LENGTH).map(|most| long(most, names)).min();
+        least.unwrap_or(0).saturating_sub(LINE)
     }
 
     fn written(&self, most: usize, names: usize) -> Option<String> {
@@ -373,27 +384,42 @@ mod tests {
         assert_eq!(line(LINE, "x", 0), None);
     }
 
-    /// Cut, a short text is longer than whole, by the words about its length.
+    /// Cut, a short text is longer than whole, by the words about its length. So the
+    /// words beside it give way first.
     #[test]
     fn a_short_text_that_has_room_whole_is_whole() {
-        let texts = [40, 58, 90].map(|long| "t".repeat(long));
-        for text in texts.iter().map(String::as_str).chain(["Invoice 13!"]) {
-            let long = text.chars().count() + 2;
-            let line = |room: usize| Line::default().own("h".repeat(LINE - room)).text(text);
-            for room in [long, long + 1, long + 30] {
-                let line = line(room).fit().unwrap();
-                assert!(line.ends_with(&format!("h\"{text}\"")), "{room}: {line}");
-            }
-            if long < LEAST + 40 {
-                assert_eq!(line(long - 1).fit(), None);
-                assert_eq!(line(long - 1).over(), 1);
-            }
+        let line = |room: usize| {
+            Line::default()
+                .own("h".repeat(LINE - room))
+                .start("Shall we meet? ".repeat(9), 60)
+                .text("Invoice 13!")
+        };
+        // 13 for the text in its quotes, and as many for the start of the other.
+        for room in 26..=80 {
+            let line = line(room).fit().expect("it has room");
+            assert!(line.ends_with(r#"…""Invoice 13!""#), "{room}: {line}");
         }
-        // Not at the price of a name.
-        let line = Line::default().own("h".repeat(LINE - 13 - 16));
-        let line = line.telling(vec![], vec!["\"Ann\"".into()], 0);
-        let line = line.text("Invoice 13!").fit().unwrap();
-        assert!(line.ends_with(r#", telling "Ann""Invoice 13!""#), "{line}");
+        assert_eq!((line(25).fit(), line(25).over()), (None, 1));
+        // One that is longer than what is always shown of a text.
+        let long = "t".repeat(90);
+        let line = Line::default().own("h".repeat(LINE - 92)).text(&*long);
+        assert!(line.fit().unwrap().ends_with(&format!("h\"{long}\"")));
+    }
+
+    /// A short name takes less room than the words that count it.
+    #[test]
+    fn how_much_too_long_a_line_is_goes_by_its_shortest_form() {
+        // 14 for `, telling "Al"`, and 4 for the text.
+        let line = |room: usize| {
+            Line::default()
+                .own("h".repeat(LINE - room))
+                .telling(vec![], vec!["\"Al\"".into()], 0)
+                .text("Hi")
+        };
+        assert!(line(18).fit().is_some());
+        for room in 0..18 {
+            assert_eq!((line(room).fit(), line(room).over()), (None, 18 - room));
+        }
     }
 
     #[test]

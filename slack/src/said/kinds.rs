@@ -85,7 +85,7 @@ impl Kind {
             _ if starts(b"\xff\xd8\xff") => Self::Jpeg,
             _ if starts(b"GIF87a") || starts(b"GIF89a") => Self::Gif,
             _ if starts(b"RIFF") && at(8, b"WEBP") => Self::Webp,
-            _ if starts(b"PK\x03\x04") && has_content_types(bytes) => Self::Office,
+            _ if starts(b"PK\x03\x04") && is_office(bytes) => Self::Office,
             _ if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") => Self::Zip,
             _ if at(4, b"ftyp") && video.iter().any(|kind| at(8, kind.as_bytes())) => Self::Mp4,
             _ if starts(b"ID3") => Self::Mp3,
@@ -100,11 +100,37 @@ impl Kind {
     }
 }
 
-/// Whether a ZIP archive names the part that every Office file has. Programs put it
-/// first, last or in between, and a name in an archive is never compressed.
-fn has_content_types(bytes: &[u8]) -> bool {
-    let mut after = bytes.split(|byte| *byte == b'[').skip(1);
-    after.any(|rest| rest.starts_with(b"Content_Types].xml"))
+/// The names in a ZIP archive, which are never compressed: before each file, and once
+/// more in the list at the end.
+fn names(archive: &[u8]) -> impl Iterator<Item = &[u8]> {
+    archive
+        .windows(4)
+        .enumerate()
+        .filter_map(move |(at, sign)| {
+            let (length, name) = match sign {
+                b"PK\x03\x04" => (at + 26, at + 30),
+                b"PK\x01\x02" => (at + 28, at + 46),
+                _ => return None,
+            };
+            let length = [*archive.get(length)?, *archive.get(length + 1)?];
+            archive.get(name..name + usize::from(u16::from_le_bytes(length)))
+        })
+}
+
+/// Whether an archive is a document, a workbook or a presentation. Installers and
+/// packages have the list of content types too.
+fn is_office(archive: &[u8]) -> bool {
+    let main: [&[u8]; 3] = [b"word/document", b"xl/workbook", b"ppt/presentation"];
+    names(archive).any(|name| name == b"[Content_Types].xml")
+        && names(archive).any(|name| main.iter().any(|main| name.starts_with(main)))
+}
+
+/// Whether an archive names a part that Office keeps macros in.
+fn has_macros(archive: &[u8]) -> bool {
+    names(archive).any(|name| {
+        let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+        name.ends_with("vbaproject.bin") || name.starts_with("xl/macrosheets/")
+    })
 }
 
 /// What a file is, for somebody who can't open it, with `size` in it. In capitals
@@ -112,18 +138,29 @@ fn has_content_types(bytes: &[u8]) -> bool {
 pub fn what(filename: &str, bytes: &[u8], size: &str) -> String {
     const UNREAD: &str = "contents can't be read here";
     let (is, says) = (Kind::of(bytes), Kind::promised(filename));
+    let Some(is) = is else {
+        return match says {
+            None => format!("{size}, {UNREAD}"),
+            Some(says) => format!("not recognised as {}, {size}, {UNREAD}", says.name()),
+        };
+    };
+    // An Office file is an archive, and an archive may hold an Office file as it is.
+    let is = match (is, says) {
+        (Kind::Office, Some(Kind::Zip)) => Kind::Zip,
+        (is, _) => is,
+    };
+    let more = match is {
+        Kind::Office | Kind::Zip if has_macros(bytes) => ", with macros",
+        _ => "",
+    };
     match (is, says) {
-        (None, None) => format!("{size}, {UNREAD}"),
-        (None, Some(says)) => format!("not recognised as {}, {size}, {UNREAD}", says.name()),
-        // An Office file is one, and an archive may hold an Office file as it is.
-        (Some(Kind::Office), Some(Kind::Zip)) => format!("{}, {size}", Kind::Zip.name()),
-        (Some(is), Some(says)) if is != says => {
-            let (is, says) = (is.name().to_uppercase(), says.name().to_uppercase());
-            format!("NOT {says}: {is}, {size}")
+        (is, Some(says)) if is != says => {
+            let is = format!("{}{more}", is.name()).to_uppercase();
+            format!("NOT {}: {is}, {size}", says.name().to_uppercase())
         }
         // Somebody could read it, if it had come as text.
-        (Some(Kind::Text), _) => format!("{}, {size}, {UNREAD}", Kind::Text.name()),
-        (Some(is), _) => format!("{}, {size}", is.name()),
+        (Kind::Text, _) => format!("{}, {size}, {UNREAD}", is.name()),
+        _ => format!("{}{more}, {size}", is.name()),
     }
 }
 
@@ -131,19 +168,29 @@ pub fn what(filename: &str, bytes: &[u8], size: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A ZIP archive of empty files.
+    fn archive(names: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (sign, before, after) in [(b"PK\x03\x04", 22, 2), (b"PK\x01\x02", 24, 16)] {
+            for name in names {
+                out.extend_from_slice(sign);
+                out.resize(out.len() + before, 0);
+                out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                out.resize(out.len() + after, 0);
+                out.extend_from_slice(name.as_bytes());
+            }
+        }
+        out
+    }
+
     #[test]
     fn a_file_is_what_its_first_bytes_say() {
-        let office = [b"PK\x03\x04".as_slice(), &[0; 26], b"[Content_Types].xml"].concat();
+        const TYPES: &str = "[Content_Types].xml";
+        let office = archive(&[TYPES, "word/document.xml"]);
         // As some programs write it: that part comes last.
-        let excel = [
-            b"PK\x03\x04".as_slice(),
-            &[0; 26],
-            b"docProps/app.xml[[\xff\0PK\x03\x04",
-            &[0; 26],
-            b"[Content_Types].xml\x03\0",
-        ]
-        .concat();
-        let zip = [b"PK\x03\x04".as_slice(), &[0; 26], b"notes.txt"].concat();
+        let excel = archive(&["docProps/app.xml", "xl/workbook.xml", TYPES]);
+        let installer = archive(&["AppxManifest.xml", "setup.exe", TYPES]);
+        let zip = archive(&["notes.txt", "word/document.xml"]);
         let cases: &[(&[u8], Option<Kind>)] = &[
             (b"\x89PNG\r\n\x1a\n\0", Some(Kind::Png)),
             (b"\xff\xd8\xff\xe0", Some(Kind::Jpeg)),
@@ -153,7 +200,9 @@ mod tests {
             (b"%PDF-1.7\n", Some(Kind::Pdf)),
             (&office, Some(Kind::Office)),
             (&excel, Some(Kind::Office)),
+            (&installer, Some(Kind::Zip)),
             (&zip, Some(Kind::Zip)),
+            (b"PK\x03\x04", Some(Kind::Zip)),
             (b"\0\0\0\x20ftypisom", Some(Kind::Mp4)),
             (b"\0\0\0\x20ftypheic", None),
             (b"ID3\x04\0", Some(Kind::Mp3)),
@@ -176,7 +225,13 @@ mod tests {
     #[test]
     fn a_name_that_says_something_else_is_told_in_capitals() {
         let pdf = b"%PDF-1.7";
-        let office = [b"PK\x03\x04".as_slice(), &[0; 26], b"[Content_Types].xml"].concat();
+        let office = archive(&["[Content_Types].xml", "xl/workbook.xml"]);
+        let macros = archive(&[
+            "[Content_Types].xml",
+            "xl/workbook.xml",
+            "xl/vbaProject.bin",
+        ]);
+        let installer = archive(&["AppxManifest.xml", "[Content_Types].xml"]);
         let cases: &[(&str, &[u8], &str)] = &[
             ("plan.pdf", pdf, "a PDF, 1 KB"),
             ("plan.PDF ", pdf, "a PDF, 1 KB"),
@@ -203,6 +258,20 @@ mod tests {
             ("report.xlsx", &office, "an Office file, 1 KB"),
             ("reports.zip", &office, "a ZIP archive, 1 KB"),
             ("report.pdf", &office, "NOT A PDF: AN OFFICE FILE, 1 KB"),
+            ("budget.xlsm", &macros, "an Office file, with macros, 1 KB"),
+            ("budget.xlsx", &macros, "an Office file, with macros, 1 KB"),
+            ("budget.zip", &macros, "a ZIP archive, with macros, 1 KB"),
+            (
+                "budget.pdf",
+                &macros,
+                "NOT A PDF: AN OFFICE FILE, WITH MACROS, 1 KB",
+            ),
+            ("setup.msix", &installer, "a ZIP archive, 1 KB"),
+            (
+                "report.docx",
+                &installer,
+                "NOT AN OFFICE FILE: A ZIP ARCHIVE, 1 KB",
+            ),
             ("plan.xyz", b"\0\x01", "1 KB, contents can't be read here"),
             (
                 "plan.txt",
