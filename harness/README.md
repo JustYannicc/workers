@@ -2996,6 +2996,10 @@ know which chat started this one.
 | `unknown` | by a caller nobody can place: the CLI, a client without a name of its own, an observer's delivery, a notification in a chat another harness runs, a lookup that failed. Also the answer when the record cannot be read, or the session store does not say when the session was made |
 | `unrecorded` | before the harness kept this |
 
+Use it to hold a chat more strictly, never to allow what would be held without
+it: `person` means that nothing pointed to an agent, and `unrecorded` that the
+chat is older than these records. Neither says that a person is behind the chat.
+
 `chain` holds session ids, the chat that started this one first and the first of
 them all last; it is empty unless `origin` is `chat`. With `chat`, `worker`
 names the worker that started the last session in `chain`, or that started this
