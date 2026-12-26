@@ -268,6 +268,19 @@ describe('a local folder', () => {
     })
   })
 
+  it('says that it is there when it doesn’t open', async () => {
+    await browse()
+    await type('~/code/web')
+    goSomewhereElse()
+    await press('Enter')
+    expect(spies.openProject).not.toHaveBeenCalled()
+    expect(toast()).toMatchObject({
+      type: 'success',
+      title: 'Added web',
+      description: '~/code/web',
+    })
+  })
+
   it('doesn’t come in over a page that was chosen meanwhile', async () => {
     forgetHostFolders()
     let answer: (value: unknown) => void = () => {}
@@ -620,6 +633,39 @@ describe('a service', () => {
     await press('Enter')
     expect(toast()).toMatchObject({ title: 'Repository lookup failed' })
     expect(callsOf('github::repo::view')).toHaveLength(0)
+  })
+
+  it('answers a self-hosted service by where its repositories are', async () => {
+    const mine = {
+      path_with_namespace: 'team/web',
+      web_url: 'https://git.acme.test/team/web',
+      last_activity_at: '2026-01-01T00:00:00Z',
+    }
+    engine.answers['gitlab::repo::list'] = () => ({ projects: [mine] })
+    engine.answers['gitlab::repo::view'] = () => mine
+    await open({
+      capabilities: {
+        ...FULL,
+        repositorySources: [
+          { worker: 'gitlab', canList: true, canSearch: false },
+        ],
+      },
+    })
+    await click(row('GitLab repository'))
+    await type('https://github.com/acme/web')
+    await press('Enter')
+    expect(toast()).toMatchObject({
+      title: 'Repository lookup failed',
+      description:
+        'This is not the address of a GitLab repository. Clone it with Git URL.',
+    })
+    expect(callsOf('gitlab::repo::view')).toHaveLength(0)
+    await type('https://git.acme.test/team/web/-/tree/main')
+    await press('Enter')
+    expect(callsOf('gitlab::repo::view')[0]).toMatchObject({
+      project: 'team/web',
+    })
+    expect(field().value).toBe('~/web')
   })
 
   it('searches for words, not addresses', async () => {

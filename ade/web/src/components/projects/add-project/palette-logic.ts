@@ -4,6 +4,9 @@
  * Taken from T3 Code (apps/web/src/components/CommandPalette.logic.ts at
  * 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: only this screen's pages, so every row is an action and stays in the
+ * palette, and a page can come back with what was typed.
  */
 import type { ReactNode } from 'react'
 import {

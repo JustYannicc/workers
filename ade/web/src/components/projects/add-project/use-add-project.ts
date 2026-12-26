@@ -7,10 +7,14 @@
  * apps/web/src/components/CommandPalette.tsx at 5a09406d4c,
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: the harness makes the project, its answer can be another project that is
+ * there already, and nothing is published to a host.
  */
 import { useRef, useState } from 'react'
 import { stackedToast, toastManager } from '@/components/ui/Toast'
 import { projectErrorMessage } from '@/lib/backend/project-clones'
+import { tildePath } from '@/lib/backend/projects'
 import { type RepositoryInfo, viewRepository } from '@/lib/backend/repositories'
 import { addFolderProject, readyFolder } from './add-folder-project'
 import { type CloneAttempt, startProjectClone } from './clone-project'
@@ -129,22 +133,25 @@ export function useAddProject(host: AddProjectHost) {
           return
         }
         const added = await addFolderProject(cwd, host.canBrowse)
-        if (added.kind === 'created' && added.moved > 0)
+        const opened = open((to) =>
+          added.kind === 'existing'
+            ? to.openExistingProject(added.project)
+            : to.openProject(added.project, added.folder),
+        )
+        // One that opens needs no word, unless chats came along.
+        if (added.kind === 'created' && (!opened || added.moved > 0))
           toastManager.add(
             stackedToast({
               type: 'success',
               title: `Added ${added.project.name}`,
               description:
-                added.moved === 1
-                  ? 'The chat in this folder is in it now.'
-                  : `The ${added.moved} chats in this folder are in it now.`,
+                added.moved === 0
+                  ? tildePath(added.folder)
+                  : added.moved === 1
+                    ? 'The chat in this folder is in it now.'
+                    : `The ${added.moved} chats in this folder are in it now.`,
             }),
           )
-        open((to) =>
-          added.kind === 'existing'
-            ? to.openExistingProject(added.project)
-            : to.openProject(added.project, added.folder),
-        )
       } catch (error) {
         reportError('Failed to add project', projectErrorMessage(error))
       }
@@ -207,7 +214,10 @@ export function useAddProject(host: AddProjectHost) {
     )
   }
 
-  const submitRepository = async (): Promise<void> => {
+  const submitRepository = async (
+    /** Where the service's repositories are, as far as it is known. */
+    hosts: readonly string[],
+  ): Promise<void> => {
     if (addProjectCloneFlow?.step !== 'repository') return
     const { source } = addProjectCloneFlow
     const rawRepository = query.trim()
@@ -236,7 +246,7 @@ export function useAddProject(host: AddProjectHost) {
       confirmRepository(source, repositoryInput, null, remoteUrl, loginRemoved)
       return
     }
-    const name = repositoryNameIn(source, url)
+    const name = repositoryNameIn(source, url, hosts)
     if (name === null) {
       const label = addProjectRemoteSourceLabel(source)
       reportError(

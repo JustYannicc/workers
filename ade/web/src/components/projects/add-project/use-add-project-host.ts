@@ -5,11 +5,14 @@
  * (`captureProjectOpen` in apps/web/src/components/CommandPalette.tsx at
  * 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: a new chat is the unsent one there is, so that one is watched too.
  */
 import { useRef } from 'react'
 import type { ScreenOption } from '@/components/workspace/use-screen-options'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { unsentDraft } from '@/hooks/use-conversations'
 import { upsertSavedFolder } from '@/lib/backend/folders'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
@@ -22,7 +25,7 @@ import type { TabScreen } from '@/lib/workspace-tabs'
 import type { Conversation } from '@/types/chat'
 import type { AddProjectHost } from './use-add-project-views'
 
-/** The newest project asked for, by the chat it is for; null for a new one. */
+/** The newest project asked for, by the chat it is for; null while there is none. */
 const latestProjectOpen = new Map<string | null, symbol>()
 
 /** What the person picked for this chat. A folder it began with is no pick. */
@@ -125,7 +128,12 @@ export function useAddProjectHost({
       },
       captureProjectOpen: () => {
         const { activeId } = now.current
-        const forChat = chatId ?? null
+        // Without a chat it is for, a new one starts, and that is the unsent
+        // one there is already.
+        const forChat =
+          chatId ??
+          unsentDraft(now.current.conversations, activeId ?? null)?.id ??
+          null
         const request = Symbol()
         latestProjectOpen.set(forChat, request)
         const chat = {

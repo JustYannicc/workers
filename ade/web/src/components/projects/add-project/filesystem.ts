@@ -5,6 +5,9 @@
  * packages/shared/src/searchRanking.ts at 5a09406d4c,
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: only the ranking the folders need, and the browser says where a character
+ * ends.
  */
 import {
   canNavigateUp,

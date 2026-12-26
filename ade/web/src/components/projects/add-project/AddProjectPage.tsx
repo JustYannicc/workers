@@ -83,7 +83,7 @@ export function AddProjectPage({
     flow.submitClone(folder.resolvedAddProjectPath, secondCopy)
   const submit = (): void => {
     if (step === 'new') void flow.submitNewProject()
-    else if (isRepositoryStep) void flow.submitRepository()
+    else if (isRepositoryStep) void flow.submitRepository(hosts)
     else if (relativePathNeedsActiveProject) return
     else if (isCloneDestinationStep) void cloneTo(false)
     else if (isFolderStep)
@@ -102,8 +102,18 @@ export function AddProjectPage({
         ({ worker }) => worker === addProjectCloneFlow.source,
       )
     : undefined
+  // Its own repositories say where the service is.
+  const hosts = [
+    ...new Set(
+      (source ? (lists[source.worker]?.repositories ?? []) : []).map(
+        ({ url }) => new URL(url).hostname,
+      ),
+    ),
+  ]
   // Words or `acme/web`, not addresses.
-  const searchText = source ? repositorySearchText(source.worker, query) : null
+  const searchText = source
+    ? repositorySearchText(source.worker, query, hosts)
+    : null
   const found = useRepositorySearch(source, searchText ?? '')
   const list = source ? lists[source.worker] : undefined
 

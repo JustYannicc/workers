@@ -258,14 +258,16 @@ export function useAddProjectViews(host: AddProjectHost) {
       /**
        * What is done with a project once it is there: this screen closes,
        * unless something else is on it, and the project's chat opens, unless
-       * the person has gone somewhere else.
+       * the person has gone somewhere else. Whether it did.
        */
-      open: (open: (host: AddProjectHost) => void) => {
+      open: (open: (host: AddProjectHost) => void): boolean => {
         const where = now()
-        if (where === 'another') return
+        if (where === 'another') return false
         forgetTyped()
         if (where === 'here') latest.current.onClose()
-        if (isCurrent()) open(latest.current)
+        const opens = isCurrent()
+        if (opens) open(latest.current)
+        return opens
       },
     }
   }

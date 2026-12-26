@@ -21,6 +21,33 @@ describe('a pasted address', () => {
       'https://git.example.com/a/b/web',
       'web',
     ],
+    // The same as the harness: owner and name, whatever page follows.
+    [
+      'https://github.com/acme/web/security/advisories',
+      'https://github.com/acme/web',
+      'web',
+    ],
+    [
+      'https://bitbucket.org/acme/web/src/main/a.ts',
+      'https://bitbucket.org/acme/web',
+      'web',
+    ],
+    [
+      'https://codeberg.org/acme/web/src/branch/main/a.ts',
+      'https://codeberg.org/acme/web',
+      'web',
+    ],
+    [
+      'https://www.github.com/acme/web/tree/main/src',
+      'https://www.github.com/acme/web',
+      'web',
+    ],
+    [
+      'github.com/acme/web/blob/main/a.rs',
+      'https://github.com/acme/web',
+      'web',
+    ],
+    ['https://example.com/a/b/web', 'https://example.com/a/b/web', 'web'],
     ['git@example.com:acme/web.git', 'git@example.com:acme/web.git', 'web'],
     [
       'ssh://git@example.com:22/acme/web.git',
@@ -43,6 +70,16 @@ describe('a pasted address', () => {
     [
       'https://github.com/acme/web/blob/main/packages/@acme/ui/a.ts',
       'https://github.com/acme/web',
+      false,
+    ],
+    [
+      'https://bitbucket.org/acme/web/src/main/@acme/a.ts',
+      'https://bitbucket.org/acme/web',
+      false,
+    ],
+    [
+      'https://codeberg.org/acme/web/src/branch/main/@acme/a.ts',
+      'https://codeberg.org/acme/web',
       false,
     ],
     [
@@ -72,8 +109,24 @@ describe('a service', () => {
     ['github', 'github.com/acme/web', 'acme/web'],
     ['github', 'https://example.com/acme/web', null],
     ['gitlab', 'https://git.example.com/a/b/web/-/tree/main', 'a/b/web'],
+    ['gitlab', 'https://github.com/acme/web', null],
+    ['gitlab', 'https://bitbucket.org/acme/web', null],
+    ['gitlab', 'git@codeberg.org:acme/web.git', null],
+    ['gitlab', 'https://gitlab.com/acme/web', 'acme/web'],
   ])('%s is asked for %s by its name', (source, input, name) => {
     expect(repositoryNameIn(source, input)).toBe(name)
+  })
+
+  it('is asked only for what is at its own host, once that is known', () => {
+    const name = (input: string) =>
+      repositoryNameIn('gitlab', input, ['git.acme.test'])
+    expect(name('https://git.acme.test/a/web')).toBe('a/web')
+    expect(name('https://gitlab.com/a/web')).toBeNull()
+    expect(name('https://git.example.com/a/web')).toBeNull()
+    // Over SSH it can have another name; another service's is still refused.
+    expect(name('git@ssh-git.acme.test:a/web.git')).toBe('a/web')
+    expect(name('git@github.com:a/web.git')).toBeNull()
+    expect(name('a/web')).toBe('a/web')
   })
 
   it.each([
@@ -89,6 +142,5 @@ describe('a service', () => {
     ['https://', null],
   ])('%s is searched for as words, not addresses', (input, words) => {
     expect(repositorySearchText('github', input)).toBe(words)
-    expect(repositorySearchText('gitlab', input)).toBe(words)
   })
 })
