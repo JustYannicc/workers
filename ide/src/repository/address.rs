@@ -289,6 +289,27 @@ mod tests {
         }
     }
 
+    /// The harness reads an address too, and tests that with the same list.
+    #[test]
+    fn it_reads_the_list_that_the_harness_reads() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            typed: String,
+            cloned: Option<String>,
+            #[serde(default)]
+            login_removed: bool,
+        }
+        let list = include_str!("../../tests/fixtures/repository-addresses.json");
+        let cases: Vec<Case> = serde_json::from_str(list).unwrap();
+        for case in cases {
+            let read = Address::parse(&case.typed).ok();
+            let cloned = read.as_ref().map(ToString::to_string);
+            assert_eq!(cloned, case.cloned, "{}", case.typed);
+            let login = read.is_some_and(|address| address.login_removed);
+            assert_eq!(login, case.login_removed, "{}", case.typed);
+        }
+    }
+
     #[test]
     fn a_login_is_taken_out_and_never_shown() {
         for text in [
