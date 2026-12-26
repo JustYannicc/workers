@@ -1617,6 +1617,7 @@ esac"#,
             dir.path(),
             Some("u1"),
             &["--settings".into(), "s.json".into()],
+            |_| {},
         )
         .await
         .unwrap();

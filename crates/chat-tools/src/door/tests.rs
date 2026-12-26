@@ -7,6 +7,7 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 use serde_json::json;
+use sha2::Digest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
