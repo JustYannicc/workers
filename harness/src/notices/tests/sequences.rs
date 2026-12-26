@@ -46,8 +46,14 @@ struct Story {
     dice: Dice,
     waits: BTreeMap<&'static str, Items>,
     asked: i64,
+    /// Approvals and permissions are questions here.
+    plain: bool,
+    /// The latest it ever was.
+    latest: i64,
     /// Up to here the log was looked at.
     seen: usize,
+    /// What a console that hears every change has.
+    known: BTreeMap<String, Notice>,
     pending: Vec<phone::Call>,
     /// What rang on a console that said so.
     rang: BTreeSet<Told>,
@@ -59,19 +65,22 @@ struct Story {
     asking: BTreeMap<Told, Turns>,
 }
 
-/// A notice and its revision.
+/// A notice, and a revision of it.
 type Told = (String, u64);
 /// Conversations, and when their turn ended.
 type Turns = BTreeSet<(String, i64)>;
 
 impl Story {
-    fn new(number: u64) -> Self {
+    fn new(number: u64, plain: bool) -> Self {
         Self {
             w: world(),
             dice: Dice(number.wrapping_mul(0x9E37_79B9_7F4A_7C15).max(1)),
             waits: BTreeMap::new(),
             asked: 0,
+            plain,
+            latest: 0,
             seen: 0,
+            known: BTreeMap::new(),
             pending: Vec::new(),
             rang: BTreeSet::new(),
             sent: BTreeSet::new(),
@@ -95,10 +104,22 @@ impl Story {
         turns.is_empty() || !turns.iter().all(told)
     }
 
-    /// What rang, or was sent, is not again for the same revision, whatever
-    /// happened since.
+    /// What rang does not again for the same news, nor is it sent again for the
+    /// same revision, whatever happened since. And who heard every change knows
+    /// what the harness would answer.
     fn look(&mut self) {
         for (at, action) in self.w.log[self.seen..].to_vec() {
+            match &action {
+                Action::Show { notice, .. } => {
+                    self.is_in_order(notice, false);
+                    self.known.insert(notice.id.clone(), notice.clone());
+                }
+                Action::TakeBack { notice } => {
+                    self.is_in_order(notice, true);
+                    self.known.remove(&notice.id);
+                }
+                Action::Phone(_) => {}
+            }
             match action {
                 Action::Show {
                     notice,
@@ -106,7 +127,7 @@ impl Story {
                     ..
                 } => {
                     let turns = self.turns(&notice.id);
-                    let told = (notice.id.clone(), notice.revision);
+                    let told = (notice.id.clone(), notice.news);
                     assert!(
                         !self.rang.contains(&told),
                         "rang twice, at {at}: {notice:?}"
@@ -131,6 +152,27 @@ impl Story {
             }
         }
         self.seen = self.w.log.len();
+        for notice in self.w.state.notices() {
+            assert_eq!(notice.asks.is_some(), notice.kind == Kind::NeedsYou);
+            let known = self.known.get(&notice.id);
+            let known = known.map(|known| (known.asks, known.news, known.revision));
+            let is = (notice.asks, notice.news, notice.revision);
+            assert_eq!(known, Some(is), "{notice:?}");
+        }
+    }
+
+    /// `news` is a revision that was there, never an earlier one than before. It
+    /// rises with the revision that brings it, and not when the notice goes.
+    fn is_in_order(&self, notice: &Notice, goes: bool) {
+        assert!(notice.news <= notice.revision, "{notice:?}");
+        match self.known.get(&notice.id).map(|known| known.news) {
+            Some(before) if before != notice.news => {
+                let rises = before < notice.news && notice.news == notice.revision;
+                assert!(rises && !goes, "after {before}: {notice:?}");
+            }
+            Some(_) => {}
+            None => assert!(!goes, "nobody knows it: {notice:?}"),
+        }
     }
 
     fn say(&mut self, event: Event) {
@@ -169,6 +211,7 @@ impl Story {
     fn one_more(&mut self, chat: &'static str, kind: ItemKind) {
         self.asked += 1;
         let (id, raised_at) = (format!("q{}", self.asked), T0 + self.w.now);
+        let kind = if self.plain { as_question(kind) } else { kind };
         let items = self.waits.entry(chat).or_default();
         items.insert(id, Waiting { kind, raised_at });
     }
@@ -206,11 +249,14 @@ impl Story {
             .extend(std::mem::take(&mut self.asking).into_keys());
         let waits = self.waiting();
         if self.dice.below(8) == 0 {
-            let last = self.w.state.revision as i64 - T0;
-            self.w.now = self.w.now.max(last) + SECOND;
+            self.latest = self.latest.max(self.w.now) + SECOND;
+            self.w.now = self.latest;
             let index = self.waits.values();
             self.w.state = State::unknown_past(index, T0 + self.w.now);
         }
+        // They ask what is open then.
+        let open = self.w.state.notices().into_iter();
+        self.known = open.map(|notice| (notice.id.clone(), notice)).collect();
         self.w.restart_with(waits);
         self.look();
         for device in self.w.awake.clone() {
@@ -243,7 +289,7 @@ impl Story {
     }
 
     fn step(&mut self) {
-        let what = self.dice.below(18);
+        let what = self.dice.below(20);
         let chat = self.dice.pick(&CHATS);
         let device = self.dice.pick(&DEVICES);
         match what {
@@ -269,6 +315,8 @@ impl Story {
             7 | 8 => {
                 let kind = match self.dice.below(4) {
                     0 => ItemKind::RelayFailed,
+                    1 => ItemKind::Approval,
+                    2 => ItemKind::Permission,
                     _ => ItemKind::Question,
                 };
                 self.one_more(chat, kind);
@@ -313,7 +361,7 @@ impl Story {
             }
             14 => {
                 if self.dice.below(2) == 0 {
-                    self.one_more(chat, ItemKind::Question);
+                    self.one_more(chat, ItemKind::Approval);
                     let items = self.waits[chat].clone();
                     let chat = chat.to_owned();
                     self.lost(Event::Waits { chat, items });
@@ -324,6 +372,7 @@ impl Story {
             }
             15 => {
                 let by = self.dice.pick(&[SECOND, 5 * MINUTE, 2 * HOUR]);
+                self.latest = self.latest.max(self.w.now);
                 self.w.set_back(by);
                 let asking = self.asking.values_mut();
                 for turns in asking.chain([&mut self.heard]) {
@@ -333,6 +382,22 @@ impl Story {
                         .collect();
                 }
                 self.look();
+            }
+            16 | 17 => {
+                // Two things wait, and one of them is settled.
+                self.one_more(chat, ItemKind::Approval);
+                let approval = format!("q{}", self.asked);
+                self.one_more(chat, ItemKind::Question);
+                self.tell_waits();
+                let pauses = [2 * SECOND, 5 * SECOND, 61 * SECOND, 125 * SECOND];
+                let pause = self.dice.pick(&pauses);
+                self.time_passes(pause);
+                if let Some(items) = self.waits.get_mut(chat) {
+                    items.remove(&approval);
+                }
+                self.tell_waits();
+                let pause = self.dice.pick(&pauses);
+                self.time_passes(pause);
             }
             _ => {
                 // One is told, another joins it and is opened before anybody
@@ -362,8 +427,14 @@ impl Story {
             self.time_passes(pause);
         }
         let state = &self.w.state;
-        for chat in self.waits.keys() {
-            assert!(state.needs_you(chat).is_some(), "no notice: {state:?}");
+        for (chat, items) in &self.waits {
+            let open = state.needs_you(chat).expect("a notice of what waits");
+            let is_one = |item: &Waiting| as_question(item.kind) != item.kind;
+            let asks = match items.values().any(is_one) {
+                true => Asks::Approval,
+                false => Asks::Input,
+            };
+            assert_eq!(state.open[open].notice.asks, Some(asks), "{items:?}");
         }
         for (at, open) in state.open.iter().enumerate() {
             let told = !open.out || !state.nobody_heard(at);
@@ -394,16 +465,62 @@ impl Story {
     }
 }
 
+/// An approval or a permission as a question; the others as they are.
+fn as_question(kind: ItemKind) -> ItemKind {
+    match kind {
+        ItemKind::Approval | ItemKind::Permission => ItemKind::Question,
+        other => other,
+    }
+}
+
+/// All that rang, showed and went, and when, without what a console only learns
+/// silently of something that needs the person, and without the revisions. Of the
+/// `news` is left whether it is the same as before.
+fn told(log: &[(i64, Action)]) -> Vec<(i64, Action)> {
+    let mut told = log.to_vec();
+    told.retain(|(_, action)| {
+        !matches!(action, Action::Show { notice, ring: None, all: false }
+            if notice.kind == Kind::NeedsYou)
+    });
+    let mut all_news = Vec::new();
+    for (_, action) in &mut told {
+        match action {
+            Action::Show { notice, .. } | Action::TakeBack { notice } => {
+                let news = (std::mem::take(&mut notice.id), notice.news);
+                let before = all_news.iter().position(|known| *known == news);
+                notice.news = before.unwrap_or(all_news.len()) as u64;
+                all_news.push(news);
+                notice.revision = 0;
+                notice.asks = None;
+            }
+            Action::Phone(call) => {
+                call.id.clear();
+                call.revision = 0;
+                for item in call.items.iter_mut().flatten() {
+                    item.kind = as_question(item.kind);
+                }
+            }
+        }
+    }
+    told
+}
+
+/// Each is run a second time with nothing but questions: what a notice asks for
+/// changes nothing about who is told, and when.
 #[test]
 fn whatever_happens_it_is_told_once_and_then_forgotten() {
     for number in 1..=SEQUENCES {
         let run = std::panic::catch_unwind(|| {
-            let mut story = Story::new(number);
-            for _ in 0..STEPS {
-                story.step();
-            }
-            story.somebody_is_there();
-            story.all_is_settled();
+            let [with, without] = [false, true].map(|plain| {
+                let mut story = Story::new(number, plain);
+                for _ in 0..STEPS {
+                    story.step();
+                }
+                story.somebody_is_there();
+                story.all_is_settled();
+                told(&story.w.log)
+            });
+            assert_eq!(with, without);
         });
         assert!(run.is_ok(), "in sequence {number}");
     }

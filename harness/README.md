@@ -2820,7 +2820,7 @@ harness decides it once for all their devices: one thing that happened makes one
 sound, on one device. A console shows it and plays the sound; the phone is a
 function somebody else offers.
 
-A notice is `{ id, session_id, kind, revision, at_ms, chats? }`. `kind` is
+A notice is `{ id, session_id, kind, asks?, revision, news, at_ms, chats? }`. `kind` is
 `needs-you` (something waits on the person), `done`, `failed` or `limit` (it
 stands at a usage limit and does not carry on by itself). It holds no title, no
 function's name and no word of the conversation, and neither does a log line
@@ -2829,6 +2829,19 @@ about it. `id` stays the same while a conversation's notice is replaced.
 at least the time in milliseconds.
 
 `session_id` is the main conversation, also when a sub-agent or a side chat asks.
+
+`asks` is only in a `needs-you`: `approval` when one of the things that wait there
+is an approval or a permission, else `input`. It follows what waits, without a
+sound: when the approval is given and a question is left, the notice gets a new
+`revision` and `on-changed` names nobody. What came less than 2 seconds ago is not
+in it yet.
+
+`news` is the `revision` that last brought something new: the notice was made,
+something else needs the person, a turn ended, one more conversation is done, or
+what seemed settled is back. It stays when `asks` changes, when a conversation
+leaves a bundle, when the next device is asked, and on `take-back`. So a console
+that closed a notice, or rang for it, at revision `r` has done so for as long as
+`news` is not above `r`.
 
 **What makes one.** An item of the Needs-you index that isn't settled within 2
 seconds; a turn of a main conversation that failed, or is done and has nothing
@@ -2875,8 +2888,8 @@ the harness is starting: say it again.
 On `harness::notices::on-changed` with `op: 'show'`, `ring` is the one device
 that shows it and makes the sound, and `show_on: 'all'` means that every open
 console shows it. Each console that shows it calls `shown`. A `ring` can come
-again for a revision whose first ring was not confirmed in time: a console that
-made the sound for that revision already only calls `shown`. With neither, a
+again for the same `news`, when the first was not confirmed in time: a console that
+made the sound for that already only calls `shown`. With neither, a
 notice that is shown somewhere changed, and nobody is told. On `take-back` it
 goes.
 

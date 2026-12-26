@@ -17,7 +17,9 @@ pub const SHOWN_DESC: &str = "Internal: a console showed notice { id, revision }
      tried. Answers { ok }, false while the harness is starting: say it again then.";
 pub const LIST_ID: &str = "harness::notices::list";
 pub const LIST_DESC: &str = "Internal: the notices that are open, { notices, revision }, the last changed one last: \
-     { id, session_id, kind: needs-you | done | failed | limit, revision, at_ms, chats? }. chats names \
+     { id, session_id, kind: needs-you | done | failed | limit, asks?: approval | input, \
+     revision, news, at_ms, chats? }. asks says what a needs-you waits for. news is the revision that \
+     last brought something new: a notice closed or rung at that one or later stays so. chats names \
      the conversations of a bundle of done ones. A notice holds no title and no word of a conversation.";
 pub const ON_CHANGED_FN: &str = "harness::notices::on-changed";
 pub const ON_CHANGED_DESC: &str = "A notice has to be shown (op show) or has to go (op take-back): { op, notice, ring?, \
@@ -44,6 +46,14 @@ impl Kind {
     }
 }
 
+/// What a conversation that needs the person waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Asks {
+    Approval,
+    Input,
+}
+
 /// One line to show. The words are the client's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Notice {
@@ -52,8 +62,16 @@ pub struct Notice {
     /// The main conversation; of a bundle, the first one.
     pub session_id: String,
     pub kind: Kind,
+    /// Only of `needs-you`: `approval` when one of the things that wait is an
+    /// approval or a permission, else `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
     /// Rises with every change, also over a restart.
     pub revision: u64,
+    /// The revision that last brought something new. Those after it only lost a
+    /// conversation, or wait for something else: who showed, closed or rang one
+    /// of them did so for this.
+    pub news: u64,
     /// When it happened (epoch ms, the harness's clock).
     pub at_ms: i64,
     /// The conversations of a bundle of `done` ones; absent for one alone.

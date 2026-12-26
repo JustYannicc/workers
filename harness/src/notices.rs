@@ -9,8 +9,9 @@
 //!   disk ([`SCOPE`]), which is written before anything it says is done. So a
 //!   restart neither rings again nor forgets.
 //!
-//! A notice says that something waits, never what: no title, no function's
-//! name and no word of a conversation is in one, in the state, or in a log.
+//! A notice says that something waits, and whether for an approval or for input,
+//! never what: no title, no function's name and no word of a conversation is in
+//! one, in the state, or in a log.
 
 mod decide;
 mod hears;

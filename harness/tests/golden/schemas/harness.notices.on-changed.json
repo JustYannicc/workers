@@ -3,6 +3,14 @@
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Asks": {
+        "description": "What a conversation that needs the person waits for.",
+        "enum": [
+          "approval",
+          "input"
+        ],
+        "type": "string"
+      },
       "ChangeOp": {
         "description": "Whether a notice has to be shown or has to go.",
         "enum": [
@@ -40,6 +48,17 @@
       "Notice": {
         "description": "One line to show. The words are the client's.",
         "properties": {
+          "asks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Asks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only of `needs-you`: `approval` when one of the things that wait is an approval or a permission, else `input`."
+          },
           "at_ms": {
             "description": "When it happened (epoch ms, the harness's clock).",
             "format": "int64",
@@ -59,6 +78,12 @@
           "kind": {
             "$ref": "#/definitions/Kind"
           },
+          "news": {
+            "description": "The revision that last brought something new. Those after it only lost a conversation, or wait for something else: who showed, closed or rang one of them did so for this.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "revision": {
             "description": "Rises with every change, also over a restart.",
             "format": "uint64",
@@ -74,6 +99,7 @@
           "at_ms",
           "id",
           "kind",
+          "news",
           "revision",
           "session_id"
         ],
@@ -123,6 +149,14 @@
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Asks": {
+        "description": "What a conversation that needs the person waits for.",
+        "enum": [
+          "approval",
+          "input"
+        ],
+        "type": "string"
+      },
       "ChangeOp": {
         "description": "Whether a notice has to be shown or has to go.",
         "enum": [
@@ -160,6 +194,17 @@
       "Notice": {
         "description": "One line to show. The words are the client's.",
         "properties": {
+          "asks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Asks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only of `needs-you`: `approval` when one of the things that wait is an approval or a permission, else `input`."
+          },
           "at_ms": {
             "description": "When it happened (epoch ms, the harness's clock).",
             "format": "int64",
@@ -179,6 +224,12 @@
           "kind": {
             "$ref": "#/definitions/Kind"
           },
+          "news": {
+            "description": "The revision that last brought something new. Those after it only lost a conversation, or wait for something else: who showed, closed or rang one of them did so for this.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "revision": {
             "description": "Rises with every change, also over a restart.",
             "format": "uint64",
@@ -194,6 +245,7 @@
           "at_ms",
           "id",
           "kind",
+          "news",
           "revision",
           "session_id"
         ],

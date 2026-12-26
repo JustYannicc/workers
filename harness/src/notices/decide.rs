@@ -284,6 +284,11 @@ impl State {
             .min()
     }
 
+    /// No notice was made of it yet.
+    pub(super) fn is_new(&self, id: &str, waiting: &Waiting) -> bool {
+        waiting.raised_at >= self.began && !self.told.contains_key(&told_as(id, waiting))
+    }
+
     /// Something waits in the conversation: that it needs the person is told
     /// already, and how its turn ended when that is settled.
     pub(super) fn is_held(&self, chat: &str) -> bool {
@@ -399,18 +404,15 @@ impl State {
             }
             return;
         }
-        let (told, began) = (&self.told, self.began);
-        let is_new = |id: &String, waiting: &Waiting| {
-            waiting.raised_at >= began && !told.contains_key(&told_as(id, waiting))
-        };
-        let new = items.iter().any(|(id, waiting)| is_new(id, waiting));
+        let new = items.iter().any(|(id, waiting)| self.is_new(id, waiting));
         // The one the patience began with may be settled by now.
         let still = self.waits.get(&chat).is_some_and(|before| {
             before
                 .iter()
-                .any(|(id, waiting)| is_new(id, waiting) && items.get(id) == Some(waiting))
+                .any(|(id, waiting)| self.is_new(id, waiting) && items.get(id) == Some(waiting))
         });
         self.waits.insert(chat.clone(), items);
+        self.asks_anew(&chat, now, actions);
         if !new {
             self.patience.remove(&chat);
             if self.needs_you(&chat).is_none() {

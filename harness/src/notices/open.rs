@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State, told_as};
 use super::phone::Line;
 use super::route::REACTION_MS;
-use super::{Kind, Notice};
+use super::{Asks, Kind, Notice};
+use crate::needs_you::ItemKind;
 
 /// A device was asked to ring and has not said yet that it did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,9 +48,6 @@ pub(super) struct Open {
     pub phone_at: Option<i64>,
     /// It is on screen: when to look whether anybody was there.
     pub look_at: Option<i64>,
-    /// The revision that brought something new. Those after it only lost a
-    /// conversation: who showed one of them showed this.
-    pub news: u64,
     /// When each conversation's turn ended, of those that are done.
     pub ends: BTreeMap<String, i64>,
     /// Those of them that somebody was told of before the news came.
@@ -59,7 +57,6 @@ pub(super) struct Open {
 impl Open {
     fn new(notice: Notice) -> Self {
         Self {
-            news: notice.revision,
             ends: BTreeMap::new(),
             heard: BTreeSet::new(),
             notice,
@@ -245,12 +242,15 @@ impl State {
             return open;
         }
         self.leave(chat, i64::MAX, None, now, actions);
+        let asks = self.asks(chat, kind);
         let revision = self.bump(now);
         self.open.push(Open::new(Notice {
             id: format!("n{revision}"),
             session_id: chat.to_owned(),
             kind,
+            asks,
             revision,
+            news: revision,
             at_ms: at,
             chats: Vec::new(),
         }));
@@ -261,6 +261,7 @@ impl State {
     /// told of this revision.
     fn renew(&mut self, open: usize, kind: Kind, at: i64, now: i64) {
         let revision = self.bump(now);
+        let asks = self.asks(&self.open[open].notice.session_id, kind);
         let line = self.phone.get(&self.open[open].notice.id);
         let is_asked = self.open[open].asked.is_some() || line.is_some_and(Line::is_sending);
         let is_told = !self.nobody_heard(open) && !is_asked;
@@ -272,7 +273,9 @@ impl State {
             heard = ends.keys().cloned().collect();
         }
         notice.kind = kind;
+        notice.asks = asks;
         notice.revision = revision;
+        notice.news = revision;
         notice.at_ms = at;
         *open = Open::new(notice);
         open.out = out;
@@ -282,6 +285,48 @@ impl State {
         }
         if let Some(line) = self.phone.get_mut(&open.notice.id) {
             line.not_needed();
+        }
+    }
+
+    /// What a notice of `kind` says that `chat` waits for. Not of what came just
+    /// now: unless it is settled at once, it is news of its own.
+    fn asks(&self, chat: &str, kind: Kind) -> Option<Asks> {
+        let items = self.waits.get(chat).filter(|_| kind == Kind::NeedsYou)?;
+        let told = items.iter().filter(|(id, item)| !self.is_new(id, item));
+        let is_approval =
+            told.map(|(_, item)| matches!(item.kind, ItemKind::Approval | ItemKind::Permission));
+        Some(match is_approval.max()? {
+            true => Asks::Approval,
+            false => Asks::Input,
+        })
+    }
+
+    /// Something else waits in `chat` than before: the approval is given, a
+    /// question is left. That is no news, so nobody is told.
+    pub(super) fn asks_anew(&mut self, chat: &str, now: i64, actions: &mut Vec<Action>) {
+        let asks = self.asks(chat, Kind::NeedsYou);
+        let Some(open) = self.needs_you(chat) else {
+            return;
+        };
+        if asks.is_none() || asks == self.open[open].notice.asks {
+            return;
+        }
+        let revision = self.bump(now);
+        let notice = &mut self.open[open].notice;
+        notice.asks = asks;
+        notice.revision = revision;
+        self.changed(open, actions);
+    }
+
+    /// It changed where it is shown, and nobody is told.
+    fn changed(&self, open: usize, actions: &mut Vec<Action>) {
+        let open = &self.open[open];
+        if open.out {
+            actions.push(Action::Show {
+                notice: open.notice.clone(),
+                ring: None,
+                all: false,
+            });
         }
     }
 
@@ -373,14 +418,7 @@ impl State {
         open.notice.set_members(rest);
         // The news may be gone, and the rest is none.
         self.no_news_left(at);
-        let open = &self.open[at];
-        if open.out {
-            actions.push(Action::Show {
-                notice: open.notice.clone(),
-                ring: None,
-                all: false,
-            });
-        }
+        self.changed(at, actions);
     }
 
     /// With somebody told of all the turns in it, there is nothing to ring for.

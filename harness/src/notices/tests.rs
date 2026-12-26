@@ -7,6 +7,8 @@ use super::phone::{Answer, Op, PhoneRules};
 use super::*;
 use crate::needs_you::ItemKind;
 
+mod asks;
+mod news;
 mod phone_cases;
 mod phone_done;
 mod phone_ways;

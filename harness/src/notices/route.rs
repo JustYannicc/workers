@@ -286,7 +286,7 @@ impl State {
         actions: &mut Vec<Action>,
     ) {
         let Some(at) = self.open.iter().position(|open| {
-            open.notice.id == id && (open.news..=open.notice.revision).contains(&revision)
+            open.notice.id == id && (open.notice.news..=open.notice.revision).contains(&revision)
         }) else {
             return;
         };
