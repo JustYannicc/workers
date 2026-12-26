@@ -5,8 +5,8 @@ Chat Completions compatibility path for custom gateways.
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::openai::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel),
-`provider::openai::refresh_models` (live `GET /v1/models` filtered to
-chat/reasoning families ∪ curated capability snapshot →
+`provider::openai::refresh_models` (live `GET /v1/models` without
+older generations and the non-chat kinds ∪ curated capability snapshot →
 `router::models::reconcile`), `provider::openai::embed` (batch text
 embeddings behind `router::embed`; the endpoint derives from the configured
 `api_url`, so OpenAI-compatible local servers — llama.cpp `--embeddings`,

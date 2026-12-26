@@ -1,6 +1,6 @@
 //! Live model discovery: `GET /v1/models` is the source of truth for the
-//! catalog's id list — filtered to Kimi/Moonshot chat families, enriched with
-//! the local metadata table (Moonshot's API carries no capability data), and
+//! catalog's id list — without the non-chat kinds, enriched with
+//! the local metadata table (for what a row leaves open), and
 //! reconciled through the router's single write path.
 use crate::config::DEFAULT_API_URL;
 use crate::curated::enrich;
@@ -171,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_family_filter_admits_kimi_and_moonshot_only() {
+    fn only_the_non_chat_kinds_are_left_out() {
         assert!(is_chat_model("kimi-k2-0905-preview"));
         assert!(is_chat_model("kimi-latest"));
         assert!(is_chat_model("kimi-thinking-preview"));

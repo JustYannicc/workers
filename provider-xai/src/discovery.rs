@@ -1,6 +1,6 @@
 //! Live model discovery: `GET /v1/models` is the source of truth for the
-//! catalog's id list — filtered to current-generation chat/reasoning
-//! families, deduplicated against dated snapshots, and reconciled through the
+//! catalog's id list — without older generations and the non-chat
+//! kinds, deduplicated against dated snapshots, and reconciled through the
 //! router's single write path. A row's window, effort levels and prices win
 //! over the local metadata table, which fills what it leaves open.
 use crate::config::DEFAULT_API_URL;
@@ -441,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_family_filter_admits_grok_only() {
+    fn only_the_non_chat_kinds_are_left_out() {
         assert!(is_chat_model("grok-4.3"));
         assert!(is_chat_model("grok-4"));
         assert!(is_chat_model("grok-3-mini"));

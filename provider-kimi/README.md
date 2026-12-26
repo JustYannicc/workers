@@ -8,8 +8,8 @@ and adds Kimi's `reasoning_content` thinking stream.
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::kimi::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel) and
-`provider::kimi::refresh_models` (live `GET /v1/models` filtered to Kimi /
-Moonshot chat families, enriched with a curated capability snapshot →
+`provider::kimi::refresh_models` (live `GET /v1/models` without
+the non-chat kinds, enriched with a curated capability snapshot →
 `router::models::reconcile`).
 
 `provider::kimi::count_tokens` counts a prompt through Moonshot's own

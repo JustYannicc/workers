@@ -4,8 +4,8 @@ xAI Chat Completions provider worker behind [llm-router](https://github.com/iii-
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::xai::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel) and
-`provider::xai::refresh_models` (live `GET /v1/models` filtered to
-chat/reasoning families ∪ curated capability snapshot →
+`provider::xai::refresh_models` (live `GET /v1/models` without
+older generations and the non-chat kinds ∪ curated capability snapshot →
 `router::models::reconcile`).
 
 `provider::xai::count_tokens` counts a prompt behind `router::count_tokens`:
