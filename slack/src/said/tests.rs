@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use super::Lines;
 use super::calls::{Asks, NO_ID, NO_PERSON, NO_TS};
 use super::line::{LINE, Line};
 use super::look::{Channel, Facts, Kind, Message, Person, Team};
@@ -430,4 +431,21 @@ fn every_refusal_is_read_whole() {
         let why = format!("Its line is 100 characters too long for a person to read. {shorter}");
         whole(id, &why);
     }
+}
+
+/// A gate with another name than the worker counts on is told in the log, and only then.
+#[test]
+fn the_log_names_who_asked_while_no_line_has_counted() {
+    let lines = Lines::default();
+    let start = lines.heard();
+    assert_eq!(start.counted, 0);
+    assert!(start.since > 0);
+    assert!(lines.hear(false));
+    assert!(!lines.hear(false), "once");
+    assert!(!lines.hear(true));
+    assert_eq!(lines.heard().counted, 1);
+    let lines = Lines::default();
+    assert!(!lines.hear(true));
+    assert!(!lines.hear(false), "the gate has the right name");
+    assert_eq!(lines.heard().counted, 1);
 }

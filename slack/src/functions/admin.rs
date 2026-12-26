@@ -12,6 +12,7 @@ use crate::clients::slack::{self, TokenKind};
 use crate::config::WorkerConfig;
 use crate::deps::{Deps, Identity};
 use crate::functions::Routed;
+use crate::said::utc;
 use crate::workspaces::Workspace;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -121,6 +122,14 @@ pub struct ConfigStatus {
     /// describer runs only what it described before, once for each time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_described: bool,
+    /// The worker whose describe calls count: the approval gate, by the name the engine
+    /// gives for it (`--described-for`).
+    pub described_for: String,
+    /// How many lines that worker has asked for since this one started. 0 although
+    /// somebody was asked: the approval gate has another name than `described_for`.
+    pub lines_counted: u64,
+    /// Since when none has been counted: the last one, or else the start of this worker.
+    pub none_counted_since: String,
 }
 
 /// One workspace in [`ConfigStatus`].
@@ -252,6 +261,7 @@ pub async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
         .flatten()
         .find_map(|s| s.error.clone());
     let legacy = default.bot.as_ref().filter(|b| b.ok);
+    let heard = deps.said.heard();
     Ok(ConfigStatus {
         ok,
         team: legacy.and_then(|b| b.team.clone()),
@@ -269,6 +279,9 @@ pub async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
         error,
         secret_errors,
         only_described: deps.said.is_only_described(),
+        described_for: deps.said.gate().to_string(),
+        lines_counted: heard.counted,
+        none_counted_since: utc(heard.since).unwrap_or_default(),
     })
 }
 

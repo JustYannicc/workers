@@ -161,6 +161,10 @@
         },
         "type": "array"
       },
+      "described_for": {
+        "description": "The worker whose describe calls count: the approval gate, by the name the engine gives for it (`--described-for`).",
+        "type": "string"
+      },
       "enterprise_id": {
         "type": [
           "string",
@@ -173,6 +177,16 @@
           "string",
           "null"
         ]
+      },
+      "lines_counted": {
+        "description": "How many lines that worker has asked for since this one started. 0 although somebody was asked: the approval gate has another name than `described_for`.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "none_counted_since": {
+        "description": "Since when none has been counted: the last one, or else the start of this worker.",
+        "type": "string"
       },
       "ok": {
         "description": "True when every configured Slack token (bot and user, in every workspace) authenticates.",
@@ -230,6 +244,9 @@
     "required": [
       "bridge_enabled",
       "configured_tokens",
+      "described_for",
+      "lines_counted",
+      "none_counted_since",
       "ok",
       "workspaces"
     ],

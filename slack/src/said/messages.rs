@@ -186,7 +186,7 @@ impl Asks for UpdateReq {
 
     /// A line for a message that wasn't read had no word of what it holds.
     fn unsaid(&self, shown: &Facts, now: &Facts) -> Option<&'static str> {
-        let holds = now.message.as_ref()?.holds.words();
+        let holds = now.message.as_ref()?.holds.words(true);
         (shown.message.is_none() && holds.is_some())
             .then_some("pictures, buttons or other formatted content in the message would go")
     }
@@ -225,7 +225,7 @@ impl UpdateReq {
     /// other blocks are given.
     fn blocks_go(&self, say: &Say) -> String {
         let there = say.facts.message.as_ref();
-        let Some((what, many)) = there.and_then(|message| message.holds.words()) else {
+        let Some((what, many)) = there.and_then(|message| message.holds.words(!say.brief)) else {
             return String::new();
         };
         match (has_items(self.blocks.as_ref()).is_some(), many) {
@@ -274,7 +274,7 @@ impl Asks for DeleteReq {
 
 /// A time in seconds since 1970, as `2026-12-27 09:00 UTC`, with its seconds when
 /// there are any. None before 1970 and after the year 9999.
-fn utc(at: i64) -> Option<String> {
+pub(crate) fn utc(at: i64) -> Option<String> {
     if !(0..253_402_300_800).contains(&at) {
         return None;
     }
@@ -358,12 +358,12 @@ mod tests {
     /// Slack drops the blocks of a message when only a text is given.
     #[test]
     fn an_edit_says_which_pictures_and_buttons_go() {
-        let holding = |pictures, buttons| {
+        let holding = |pictures, buttons, laid_out| {
             let mut facts = facts();
             let message = facts.message.as_mut().unwrap();
             message.holds.pictures = pictures;
             message.holds.buttons = buttons;
-            message.holds.laid_out = true;
+            message.holds.laid_out = laid_out;
             facts
         };
         let line = |facts: &Facts, more: Value| {
@@ -372,20 +372,25 @@ mod tests {
             call.as_object_mut().unwrap().extend(more);
             line_of::<UpdateReq>("", facts, call)
         };
-        let two = line(&holding(2, 3), json!({}));
+        let two = line(&holding(2, 3, false), json!({}));
         assert!(
             two.contains(", its 2 pictures and 3 buttons go, to: "),
             "{two}"
         );
-        let one = line(&holding(1, 0), json!({ "blocks": [] }));
+        let one = line(&holding(1, 0, false), json!({ "blocks": [] }));
         assert!(one.contains(", its 1 picture goes, to: "), "{one}");
-        let words = line(&holding(0, 0), json!({}));
+        let words = line(&holding(0, 0, true), json!({}));
         assert!(
             words.contains(", its formatted content goes, to: "),
             "{words}"
         );
+        let beside = line(&holding(0, 1, true), json!({}));
+        assert!(
+            beside.contains(", its 1 button and other formatted content go, to: "),
+            "{beside}"
+        );
         let blocks = json!([{ "type": "section", "text": { "type": "mrkdwn", "text": "B" } }]);
-        let other = line(&holding(1, 1), json!({ "blocks": blocks }));
+        let other = line(&holding(1, 1, false), json!({ "blocks": blocks }));
         assert!(
             other.contains(", in place of its 1 picture and 1 button, "),
             "{other}"
