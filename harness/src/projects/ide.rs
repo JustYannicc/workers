@@ -129,13 +129,14 @@ pub enum IdeError {
 }
 
 impl IdeError {
-    /// As it says it to a text that is no address. It never sees such a text,
-    /// which can be a login.
+    /// For a text that is no address, with the code the worker has for it. The
+    /// worker never sees that text, which can be a login.
     pub fn no_address() -> Self {
         Self::Refused {
             code: "S210".into(),
             message: "that is not an address a repository can be cloned from. Use one with https \
-                      or ssh, git@host:path, or owner/name for GitHub"
+                      or ssh, git@host:path, or owner/name for GitHub. Open a folder on this computer \
+                      instead of cloning it"
                 .into(),
         }
     }

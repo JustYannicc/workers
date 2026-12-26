@@ -16,8 +16,8 @@ pub const CLONE_DESC: &str = "Internal control-plane: a project from a repositor
      repository_exists { project_id, project_name } when a project in another folder has this \
      repository, unless second_copy is true; name_taken, bad_name, bad_color, folder_taken or \
      folder_not_absolute for what was asked; ide_needed, ide_unavailable, \
-     folder_not_free, no_room, git_needed or ide_refused when the ide worker can't. Answers \
-     { revision, project }.";
+     folder_not_free, no_room, git_needed or ide_refused when the ide worker can't, or when `url` \
+     is no address. Answers { revision, project }.";
 pub const CREATE_NEW_ID: &str = "harness::projects::create-new";
 pub const CREATE_NEW_DESC: &str = "Internal control-plane: a project from nothing { name, folder?, color?, key? }: a folder \
      named after it in `folder` (default: the Chat settings' projects_folder), with a new git \

@@ -1507,8 +1507,9 @@ retry are refused with `clone_unfinished { project_id, project_name, clone }`, i
 every harness, for a conversation of the project and for one that works in its
 folders. Nothing of the message is stored. The folder the clone goes to cannot be
 taken out of the project either. While the projects file can't be read, the
-folder decides: a turn starts where files are, and is refused with
-`projects_unreadable { folder }` in one that is empty or not there.
+folder alone decides, also for a conversation of the project: a turn starts where
+files are, and is refused with `projects_unreadable { folder }` in one that is
+empty or not there.
 
 `stop-clone` ends it and deletes what was fetched; `retry-clone` starts it again
 from the beginning, and leaves one that is under way alone. Both answer

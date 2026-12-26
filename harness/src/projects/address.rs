@@ -34,6 +34,13 @@ impl Address {
     /// `None` for what the `ide` worker refuses, and for a path without a name
     /// at its end.
     pub fn read(text: &str) -> Option<Self> {
+        let address = Self::read_once(text)?;
+        // What is cloned has to be an address as well, and the same one.
+        let again = Self::read_once(&address.clean)?;
+        (again.clean == address.clean).then_some(address)
+    }
+
+    fn read_once(text: &str) -> Option<Self> {
         let text = text.trim();
         let odd = |c: char| c.is_control() || c.is_whitespace();
         if text.is_empty() || text.starts_with('-') || text.contains(odd) {
@@ -145,6 +152,9 @@ impl Address {
     }
 
     fn checked(host: &str, path: &str, clean: String, login_removed: bool) -> Option<Self> {
+        if path.starts_with('-') {
+            return None;
+        }
         let path = path.trim_matches('/');
         // Brackets and colons as in `[::1]`.
         let known = |c: char| c.is_ascii_alphanumeric() || ".-_[]:".contains(c);
@@ -153,7 +163,6 @@ impl Address {
             || host.starts_with('-')
             || !host.chars().all(known)
             || path.is_empty()
-            || path.starts_with('-')
             || hidden.iter().any(|code| lower(path).contains(code))
             || (path.contains('@') && path.contains(':'))
         {
@@ -166,7 +175,8 @@ impl Address {
         };
         let address = Self {
             host: lower(host),
-            path: path.to_string(),
+            // Of `web/.git` as well.
+            path: path.trim_end_matches('/').to_string(),
             clean,
             login_removed,
         };

@@ -144,6 +144,8 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    # Both read a repository's address, and have to mean the same one.
+    "ide/tests/fixtures/repository-addresses.json": ("harness",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
