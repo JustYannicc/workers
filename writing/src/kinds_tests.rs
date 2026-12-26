@@ -14,8 +14,10 @@ fn kind(id: &str, label: &str) -> Value {
 fn kinds_are_read_from_the_metadata_of_functions() {
     let mut misspelled = kind("release", "Release notes");
     misspelled["max_char"] = json!(80);
-    let (kinds, refused) = parse(&json!({ "functions": [
+    let Listed { kinds, refused, .. } = parse(&json!({ "functions": [
         row("b::two", "b", kind("commit", "Second")),
+        row("a::one", "a", kind("commit", "First")),
+        // Once more, from another namespace.
         row("a::one", "a", kind("commit", "First")),
         row("c::three", "c", kind("title", "Taken")),
         row("d::four", "d", kind("Not A Kind", "Bad")),
@@ -28,7 +30,7 @@ fn kinds_are_read_from_the_metadata_of_functions() {
     assert_eq!(kinds["commit"].worker, "a");
     assert_eq!(kinds[TITLE].worker, "writing");
 
-    // Each invalid one says where it is and what is wrong.
+    // Each one that doesn't count says where it is and why.
     let named: Vec<_> = refused
         .iter()
         .map(|row| (&*row.function, row.id.as_deref()))
@@ -36,12 +38,20 @@ fn kinds_are_read_from_the_metadata_of_functions() {
     assert_eq!(
         named,
         [
+            ("b::two", Some("commit")),
+            ("c::three", Some("title")),
             ("d::four", Some("Not A Kind")),
             ("e::five", Some("half")),
             ("g::seven", Some("release"))
         ]
     );
-    for (row, word) in refused.iter().zip(["lowercase", "label", "max_char"]) {
+    for (row, word) in refused.iter().zip([
+        "a::one already",
+        "built in",
+        "lowercase",
+        "label",
+        "max_char",
+    ]) {
         assert!(row.problem.contains(word), "{row:?}");
     }
 }
@@ -52,7 +62,7 @@ fn a_broken_declaration_leaves_a_whole_one_of_the_same_kind() {
     let mut broken = kind("commit", "Broken");
     broken["max_char"] = json!(80);
     for ids in [["a::one", "b::two"], ["b::two", "a::one"]] {
-        let (kinds, refused) = parse(&json!({ "functions": [
+        let Listed { kinds, refused, .. } = parse(&json!({ "functions": [
             row(ids[0], "x", broken.clone()),
             row(ids[1], "y", kind("commit", "Whole")),
         ] }));
@@ -121,11 +131,9 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         "scopes": { "repo:o/n": { "kinds": { "commit": { "model": "a::b" } } } },
     }))
     .unwrap();
-    let (running, refused) = parse(&Value::Null);
     let of = |complete| Listed {
-        kinds: running.clone(),
-        refused: refused.clone(),
         complete,
+        ..parse(&Value::Null)
     };
     assert!(list(of(true), &config).complete);
     let KindsResponse {

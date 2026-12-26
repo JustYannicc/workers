@@ -3,6 +3,7 @@
 //! A worker adds a kind by putting a `writing_kind` object into the metadata
 //! of a function it registers anyway. The engine's list of functions is then
 //! the list of kinds, so nothing is registered again when a side restarts.
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -48,11 +49,13 @@ pub struct Kind {
 pub struct Running {
     pub kind: Kind,
     pub worker: String,
+    /// The function that declares it, empty for a built-in one.
+    pub function: String,
 }
 
 pub type RunningKinds = BTreeMap<String, Running>;
 
-/// A `writing_kind` that is invalid, for the worker's author.
+/// A `writing_kind` that doesn't count, for the worker's author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Refused {
     /// The kind it is about, when that much can be read.
@@ -60,7 +63,7 @@ pub struct Refused {
     /// The function that has it in its metadata.
     pub function: String,
     pub worker: String,
-    /// What is wrong with it, such as a field that doesn't exist.
+    /// Why not, such as a field that doesn't exist or an id that is taken.
     pub problem: String,
 }
 
@@ -75,7 +78,7 @@ pub fn is_kind(id: &str) -> bool {
 
 /// The kinds in an `engine::functions::list` answer. Of two functions with the
 /// same kind, the first by id counts; the built-in ones can't be taken.
-fn parse(response: &Value) -> (RunningKinds, Vec<Refused>) {
+fn parse(response: &Value) -> Listed {
     let mut rows: Vec<&Value> = response["functions"]
         .as_array()
         .into_iter()
@@ -85,8 +88,12 @@ fn parse(response: &Value) -> (RunningKinds, Vec<Refused>) {
     let mut kinds: RunningKinds = title_prompt::built_in()
         .into_iter()
         .map(|kind| {
-            let worker = "writing".to_string();
-            (kind.id.clone(), Running { kind, worker })
+            let built_in = Running {
+                worker: "writing".into(),
+                function: String::new(),
+                kind,
+            };
+            (built_in.kind.id.clone(), built_in)
         })
         .collect();
     let mut refused = Vec::new();
@@ -95,18 +102,28 @@ fn parse(response: &Value) -> (RunningKinds, Vec<Refused>) {
             continue;
         };
         let worker = row["worker_name"].as_str().unwrap_or_default().to_string();
+        let function = row["function_id"].as_str().unwrap_or_default().to_string();
         let problem = match Kind::deserialize(described) {
-            Ok(kind) if is_kind(&kind.id) => {
-                kinds
-                    .entry(kind.id.clone())
-                    .or_insert(Running { kind, worker });
-                continue;
-            }
+            Ok(kind) if is_kind(&kind.id) => match kinds.entry(kind.id.clone()) {
+                Entry::Vacant(free) => {
+                    free.insert(Running {
+                        kind,
+                        worker,
+                        function,
+                    });
+                    continue;
+                }
+                Entry::Occupied(taken) => match taken.get().function.as_str() {
+                    // The same worker, running in another namespace too.
+                    first if first == function => continue,
+                    "" => "this kind is built in".into(),
+                    first => format!("{first} already brings this kind"),
+                },
+            },
             Ok(_) => "id must be one short lowercase word, such as \"commit\"".into(),
             Err(error) => error.to_string(),
         };
-        let function = row["function_id"].as_str().unwrap_or_default().to_string();
-        tracing::warn!(%function, %problem, "its writing_kind is invalid");
+        tracing::warn!(%function, %problem, "its writing_kind doesn't count");
         refused.push(Refused {
             id: described["id"].as_str().map(str::to_string),
             function,
@@ -114,7 +131,11 @@ fn parse(response: &Value) -> (RunningKinds, Vec<Refused>) {
             problem,
         });
     }
-    (kinds, refused)
+    Listed {
+        kinds,
+        refused,
+        complete: true,
+    }
 }
 
 /// What the engine last said about the kinds.
@@ -152,22 +173,13 @@ impl Registry {
         // Kinds may sit on internal functions.
         let query = json!({ "include_internal": true });
         let now = match engine.call(FUNCTIONS_ID, query, LIST_TIMEOUT_MS).await {
-            Ok(response) => {
-                let (kinds, refused) = parse(&response);
-                Listed {
-                    kinds,
-                    refused,
-                    complete: true,
-                }
-            }
+            Ok(response) => parse(&response),
             Err(error) => {
                 tracing::warn!(why = %reason(&error), "can't list the kinds, keeping the last list");
-                let last = listed.take().map(|(_, last)| (last.kinds, last.refused));
-                let (kinds, refused) = last.unwrap_or_else(|| parse(&Value::Null));
+                let last = listed.take().map(|(_, last)| last);
                 Listed {
-                    kinds,
-                    refused,
                     complete: false,
+                    ..last.unwrap_or_else(|| parse(&Value::Null))
                 }
             }
         };
@@ -183,7 +195,7 @@ pub struct KindsRequest {}
 pub struct KindsResponse {
     /// Every kind a running worker brings or the settings name, by id.
     pub kinds: Vec<KindRow>,
-    /// The invalid `writing_kind` declarations, and why.
+    /// The `writing_kind` declarations that don't count, and why.
     pub refused: Vec<Refused>,
     /// `false` when the engine didn't answer: these are the last ones it named,
     /// and one with `running: false` may well run.
@@ -215,7 +227,7 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
     let row = |id: String| {
         let settings = config.kind(&id);
         match running.remove(&id) {
-            Some(Running { kind, worker }) => KindRow {
+            Some(Running { kind, worker, .. }) => KindRow {
                 label: kind.label,
                 worker: Some(worker),
                 running: true,
