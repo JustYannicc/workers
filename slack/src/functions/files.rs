@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::clients::slack::{self, Failed};
 use crate::deps::Deps;
+use crate::said::handed::FileRef;
 use crate::said::{self, Asks, Call};
 use crate::slack_method;
 
@@ -51,12 +52,16 @@ slack_method!(
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct UploadReq {
     pub filename: String,
-    /// UTF-8 text content. Provide this OR `content_base64`.
+    /// UTF-8 text content. Provide this, `content_base64` or `file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    /// Base64-encoded binary content. Provide this OR `content`.
+    /// Base64-encoded binary content. Provide this, `content` or `file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_base64: Option<String>,
+    /// A file of this chat, as `outgoing::put` answered it: its `key`, `sha256` and
+    /// `size` here, and its `filename` as `filename`, all unchanged. At most 50 MB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRef>,
     /// Channel id to share the file into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
@@ -82,19 +87,28 @@ pub struct UploadResponse {
     pub file_id: String,
 }
 
+/// Where an upload has its bytes from.
+pub enum Given<'a> {
+    Here(Cow<'a, [u8]>),
+    Handed(&'a FileRef),
+}
+
 impl UploadReq {
-    /// What the file holds.
-    pub fn bytes(&self) -> Result<Cow<'_, [u8]>, String> {
-        match (&self.content, &self.content_base64) {
-            (Some(text), None) => Ok(Cow::Borrowed(text.as_bytes())),
-            (None, Some(b64)) => base64::engine::general_purpose::STANDARD
+    /// What the call gives of the file.
+    pub fn given(&self) -> Result<Given<'_>, String> {
+        match (&self.content, &self.content_base64, &self.file) {
+            (Some(text), None, None) => Ok(Given::Here(Cow::Borrowed(text.as_bytes()))),
+            (None, Some(b64), None) => base64::engine::general_purpose::STANDARD
                 .decode(b64.as_bytes())
-                .map(Cow::Owned)
+                .map(|bytes| Given::Here(Cow::Owned(bytes)))
                 .map_err(|e| format!("files.upload: invalid content_base64: {e}")),
-            (Some(_), Some(_)) => {
-                Err("files.upload: provide content OR content_base64, not both".into())
+            (None, None, Some(file)) => Ok(Given::Handed(file)),
+            (None, None, None) => {
+                Err("files.upload: content, content_base64 or file is required".into())
             }
-            (None, None) => Err("files.upload: content or content_base64 is required".into()),
+            _ => Err(
+                "files.upload: provide one of content, content_base64 and file, not several".into(),
+            ),
         }
     }
 }
@@ -108,7 +122,10 @@ fn unseen(why: &str) -> Error {
 
 pub async fn upload(deps: &Deps, call: Call<UploadReq>) -> Result<UploadResponse, Error> {
     let req = &call.req;
-    let bytes = req.bytes().map_err(Error::Handler)?.into_owned();
+    let given = req.given().map_err(Error::Handler)?;
+    if let Given::Handed(file) = &given {
+        said::may_be_sent(deps, file)?;
+    }
 
     // The token and API root are resolved once, so the reservation and the
     // completion go to the same workspace even if the configuration changes
@@ -121,6 +138,10 @@ pub async fn upload(deps: &Deps, call: Call<UploadReq>) -> Result<UploadResponse
 
     // What a person read about it has to be so still.
     let used = said::again(deps, &creds, UPLOAD_ID, &call).await?;
+    let (bytes, used) = match given {
+        Given::Here(bytes) => (bytes.into_owned(), used),
+        Given::Handed(file) => said::read_file(deps, file, &req.filename, used).await?,
+    };
 
     // 1. reserve an upload URL
     let params = json!({ "filename": req.filename, "length": bytes.len() });
@@ -187,6 +208,9 @@ pub async fn upload(deps: &Deps, call: Call<UploadReq>) -> Result<UploadResponse
     )
     .await;
     said::came_of(deps, used, sent)?;
+    if let (Some(file), Some(files)) = (&req.file, deps.files.get()) {
+        files.delete(file).await;
+    }
 
     Ok(UploadResponse { ok: true, file_id })
 }

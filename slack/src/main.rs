@@ -32,6 +32,12 @@ struct Cli {
     /// A flag and not a setting, so that no change of the configuration lifts it.
     #[arg(long)]
     only_described: bool,
+
+    /// The storage bucket that `slack::files::upload` takes a `file` from: one that holds
+    /// nothing but files handed on to be sent. Without it no `file` is taken. A flag and
+    /// not a setting, so that no change of the configuration opens another bucket.
+    #[arg(long, value_name = "BUCKET")]
+    files_from: Option<String>,
 }
 
 #[tokio::main]
@@ -103,6 +109,10 @@ async fn main() -> Result<()> {
 
     if cli.only_described {
         deps.said.only_described();
+    }
+    if let Some(bucket) = cli.files_from {
+        let files = slack::said::handed::Files::on((*iii).clone(), bucket);
+        let _ = deps.files.set(files);
     }
     functions::register_all(&iii, &deps);
 

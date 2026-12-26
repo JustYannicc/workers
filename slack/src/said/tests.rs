@@ -41,7 +41,7 @@ pub fn facts() -> Facts {
             text: "Shall we meet?".into(),
             ..Message::default()
         }),
-        before: None,
+        ..Facts::default()
     }
 }
 

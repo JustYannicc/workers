@@ -15,6 +15,7 @@
 mod calls;
 mod content;
 mod files;
+pub mod handed;
 mod kinds;
 pub mod line;
 pub mod look;
@@ -40,6 +41,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
 pub use calls::{Asks, Request};
+use handed::Why;
 use line::{Line, started};
 use look::{Facts, Names, Wants, look};
 use say::Say;
@@ -89,6 +91,14 @@ pub struct Used {
     key: Key,
     line: Given,
     others: Vec<Given>,
+}
+
+impl Used {
+    /// What the lines said that this call may run on.
+    fn shown(&self) -> impl Iterator<Item = &Facts> {
+        let lines = std::iter::once(&self.line).chain(&self.others);
+        lines.filter_map(|line| line.said.as_ref().ok())
+    }
 }
 
 /// The lines that were given and not used yet, and the names that are known.
@@ -301,7 +311,11 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
             "This function doesn't know the field {}: leave it out.",
             started(field, 40).0
         )),
-        None => params.refused().map(str::to_string),
+        None => {
+            let nowhere = params.wants().file.is_some() && deps.files.get().is_none();
+            let nowhere = nowhere.then(|| Why::NoBucket.words());
+            params.refused().or(nowhere).map(str::to_string)
+        }
     };
     if let Some(why) = why {
         let refused = refused(&why, Some(&why));
@@ -317,6 +331,11 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
         Some(creds) => seen(deps, creds, params, until).await,
         None => (Facts::default(), false),
     };
+    if let Some(why) = facts.no_file {
+        let refused = refused(why.words(), Some(why.words()));
+        deps.said.give(key, Err(why.words().to_string()), false);
+        return refused;
+    }
     let line = |brief: bool| {
         let say = Say {
             facts: &facts,
@@ -375,6 +394,14 @@ async fn seen<T: Asks>(
 /// Nothing happened, and why.
 fn unsent(code: &str, why: &str) -> Error {
     Error::Handler(format!("slack {code}: nothing was sent. {why}"))
+}
+
+/// Something isn't as a line said.
+fn changed(why: &str) -> Error {
+    let why = format!(
+        "It is not as the person read it: {why}. Call it again, so that they are asked anew."
+    );
+    unsent("changed", &why)
 }
 
 /// Slack takes no more requests for so long.
@@ -438,27 +465,81 @@ pub async fn still<R: Request>(
     used: Option<Used>,
 ) -> Result<Option<Used>, Error> {
     let Some(used) = used else { return Ok(None) };
-    let now = match look_now(deps, creds, &call.req.params().wants()).await {
+    let wants = call.req.params().wants();
+    let now = match look_now(deps, creds, &wants).await {
         Ok(now) => now.folded(),
         Err(wait) => {
             deps.said.give_back(used);
             return Err(limited(wait));
         }
     };
-    let lines = std::iter::once(&used.line).chain(&used.others);
-    let mut shown = lines.filter_map(|line| line.said.as_ref().ok());
-    match shown.find_map(|shown| now.differs(shown)) {
+    if let Some(why) = now.no_file {
+        deps.said.forget(used.key, &used.others);
+        return Err(not_sent(why));
+    }
+    if wants.file.is_some() && now.file.is_none() {
+        deps.said.give_back(used);
+        return Err(not_sent(Why::Away));
+    }
+    let differs = used.shown().find_map(|shown| now.differs(shown));
+    match differs {
         None => Ok(Some(used)),
         Some(why) => {
             deps.said.forget(used.key, &used.others);
-            Err(unsent(
-                "changed",
-                &format!(
-                    "It is not as the person read it: {why}. Call it again, so that they are asked anew."
-                ),
-            ))
+            Err(changed(why))
         }
     }
+}
+
+/// Why the file of a call isn't sent.
+fn not_sent(why: Why) -> Error {
+    let code = match why {
+        Why::Away => "unavailable",
+        _ => "refused",
+    };
+    unsent(code, why.words())
+}
+
+/// An error when no call of this chat may send `file`.
+pub fn may_be_sent(deps: &Deps, file: &handed::FileRef) -> Result<(), Error> {
+    let nowhere = deps.files.get().is_none().then_some(Why::NoBucket);
+    if let Some(why) = nowhere.or(file.refused()) {
+        return Err(not_sent(why));
+    }
+    file.is_of_this_chat().map_err(not_sent)
+}
+
+/// The bytes of a file that was handed on, for a call that may run. They are what its
+/// lines said, where there are any.
+pub async fn read_file(
+    deps: &Deps,
+    file: &handed::FileRef,
+    filename: &str,
+    used: Option<Used>,
+) -> Result<(Vec<u8>, Option<Used>), Error> {
+    let read = match deps.files.get() {
+        Some(files) => files.read(file, filename).await,
+        None => Err(Why::NoBucket),
+    };
+    let (bytes, about) = match read {
+        Ok(read) => read,
+        Err(why) => {
+            if let (Why::Away, Some(used)) = (why, used) {
+                deps.said.give_back(used);
+            }
+            return Err(not_sent(why));
+        }
+    };
+    let Some(used) = used else {
+        return Ok((bytes, None));
+    };
+    // Of a large file the line knew only the two ends.
+    let is_shown = |facts: &Facts| facts.file.as_ref().is_none_or(|file| file.about == about);
+    if used.shown().all(is_shown) {
+        return Ok((bytes, Some(used)));
+    }
+    deps.said.forget(used.key, &used.others);
+    Err(changed("the file is of another kind than the line said"))
 }
 
 /// What came of a call that used up a line. One that Slack didn't take keeps it.

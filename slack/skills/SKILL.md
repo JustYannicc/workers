@@ -81,7 +81,10 @@ authorized the user token.
   make the call again. For a scheduled message look with `slack::chat::list-scheduled`,
   with the same `workspace` and `use_user_token`: Slack's own app may not show it. No
   function of its own takes one back.
-- Give a text file as `content`, not as `content_base64`: then the person can read it.
+- Give a text file as `content`, not as `content_base64`: then the person can read it. A
+  file of your own chat you pass by reference: call `outgoing::put`, then give its `key`,
+  `sha256` and `size` as `file` and its `filename` as `filename`, all unchanged. Call
+  `outgoing::put` once for each send: the file is gone after it.
 - `slack::search::messages` needs a `user_token` (`xoxp-`); bot tokens cannot
   search.
 - `slack::files::download` sends the token only to Slack's own file host

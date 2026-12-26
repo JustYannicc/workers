@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use dashmap::{DashMap, DashSet};
@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::configuration::ConfigCell;
 use crate::kv::Target;
 use crate::said::Lines;
+use crate::said::handed::Files;
 use crate::secrets::{Fetch, SecretCache, bus_fetch};
 use crate::usage::Asked;
 
@@ -158,6 +159,9 @@ pub struct Deps {
     pub secrets: Arc<SecretCache>,
     /// What people read before they allowed a call, and the names for it.
     pub said: Arc<Lines>,
+    /// Where files lie that other workers handed on to be sent: set at the start of the
+    /// process and never by the configuration, or not at all.
+    pub files: Arc<OnceLock<Files>>,
 }
 
 impl Deps {
@@ -185,6 +189,7 @@ impl Deps {
             ingress_apply: Arc::new(Mutex::new(())),
             secrets: Arc::new(SecretCache::new(fetch)),
             said: Arc::new(Lines::default()),
+            files: Arc::default(),
         }
     }
 

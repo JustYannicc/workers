@@ -29,6 +29,8 @@ the mentions in a message, and `said/look.rs` asks Slack for the names.
   `users.lookupByEmail` answered to anybody. They are kept by token, so one account never
   gets a name that another one may see. An old name costs a refused call and never
   a wrong one. The look goes on after its time, for the next line.
+- `said/handed.rs` reads a file that another worker handed on, from the bucket of
+  `--files-from`: its note and enough of it for the line, all of it before the upload.
 - `refused` in its answer is why the worker refuses the call whatever a person says. For
   a line that is too long it is there only when the look came to its end in time and
   nothing is missing (`Facts::is_all_of`).
