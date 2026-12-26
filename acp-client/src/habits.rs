@@ -89,6 +89,7 @@ const FX: Habits = Habits {
         steps: &["ask", "code"],
         ..CODEX
     },
+    ..NONE
 };
 
 /// Kiro's `mode` is its list of agents.

@@ -421,8 +421,8 @@ async fn antigravity_goes_on_in_a_new_process_after_a_stop() {
                 "agentCapabilities": {"loadSession": loads}}}},
             "prompts": [stops],
         });
-        let (_dir, entry) = as_program(name);
-        let s = boot(script, entry, fast_run()).await;
+        let (_dir, agent) = as_program(name);
+        let s = boot(script, agent, fast_run()).await;
         s.turn("s1", "t1", json!({})).await.unwrap();
         streamed_partial(&s, "t1").await;
         cancel(&s, "s1", "t1").await;
