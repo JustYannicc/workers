@@ -62,7 +62,8 @@ async fn a_released_conversation_starts_a_new_session_and_keeps_what_is_its_own(
 #[tokio::test]
 async fn what_still_needs_the_session_keeps_it() {
     let card = |s: &mut Sess| s.term_card = Some(("cc_term_1".into(), "dialog".into()));
-    let cases: [(&str, fn(&mut Sess), BusyReason); 4] = [
+    type Case = (&'static str, fn(&mut Sess), BusyReason);
+    let cases: [Case; 4] = [
         ("a turn that starts", |s| s.busy = true, BusyReason::Turn),
         ("a card", card, BusyReason::Card),
         (
@@ -95,6 +96,11 @@ async fn claude_code_at_work_or_out_of_reach_is_busy() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let w = moving(root.path(), listing);
+        // Its job says that no sub-agent runs; without that it counts as at work.
+        let job = root.path().join("slot/jobs/ab12cd34");
+        std::fs::create_dir_all(&job).unwrap();
+        let kinds = r#"{"inFlight":{"tasks":1,"kinds":["local_bash"]}}"#;
+        std::fs::write(job.join("state.json"), kinds).unwrap();
         assert_eq!(
             w.on_release("c1").await,
             Ok(ReleaseResponse::Busy { reason }),
