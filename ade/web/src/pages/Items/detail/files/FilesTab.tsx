@@ -21,6 +21,7 @@ import { wayToComment } from './actions'
 import { CodeToolbar } from './CodeToolbar'
 import { CodeUnavailable } from './CodeUnavailable'
 import { CommitMenu, commitsOf } from './CommitMenu'
+import { isCounted } from './change-kinds'
 import { type Code, CodeContext } from './code-context'
 import { DiffView, type DiffViewHandle } from './DiffView'
 import { FileTree } from './FileTree'
@@ -302,14 +303,16 @@ export function FilesTab({
   )
 }
 
-const sizeOf = (files: readonly ChangedFile[]) =>
-  files.reduce(
-    (sum, file) => ({
-      additions: sum.additions + file.additions,
-      deletions: sum.deletions + file.deletions,
-    }),
-    { additions: 0, deletions: 0 },
-  )
+/** `null` when one of them isn't counted: too small a number would be wrong. */
+function sizeOf(files: readonly ChangedFile[]) {
+  const sum = { additions: 0, deletions: 0 }
+  for (const file of files) {
+    if (!isCounted(file)) return null
+    sum.additions += file.additions
+    sum.deletions += file.deletions
+  }
+  return sum
+}
 
 function Troubles({
   texts,

@@ -94,6 +94,7 @@ async function show(
   lists: Record<string, List>,
   sources = [source('harbor', 'Harbor')],
   visible = true,
+  readsSources = false,
 ) {
   Object.assign(answers, lists)
   await act(async () =>
@@ -105,6 +106,7 @@ async function show(
             workers={Object.keys(lists)}
             sources={sources}
             sourceProblems={[]}
+            readsSources={readsSources}
             visible={visible}
             selectedId={null}
             onSelect={onSelect}
@@ -348,14 +350,46 @@ it('asks nothing while nobody sees it', async () => {
 
 it('asks for places before it shows everyone’s', async () => {
   keep({ mine: 'all' })
-  await show({ harbor: () => answer({ items: [item('1')] }) })
+  await show({ harbor: () => answer({ items: [item('1')] }) }, [
+    source('harbor', 'Harbor', { host: 'git.example.com' }),
+  ])
   await act(async () =>
     (host.querySelector('[role=checkbox]') as HTMLElement).click(),
   )
   await press('Show')
   const last = calls[calls.length - 1][2] as ListRequest
-  expect(last.places).toEqual(['quay/tide'])
+  expect(last.places).toEqual(['git.example.com/quay/tide'])
   expect(last.mine).toBeUndefined()
+})
+
+it('asks only the service a chosen place is on', async () => {
+  keep({ places: [{ host: 'pier.example.com', scope: 'quay/tide' }] })
+  await show(
+    { harbor: () => answer(), pier: () => answer({ items: [item('1')] }) },
+    [source('harbor', 'Harbor'), source('pier', 'Pier')],
+  )
+  const lists = calls.filter(([, called]) => called === 'list')
+  expect(new Set(lists.map(([worker]) => worker))).toEqual(new Set(['pier']))
+  expect(host.textContent).toContain('Change 1')
+})
+
+it('doesn’t wait for a place nobody is signed in at', async () => {
+  keep({ places: [{ host: 'gone.example.com', scope: 'quay/tide' }] })
+  await show({ harbor: () => answer({ items: [item('1')] }) })
+  expect(calls).toEqual([])
+  expect(host.textContent).toContain(
+    'Not looked at: quay/tide (gone.example.com)',
+  )
+  expect(host.textContent).not.toContain('Nothing matches')
+})
+
+it('says nothing is there only once every account is known', async () => {
+  keep({ places: [{ host: 'harbor.example.com', scope: 'quay/tide' }] })
+  await show({ harbor: () => answer() }, undefined, true, true)
+  expect(host.textContent).not.toContain('Nothing matches')
+  expect(host.textContent).toContain('Loading pull requests')
+  await show({ harbor: () => answer() })
+  expect(host.textContent).toContain('Nothing matches')
 })
 
 it('shows every one of 500 rows and opens the one that is pressed', async () => {

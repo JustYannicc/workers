@@ -2,6 +2,7 @@ import { refusal } from '@/lib/merge-button'
 import { gotNoAnswer, problemOf } from '../api/calls'
 import type { ItemAction, ItemAnswer, Problem } from '../types'
 import { findAction, isQueued, wordsOf } from './allowed-actions'
+import { descriptionField, textField } from './files/actions'
 import {
   areNew,
   type Before,
@@ -68,17 +69,21 @@ export function showsIt(
       return beforeOf(after).approved && !before.approved ? true : null
     }
     case 'edit': {
-      if (about) return entry?.body?.value.trim() === text(extra.body)
+      if (about)
+        return entry?.body?.value.trim() === text(extra[textField(whole)])
+      const words = extra[descriptionField(whole) ?? 'body']
       return (
         (extra.title === undefined || after.item.title === text(extra.title)) &&
-        (extra.body === undefined ||
-          after.body.value.trim() === text(extra.body))
+        (words === undefined || after.body.value.trim() === text(words))
       )
     }
     case 'resolve': {
       const thread = after.talk.find(({ id }) => id === about)
-      // Missing means false.
-      return thread ? !!thread.resolved === !!input.resolved : null
+      // GitLab's name for it is `resolve`. On a thread, missing means false.
+      const wanted = input.resolved ?? input.resolve
+      return thread && typeof wanted === 'boolean'
+        ? !!thread.resolved === wanted
+        : null
     }
     case 'delete':
       // An older one may only have left the newest part.

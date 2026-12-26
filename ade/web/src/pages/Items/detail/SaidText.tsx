@@ -12,11 +12,21 @@ interface Linked {
   children?: ReactNode
 }
 
-function absolute(address: unknown, base: string): string | null {
+interface From {
+  base: string
+  /** Where `/uploads/…` is; without it `/` is the host. */
+  uploads?: string | null
+}
+
+function absolute(address: unknown, { base, uploads }: From): string | null {
   if (typeof address !== 'string' || !address) return null
   if (/^[a-z][a-z\d+.-]*:/i.test(address)) return null
   try {
-    return new URL(address, base).href
+    if (!uploads || !/^\/(?!\/)/.test(address))
+      return new URL(address, base).href
+    return address.startsWith('/uploads/')
+      ? new URL(uploads.replace(/\/$/, '') + address).href
+      : new URL(address.replace(/^\/+/, './'), base).href
   } catch {
     return null
   }
@@ -26,19 +36,19 @@ function absolute(address: unknown, base: string): string | null {
  * Leads relative links and pictures to the service. Without that they would
  * start from the console's own address.
  */
-export function onBase(node: ReactNode, base: string): ReactNode {
-  if (Array.isArray(node)) return node.map((child) => onBase(child, base))
+export function onBase(node: ReactNode, from: From): ReactNode {
+  if (Array.isArray(node)) return node.map((child) => onBase(child, from))
   if (!isValidElement<Linked>(node)) return node
   const { href, src, children } = node.props
-  const link = absolute(href, base)
-  const picture = absolute(src, base)
+  const link = absolute(href, from)
+  const picture = absolute(src, from)
   return cloneElement(
     node,
     {
       ...(link ? { href: link } : {}),
       ...(picture ? { src: picture } : {}),
     },
-    ...(children === undefined ? [] : [onBase(children, base)]),
+    ...(children === undefined ? [] : [onBase(children, from)]),
   )
 }
 
@@ -54,7 +64,7 @@ export function SaidText({
   className?: string
 }) {
   const { answer } = useItemActions()
-  const { markup, value, base_url, cut } = text
+  const { markup, value, base_url, uploads_url, cut } = text
   return (
     <div
       dir="auto"
@@ -64,10 +74,10 @@ export function SaidText({
       )}
     >
       {markup === 'markdown' ? (
-        onBase(
-          markdownTree(readableMarkdown(value), true),
-          base_url || answer.item.url,
-        )
+        onBase(markdownTree(readableMarkdown(value), true), {
+          base: base_url || answer.item.url,
+          uploads: uploads_url,
+        })
       ) : (
         <p className="text-sm whitespace-pre-wrap">
           {markup === 'adf' ? adfText(value) : value}

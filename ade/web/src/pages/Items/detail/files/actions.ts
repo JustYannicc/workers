@@ -12,6 +12,13 @@ export function textField({ needs }: ItemAction): string {
   )
 }
 
+/** The field for an item's own text: each service has its name for it. */
+export const descriptionField = ({ needs }: ItemAction): string | undefined =>
+  needs?.find(
+    ({ field, of, values }) =>
+      field !== 'title' && !values && (of ?? 'text') === 'text',
+  )?.field
+
 /** How comments on lines reach the service. */
 export type Way =
   | { together: true; action: ItemAction; field: string }

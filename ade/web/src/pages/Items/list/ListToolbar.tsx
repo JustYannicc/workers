@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
 import { SearchField } from '@/components/ui/SearchField'
+import type { Asked } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type { ItemKind } from '../types'
 import { FiltersMenu } from './FiltersMenu'
@@ -40,7 +41,7 @@ export function ListToolbar({
   view: View
   typed: ParsedQuery
   seen: Seen
-  workers: readonly string[]
+  workers: readonly Asked[]
   sources: readonly WorkerSource[]
   /** The sources the list asks now. */
   asked: readonly WorkerSource[]

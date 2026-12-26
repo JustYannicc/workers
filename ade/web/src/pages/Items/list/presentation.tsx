@@ -227,10 +227,11 @@ export function SizeStat({
   size,
   className,
 }: {
-  size: { additions: number; deletions: number }
+  size: { additions?: number | null; deletions?: number | null }
   className?: string
 }) {
   const { additions, deletions } = size
+  if (additions == null || deletions == null) return null
   if (additions === 0 && deletions === 0) return null
   return (
     <span

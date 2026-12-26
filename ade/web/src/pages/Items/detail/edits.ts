@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ItemAction } from '../types'
-import { textField } from './files/actions'
+import { descriptionField, textField } from './files/actions'
 import {
   changeDrafts,
   type Edit,
@@ -37,7 +37,7 @@ export function editSent(
 ): [name: string, text: string] {
   if (about) return [about, String(extra[textField(action)] ?? '')]
   return extra.title === undefined
-    ? [DESCRIPTION, String(extra.body ?? '')]
+    ? [DESCRIPTION, String(extra[descriptionField(action) ?? 'body'] ?? '')]
     : [TITLE, String(extra.title)]
 }
 

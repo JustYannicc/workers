@@ -97,8 +97,14 @@ export function ChecksList({ checks }: { checks: readonly Check[] }) {
 }
 
 /** How they stand, beside the tabs, with all of them behind it. */
-export function ChecksPopover({ checks }: { checks: readonly Check[] }) {
-  const { tone, text } = summarizeChecks(checks)
+export function ChecksPopover({
+  checks,
+  unread,
+}: {
+  checks: readonly Check[]
+  unread: readonly string[]
+}) {
+  const { tone, text } = summarizeChecks(checks, unread)
   const { Icon, tone: color } = LOOKS[tone]
   return (
     <Popover>

@@ -5,8 +5,19 @@ export type ChangeBreakdown = Record<
   { additions: number; deletions: number }
 >
 
+/** Whether the service has counted its lines. */
+export const isCounted = (file: {
+  additions?: number | null
+  deletions?: number | null
+}): file is { additions: number; deletions: number } =>
+  file.additions != null && file.deletions != null
+
 export function summarizeChangedFiles(
-  files: ReadonlyArray<{ path: string; additions: number; deletions: number }>,
+  files: ReadonlyArray<{
+    path: string
+    additions?: number | null
+    deletions?: number | null
+  }>,
 ): ChangeBreakdown {
   const empty = () => ({ additions: 0, deletions: 0 })
   const breakdown = {
@@ -18,8 +29,8 @@ export function summarizeChangedFiles(
   }
   for (const file of files) {
     const bucket = breakdown[classifyChangedFile(file.path)]
-    bucket.additions += file.additions
-    bucket.deletions += file.deletions
+    bucket.additions += file.additions ?? 0
+    bucket.deletions += file.deletions ?? 0
   }
   return breakdown
 }

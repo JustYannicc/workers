@@ -85,6 +85,15 @@ describe('a patch', () => {
     ],
     [{ no_patch: 'none', additions: 0, deletions: 0 }, /mode/],
     [{ no_patch: 'none', additions: 90_000 }, /too large for the service/],
+    // Not counted: nobody knows that nothing changed.
+    [
+      { no_patch: 'none', additions: undefined, deletions: undefined },
+      /too large, or it is not text/,
+    ],
+    [
+      { status: 'renamed', was: 'b.ts', additions: undefined },
+      /too large, or it is not text/,
+    ],
   ] as [Partial<ChangedFile>, RegExp][])(
     'says why it is missing: %o',
     (more, why) => {

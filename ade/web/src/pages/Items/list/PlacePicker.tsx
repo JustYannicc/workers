@@ -4,8 +4,9 @@ import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Label } from '@/components/shadcn/label'
 import { EmptyState } from '@/components/ui/EmptyState'
+import { type Place, placeKey, samePlace } from '../api/places'
 import type { ItemKind } from '../types'
-import { nounOf } from './words'
+import { nounOf, placeName } from './words'
 
 /** Everyone's items of a whole service are no list, so it asks for places. */
 export function PlacePicker({
@@ -15,11 +16,11 @@ export function PlacePicker({
   onBack,
 }: {
   kind: ItemKind
-  places: readonly string[]
-  onChoose: (places: string[]) => void
+  places: readonly Place[]
+  onChoose: (places: Place[]) => void
   onBack: () => void
 }) {
-  const [chosen, setChosen] = useState<string[]>([])
+  const [chosen, setChosen] = useState<Place[]>([])
   const id = useId()
   if (places.length === 0)
     return (
@@ -47,21 +48,21 @@ export function PlacePicker({
       </div>
       <ul className="flex flex-col gap-2">
         {places.map((place, index) => (
-          <li key={place} className="flex items-center gap-2">
+          <li key={placeKey(place)} className="flex items-center gap-2">
             <Checkbox
               id={`${id}-${index}`}
-              checked={chosen.includes(place)}
+              checked={chosen.some((one) => samePlace(one, place))}
               onCheckedChange={(on) =>
                 setChosen(
                   on
                     ? [...chosen, place]
-                    : chosen.filter((one) => one !== place),
+                    : chosen.filter((one) => !samePlace(one, place)),
                 )
               }
             />
             <Label htmlFor={`${id}-${index}`} className="min-w-0">
               <span dir="auto" className="truncate">
-                {place}
+                {placeName(place, places)}
               </span>
             </Label>
           </li>

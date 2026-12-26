@@ -1,4 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
+import { type Place, placeKey } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type {
   ItemFilters,
@@ -26,7 +27,7 @@ export interface View {
   mine: Mine | 'all'
   state: StateFilter
   source: { worker: string; id: string } | null
-  places: string[]
+  places: Place[]
   filters: ItemFilters
   query: string
   sort: ListSort
@@ -51,6 +52,11 @@ const oneOf = <Value>(known: readonly Value[], value: unknown) =>
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const isPlace = (value: unknown): value is Place =>
+  isObject(value) &&
+  typeof value.host === 'string' &&
+  typeof value.scope === 'string'
+
 /**
  * A view as it was kept, perhaps by another version of the console: what is
  * missing or has another form is as usual.
@@ -68,9 +74,7 @@ export function viewFrom(kind: ItemKind, kept: unknown): View {
       typeof source.id === 'string'
         ? { worker: source.worker, id: source.id }
         : null,
-    places: Array.isArray(places)
-      ? places.filter((one) => typeof one === 'string')
-      : [],
+    places: Array.isArray(places) ? places.filter(isPlace) : [],
     filters: isObject(filters) ? (filters as ItemFilters) : {},
     query: typeof query === 'string' ? query : '',
     sort: oneOf(Object.keys(ASKED_AS) as ListSort[], sort) ?? usual.sort,
@@ -124,7 +128,7 @@ export function requestOf(
   kind: ItemKind,
   view: View,
   typed: ParsedQuery,
-): Omit<ListRequest, 'cursor' | 'fresh'> {
+): Omit<ListRequest, 'cursor' | 'fresh' | 'places'> {
   // The rows to choose a place from.
   if (needsPlaces(view, typed))
     return requestOf(kind, defaultView(kind), NOTHING_TYPED)
@@ -136,7 +140,6 @@ export function requestOf(
     sort: ASKED_AS[view.sort],
     ...(mine === 'all' ? {} : { mine }),
     ...(view.source ? { sources: [view.source.id] } : {}),
-    ...(view.places.length > 0 ? { places: view.places } : {}),
     ...(Object.keys(filters).length > 0 ? { filters } : {}),
     ...(typed.text ? { search: typed.text } : {}),
   }
@@ -185,7 +188,7 @@ const ordered = ({ filters, places, ...view }: View) => [
   view.source?.id,
   view.query.trim(),
   view.sort,
-  [...places].sort(),
+  places.map(placeKey).sort(),
   Object.entries(filters).sort(([a], [b]) => a.localeCompare(b)),
 ]
 

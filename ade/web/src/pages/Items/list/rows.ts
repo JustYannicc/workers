@@ -1,4 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
+import { type Place, samePlace } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type {
   CheckCounts,
@@ -200,7 +201,7 @@ export function narrowRows(
     text,
   }: {
     state: StateFilter
-    places: readonly string[]
+    places: readonly Place[]
     filters: ItemFilters
     text: string
   },
@@ -213,7 +214,7 @@ export function narrowRows(
     const checks = checksState(row.checks)
     return (
       inState(row, state) &&
-      (places.length === 0 || places.some((place) => same(place, row.scope))) &&
+      (places.length === 0 || places.some((place) => samePlace(place, row))) &&
       is(row.author, filters.author) &&
       (!row.assignees ||
         filters.assignee === undefined ||

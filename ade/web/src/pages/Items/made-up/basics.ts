@@ -18,6 +18,14 @@ export interface Place {
   private?: boolean
 }
 
+/** With its host, or on github.com without, as a list or a menu is asked for it. */
+export const isIn = (
+  places: readonly string[] | undefined,
+  { host, scope }: { host: string; scope: string },
+) =>
+  !places?.length ||
+  places.includes(host === 'github.com' ? scope : `${host}/${scope}`)
+
 const onGithub = (name: string): Place => ({
   provider: 'github',
   host: 'github.com',

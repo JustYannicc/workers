@@ -7,6 +7,7 @@ import type {
   Problem,
   Source,
 } from '../types'
+import { isIn } from './basics'
 import { ago, ahead, DAY, failure, me } from './basics.ts'
 import { detailOf, rows } from './state.ts'
 
@@ -179,7 +180,7 @@ export function list(input: ListRequest): ListAnswer {
       (item) =>
         item.kind === kind &&
         hosts.has(item.host) &&
-        (!places?.length || places.includes(item.scope)) &&
+        isIn(places, item) &&
         inState(item, state) &&
         (!mine || isMine[mine](item)) &&
         (input.view !== 'quiet' || item.updated_at < ago(7 * DAY)) &&

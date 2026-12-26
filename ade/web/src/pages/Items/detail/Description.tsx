@@ -2,6 +2,7 @@
 import { findAction } from './allowed-actions'
 import { EditButton } from './EditButton'
 import { DESCRIPTION, useEdit } from './edits'
+import { descriptionField } from './files/actions'
 import { useItemActions } from './item-actions'
 import { SaidText } from './SaidText'
 import { Section } from './Section'
@@ -13,10 +14,8 @@ export function Description() {
   const { body, can } = answer
   const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
   const edit = findAction(can, 'edit')
-  const offered =
-    edit?.needs?.some(({ field }) => field === 'body') &&
-    body.markup === 'markdown' &&
-    !body.cut
+  const field = edit && descriptionField(edit)
+  const offered = field && body.markup === 'markdown' && !body.cut
   return (
     <Section title="Description">
       {typed ? (
@@ -29,7 +28,10 @@ export function Description() {
           onChange={typing.write}
           onCancel={typing.cancel}
           onSave={(edit, text) =>
-            void run(edit, { body: text }, undefined, () => typing.saved(text))
+            field &&
+            void run(edit, { [field]: text }, undefined, () =>
+              typing.saved(text),
+            )
           }
         />
       ) : (

@@ -12,6 +12,13 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
+import {
+  type Asked,
+  isOn,
+  type Place,
+  placeKey,
+  samePlace,
+} from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type { ItemFilters, ItemKind } from '../types'
 import { CandidateMenu } from './CandidateMenu'
@@ -27,6 +34,7 @@ import {
   type View,
   withFilter,
 } from './view'
+import { placeName } from './words'
 
 const PEOPLE = [
   { field: 'author', label: 'Author', Icon: UserRound },
@@ -34,10 +42,23 @@ const PEOPLE = [
   { field: 'reviewer', label: 'Reviewer', Icon: Eye },
 ] as const
 
-/** The scopes the rows come from; two hosts can have the same one. */
-export const placeNames = (seen: Seen, chosen: readonly string[]) =>
-  [...new Set([...chosen, ...seen.places.map(({ scope }) => scope)])].sort(
-    (a, b) => a.localeCompare(b),
+/** Those chosen, and those of the rows seen so far that can be asked for. */
+export const placesToChoose = (
+  seen: Seen,
+  sources: readonly WorkerSource[],
+  chosen: readonly Place[],
+) =>
+  [
+    ...new Map(
+      [
+        ...chosen,
+        ...seen.places.filter((place) =>
+          sources.some((source) => isOn(source, place)),
+        ),
+      ].map((place) => [placeKey(place), place]),
+    ).values(),
+  ].sort(
+    (a, b) => a.scope.localeCompare(b.scope) || a.host.localeCompare(b.host),
   )
 
 export function FiltersMenu({
@@ -53,7 +74,7 @@ export function FiltersMenu({
   view: View
   typed: ParsedQuery
   seen: Seen
-  workers: readonly string[]
+  workers: readonly Asked[]
   /** Those the list asks: all, or the chosen one. */
   sources: readonly WorkerSource[]
   onChange: (view: View) => void
@@ -72,7 +93,7 @@ export function FiltersMenu({
         value,
       ),
     )
-  const places = placeNames(seen, view.places)
+  const places = placesToChoose(seen, sources, view.places)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -115,27 +136,29 @@ export function FiltersMenu({
               value={
                 view.places.length > 1
                   ? `${view.places.length} chosen`
-                  : (view.places[0] ?? 'All')
+                  : view.places[0]
+                    ? placeName(view.places[0], places)
+                    : 'All'
               }
             />
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="max-w-80">
             {places.map((place) => (
               <DropdownMenuCheckboxItem
-                key={place}
-                checked={view.places.includes(place)}
+                key={placeKey(place)}
+                checked={view.places.some((one) => samePlace(one, place))}
                 closeOnClick={false}
                 onCheckedChange={(on) =>
                   onChange({
                     ...view,
                     places: on
                       ? [...view.places, place]
-                      : view.places.filter((one) => one !== place),
+                      : view.places.filter((one) => !samePlace(one, place)),
                   })
                 }
               >
                 <span dir="auto" className="truncate">
-                  {place}
+                  {placeName(place, places)}
                 </span>
               </DropdownMenuCheckboxItem>
             ))}
@@ -160,7 +183,6 @@ export function FiltersMenu({
               seen={field === 'reviewer' ? [] : seen[field]}
               workers={workers}
               sources={sources}
-              places={view.places}
               onChange={([id]) => set(field, id)}
             />
           ),
@@ -176,7 +198,6 @@ export function FiltersMenu({
           seen={seen.label}
           workers={workers}
           sources={sources}
-          places={view.places}
           onChange={(labels) => set('labels', labels)}
         />
         {kind === 'pull_request'

@@ -40,12 +40,16 @@ export function groupChecks(checks: readonly Check[]) {
 
 export type ChecksTone = 'failed' | 'waiting' | 'running' | 'passed'
 
-/** All of them in a few words, and how they stand. */
-export function summarizeChecks(checks: readonly Check[]): {
+/** All of them in a few words, and how they stand. `unread`: there are more. */
+export function summarizeChecks(
+  checks: readonly Check[],
+  unread: readonly string[],
+): {
   tone: ChecksTone
   text: string
 } {
   const { attention, running } = groupChecks(checks)
+  const isPart = unread.includes('checks')
   const failed = attention.filter(({ state }) => state === 'failed').length
   const waiting = attention.length - failed
   const parts = [
@@ -60,9 +64,13 @@ export function summarizeChecks(checks: readonly Check[]): {
         ? 'waiting'
         : running.length
           ? 'running'
-          : 'passed',
+          : isPart
+            ? 'waiting'
+            : 'passed',
     text: parts.length
-      ? `${parts.join(' · ')} of ${checks.length}`
-      : 'All checks passed',
+      ? `${parts.join(' · ')} of ${checks.length}${isPart ? ' read' : ''}`
+      : isPart
+        ? 'Not all checks could be read'
+        : 'All checks passed',
   }
 }

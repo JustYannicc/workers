@@ -319,3 +319,24 @@ it('says why a deleted file has no lines', async () => {
   expect(place.textContent).toContain('A deleted file that was empty')
   expect(place.textContent).toContain('A new file that is empty')
 })
+
+it('says no number where the service has not counted every file', async () => {
+  calls.callWorker.mockResolvedValue(
+    part([
+      file('a.ts'),
+      file('big.ts', {
+        patch: null,
+        no_patch: 'none',
+        additions: undefined,
+        deletions: undefined,
+      }),
+    ]),
+  )
+  await show(answerAt('aaa'))
+  expect(place.textContent).not.toContain('NaN')
+  expect(place.textContent).toContain('2 files')
+  // Only the counted file does, in the tree and above its lines: no sum.
+  expect(place.querySelectorAll('[aria-label$=" removed"]')).toHaveLength(2)
+  expect(place.textContent).toContain('it is too large, or it is not text')
+  expect(place.textContent).not.toContain('No line has changed')
+})
