@@ -10,6 +10,7 @@ use super::said::REACTIONS;
 use crate::functions::{actions, comments, issue, people, pr, pulls, writes};
 use crate::reads::facts::Outcome;
 use crate::reads::item::ItemResponse;
+use crate::webhooks::issues;
 
 /// Something that can be done, and with which call.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -17,8 +18,9 @@ pub struct Action {
     /// `comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`,
     /// `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`,
     /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
-    /// `milestone`, `react`, `revert` or `rerun`; and with something in the
-    /// conversation also `resolve` and `delete`, and with a file `view_file`.
+    /// `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in
+    /// the conversation also `resolve` and `delete`, and with a file `view_file`.
+    /// For `watch` the page adds `watch_id` and `expires_at`, and observes first.
     pub action: String,
     /// This worker's function for it.
     pub function_id: String,
@@ -272,10 +274,16 @@ pub(super) fn can(
     }
     let this = json!({ "repo": repo, "number": number });
     let to = |action: &str, id: &str| Action::new(action, id).with(this.clone());
-    match item.kind {
-        Kind::PullRequest => on_pull(&to, repo, item, node, read),
-        Kind::Issue => on_issue(&to, node, read),
+    let (mut all, watch) = match item.kind {
+        Kind::PullRequest => (on_pull(&to, repo, item, node, read), "github::pr::watch"),
+        Kind::Issue => (on_issue(&to, node, read), issues::WATCH_ID),
+    };
+    let is_done = matches!(item.state.category, Category::Merged | Category::Closed);
+    // A watch follows what is on gh's own host, which `repo` does not name.
+    if !is_done && repo.matches('/').count() == 1 {
+        all.push(to("watch", watch));
     }
+    all
 }
 
 type To<'a> = dyn Fn(&str, &str) -> Action + 'a;
@@ -438,6 +446,8 @@ fn edit(edit: Action, read: &ItemResponse) -> Action {
     if read.cut {
         return edit;
     }
+    // Somebody else may write there meanwhile.
+    let edit = edit.with(json!({ "was": read.body }));
     edit.needs("body", "Description", false)
 }
 

@@ -44,7 +44,7 @@
         ]
       },
       "delete_branch": {
-        "description": "Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`.",
+        "description": "Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`. An error can then be about the branch alone, with the pull request merged.",
         "type": [
           "boolean",
           "null"

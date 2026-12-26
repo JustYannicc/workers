@@ -25,7 +25,7 @@
         ]
       },
       "body": {
-        "description": "New body (markdown).",
+        "description": "New body (markdown). It replaces all of the old one.",
         "type": [
           "string",
           "null"
@@ -77,6 +77,13 @@
       },
       "title": {
         "description": "New title.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "was": {
+        "description": "The whole body that was read. When it says something else by now, the call fails with the code `changed` and nothing is written.",
         "type": [
           "string",
           "null"

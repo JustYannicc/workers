@@ -160,8 +160,11 @@ pub struct EditRequest {
     pub number: u64,
     /// New title.
     pub title: Option<String>,
-    /// New body (markdown).
+    /// New body (markdown). It replaces all of the old one.
     pub body: Option<String>,
+    /// The whole body that was read. When it says something else by now, the
+    /// call fails with the code `changed` and nothing is written.
+    pub was: Option<String>,
     /// Labels to add.
     pub add_labels: Option<Vec<String>>,
     /// Labels to remove.

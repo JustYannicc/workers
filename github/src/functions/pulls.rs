@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::commits::ask;
 use super::pr::{MergeMethod, MergeRequest};
-use super::steps::half_done;
+use super::steps::{half_done, unsent};
 use super::writes::{HEAD_MOVED, of_pull, send, whole_commit};
 use super::{TextResponse, argv, push_bool};
 use crate::config::Config;
@@ -83,7 +83,7 @@ pub(crate) async fn turn(cfg: &Config, r: &TurnRequest, open: bool) -> Result<Te
     let repo = Repo::from(&r.repo);
     let name = format!("{}#{}", repo.full(), r.number);
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
-    let found = ask(cfg, &repo, STATE_QUERY, vars).await?;
+    let found = ask(cfg, &repo, STATE_QUERY, vars).await.map_err(unsent)?;
     let (is, was) = if open {
         ("open", "OPEN")
     } else {
@@ -150,7 +150,9 @@ pub(crate) async fn update(cfg: &Config, r: &UpdateRequest) -> Result<TextRespon
     let repo = Repo::from(&r.repo);
     let name = format!("{}#{}", repo.full(), r.number);
     let read = whole_commit("head_sha", Some(&r.head_sha))?.unwrap_or_default();
-    let newest = of_pull(cfg, &repo, r.number, ".head.sha").await?;
+    let newest = of_pull(cfg, &repo, r.number, ".head.sha")
+        .await
+        .map_err(unsent)?;
     if newest != read {
         let newest = newest.get(..7).unwrap_or(&newest);
         let why = format!("{name}: the newest commit is {newest}, not {read}. Nothing happened.");
@@ -186,7 +188,7 @@ pub(crate) async fn leave(cfg: &Config, r: &PullRequest) -> Result<TextResponse,
     let repo = Repo::from(&r.repo);
     let name = format!("{}#{}", repo.full(), r.number);
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
-    let found = ask(cfg, &repo, QUEUE_QUERY, vars).await?;
+    let found = ask(cfg, &repo, QUEUE_QUERY, vars).await.map_err(unsent)?;
     let pull = &found["repository"]["pullRequest"];
     let entry = &pull["mergeQueueEntry"];
     if pull["isInMergeQueue"] != true && !entry.is_object() {
@@ -258,7 +260,7 @@ pub(crate) fn same_repo(one: &Value, other: &Value) -> bool {
 pub(crate) async fn resolve(cfg: &Config, r: &ResolveRequest) -> Result<TextResponse, Error> {
     let repo = Repo::from(&r.repo);
     let vars = json!({ "owner": repo.owner, "name": repo.name, "id": r.node_id });
-    let found = ask(cfg, &repo, THREAD_QUERY, vars).await?;
+    let found = ask(cfg, &repo, THREAD_QUERY, vars).await.map_err(unsent)?;
     let thread = &found["node"];
     if thread["__typename"] != "PullRequestReviewThread"
         || !is_of(&found, &thread["pullRequest"], r.number)

@@ -1119,12 +1119,20 @@ def rest(state, graph, now, args, stdin):
         field = f.get('--jq', ['.'])[0][1:]
         print(answer[field] if field else json.dumps(answer))
         return
+    m = re.fullmatch(r'repos/acme/([\w-]+)/issues/(\d+)', path)
+    found = m and method == 'GET' and next((i for i in state['items'] if i['repo'] == m[1] and i['number'] == int(m[2])), None)
+    if found:
+        print(json.dumps({'number': found['number'], 'body': found['body'] or None}))
+        return
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)', path)
     if m and method == 'GET' and graph.find(m[1], int(m[2]), 'pr'):
         item = graph.find(m[1], int(m[2]), 'pr')
         found = {'head': {'sha': oid(item['sha'])}, 'base': {'ref': item.get('base', 'main')}, **demo_work.asked(graph, item)}
         found['state'] = 'open' if item['state'] == 'OPEN' else 'closed'
         found['mergeable_state'] = graph.item(item)['mergeStateStatus'].lower()
+        # GitHub works it out once somebody asked.
+        if item.pop('settles', None):
+            found['mergeable_state'] = 'unknown'
         asked = f.get('--jq', [''])[0]
         if asked in ('.head.sha', '.base.ref'):
             _, side, field = asked.split('.')

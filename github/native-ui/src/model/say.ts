@@ -379,6 +379,8 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'Somebody pushed since you looked', detail: 'Nothing was sent.' }
     case 'base_moved':
       return { title: 'It goes into another branch now', detail: 'Nothing was merged.' }
+    case 'merge_unknown':
+      return { title: 'GitHub isn’t ready for that yet', detail: 'Nothing was merged. Try again in a moment.' }
     case 'too_big':
       return {
         title: 'It is too big to show here',

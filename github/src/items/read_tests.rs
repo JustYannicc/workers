@@ -91,7 +91,8 @@ async fn what_can_be_done_is_what_was_seen() {
             "assignees",
             "milestone",
             "react",
-            "rerun"
+            "rerun",
+            "watch"
         ]
     );
     let merge = action(&got, "merge");
@@ -128,7 +129,8 @@ async fn what_can_be_done_is_what_was_seen() {
             "labels",
             "assignees",
             "milestone",
-            "react"
+            "react",
+            "watch"
         ]
     );
     assert!(issue.checks.is_none() && issue.item.branch.is_none());
@@ -141,7 +143,8 @@ async fn what_can_be_done_is_what_was_seen() {
     .await;
     let merged = merged.unwrap();
     assert!(action(&merged, "revert").asks && merged.item.merge.is_none());
-    assert!(!merged.can.iter().any(|a| a.action == "merge"));
+    let gone = ["merge", "watch"];
+    assert!(!merged.can.iter().any(|a| gone.contains(&a.action.as_str())));
     assert!(merged.refresh_after_ms > 10 * 60_000, "it is done with");
 
     // Each names a function of this worker, and only fields that it takes.
@@ -166,7 +169,9 @@ async fn what_can_be_done_is_what_was_seen() {
         }
         let given = |name: &str| {
             let mut needs = action.needs.iter().flatten();
-            action.input.contains_key(name) || needs.any(|need| need.field == name)
+            // A page chooses these for whoever watches.
+            let own = action.action == "watch" && ["watch_id", "expires_at"].contains(&name);
+            own || action.input.contains_key(name) || needs.any(|need| need.field == name)
         };
         let required = schema["required"].as_array().unwrap();
         for field in required.iter().filter_map(Value::as_str) {

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::lines;
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
+use super::steps::unsent;
 use super::{argv, push_bool, push_opt};
 use crate::config::Config;
 use crate::reads::facts::text;
@@ -97,8 +98,6 @@ const WORKED_OUT_WITHIN: Duration = Duration::from_secs(2);
 /// between, a moment, still goes in.
 ///
 /// GitHub is still working out whether it can go in: asking again later helps.
-/// Auto-merge waits by itself. REST does not say whether the branch has a merge
-/// queue, so one with a queue is refused as well.
 pub(crate) async fn may_go_in(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
     let waits = r.auto == Some(true);
     if waits && r.base.is_none() {
@@ -109,10 +108,11 @@ pub(crate) async fn may_go_in(cfg: &Config, r: &MergeRequest) -> Result<(), Erro
     let name = format!("{}#{}", repo.full(), r.number);
     let is_unknown =
         |now: &Value| !waits && now["state"] == "open" && now["mergeable_state"] == "unknown";
-    let mut now = rest(cfg, repo.host.as_deref(), &path).await?;
+    let look = || async { rest(cfg, repo.host.as_deref(), &path).await.map_err(unsent) };
+    let mut now = look().await?;
     if is_unknown(&now) {
         tokio::time::sleep(WORKED_OUT_WITHIN).await;
-        now = rest(cfg, repo.host.as_deref(), &path).await?;
+        now = look().await?;
     }
     let base = text(&now["base"]["ref"]);
     if let Some(read) = r.base.as_deref().filter(|read| *read != base) {
@@ -141,7 +141,9 @@ pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Er
     read.extend(whole_commit("commit_sha", r.commit_sha.as_deref())?);
     if !read.is_empty() && (by_line || !matches!(r.event, ReviewEvent::Comment)) {
         let pull = repo.path(&format!("pulls/{}", r.number));
-        let now = rest(cfg, repo.host.as_deref(), &pull).await?;
+        let now = rest(cfg, repo.host.as_deref(), &pull)
+            .await
+            .map_err(unsent)?;
         let (newest, base) = (text(&now["head"]["sha"]), text(&now["base"]["ref"]));
         if let Some(read) = read.iter().find(|read| **read != newest) {
             return Err(failure(
@@ -316,7 +318,9 @@ pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Er
     let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
-    let found = graphql(cfg, host, PULL_ID_QUERY, vars).await?;
+    let found = graphql(cfg, host, PULL_ID_QUERY, vars)
+        .await
+        .map_err(unsent)?;
     let id = found.data["repository"]["pullRequest"]["id"]
         .as_str()
         .ok_or_else(|| {

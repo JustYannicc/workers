@@ -166,7 +166,7 @@ an address: another host is refused unless a person listed it in
   (whole commit ids): with a newer commit on the branch a merge, an approval
   and a request for changes are refused with `head_moved`, a merge into another
   branch than `base` with `base_moved`, and nothing is sent. Read what came,
-  then ask again. `review` takes `comments: [{ path, line, side?, start_line?,
+  then ask again. `merge_unknown`: call again in a moment. `review` takes `comments: [{ path, line, side?, start_line?,
   body }]`.
 - `github::pr::artifacts` / `artifact` / `artifact-media` — the pull request's
   Artifacts tab, one report, and the bytes of what it shows.

@@ -705,7 +705,7 @@ comment neither.
 | `github::pr::ready`, `github::pr::draft` | `{ repo, number }` | Out of its draft, and back |
 | `github::pr::update-branch` | `{ repo, number, head_sha }` | Merges the base branch into its branch. `head_moved` when it has a newer commit than `head_sha`. GitHub does it a moment after the answer |
 | `github::pr::reviewers` | `{ repo, number, add?, remove? }` | Asks people and teams (`org/team`, of the repository's organization) for a review, or no longer asks them. Answers `{ asked, note? }`, everybody who is asked now, and whom GitHub passed over |
-| `github::pr::edit` | `{ repo, number, title?, body?, base?, add_labels?, remove_labels?, add_assignees?, remove_assignees?, milestone?, remove_milestone? }` | Changes what is named and leaves the rest |
+| `github::pr::edit` | `{ repo, number, title?, body?, was?, base?, add_labels?, remove_labels?, add_assignees?, remove_assignees?, milestone?, remove_milestone? }` | Changes what is named and leaves the rest. With `was`, the body that was read, a new body is refused with `changed` when somebody else changed it meanwhile; `github::issue::edit` takes it too |
 | `github::pr::leave-queue` | `{ repo, number }` | Takes it out of the merge queue. `pull.queue_place` of `github::item` is its place there |
 | `github::pr::resolve` | `{ repo, number, node_id, path, resolved }` | Resolves a thread on the code, or opens it again. `node_id` and `path` are the thread's, from `github::item` or `github::pr::files`; with another path it is refused, since nobody who approves the call can read the id |
 
@@ -731,7 +731,9 @@ missing: nothing here is sent a second time by itself.
 `gh` that was killed nobody knows whether GitHub took it. The write then fails
 with `unavailable`, and with `timeout` when `gh` ran out of time; the message
 begins with that code. Read the thing with `github::item` before you send it
-again, or a comment is there twice. Any other error is an answer: read it. After
+again, or a comment is there twice. Most writes look first: when that look gets
+no answer, nothing was sent, and the code is `offline`. Any other error is an
+answer: read it. After
 `github::pr::merge` with `delete_branch` it can be about the branch alone, and
 the pull request is merged. `github::exec` returns all of this as data.
 
@@ -950,9 +952,12 @@ that only puts it into the merge queue of its branch. `approve` has it while
 auto-merge is on, since GitHub may merge right after.
 `blocked` says why something cannot be done now: a merge that waits for
 a review, a locked conversation, a review of one's own that was never sent. `can`
-is empty in an archived repository. `edit` names no `body` when the text was too
-long to be read whole, since the function replaces all of it. A `choice` can have
-`needs` of its own, such as the message of a squash commit.
+is empty in an archived repository. `watch` is there while the item is open: add
+`watch_id` and `expires_at`, and observe first. `edit` carries the description
+that was read in `was`, so nobody's words are overwritten, and names no `body`
+when the text was too long to be read whole, since the function replaces all of
+it. A `choice` can have `needs` of its own, such as the message of a squash
+commit.
 
 Comments, reviews, threads and the answers in them have a `can` too: `resolve` a
 thread, `react`, and `edit` and `delete` for what the login wrote itself. Those
@@ -1046,7 +1051,8 @@ an hour counts as open.
 nothing could be read: `problems` then says until when to wait, or where to sign
 in. They fail only for a wrong question. `read`, `files`, `file` and the newer
 writes do fail, and the message begins with the code: `head_moved: …`. The older
-functions, such as `github::pr::merge`, have the code beside the message only.
+functions, such as `github::pr::merge`, have the code beside the message only,
+but for `unavailable` and `timeout`. `ready` and `draft` have no other codes.
 
 **When a host is silent.** No list waits for a server that it is not over. One
 over several hosts answers when the slowest has, or has failed. `on-change` tells

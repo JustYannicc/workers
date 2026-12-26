@@ -120,6 +120,11 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 `number`, `line`, `line_comments`, `people`, `labels` or `milestone`. The names
 for the last three are in `choices`, with the item's `id`.
 
+`edit` of an item carries the description that was read in `was`, for the same
+reason as below. `watch` is there while the item is open, when a chat can
+[watch it](events-and-watches.md): the page adds `watch_id` and `expires_at`,
+and observes first.
+
 An entry of `talk` and an answer in a thread have a `can` as well, for what
 belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
 says nothing to whoever approves a call, so `edit` and `delete` carry the text
@@ -245,7 +250,7 @@ A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, url?, 
 is a sentence for a person, without a token or a text from an item.
 `rate_limited` has `retry_at` whenever the service says it.
 
-Where a call has to fail, as `read`, `files`, `file` and the writes, its message
+Where a call has to fail, as `read`, `files`, `file` and new writes, its message
 begins with the code and a colon: `head_moved: acme/shop#12 has a new commit`.
 Not every SDK passes the code of an error on.
 

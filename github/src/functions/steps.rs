@@ -48,15 +48,29 @@ pub(crate) fn unsure(error: Error) -> Error {
     if !matches!(code, "" | "github_error" | "timeout") || !is_unknown(code, why) {
         return error;
     }
+    // The newer writes have it in front of the words already.
+    let why = why.strip_prefix(&format!("{code}: ")).unwrap_or(why);
     let code = if code == "timeout" {
         "timeout"
     } else {
         UNAVAILABLE
     };
-    let why = why.strip_prefix(&format!("{code}: ")).unwrap_or(why);
     let why = why.trim_end_matches(['.', ':', ' ', '\n']);
     let next = "It may have happened or not: read it before you try again.";
     failure(code, format!("{code}: {why}. {next}"))
+}
+
+/// The error of a look right before a write. Without an answer nothing was
+/// sent, and that is certain: `offline` is no code of a write that may have
+/// happened.
+pub(crate) fn unsent(error: Error) -> Error {
+    match &error {
+        Error::Remote { code, message, .. } if is_unknown(code, message) => {
+            let why = message.trim_end_matches(['.', ':', ' ', '\n']);
+            failure("offline", format!("{why}. Nothing was sent."))
+        }
+        _ => error,
+    }
 }
 
 /// The code of a write that GitHub never answered.
@@ -155,6 +169,10 @@ mod tests {
                 "unavailable",
             ),
             (failure("github_error", "gh: HTTP 502"), "unavailable"),
+            (
+                failure("github_error", "github_error: gh: HTTP 502"),
+                "unavailable",
+            ),
             // As `gh pr comment` and the other commands that write say it.
             (
                 Error::Handler(
@@ -176,7 +194,25 @@ mod tests {
             assert_eq!(got, code, "{words}");
             assert_eq!(words.matches(&format!("{code}: ")).count(), 1, "{words}");
             assert!(words.contains("may have happened or not"), "{words}");
+            assert!(!words.contains("github_error"), "{words}");
         }
+    }
+
+    #[test]
+    fn a_look_without_an_answer_sent_nothing() {
+        for (code, why) in [
+            ("timeout", "gh timed out after 30000 ms"),
+            ("github_error", "gh: HTTP 502"),
+        ] {
+            let (code, words) = said(unsure(unsent(failure(code, why))));
+            assert_eq!(code, "offline");
+            assert_eq!(words, format!("{why}. Nothing was sent."));
+        }
+        let (code, words) = said(unsent(failure("forbidden", "Issue is locked")));
+        assert_eq!(
+            (code.as_str(), words.as_str()),
+            ("forbidden", "Issue is locked")
+        );
     }
 
     #[test]

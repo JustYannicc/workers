@@ -201,8 +201,11 @@ pub struct EditRequest {
     pub number: u64,
     /// New title.
     pub title: Option<String>,
-    /// New body (markdown).
+    /// New body (markdown). It replaces all of the old one.
     pub body: Option<String>,
+    /// The whole body that was read. When it says something else by now, the
+    /// call fails with the code `changed` and nothing is written.
+    pub was: Option<String>,
     /// New base branch.
     pub base: Option<String>,
     /// Labels to add.
@@ -255,7 +258,8 @@ pub struct MergeRequest {
     /// Merge method.
     pub method: MergeMethod,
     /// Delete the head branch after merging. Not for a branch with a merge
-    /// queue, where gh refuses it, and nothing with `auto`.
+    /// queue, where gh refuses it, and nothing with `auto`. An error can then be
+    /// about the branch alone, with the pull request merged.
     pub delete_branch: Option<bool>,
     /// Merge now when nothing is missing, or later by itself once requirements
     /// pass, with whatever people with write access push until then.
