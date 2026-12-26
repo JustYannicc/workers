@@ -4254,14 +4254,23 @@ async fn a_marked_control_brings_its_sentence() {
         let call = try_call(&person, "browser::approval::act", payload);
         async move { call.await.expect("describe") }
     };
+    // Only what is in view is listed; a ref read further down holds after
+    // scrolling back.
+    script("scrollTo(0, document.documentElement.scrollHeight)").await;
+    let below = try_call(&person, "browser::elements", json!({ "session_id": id }))
+        .await
+        .expect("elements");
+    script("scrollTo(0, 0)").await;
     let read = try_call(&person, "browser::elements", json!({ "session_id": id }))
         .await
         .expect("elements");
     let on = |label: &str, action: &str| {
-        let element = read["elements"]
-            .as_array()
-            .and_then(|all| all.iter().find(|e| e["label"] == label))
-            .unwrap_or_else(|| panic!("no {label} in {read}"));
+        let element = [&read, &below]
+            .into_iter()
+            .filter_map(|page| page["elements"].as_array())
+            .flatten()
+            .find(|e| e["label"] == label)
+            .unwrap_or_else(|| panic!("no {label} in {read} or {below}"));
         json!({ "session_id": id, "action": action, "ref": element["ref"] })
     };
 
