@@ -125,23 +125,31 @@ fn prompt_attachments(content: &[crate::types::content::ContentBlock]) -> Vec<Pr
         .collect()
 }
 
-/// The messages turn `turn_id` opens with among `entries` (oldest first): the
-/// user messages after the last reply or call result, as the model will read
-/// them. Nothing is left out by its `origin`, which its writer chose; only what
-/// `turn_id` wrote itself is, also a half reply of its own that a redelivered
-/// first step finds. A reply the model is not shown again (a failed one left
-/// blank, or cut while reasoning; `crate::window::build`) answered nothing.
+/// The messages turn `turn_id` opens with among `entries`, oldest first: the
+/// user messages after the last reply or call result. `window` is what the model
+/// is shown of them, in its order and from the last compaction on. Nothing is
+/// left out by its `origin`, which its writer chose; only what `turn_id` wrote
+/// itself is, also a half reply of its own that a redelivered first step finds.
+/// A reply that failed, was stopped or was never finished answered nothing,
+/// although the model is shown what there is of it; nor did one it is not shown.
 pub(crate) fn opening_prompt(
     entries: &[crate::clients::session::LoadedEntry],
+    window: &crate::window::Window,
     turn_id: &str,
 ) -> Vec<PromptMessage> {
+    use crate::types::event::StopReason::{Aborted, Error};
     use crate::types::message::AgentMessage;
     let own = format!("e_{turn_id}_");
+    // The window's messages have their files rewritten for the model.
+    let written: std::collections::HashMap<&str, _> = entries
+        .iter()
+        .map(|entry| (entry.entry_id.as_str(), entry))
+        .collect();
     let mut prompt = Vec::new();
-    for entry in entries {
-        if entry.entry_id.starts_with(&own) {
+    for (id, _) in &window.candidate {
+        let Some(entry) = written.get(id.as_str()).filter(|_| !id.starts_with(&own)) else {
             continue;
-        }
+        };
         match &entry.message {
             Some(AgentMessage::User(user)) => {
                 prompt.push(PromptMessage {
@@ -152,7 +160,8 @@ pub(crate) fn opening_prompt(
                 });
             }
             Some(AgentMessage::Assistant(reply)) => {
-                if reply.has_content() && !reply.cut_before_reply() {
+                // One that a crash cut off is still marked as streaming.
+                if !reply.streaming && !matches!(reply.stop_reason, Aborted | Error) {
                     prompt.clear();
                 }
             }
@@ -899,6 +908,76 @@ mod tests {
         assert!(binding(HookPoint::PostTurn, "a", "h", json!({})).fail_closed);
     }
 
+    fn opens_with(
+        entries: &[crate::clients::session::LoadedEntry],
+        window_start: usize,
+        turn_id: &str,
+    ) -> Value {
+        let window = crate::window::build("s", entries, window_start, None, None);
+        serde_json::to_value(opening_prompt(entries, &window, turn_id)).unwrap()
+    }
+
+    // Prevents: a hook that judges other messages than the model will read.
+    #[test]
+    fn a_turn_opens_with_what_the_model_is_shown() {
+        let entry = |value: Value| -> crate::clients::session::LoadedEntry {
+            serde_json::from_value(value).unwrap()
+        };
+        let user = |id: &str| {
+            entry(
+                json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": id }] } }),
+            )
+        };
+        let reply = |id: &str, stop: crate::types::event::StopReason, streaming: bool| {
+            let mut reply = crate::types::message::empty_assistant("p", "m");
+            reply.streaming = streaming;
+            reply.content = vec![crate::types::content::ContentBlock::text("half or whole")];
+            reply.stop_reason = stop;
+            let message = crate::types::message::AgentMessage::Assistant(reply);
+            entry(json!({ "entry_id": id, "message": message }))
+        };
+        let ids = |prompt: Value| -> Vec<String> {
+            let prompt = prompt.as_array().unwrap().iter();
+            prompt
+                .map(|m| m["entry_id"].as_str().unwrap().into())
+                .collect()
+        };
+        use crate::types::event::StopReason::{Aborted, End, Error};
+
+        // e_2 came while the reply was written, which never saw it.
+        let order = json!({ "entry_id": "e_o", "custom": { "custom_type": crate::window::MESSAGE_ORDER,
+            "data": { "after": "e_a", "moved": ["e_2"] } } });
+        let late = [
+            user("e_1"),
+            user("e_2"),
+            reply("e_a", End, false),
+            entry(order),
+            user("e_3"),
+        ];
+        assert_eq!(ids(opens_with(&late, 0, "t")), ["e_2", "e_3"]);
+
+        for (stop, streaming, opens) in [
+            (End, false, vec!["e_2"]),
+            (End, true, vec!["e_1", "e_2"]),
+            (Aborted, false, vec!["e_1", "e_2"]),
+            (Error, false, vec!["e_1", "e_2"]),
+        ] {
+            let entries = [user("e_1"), reply("e_a", stop, streaming), user("e_2")];
+            assert_eq!(
+                ids(opens_with(&entries, 0, "t")),
+                opens,
+                "{stop:?} {streaming}"
+            );
+        }
+
+        // A compaction summarised e_1; the whole transcript was read.
+        assert_eq!(
+            ids(opens_with(&[user("e_1"), user("e_2")], 1, "t")),
+            ["e_2"]
+        );
+    }
+
     #[test]
     fn a_turn_opens_with_the_messages_nothing_answered_yet() {
         let entry = |value: Value| -> crate::clients::session::LoadedEntry {
@@ -933,14 +1012,14 @@ mod tests {
             entry(json!({ "entry_id": "e_t_2_0_assistant", "message": reply })),
         ];
         assert_eq!(
-            serde_json::to_value(opening_prompt(&entries, "t_2")).unwrap(),
+            opens_with(&entries, 0, "t_2"),
             json!([
                 { "entry_id": "e_2", "text": "refused before" },
                 { "entry_id": "e_t_1_skills", "text": "skills changed", "origin": { "turn_id": "t_1" } },
                 { "entry_id": "e_3", "text": "a timer fired", "origin": { "notification": true } },
             ])
         );
-        assert!(opening_prompt(&entries[..2], "t_2").is_empty());
+        assert_eq!(opens_with(&entries[..2], 0, "t_2"), json!([]));
     }
 
     #[test]
@@ -957,7 +1036,7 @@ mod tests {
             ] } });
         let entries = [serde_json::from_value(entry).unwrap()];
         assert_eq!(
-            serde_json::to_value(opening_prompt(&entries, "t_1")).unwrap(),
+            opens_with(&entries, 0, "t_1"),
             json!([{ "entry_id": "e_1", "text": "Summarise this", "attachments": [
                 { "id": "a_1", "name": "report.pdf", "mime": "application/pdf" },
                 { "id": "a_2", "name": "gate.png", "mime": "image/png" },

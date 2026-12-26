@@ -5573,11 +5573,20 @@ async fn pre_turn(
         return Ok(Ok(()));
     }
     let view = crate::context_path::StepView {
-        prev_watermark: None,
+        prev_watermark: record.watermark_entry_id.as_deref(),
         own_entries: &[],
     };
-    let context = crate::context_path::read(session, &record.session_id, &view).await?;
-    let prompt = crate::hooks::opening_prompt(&context.entries, &record.turn_id);
+    let entries = crate::context_path::read(session, &record.session_id, &view)
+        .await?
+        .entries;
+    let window = crate::window::build(
+        &record.session_id,
+        &entries,
+        compaction_anchor(&record.session_id, &entries).window_start,
+        record.watermark_entry_id.as_deref(),
+        None,
+    );
+    let prompt = crate::hooks::opening_prompt(&entries, &window, &record.turn_id);
     Ok(deps.hooks.run_pre_turn(record, step, &prompt).await)
 }
 
