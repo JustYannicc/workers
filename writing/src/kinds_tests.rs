@@ -12,18 +12,63 @@ fn kind(id: &str, label: &str) -> Value {
 
 #[test]
 fn kinds_are_read_from_the_metadata_of_functions() {
-    let kinds = parse(&json!({ "functions": [
+    let mut misspelled = kind("release", "Release notes");
+    misspelled["max_char"] = json!(80);
+    let Listed { kinds, refused, .. } = parse(&json!({ "functions": [
         row("b::two", "b", kind("commit", "Second")),
+        row("a::one", "a", kind("commit", "First")),
+        // Once more, from another namespace.
         row("a::one", "a", kind("commit", "First")),
         row("c::three", "c", kind("title", "Taken")),
         row("d::four", "d", kind("Not A Kind", "Bad")),
         row("e::five", "e", json!({ "id": "half" })),
+        row("g::seven", "g", misspelled),
         { "function_id": "f::six", "worker_name": "f" },
     ] }));
     assert_eq!(kinds.keys().collect::<Vec<_>>(), [CHAT, "commit", TITLE]);
     assert_eq!(kinds["commit"].kind.label, "First");
     assert_eq!(kinds["commit"].worker, "a");
     assert_eq!(kinds[TITLE].worker, "writing");
+
+    // Each one that doesn't count says where it is and why.
+    let named: Vec<_> = refused
+        .iter()
+        .map(|row| (&*row.function, row.id.as_deref()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("b::two", Some("commit")),
+            ("c::three", Some("title")),
+            ("d::four", Some("Not A Kind")),
+            ("e::five", Some("half")),
+            ("g::seven", Some("release"))
+        ]
+    );
+    for (row, word) in refused.iter().zip([
+        "a::one already",
+        "built in",
+        "lowercase",
+        "label",
+        "max_char",
+    ]) {
+        assert!(row.problem.contains(word), "{row:?}");
+    }
+}
+
+/// Prevents a worker's mistake from taking a kind that another one brings.
+#[test]
+fn a_broken_declaration_leaves_a_whole_one_of_the_same_kind() {
+    let mut broken = kind("commit", "Broken");
+    broken["max_char"] = json!(80);
+    for ids in [["a::one", "b::two"], ["b::two", "a::one"]] {
+        let Listed { kinds, refused, .. } = parse(&json!({ "functions": [
+            row(ids[0], "x", broken.clone()),
+            row(ids[1], "y", kind("commit", "Whole")),
+        ] }));
+        assert_eq!(kinds["commit"].kind.label, "Whole");
+        assert_eq!(refused.len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -86,13 +131,14 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         "scopes": { "repo:o/n": { "kinds": { "commit": { "model": "a::b" } } } },
     }))
     .unwrap();
-    let running = parse(&Value::Null);
     let of = |complete| Listed {
-        kinds: running.clone(),
         complete,
+        ..parse(&Value::Null)
     };
     assert!(list(of(true), &config).complete);
-    let KindsResponse { kinds, complete } = list(of(false), &config);
+    let KindsResponse {
+        kinds, complete, ..
+    } = list(of(false), &config);
     assert!(!complete);
     let ids: Vec<_> = kinds.iter().map(|kind| (&*kind.id, kind.running)).collect();
     assert_eq!(
