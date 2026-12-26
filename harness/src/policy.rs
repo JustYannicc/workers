@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use jsonschema::JSONSchema;
 use serde_json::{Value, json};
 
 use crate::types::content::ContentBlock;
@@ -806,7 +807,7 @@ fn direct_call_envelope(id: &str, function_id: &str, arguments: &Value) -> Optio
 /// Finds an ask for a person that the model wrote among the target's arguments
 /// instead of beside them. A field the target declares is the target's own.
 /// Any other is the ask, so none is lost, and leaves the arguments only when
-/// the target refuses fields it does not declare.
+/// the target refuses it there.
 pub fn find_asks_in_payloads(
     calls: &mut [PlannedCall],
     contract: impl Fn(&PlannedCall) -> Option<Value>,
@@ -821,7 +822,11 @@ pub fn find_asks_in_payloads(
         if some(&|part| !part["properties"]["needs_human"].is_null()) {
             continue;
         }
+        // One part of a composed schema can refuse it and the one that applies
+        // take it. Only then is the schema compiled: one that refers to itself
+        // would never end.
         if some(&|part| part["additionalProperties"] == false)
+            && !JSONSchema::compile(&contract).is_ok_and(|c| c.is_valid(&call.arguments))
             && let Value::Object(arguments) = &mut call.arguments
         {
             arguments.remove("needs_human");
@@ -1599,6 +1604,12 @@ mod tests {
         }
         assert_eq!(
             found(Some(json!({ "properties": { "to": {} } }))),
+            (Some("why".into()), whole.clone())
+        );
+        let open = json!({ "properties": { "to": {} }, "required": ["to"] });
+        let other = json!({ "properties": { "id": {} }, "required": ["id"], "additionalProperties": false });
+        assert_eq!(
+            found(Some(json!({ "oneOf": [other, open] }))),
             (Some("why".into()), whole.clone())
         );
         let own = json!({ "properties": { "needs_human": {} } });
