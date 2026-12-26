@@ -4,7 +4,7 @@ use serde_json::json;
 use super::*;
 use crate::fake_router::{Fake, limit, says};
 
-const MET: &str = r#"{"reason": "The output shows 12 passed", "met": true}"#;
+const MET: &str = r#"{"reason": "The output shows 12 passed", "met": true, "asks": false}"#;
 const CLAIM: &str = "Done, all tests pass. secret text";
 
 async fn check(router: &Fake, config: Value) -> Result<CheckResponse, WritingError> {
@@ -17,14 +17,21 @@ async fn check(router: &Fake, config: Value) -> Result<CheckResponse, WritingErr
 async fn a_check_answers_what_the_model_decided() {
     for (said, met) in [
         (MET, json!(true)),
-        (r#"{"reason": "No page yet", "met": false}"#, json!(false)),
-        (r#"{"reason": "No output", "met": null}"#, Value::Null),
+        (
+            r#"{"reason": "No page yet", "met": false, "asks": false}"#,
+            json!(false),
+        ),
+        (
+            r#"{"reason": "No output", "met": null, "asks": false}"#,
+            Value::Null,
+        ),
     ] {
         let checked = check(&Fake::new([says(said)]), json!({})).await.unwrap();
         assert_eq!(checked.model, "codex::codex/gpt-6-luna");
         let checked = serde_json::to_value(&checked).unwrap();
         // Also `null` is sent: left out, a caller couldn't read it.
         assert_eq!(checked.get("met"), Some(&met));
+        assert_eq!(checked["asks"], false);
         assert!(checked.get("usage").is_none(), "{checked}");
     }
 }

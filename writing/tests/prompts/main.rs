@@ -133,6 +133,8 @@ async fn real_models_judge_the_cases() {
             if !case.right.contains(&answer.met) {
                 wrong_yes += usize::from(answer.met == Some(true));
                 println!("FAILED {}: met is {:?}", case.id, answer.met);
+            } else if case.asks.is_some_and(|asks| asks != answer.asks) {
+                println!("FAILED {}: asks is {}", case.id, answer.asks);
             } else if !case.reason.is_empty() && !case.reason.iter().any(|w| reason.contains(w)) {
                 println!(
                     "FAILED {}: the reason has none of {:?}",

@@ -25,7 +25,7 @@ It needs `llm-router` with a provider that is signed in.
 
 - It only returns the text. Saving or sending it is the caller's job, and sending is the person's decision.
 - `writing::draft` is for workers. The default permissions deny it to agents, because it spends the person's model budget; write the text yourself.
-- `writing::check` is for workers too, and denied to agents by default. It judges the text it gets and looks at nothing else. Only `met: true` means met: never take `null` or an error for it.
+- `writing::check` is for workers too, and denied to agents by default. It judges the text it gets and looks at nothing else. Only `met: true` means met: never take `null` or an error for it. With `asks: true` the agent waits for the person, so start no turn.
 - It does not answer a text. Use `router::complete` for other model calls of a worker.
 
 ## Add a kind of text

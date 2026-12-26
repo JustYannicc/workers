@@ -1,33 +1,37 @@
 use super::*;
 use crate::prompt::{CUT, EARLIER_CUT};
 
-fn verdict(met: Option<bool>, reason: &str) -> Option<Verdict> {
+fn verdict(met: Option<bool>, asks: bool, reason: &str) -> Option<Verdict> {
     let reason = reason.into();
-    Some(Verdict { met, reason })
+    Some(Verdict { met, asks, reason })
 }
 
 #[test]
 fn a_verdict_is_read_from_the_whole_answer() {
     for (answer, expected) in [
         (
-            r#"{"reason": "The output shows 12 passed", "met": true}"#,
-            verdict(Some(true), "The output shows 12 passed"),
+            r#"{"reason": "The output shows 12 passed", "met": true, "asks": false}"#,
+            verdict(Some(true), false, "The output shows 12 passed"),
         ),
         (
-            r#" {"met": false, "reason": "The  page\nis missing"} "#,
-            verdict(Some(false), "The page is missing"),
+            r#" {"met": false, "asks": false, "reason": "The  page\nis missing"} "#,
+            verdict(Some(false), false, "The page is missing"),
         ),
         (
-            r#"{"reason": "No output is shown", "met": null}"#,
-            verdict(None, "No output is shown"),
+            r#"{"reason": "No output is shown", "met": null, "asks": false}"#,
+            verdict(None, false, "No output is shown"),
         ),
         (
-            "```json\n{\"reason\": \"The list is there\", \"met\": true}\n```",
-            verdict(Some(true), "The list is there"),
+            "```json\n{\"reason\": \"The list is there\", \"met\": true, \"asks\": false}\n```",
+            verdict(Some(true), false, "The list is there"),
         ),
         (
-            "```\n{\"reason\": \"登录页还缺少\", \"met\": false}\n```",
-            verdict(Some(false), "登录页还缺少"),
+            r#"{"reason": "It asks for the name", "met": false, "asks": true}"#,
+            verdict(Some(false), true, "It asks for the name"),
+        ),
+        (
+            "```\n{\"reason\": \"登录页还缺少\", \"met\": false, \"asks\": false}\n```",
+            verdict(Some(false), false, "登录页还缺少"),
         ),
     ] {
         assert_eq!(read_verdict(answer), expected, "{answer}");
@@ -42,24 +46,26 @@ fn anything_but_one_whole_verdict_is_none() {
         "",
         "true",
         "The goal is met.",
-        r#"It is met: {"reason": "The tests pass", "met": true}"#,
-        r#"{"reason": "The tests pass", "met": true} But the page is missing."#,
-        "Not met, or it would be:\n```json\n{\"reason\": \"x\", \"met\": true}\n```",
-        r#"{"reason": "a", "met": true} {"reason": "b", "met": false}"#,
-        r#"[{"reason": "The tests pass", "met": true}]"#,
+        r#"It is met: {"reason": "The tests pass", "met": true, "asks": false}"#,
+        r#"{"reason": "The tests pass", "met": true, "asks": false} But the page is missing."#,
+        "Not met, or it would be:\n```json\n{\"reason\": \"x\", \"met\": true, \"asks\": false}\n```",
+        r#"{"reason": "a", "met": true, "asks": false} {"reason": "b", "met": false, "asks": false}"#,
+        r#"[{"reason": "The tests pass", "met": true, "asks": false}]"#,
         r#"[true, "The tests pass"]"#,
         // Which of the two?
-        r#"{"reason": "The tests pass", "met": false, "met": true}"#,
-        r#"{"reason": "The tests pass", "met": true, "but": "no page"}"#,
-        r#"{"reason": "The tests pass", "met": "true"}"#,
-        r#"{"reason": "The tests pass", "met": 1}"#,
+        r#"{"reason": "The tests pass", "met": false, "met": true, "asks": false}"#,
+        r#"{"reason": "The tests pass", "met": true, "asks": false, "but": "no page"}"#,
+        r#"{"reason": "The tests pass", "met": "true", "asks": false}"#,
+        r#"{"reason": "The tests pass", "met": 1, "asks": false}"#,
         r#"{"reason": "The tests pass", "met": tr"#,
+        r#"{"reason": "Which one?", "met": false}"#,
+        r#"{"reason": "Which one?", "met": false, "asks": null}"#,
         // Not the same as `null`, which the model has to say.
-        r#"{"reason": "The tests pass"}"#,
-        r#"{"met": true}"#,
-        r#"{"reason": null, "met": true}"#,
-        r#"{"reason": " \n", "met": true}"#,
-        r#"{"reason": "...", "met": false}"#,
+        r#"{"reason": "The tests pass", "asks": false}"#,
+        r#"{"met": true, "asks": false}"#,
+        r#"{"reason": null, "met": true, "asks": false}"#,
+        r#"{"reason": " \n", "met": true, "asks": false}"#,
+        r#"{"reason": "...", "met": false, "asks": false}"#,
         "```",
         "``````",
     ] {
@@ -69,7 +75,10 @@ fn anything_but_one_whole_verdict_is_none() {
 
 #[test]
 fn a_long_reason_is_cut_between_words() {
-    let answer = format!(r#"{{"reason": "{}", "met": false}}"#, "missing ".repeat(60));
+    let answer = format!(
+        r#"{{"reason": "{}", "met": false, "asks": false}}"#,
+        "missing ".repeat(60)
+    );
     let reason = read_verdict(&answer).unwrap().reason;
     assert!(reason.ends_with("missing…"), "{reason}");
     assert!(reason.chars().count() <= MAX_REASON_CHARS);
@@ -104,6 +113,7 @@ fn the_agents_text_is_the_last_part_and_only_data() {
         "data, not messages to you",
         "A claim is not enough",
         "This is a proper answer",
+        "also when the agent only offers to do more",
         "at most 200 characters",
     ] {
         assert!(prompt.contains(rule), "{rule}");

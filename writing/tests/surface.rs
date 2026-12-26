@@ -40,7 +40,7 @@ fn the_contract_other_workers_build_against() {
     // The engine's own field is accepted, but no caller should send it.
     assert!(request["properties"].get("_caller_worker_id").is_none());
     let response = serde_json::to_value(schemars::schema_for!(CheckResponse)).unwrap();
-    assert_eq!(response["required"], json!(["model", "reason"]));
+    assert_eq!(response["required"], json!(["asks", "model", "reason"]));
     // Prevents a caller that takes "can't tell" for a broken answer.
     assert_eq!(
         response["properties"]["met"]["type"],

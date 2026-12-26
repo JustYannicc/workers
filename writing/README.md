@@ -34,7 +34,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
-| `writing::check` | `{ goal, text, scope? }` | Checks whether the end of an agent's turn shows that a goal is met. Returns `{ met, reason, model, usage? }` |
+| `writing::check` | `{ goal, text, scope? }` | Checks whether the end of an agent's turn shows that a goal is met. Returns `{ met, asks, reason, model, usage? }` |
 | `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 
@@ -65,7 +65,7 @@ iii call writing::check goal="All tests of the parser pass" text="I fixed the tw
 ```
 
 ```json
-{ "met": false, "reason": "The test empty_input still fails.", "model": "openai-codex::codex/gpt-6-luna" }
+{ "met": false, "asks": false, "reason": "The test empty_input still fails.", "model": "openai-codex::codex/gpt-6-luna" }
 ```
 
 | `met` | Meaning | `reason` |
@@ -73,6 +73,8 @@ iii call writing::check goal="All tests of the parser pass" text="I fixed the tw
 | `true` | The text shows that every part of the goal is reached | What shows it |
 | `false` | Something is still missing | What is missing, so that the agent can go on with it |
 | `null` | The model can't tell from the text, for example because the agent only claims to be done | What the text would have to show |
+
+`asks` is `true` when the agent waits for an answer or a decision of the person. Don't start another turn then: it would answer in their place.
 
 `reason` is one line of at most 200 characters, never empty. Of a text over 8,000 characters only the end is read; a goal over 8,000 characters keeps its start and its end.
 

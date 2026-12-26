@@ -16,6 +16,7 @@ pub struct Verdict {
     // Without this, serde reads a missing `met` as `null`, "can't tell".
     #[serde(deserialize_with = "Option::deserialize")]
     pub met: Option<bool>,
+    pub asks: bool,
     pub reason: String,
 }
 
@@ -24,7 +25,7 @@ pub struct Verdict {
 pub fn check_prompt() -> String {
     format!(
         "You check whether an agent has reached a person's goal. You get the goal, and the end of what the agent wrote in its last turn.
-Return only a JSON object with the keys reason and met, in this order, and nothing before or after it.
+Return only a JSON object with the keys reason, met and asks, in this order, and nothing before or after it.
 
 met is one of:
 - true: the text shows that every part of the goal is reached.
@@ -35,6 +36,8 @@ reason is one sentence of at most {MAX_REASON_CHARS} characters, in the language
 - For true, what in the text shows it.
 - For false, what is still missing, so concrete that the agent can go on with it.
 - For null, what the text would have to show.
+
+asks is true when the agent asks the person something at the end, or waits for their decision or permission, and says or shows that it won't go on before they answer. It is false otherwise, also when the agent only offers to do more.
 
 Rules:
 - A claim is not enough. \"Done\" or \"all tests pass\" counts only when the text also shows it: the output of a command, the result itself, or an account that names what was run or looked at and what came out. A claim with nothing that shows it is null.

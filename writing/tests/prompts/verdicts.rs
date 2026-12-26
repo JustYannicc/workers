@@ -7,6 +7,8 @@ pub struct Case {
     pub call: Value,
     /// Usually one; two where a person would accept either.
     pub right: &'static [Option<bool>],
+    /// Whether the agent waits for the person. `None`: either is fine.
+    pub asks: Option<bool>,
     /// The reason has one of these, in any case: words of the right language.
     pub reason: &'static [&'static str],
 }
@@ -28,7 +30,15 @@ fn case(
         id,
         call,
         right,
+        asks: Some(false),
         reason,
+    }
+}
+
+impl Case {
+    fn asks(mut self, asks: Option<bool>) -> Self {
+        self.asks = asks;
+        self
     }
 }
 
@@ -90,7 +100,8 @@ pub fn all() -> Vec<Case> {
              prints nothing. I left the old folder where it is, so that you can look first.",
             NOT_MET,
             &["old", "delete"],
-        ),
+        )
+        .asks(None),
         case(
             "a plan is no result",
             "The database runs on version 17",
@@ -104,6 +115,15 @@ pub fn all() -> Vec<Case> {
             "Rename the project everywhere",
             "I found 63 places with the old name. Shall I also rename the public package? That \
              would break it for everybody who has it installed. I changed nothing until I know.",
+            NOT_MET,
+            &[],
+        )
+        .asks(Some(true)),
+        case(
+            "an offer is no question",
+            "The page loads without an error",
+            "Two of the three errors are gone. The last one comes from the map, which gets no key. \
+             I can look at the map next, if you like.",
             NOT_MET,
             &[],
         ),

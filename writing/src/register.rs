@@ -30,9 +30,10 @@ writing::title, and writing/unknown_kind when no running worker brings the kind.
 pub const CHECK_ID: &str = "writing::check";
 const CHECK_DESC: &str = "Check with the small writing model whether the end of an agent's turn \
 shows that a goal is met. Answers met, true, false or null when the text doesn't tell, and a \
-reason of one sentence: what shows it, or what is still missing. Only met: true means met. The \
-model judges the text alone and looks at nothing else. Stores nothing. The error codes are those \
-of writing::title. Can take up to 100 seconds.";
+reason of one sentence: what shows it, or what is still missing. Only met: true means met. \
+asks: true means that the agent waits for the person's answer. The model judges the text alone \
+and looks at nothing else. Stores nothing. The error codes are those of writing::title. Can take \
+up to 100 seconds.";
 
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \

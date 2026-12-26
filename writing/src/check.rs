@@ -39,6 +39,9 @@ pub struct CheckResponse {
     /// Whether the text shows that the goal is met. `null` when the model
     /// can't tell from the text.
     pub met: Option<bool>,
+    /// Whether the agent waits for an answer or a decision of the person.
+    /// Another turn without it would answer in their place.
+    pub asks: bool,
     /// One line of at most 200 characters, never empty: what shows that the
     /// goal is met, what is still missing, or what the text doesn't show.
     pub reason: String,
@@ -85,6 +88,7 @@ pub async fn run(
     let written = ask::write(router, &rules, models, &ask, read_verdict, now_ms).await?;
     Ok(CheckResponse {
         met: written.answer.met,
+        asks: written.answer.asks,
         reason: written.answer.reason,
         model: written.model,
         usage: written.usage,
