@@ -23,6 +23,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::calling_agent::CallingAgent;
 use crate::clients::session::{SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -1832,13 +1833,38 @@ fn parse_pr_view(stdout: &str) -> Option<PrReading> {
     })
 }
 
+/// What reads a PR's state, and how it is asked.
+const PR_READER: &str = "github::exec";
+
+fn pr_view(url: &str) -> Value {
+    json!({
+        "args": ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"],
+        "timeout_ms": 20_000,
+    })
+}
+
+/// The PRs whose state the caller may be told: all of them, but of an agent
+/// those it could read itself without a person.
+pub(crate) async fn readable_prs<'a>(
+    deps: &Deps,
+    prs: &'a mut [PullRequestItem],
+) -> Vec<&'a mut PullRequestItem> {
+    let Some(agent) = CallingAgent::now(deps).await else {
+        return prs.iter_mut().collect();
+    };
+    let agent = &agent;
+    let asked = prs.iter_mut().take(PR_READS).map(|pr| async move {
+        let could = agent.could_call(deps, PR_READER, &pr_view(&pr.url)).await;
+        could.then_some(pr)
+    });
+    let asked = futures_util::future::join_all(asked).await;
+    asked.into_iter().flatten().collect()
+}
+
 async fn read_pr(iii: Arc<iii_sdk::IIIClient>, url: String) {
     let request = iii_sdk::protocol::CallRequest {
-        function_id: "github::exec".into(),
-        payload: json!({
-            "args": ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"],
-            "timeout_ms": 20_000,
-        }),
+        function_id: PR_READER.into(),
+        payload: pr_view(&url),
         action: None,
         timeout_ms: Some(25_000),
     };
@@ -1884,8 +1910,8 @@ fn remember_pr(
 /// Fill each PR's state from the cache, reading the stale ones through
 /// `github::exec` within [`PR_BUDGET`]; a reading that comes in later fills
 /// the cache for the next call.
-async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
-    if prs.is_empty() || deps.function_known_absent("github::exec").await {
+async fn read_pr_states(deps: &Deps, prs: Vec<&mut PullRequestItem>) {
+    if prs.is_empty() || deps.function_known_absent(PR_READER).await {
         return;
     }
     let stale: Vec<String> = {
@@ -1906,7 +1932,7 @@ async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
         .collect();
     let _ = tokio::time::timeout(PR_BUDGET, futures_util::future::join_all(tasks)).await;
     let cache = PR_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    for pr in prs.iter_mut() {
+    for pr in prs {
         if let Some((_, Some(reading))) = cache.get(&pr.url) {
             pr.title = reading.title.clone();
             pr.state = reading.state.clone();
@@ -1948,7 +1974,8 @@ pub async fn handle(
         tracing::warn!(session_id = id, %error, "could not list the side chats");
         Vec::new()
     });
-    read_pr_states(deps, &mut pull_requests).await;
+    let readable = readable_prs(deps, &mut pull_requests).await;
+    read_pr_states(deps, readable).await;
     Ok(ContextItemsResponse {
         session_id: summary.session_id.clone(),
         message_count: summary.message_count,

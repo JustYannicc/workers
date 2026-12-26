@@ -11,15 +11,18 @@
 //!
 //! A pull request the chat's agents open is linked by itself ([`created`]),
 //! and so is one of the branch the chat works on ([`branch`]).
-//! How an item stands is asked of the worker it belongs to ([`refresh`]).
+//! How an item stands is asked of the worker it belongs to ([`refresh`]), and
+//! an agent is told what it could ask itself ([`seen`]).
 //!
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
 pub mod branch;
 pub mod created;
+mod ended;
 mod item;
 mod recognise;
 pub mod refresh;
+mod seen;
 mod shell;
 
 #[cfg(test)]
@@ -407,7 +410,7 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
     refresh::soon(deps, &session_id);
     Ok(LinkResponse {
         session_id,
-        items,
+        items: seen::by_caller(deps, items).await,
         skipped,
     })
 }
@@ -424,14 +427,17 @@ pub async fn unlink(deps: &Deps, req: UnlinkRequest) -> Result<LinksResponse, Ha
         Ok(())
     })
     .await?;
-    Ok(LinksResponse { session_id, items })
+    Ok(LinksResponse {
+        session_id,
+        items: seen::by_caller(deps, items).await,
+    })
 }
 
 pub async fn links(deps: &Deps, req: LinksRequest) -> Result<LinksResponse, HarnessError> {
     let (session_id, metadata) = holder(deps, &req.session_id).await?;
     Ok(LinksResponse {
         session_id,
-        items: Links::read(&metadata).items,
+        items: seen::by_caller(deps, Links::read(&metadata).items).await,
     })
 }
 

@@ -1329,6 +1329,16 @@ tests run them, and a worker's can. What changed is stored with one quiet write 
 worker; an item that was unlinked or linked again while the worker read it is
 left alone.
 
+**What an agent is told.** The harness reads how items stand for the person,
+whose console sees all of it. In the answers of `harness::link`,
+`harness::unlink` and `harness::links`, an agent of iii's own harness gets
+`title`, `state`, `checks` and `stack` of an item only when it could call
+`<provider>::linked-items::read` for it itself, without a person: when its
+functions and the approval gate allow that. For any other item it gets what
+names it. The same goes for the state of a pull request in
+`harness::context-items`, which is read through `github::exec`. A gate that
+doesn't answer within five seconds counts as no.
+
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats
 needs no read per chat. A chat holds at most 100, and 64 KB of them. Linking is
@@ -1360,16 +1370,23 @@ For a shell the command has to run, not stand in quotes, a comment or a heredoc,
 and the address has a line of its own. A pull request that was there before
 is left out: one the command names too, one `gh` says already exists, or one
 that a command such as `gh pr view` may have shown after the create command
-failed (`create; view`, but not `create && view`). One case is not told apart:
-the create command failed for another reason than that one exists, and something
-else in the same script printed one pull request's address on a line of its own,
-such as `cat body.md; gh pr create --body-file body.md`. That one is linked. With
-more addresses than create commands, or a command beside it that lists pull
-requests, none is linked. Neither is one a script or an alias opened, one whose
-address went to a file or a variable, or one opened by a command inside double
-quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see
+failed (`create; view`, but not `create && view`). When the script ended with an
+error that may be the create command's own, nothing is linked either: that
+command was the last, as in `cat body.md; gh pr create --body-file body.md`, the
+script stops at errors (`set -e`), or it was killed. `git push && gh pr create
+&& gh pr checks` is linked all the same, since nothing in it would have printed
+an address had the create command failed. One case is not told apart: the create
+command failed for another reason than that one exists, the script went on, and
+something else in it printed one pull request's address on a line of its own,
+such as `cat body.md; gh pr create --body-file body.md; git status`. That one is
+linked. With more addresses than create commands, or a command beside it that
+lists pull requests, none is linked. Neither is one a script or an alias opened,
+one whose address went to a file or a variable, or one opened by a command
+inside double quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see
 [NOTICE](NOTICE)). It reads the results in the transcript, so no call or turn
-waits for it. `harness::context-items` calls the same ones `created`.
+waits for it. When a link can't be made, say because the chat has as many as it
+may, the harness's log warns of it once an hour for each chat.
+`harness::context-items` calls the same ones `created`.
 
 **The branch's own.** When a turn begins and after it, the harness reads which
 branch is checked out in the session's folder and where it is pushed, with `git`

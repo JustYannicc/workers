@@ -11,15 +11,17 @@
 //! [`created_in`] is the one rule: `harness::context-items` asks it too.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 use super::item::LinkedItem;
-use super::{change, refresh, shell};
+use super::{change, ended, refresh, shell};
 use crate::clients::session::SessionClient;
 use crate::deps::Deps;
+use crate::description::one_line;
 use crate::error::HarnessError;
 use crate::observed::Delivered;
 use crate::types::message::AgentMessage;
@@ -133,9 +135,16 @@ pub(crate) fn created_in(result: &Value, command: Option<&str>) -> Vec<LinkedIte
     }
 }
 
-/// What `command` opened, by its two streams.
-fn printed(command: &str, streams: &Value) -> Vec<LinkedItem> {
-    let of = |stream: &str| streams[stream].as_str().unwrap_or_default();
+/// What `command` opened, by its two streams and the code it ended with: none
+/// when it was killed.
+fn printed(command: &str, ended: &Value) -> Vec<LinkedItem> {
+    let code = ended.get("exit_code");
+    let killed = code.is_some_and(Value::is_null);
+    let failed = killed || code.and_then(Value::as_i64).is_some_and(|code| code != 0);
+    if failed && ended::may_have_failed(command, killed) {
+        return Vec::new();
+    }
+    let of = |stream: &str| ended[stream].as_str().unwrap_or_default();
     shell::created_by(command, of("stdout"), of("stderr"))
 }
 
@@ -175,9 +184,41 @@ fn text_of(result: &Value) -> String {
 
 // ── the event ──
 
+/// [`link_created`]. When it can't, the log says so, once an hour for each
+/// chat: nobody else would.
+pub(super) async fn on_result(deps: &Deps, event: &Value) {
+    let Err(error) = link_created(deps, event).await else {
+        return;
+    };
+    let chat = event["session_id"].as_str().unwrap_or_default();
+    let known = CREATE_FUNCTIONS.iter().map(|(id, _)| *id);
+    let mut known = known.chain(SHELL_FUNCTIONS);
+    let function_id = known.find(|id| event["message"]["function_id"] == *id);
+    let function_id = function_id.unwrap_or_default();
+    let (key, now) = (failures(chat), Instant::now());
+    deps.linked_readings.begin(&key, now, Duration::ZERO);
+    if deps.linked_readings.tells(&key, now) {
+        // What another worker says of an error may hold what it was given.
+        let why = match &error {
+            HarnessError::InvalidRequest(why) => one_line(why, 300),
+            other => other.code().to_string(),
+        };
+        tracing::warn!(session_id = %chat, %function_id, %why, "{NOT_LINKED}");
+    } else {
+        tracing::debug!(session_id = %chat, %function_id, code = error.code(), "{NOT_LINKED}");
+    }
+}
+
+/// Where [`super::refresh::Readings`] remember what was told of a chat.
+fn failures(chat: &str) -> String {
+    format!("linked-items-created:{chat}")
+}
+
+const NOT_LINKED: &str = "could not link the pull request that a call opened to its chat";
+
 /// Link what the call of this function result opened to its chat. `event` is
 /// what `session::on-message-added` tells.
-pub(super) async fn on_result(deps: &Deps, event: &Value) -> Result<(), HarnessError> {
+async fn link_created(deps: &Deps, event: &Value) -> Result<(), HarnessError> {
     let result = &event["message"];
     let Some(session_id) = event["session_id"].as_str() else {
         return Ok(());
@@ -276,10 +317,8 @@ pub fn register(deps: &Arc<Deps>) {
                 // Only the engine's delivery: a call could claim any result.
                 let activation = iii_sdk::current_invocation()
                     .is_some_and(|invocation| invocation.activation.is_some());
-                if let Some(event) = delivered.output.filter(|_| activation)
-                    && let Err(error) = on_result(&deps, &event).await
-                {
-                    tracing::debug!(%error, "could not link what a call created");
+                if let Some(event) = delivered.output.filter(|_| activation) {
+                    on_result(&deps, &event).await;
                 }
                 Ok::<_, Error>(json!({ "ok": activation }))
             }

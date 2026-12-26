@@ -19,7 +19,7 @@ use regex::Regex;
 
 use super::item::{LinkItemInput, LinkSource, LinkedItem, PULL_REQUEST};
 
-fn regex(pattern: &str) -> Regex {
+pub(super) fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
@@ -38,7 +38,7 @@ static RUNS_CREATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A create command that ends well only when it opened something, at the start
 /// of a command: `echo $(gh pr create)` ends well in any case.
-static STARTS_CREATE: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static STARTS_CREATE: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"^\s*(?:(?:\w+=\S*|env|time|nohup|timeout\s+\S+)[^\S\n]+)*(?:\w+=\$\()?\s*",
         r"(?:\S*/)?(?:gh\s+pr|glab\s+mr)\s+(?:create|new)\b",
@@ -62,7 +62,7 @@ static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static REPEATS: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:for|while|until|xargs|watch)\b"));
 /// `&` by itself, not the one of `&&`, `2>&1` or `&>log`.
-static BACKGROUND: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:^|[^>&])&(?:[^>&]|$)"));
+pub(super) static BACKGROUND: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:^|[^>&])&(?:[^>&]|$)"));
 /// Codex runs each command as `/bin/zsh -lc <script>`, quoting the script in
 /// pieces such as `"a "'`b`'" c"`.
 static SHELL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
@@ -188,7 +188,7 @@ fn may_show(code: &str) -> Option<usize> {
 }
 
 /// The service of each create command that `code` runs.
-fn creates_in(code: &str) -> Vec<&'static str> {
+pub(super) fn creates_in(code: &str) -> Vec<&'static str> {
     let mut found = RUNS_CREATE.captures_iter(code).peekable();
     let mut creates = Vec::new();
     while let Some(create) = found.next() {
@@ -234,7 +234,7 @@ fn numbers_in(text: &str) -> HashSet<&str> {
 }
 
 /// The script a command runs, unwrapped from `sh -lc`.
-fn script_of(command: &str) -> Cow<'_, str> {
+pub(super) fn script_of(command: &str) -> Cow<'_, str> {
     let Some(wrapped) = SHELL_WRAPPER
         .captures(command)
         .and_then(|found| found.get(1))
@@ -398,7 +398,7 @@ fn carried(script: &str) -> Vec<(Range<usize>, Carried)> {
 }
 
 /// The commands a script runs, without the text it carries.
-fn code_of(script: &str) -> String {
+pub(super) fn code_of(script: &str) -> String {
     let mut code = String::with_capacity(script.len());
     let mut at = 0;
     for (range, kind) in carried(script) {

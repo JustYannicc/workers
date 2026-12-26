@@ -10,6 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 mod branching;
 mod creating;
 mod refreshing;
+mod seeing;
 
 // ── addresses ──
 
@@ -349,6 +350,10 @@ struct Readers {
     calls: Vec<(String, Value)>,
     /// Happens to the sessions while the next call is out.
     meanwhile: Option<Meanwhile>,
+    /// The turn on record of each session.
+    turns: Sessions,
+    /// What the approval gate was asked. Its answer is one of `replies`.
+    gate: Vec<Value>,
 }
 
 enum Reply {
@@ -459,12 +464,24 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
-                    reader if reader.contains("::linked-items::") || reader == "shell::exec" => {
+                    "state::get" if data["scope"] == crate::state::TURN_SCOPE => {
+                        let turns = &asked.lock().unwrap().turns;
+                        let turn = turns.get(data["key"].as_str().unwrap());
+                        turn.cloned().unwrap_or_default()
+                    }
+                    reader
+                        if reader.contains("::linked-items::")
+                            || ["shell::exec", "approval::evaluate"].contains(&reader) =>
+                    {
                         // Of a command, by its first word: `shell::exec remote`.
                         let word = data["args"][0].as_str();
                         let reader = word.map_or(reader.into(), |word| format!("{reader} {word}"));
                         let mut readers = asked.lock().unwrap();
-                        readers.calls.push((reader.clone(), data.clone()));
+                        if reader == "approval::evaluate" {
+                            readers.gate.push(data.clone());
+                        } else {
+                            readers.calls.push((reader.clone(), data.clone()));
+                        }
                         if let Some(meanwhile) = readers.meanwhile.take() {
                             meanwhile(&mut store);
                         }
