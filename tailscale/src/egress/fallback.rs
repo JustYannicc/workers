@@ -93,7 +93,7 @@ pub async fn serve(
                 }
                 return;
             };
-            gate::forward(client, port, open).await;
+            gate::forward(client, kind, port, open).await;
         });
     }
 }
