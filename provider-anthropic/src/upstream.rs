@@ -84,18 +84,17 @@ async fn drain_blocks(
 }
 
 /// The error frame for a refused request. A usage limit is `rate_limited`
-/// and carries its details so the router does not retry it.
+/// and carries its details so the router does not retry it. A body that names
+/// another reason, an empty balance or a bad key, is none: waiting does not
+/// help there, however long the answer asks for it.
 fn failure_event(
     status: reqwest::StatusCode,
     details: Option<ErrorDetails>,
     text: String,
     model: &str,
 ) -> AssistantMessageEvent {
-    let kind = if details.is_some() {
-        ErrorKind::RateLimited
-    } else {
-        classify(Some(status.as_u16()), &text)
-    };
+    let kind = classify(Some(status.as_u16()), &text);
+    let details = details.filter(|_| kind == ErrorKind::RateLimited);
     let msg = if details.is_some() {
         usage_limit_message(&text)
     } else if text.is_empty() {
@@ -545,6 +544,35 @@ mod tests {
         assert!(details.usage_limit);
         let back_at = details.resets_at_ms.unwrap();
         assert!(back_at >= before + 3_600_000, "{back_at}");
+    }
+
+    #[test]
+    fn a_long_pause_makes_no_limit_of_another_reason() {
+        for (reason, kind) in [
+            ("rate_limit_error", ErrorKind::RateLimited),
+            ("billing_error", ErrorKind::Permanent),
+            ("invalid_request_error", ErrorKind::Permanent),
+            ("authentication_error", ErrorKind::AuthExpired),
+        ] {
+            let body = format!(r#"{{"error":{{"type":"{reason}","message":"x"}}}}"#);
+            let asked = Some(ErrorDetails::usage_limit(None, Some(1)));
+            let status = reqwest::StatusCode::TOO_MANY_REQUESTS;
+            let event = failure_event(status, asked, body, "m");
+            let error = the_error(std::slice::from_ref(&event));
+            assert_eq!(error.error_kind, Some(kind), "{reason}");
+            let is_limit = kind == ErrorKind::RateLimited;
+            assert_eq!(error.error_details.is_some(), is_limit, "{reason}");
+        }
+    }
+
+    /// The plan is used up at any speed, also when the answer names a pause.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_used_up_plan_with_a_long_pause_is_not_retried_at_standard_speed() {
+        let limit = USAGE_LIMIT.replace("connection:", "retry-after: 3600\r\nconnection:");
+        let (url, bodies) = stub_seq(vec![Box::leak(limit.into_boxed_str()), HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        assert!(the_error(&events).error_details.is_some());
+        assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -200,9 +200,11 @@ Any other model runs at standard speed with a warning.
   (see llm-router's README). On a fast-mode request it is not retried at
   standard speed either. A gateway that has no account left answers without
   those headers: a 429 whose `Retry-After` is two minutes or more is read as a
-  usage limit too. `Retry-After` counts before any other time: a gateway names
-  there when its first account is back. Any other 429 stays a plain, retried
-  `rate_limited`.
+  usage limit too, unless its body names another reason (an empty balance, a
+  bad key). On a fast-mode request that one is still retried at standard speed
+  first, because fast mode has a rate limit of its own. `Retry-After` counts
+  before any other time: a gateway names there when its first account is back.
+  Any other 429 stays a plain, retried `rate_limited`.
 - **Credentials:** resolved per request via `router::provider::resolve`
   (config slice → `ANTHROPIC_API_KEY` on the router → none). Both `api_key`
   (x-api-key) and `oauth` (Bearer) shapes work; v1 performs no OAuth refresh.

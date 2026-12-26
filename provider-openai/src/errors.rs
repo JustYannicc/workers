@@ -106,8 +106,11 @@ fn classify_openai_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
         "insufficient_quota" | "credit_balance_exhausted" => {
             return Some(ErrorKind::Permanent);
         }
-        // Nor what a workspace may spend.
-        "spend_limit_reached" => return Some(ErrorKind::Permanent),
+        // Nor what a workspace, an organization or a project may spend.
+        "spend_limit_reached"
+        | "organization_spend_limit_exceeded"
+        | "project_spend_limit_exceeded"
+        | "organization_usage_limit_exceeded" => return Some(ErrorKind::Permanent),
         "invalid_api_key" | "account_deactivated" => return Some(ErrorKind::AuthExpired),
         _ => {}
     }
@@ -237,6 +240,7 @@ mod tests {
         for body in [
             r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
             r#"{"error":{"type":"usage_limit_reached","code":"spend_limit_reached","resets_at":1788773623}}"#,
+            r#"{"error":{"code":"project_spend_limit_exceeded"}}"#,
         ] {
             assert_eq!(usage_limit_details(body, Some("3600"), 0), None, "{body}");
             assert_eq!(classify(Some(429), body), ErrorKind::Permanent, "{body}");
@@ -271,6 +275,9 @@ mod tests {
         assert_eq!(until(cooldown, Some("120")), Some(121_000));
         assert_eq!(until("busy", Some("120")), Some(121_000));
         assert_eq!(until("busy", Some("119")), None);
+        // The body names another reason.
+        let broken = r#"{"error":{"type":"server_error","message":"x"}}"#;
+        assert_eq!(until(broken, Some("3600")), None);
         // Not the account's own reset, which is one of several.
         assert_eq!(until(USAGE_LIMIT_BODY, Some("30")), Some(31_000));
     }
