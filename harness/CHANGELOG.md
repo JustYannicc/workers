@@ -23,7 +23,9 @@
   `github::pr::create` and its like on other services, and from `gh pr create`
   or `glab mr create` in a shell, of iii's agents, their sub-agents and other
   harnesses. It has `source: "created"`; one that was unlinked stays unlinked,
-  and one that was only listed, viewed or mentioned is never linked.
+  and one that was only listed, viewed or mentioned is never linked. Nor is one
+  that a script printed whose own create command may have failed. A link that
+  can't be made is a warning in the log.
   `harness::context-items` calls the same ones `created`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the

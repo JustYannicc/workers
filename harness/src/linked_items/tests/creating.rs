@@ -291,6 +291,70 @@ fn a_huge_command_and_output_take_no_time() {
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
 
+/// The addresses a script printed are from something else when its create
+/// command failed. Its error says so when it can be that command's.
+#[test]
+fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_commands() {
+    let ended = |command: &str, exit_code: Value| {
+        let printed = "https://github.com/acme/shop/pull/482";
+        let details = json!({ "stdout": printed, "stderr": "", "exit_code": exit_code });
+        let result = result("shell::exec", details);
+        created_in(
+            &result,
+            command_of("shell::exec", &json!({ "command": command })).as_deref(),
+        )
+    };
+    // With a command after it that only runs when it ended well, and nothing
+    // before that prints an address, the printed one is its own.
+    let own = [
+        "gh pr create --fill && gh pr checks --watch",
+        "cd shop\ngit add -A && git commit -m x && git push -u origin x && \\\n  \
+         gh pr create --fill && gh pr checks --watch",
+    ];
+    // The script went on, so the error is a later command's.
+    let went_on = ["cat body.md; gh pr create -F body.md; gh pr checks"];
+    let its_error = [
+        // The last command, whose status is the script's.
+        "gh pr create --fill",
+        "cat body.md; gh pr create -F body.md",
+        "cat body.md\ngh pr create -F body.md\n# done\n",
+        "cat body.md && gh pr create -F body.md",
+        "bash -c 'cat body.md; gh pr create -F body.md'",
+        "cat body.md; URL=$(gh pr create -F body.md)",
+        "cat body.md; gh pr create -F body.md | tail -1",
+        "cat body.md; gh pr create -F body.md || echo no",
+        "cat body.md; gh pr create -F body.md &",
+        "cat body.md; gh pr create -F body.md & make",
+        // It or the one after it, and something else could print.
+        "cat body.md; gh pr create -F body.md && gh pr checks",
+        "cat body.md; gh pr create -F body.md &&\n  gh pr checks",
+        "gh pr create --fill | tail -1 && cat pr.txt",
+        // The script stops at errors, or says itself how it ends.
+        "set -e; cat body.md; gh pr create -F body.md; make",
+        "set -euo pipefail\ncat body.md\ngh pr create -F body.md\nmake",
+        "set -o errexit; cat body.md; gh pr create -F body.md; make",
+        "bash -euo pipefail -c 'cat body.md; gh pr create -F body.md; make'",
+        "cat body.md; gh pr create -F body.md || exit 1; make",
+        "cat body.md; gh pr create -F body.md; test $? = 0",
+        "cat body.md; gh pr create -F body.md; [ \"$?\" = 0 ]",
+        "cat body.md; gh pr create -F body.md &\nwait $!",
+        // Which command was the last can't be read from their order.
+        "cat body.md; if true; then gh pr create -F body.md; fi",
+        "cat body.md; (cd shop; gh pr create -F body.md)",
+        "cat body.md; { gh pr create -F body.md; }",
+    ];
+    let own = own.iter().map(|command| (command, true, true));
+    // Nobody knows how far a killed one came.
+    let went_on = went_on.iter().map(|command| (command, true, false));
+    let its_error = its_error.iter().map(|command| (command, false, false));
+    for (command, failed, killed) in own.chain(went_on).chain(its_error) {
+        let linked = |exit_code: Value| !ended(command, exit_code).is_empty();
+        assert!(linked(json!(0)), "{command}");
+        assert_eq!(linked(json!(1)), failed, "{command}");
+        assert_eq!(linked(Value::Null), killed, "killed: {command}");
+    }
+}
+
 fn result(function_id: &str, details: Value) -> Value {
     json!({ "role": "function_result", "function_call_id": "c1", "function_id": function_id,
             "content": [{ "type": "text", "text": details.to_string() }], "details": details,
@@ -363,6 +427,11 @@ fn a_result_says_what_its_call_opened() {
     let job = |status: &str| {
         json!({ "job": { "argv": ["bash", "-c", "gh pr create --fill"], "status": status,
                          "stdout": format!("{ONE}\n") } })
+    };
+    let ended_job = |exit_code: u8| {
+        let mut job = job("finished");
+        job["job"]["exit_code"] = json!(exit_code);
+        job
     };
     let gitea = "https://code.example.com/acme/shop/pulls/1";
     for (result, command, created) in [
@@ -439,6 +508,8 @@ fn a_result_says_what_its_call_opened() {
         ),
         (result("shell::status", job("finished")), None, true),
         (result("shell::status", job("running")), None, false),
+        (result("shell::status", ended_job(0)), None, true),
+        (result("shell::status", ended_job(1)), None, false),
         (
             said("agent::execute", &format!("```console\n{ONE}\n```")),
             gh,
@@ -493,7 +564,7 @@ impl Fixture {
     async fn ends(&self, session: &str, result: &Value) {
         let event = json!({ "session_id": session, "entry_id": "result", "parent_id": "note",
                             "message": result });
-        on_result(&self.deps, &event).await.unwrap();
+        on_result(&self.deps, &event).await;
     }
 
     fn sources(&self) -> Vec<(String, LinkSource)> {
@@ -565,4 +636,49 @@ async fn a_call_that_opened_nothing_links_nothing() {
         fixture.ends("s", &result).await;
     }
     assert!(fixture.sources().is_empty());
+}
+
+/// What the log says while `call` runs on this thread.
+async fn logged(call: impl Future<Output = ()>) -> String {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let sink = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || sink.clone())
+        .finish();
+    let _here = tracing::subscriber::set_default(subscriber);
+    call.await;
+    let bytes = log.0.lock().unwrap().clone();
+    String::from_utf8(bytes).unwrap()
+}
+
+#[tokio::test]
+async fn a_link_that_can_not_be_made_is_told_once_an_hour_for_each_chat() {
+    let fixture = chats(&[]).await;
+    let full: Vec<LinkedItem> = (100..200).map(|n| pr(n, LinkSource::Manual)).collect();
+    fixture.sessions.lock().unwrap().get_mut("s").unwrap()["metadata"] =
+        json!({ LINKED_ITEMS_KEY: full });
+    let created = result("github::pr::create", json!({ "output": ONE }));
+    let first = logged(fixture.ends("s", &created)).await;
+    assert_eq!(first.matches("WARN").count(), 1, "{first}");
+    for part in ["session_id=s ", "github::pr::create", "at most 100 items"] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(!first.contains(ONE), "{first}");
+    assert_eq!(logged(fixture.ends("s", &created)).await, "");
+    // Another chat has its own.
+    let other = logged(fixture.ends("gone", &created)).await;
+    assert!(other.contains("session_id=gone "), "{other}");
 }

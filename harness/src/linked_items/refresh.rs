@@ -67,7 +67,7 @@ impl Readings {
     /// Begin the reading `key` that was asked for at `asked`. False when one
     /// that began after that has it already, or one began less than `fresh`
     /// before.
-    fn begin(&self, key: &str, asked: Instant, fresh: Duration) -> bool {
+    pub(super) fn begin(&self, key: &str, asked: Instant, fresh: Duration) -> bool {
         let mut last = self.lock();
         // Older ones say nothing any more: the map holds the last hour's.
         last.retain(|_, one| asked.saturating_duration_since(one.begun) < FINISHED_FOR);

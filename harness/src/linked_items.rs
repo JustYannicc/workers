@@ -16,6 +16,7 @@
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
 pub mod created;
+mod ended;
 mod item;
 mod recognise;
 pub mod refresh;
