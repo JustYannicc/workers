@@ -4,7 +4,9 @@
 //!
 //! A server belongs to the chat it was started from. It says so itself, with a
 //! variable everything it was started by has handed down ([`rows`]). Anybody
-//! can write any chat into a variable, so this is for showing.
+//! can write any chat into a variable, but only for their own program and what
+//! it starts. So a wrong one lets that chat's agent stop this program, and
+//! nothing else.
 //!
 //! Stopping has two doors, so that what a caller may do never depends on its
 //! arguments: `stop` is the person's click and reaches every server that can be
