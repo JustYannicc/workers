@@ -1,7 +1,7 @@
 use super::*;
 use crate::ask::automatic_model;
 use crate::fake_router::Fake;
-use crate::router::FUNCTIONS_ID;
+use crate::router::{FUNCTIONS_ID, MODELS_ID, PROVIDERS_ID};
 
 fn row(function: &str, worker: &str, kind: Value) -> Value {
     json!({ "function_id": function, "worker_name": worker, "metadata": { "writing_kind": kind } })
@@ -199,8 +199,11 @@ async fn the_automatic_model_is_the_first_one_the_router_has() {
     let order = ["claude-haiku-5-5", "gpt-6-luna"].map(String::from);
     let model = automatic_model(&router, &order).await;
     assert_eq!(model.as_deref(), Some("claude::claude-haiku-5-5"));
-    // These providers name no default model, so nothing is left to take.
     assert_eq!(automatic_model(&router, &["none".into()]).await, None);
-    router.lists = false;
+    // As when it writes: a provider's default needs no list of models.
+    router.down = vec![MODELS_ID];
+    let model = automatic_model(&router, &["default".into()]).await;
+    assert_eq!(model.as_deref(), Some("claude::claude-haiku-5-5"));
+    router.down = vec![PROVIDERS_ID, MODELS_ID];
     assert_eq!(automatic_model(&router, &order).await, None);
 }
