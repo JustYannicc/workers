@@ -152,7 +152,17 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
     if value.is_null() {
         return Err("Voice deployment is empty after registration".into());
     }
-    WorkerConfig::from_json(&value)
+    let mut cfg = WorkerConfig::from_json(&value)?;
+    // Who summarizes is shown to whoever asks for the choices, and what it is
+    // asked goes to a model: neither may hold a variable of the engine. Voice
+    // never saves one there, and somebody else may have.
+    let summary = &mut cfg.tts.summary;
+    if !summary.model.is_empty() || !summary.instructions.is_empty() {
+        // As they are written, and not only looked at there: the settings may
+        // have changed since they were read above.
+        summary.as_written(&stored(iii).await?, "${");
+    }
+    Ok(cfg)
 }
 
 /// Require the assigned Voice entry and propagate missing or unreachable configuration.

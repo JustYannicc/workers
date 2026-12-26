@@ -13,6 +13,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - A surface streams microphone audio and wants live text: `voice::dictation::*`.
 - A reply should be spoken: `voice::speak`.
 - An app wants a person and an agent to talk in a side chat: `voice::call::*`. It is for apps with a microphone and a speaker, not for agents.
+- An app wants a real-time talk about a Claude Code conversation, in the side chat that consults it: `voice::talk::*`. A service charges for it by the minute, and only the person starts one.
 
 ## Boundaries
 
@@ -42,12 +43,13 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone. `cleanup_problem` says what a person can do when it was not tidied.
 - `voice::dictation::list` — open sessions.
 - `voice::call::start` / `push` / `cut` / `stop` — speak to a harness side chat and hear replies as they are written. Pass the `call_token` from `start` to the others. Calls end after two silent minutes (five pending a tap), 15 seconds without audio, or an hour. `stop` transcribes the last words. Use `discard: true` to drop them without sending their audio.
-- `voice::speak` returns audio and, when known, `duration_secs`. Pass `language` and optionally `preset`, or `voice` to bypass presets. Router voices and presets accept `speed` and `words: true` for timings where available. A preset can send text to a provider even with a local default. Use `local_only` to prevent this.
+- `voice::speak` returns audio and, when known, `duration_secs`. Pass the text's `language` (`pt`) in every call: it picks the preset, or without one the country of `accents`. Optionally pass `preset`, or `voice` to bypass presets. Router voices and presets accept `speed` and `words: true` for timings where available. A preset can send text to a provider even with a local default. Use `local_only` to prevent this.
 - Agent access to speech settings and presets requires approval by default. Keep credentials in the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
+- `voice::speech::summarize` — a whole message as a person would tell it, by the chat model the person chose (`tts.summary`, off by default). `text` in the answer is always what to read; with `summarized: false`, `why` says what happened. `agreed` is needed for a model outside the engine, and is the person's yes: without it the answer is `not_agreed` and nothing is sent. It sends the message to that model's provider: do not call it by yourself.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
-- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first. With `download: true` give `size` too: the refusal without a download says it.
+- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first. With `for: reading` it also takes `accents` (`["pt-BR"]`, the country to read each language with) and `summary` (`on`, `model` as `provider::model`, `instructions`), with or without `option`. With `download: true` give `size` too: the refusal without a download says it.
 - `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so it is for them to press: send the person to Voice's setup. Called by an agent it is refused, or waits for their yes.
 - `voice::choices::cancel` / `voice::choices::remove` — stop a download or preview removal. `apply: true` clears defaults. Check language overrides and presets first.
 - `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account: leave it to them, as with `check`.
