@@ -217,7 +217,11 @@ describe('Settings › Notifications', () => {
 
   it('N22, N28: the two switches, idle while everything is off', async () => {
     await mount()
-    await act(async () => toggle('Show chat names in notices')?.click())
+    const names = () => toggle('Show chat names in system notifications')
+    // With sounds alone there is nothing to show a name in.
+    expect(names()?.hasAttribute('data-disabled')).toBe(true)
+    await act(async () => updateNoticeSettings({ mode: 'notifications' }))
+    await act(async () => names()?.click())
     await act(async () => toggle('Only when a chat needs me')?.click())
     expect(getNoticeSettings()).toMatchObject({
       showNames: true,

@@ -144,8 +144,11 @@ export class NoticeDesk {
       if (had && had.revision < revision) this.drop(id)
       return
     }
-    if (had?.revision !== revision) this.put(notice)
-    else this.askedAgain(notice)
+    if (!had || notice.news > had.revision) this.put(notice)
+    else {
+      if (had.revision < revision) this.reword(notice)
+      this.askedAgain(notice)
+    }
     void this.show(notice)
     if (rings) void this.ring(notice)
   }
@@ -165,6 +168,7 @@ export class NoticeDesk {
       else if (now.revision <= notice.revision) continue
       // A bundle also gets a new revision when one of its chats was seen.
       else if (now.kind === 'done') this.reword(now, true)
+      else if (now.news <= notice.revision) this.reword(now)
       else this.catchUp(now)
     }
     if (!first) return

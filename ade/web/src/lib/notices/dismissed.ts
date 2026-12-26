@@ -86,8 +86,10 @@ export class RememberedNotices {
     this.own.add(notice)
   }
 
-  has(notice: NoticeRef): boolean {
-    return this.own.has(notice) || this.stored().has(notice)
+  /** Whether it was so for what is new in it, whatever its words are by now. */
+  has({ id, news }: Pick<Notice, 'id' | 'news'>): boolean {
+    const what = { id, revision: news }
+    return this.own.has(what) || this.stored().has(what)
   }
 
   private stored(): SettledNotices {

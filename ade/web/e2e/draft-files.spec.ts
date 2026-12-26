@@ -116,3 +116,60 @@ test('a file removed and brought back by an undo is stored again, also over a re
 
   expectPassingResult(await stack.finish())
 })
+
+test('a file that can not be stored again says so at its chip, and takes no words with it', async ({
+  page,
+  stack,
+}) => {
+  const before = await withFile(page, stack)
+
+  // The page loads the draft again, and never gets the bytes of its file.
+  let dropped = 0
+  await page.routeWebSocket('**/ws', (socket) => {
+    const server = socket.connectToServer()
+    server.onMessage((message) => {
+      if (typeof message === 'string') {
+        const response = JSON.parse(message)
+        if (
+          response.type === 'invocationresult' &&
+          response.function_id === 'session::get-attachment'
+        ) {
+          dropped += 1
+          return
+        }
+      }
+      socket.send(message)
+    })
+  })
+  await page.reload()
+  await openSession(page, stack)
+  await expect(chip(page, 'numbers.csv')).toBeVisible()
+  await expect.poll(() => dropped).toBeGreaterThan(0)
+  const lost = page.locator('[data-not-in-draft]')
+  await expect(lost).toHaveCount(0)
+
+  expect(
+    await stack.invoke('session::delete-attachment', {
+      session_id: stack.ready.session.id,
+      attachment_id: before,
+    }),
+  ).toMatchObject({ deleted: true })
+  // Not a click: the middle of the composer can be the chip's remove button.
+  await page.getByLabel('message composer').focus()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' and the letters')
+  await attach(page, 'letters.csv')
+
+  await expect(lost).toHaveCount(1)
+  await expect(lost).toContainText('numbers.csv')
+  await expect(lost).toContainText('attach it again')
+  await expect.poll(() => namesOf(stack)).toEqual(['letters.csv'])
+  expect((await draftOf(stack)).words).toBe('See the numbers and the letters')
+
+  // Removed, it is no longer in the way of anything.
+  await chip(page, 'numbers.csv').click()
+  await expect(lost).toHaveCount(0)
+  await expect(chip(page, 'letters.csv')).toBeVisible()
+
+  expectPassingResult(await stack.finish())
+})

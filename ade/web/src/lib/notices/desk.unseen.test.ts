@@ -257,7 +257,7 @@ describe('the system notice', () => {
       change({ ...four, revision: four.revision + 5 - chats.length, chats })
       await wait(0)
     }
-    expect(systemTitles()).toEqual(['2 chats are done'])
+    expect(systemTitles()).toEqual(['2 chats completed'])
     expect(FakeNotification.banners).toBe(1)
   })
 

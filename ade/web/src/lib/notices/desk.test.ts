@@ -143,7 +143,7 @@ describe('replaced, taken back, repeated', () => {
     await wait(0)
     show(notice({ kind: 'limit' }))
     await wait(0)
-    expect(systemTitles()).toEqual(['A chat has reached its limit'])
+    expect(systemTitles()).toEqual(['Usage limit reached'])
   })
 
   it('N16: an older one that comes late changes nothing', async () => {
@@ -186,7 +186,7 @@ describe('replaced, taken back, repeated', () => {
     await wait(0)
     change({ ...three, revision: three.revision + 1, chats: ['a', 'b'] })
     await wait(0)
-    expect(systemTitles()).toEqual(['2 chats are done'])
+    expect(systemTitles()).toEqual(['2 chats completed'])
     expect(sounds(window)).toHaveLength(1)
   })
 

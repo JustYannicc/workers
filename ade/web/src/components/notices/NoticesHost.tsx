@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { ToastProvider, toastManager } from '@/components/ui/Toast'
+import { toastManager } from '@/components/ui/Toast'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import type { ChatWindows } from '@/lib/chat-windows'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { getIiiClient } from '@/lib/iii-client'
 import { type Notice, noticesHarness } from '@/lib/notices/harness'
-import { getNoticeSettings, useNoticeSettings } from '@/lib/notices/settings'
+import { getNoticeSettings } from '@/lib/notices/settings'
 import { type Notices, pageNotices, startNotices } from '@/lib/notices/start'
 import { noticeName } from '@/lib/notices/words'
 import { getSession } from '@/lib/sessions/api'
@@ -39,11 +39,10 @@ function NoticesOfThisWindow({
 }) {
   const { conversations, conversationRecords, openConversation } =
     useConversationsCtx()
-  const { showNames } = useNoticeSettings()
   const [notices, setNotices] = useState<Notices | null>(null)
 
   const listed = conversationRecords ?? conversations
-  const name = (notice: Notice) => noticeName(notice, showNames, listed)
+  const name = (notice: Notice) => noticeName(notice, listed)
 
   const openChat = (notice: Notice) => {
     if (covered) uncover()
@@ -86,13 +85,12 @@ function NoticesOfThisWindow({
           window,
           harness: noticesHarness(client),
           host: {
-            // The choice as it is now: it is asked before this draws again.
+            // For the system's notices. The choice as it is now: it is asked
+            // before this draws again.
             name: (notice) =>
-              noticeName(
-                notice,
-                getNoticeSettings().showNames,
-                latest.current.listed,
-              ),
+              getNoticeSettings().showNames
+                ? noticeName(notice, latest.current.listed)
+                : undefined,
             openChat: (notice) => latest.current.openChat(notice),
           },
           covered: () => latest.current.covered,
@@ -111,11 +109,7 @@ function NoticesOfThisWindow({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `covered` is read through `latest`; this says that it changed.
   useEffect(() => notices?.look(), [notices, covered])
 
-  return (
-    <ToastProvider>
-      {notices ? <NoticeToasts desk={notices.desk} name={name} /> : null}
-    </ToastProvider>
-  )
+  return notices ? <NoticeToasts desk={notices.desk} name={name} /> : null
 }
 
 function sayGone() {

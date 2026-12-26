@@ -2,6 +2,7 @@
 import { act, Profiler } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ToastProvider } from '@/components/ui/Toast'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ChatWindows } from '@/lib/chat-windows'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
@@ -73,11 +74,13 @@ async function mount({ covered = false } = {}) {
           commits += 1
         }}
       >
-        <NoticesHost
-          windows={windows as unknown as ChatWindows}
-          covered={covered}
-          uncover={uncover}
-        />
+        <ToastProvider>
+          <NoticesHost
+            windows={windows as unknown as ChatWindows}
+            covered={covered}
+            uncover={uncover}
+          />
+        </ToastProvider>
       </Profiler>,
     )
   })
@@ -97,6 +100,7 @@ const notice = (patch: Partial<Notice> = {}): Notice => {
     session_id: 'chat-a',
     kind: 'needs-you',
     revision,
+    news: patch.revision ?? revision,
     ...patch,
   }
 }
@@ -185,7 +189,7 @@ describe('NoticesHost', () => {
     await pass(120_000)
     expect(mocks.call).not.toHaveBeenCalled()
     expect(mocks.observed).toEqual([])
-    expect(region()).toBeNull()
+    expect(region()?.textContent ?? '').toBe('')
     expect(await bell()).toBe(true)
   })
 
@@ -206,12 +210,11 @@ describe('NoticesHost', () => {
     expect(await bell()).toBe(true)
   })
 
-  it('N21: the toast says what happened and not where, and confirms itself', async () => {
+  it('N21: the toast says what it wants and in which chat, and confirms itself', async () => {
     await mount()
-    const asked = notice()
+    const asked = notice({ asks: 'approval' })
     await show(asked)
-    expect(region()?.textContent).toContain('A chat needs you')
-    expect(region()?.textContent).not.toContain('Groceries')
+    expect(readable()).toEqual(['Approval neededGroceriesOpen chat'])
     expect(shownCalls()).toEqual([
       [
         'harness::notices::shown',
@@ -221,8 +224,21 @@ describe('NoticesHost', () => {
     ])
   })
 
-  it('N22: with names on it says which chat, from its own list', async () => {
-    updateNoticeSettings({ showNames: true })
+  it('N21: the approval is given and a question still waits: other words, no second notice', async () => {
+    await mount()
+    const asked = notice({ asks: 'approval' })
+    await show(asked)
+    await act(async () =>
+      mocks.handlers[0]({
+        op: 'show',
+        notice: { ...asked, asks: 'input', revision: asked.revision + 1 },
+      }),
+    )
+    expect(readable()).toEqual(['Input neededGroceriesOpen chat'])
+  })
+
+  it('N22: the name switch is for the system alone', async () => {
+    updateNoticeSettings({ showNames: false })
     await mount()
     await show(notice())
     expect(region()?.textContent).toContain('Groceries')
@@ -244,13 +260,12 @@ describe('NoticesHost', () => {
     await mount()
     await show(notice())
     await show(notice({ kind: 'failed' }))
-    expect(region()?.textContent).toContain('A chat failed')
+    expect(region()?.textContent).toContain('Chat failed')
     expect(region()?.textContent).not.toContain('A chat needs you')
     expect(shownCalls()).toHaveLength(2)
   })
 
   it('N16: the newer one of a chat comes in front of the others', async () => {
-    updateNoticeSettings({ showNames: true })
     await mount()
     await show(notice({ kind: 'failed' }))
     await show(notice({ id: 'n-b', session_id: 'chat-b' }))
@@ -272,7 +287,7 @@ describe('NoticesHost', () => {
       await vi.advanceTimersByTimeAsync(50)
     })
     await pass(1_000)
-    expect(readable()).toEqual(['A chat failedOpen chat'])
+    expect(readable()).toEqual(['Chat failedGroceriesOpen chat'])
     expect(confirmed()).toContain(`n-a:${next.revision}`)
   })
 
@@ -326,38 +341,27 @@ describe('NoticesHost', () => {
         notice: { ...three, revision: three.revision + 1, chats },
       })
     })
-    expect(region()?.textContent).toContain('2 chats are done')
+    expect(region()?.textContent).toContain('2 chats completed')
     expect(readable()).toEqual(['A chat needs youOpen chat'])
-  })
-
-  it('N22: names turned off: they go from what is up', async () => {
-    updateNoticeSettings({ showNames: true })
-    await mount()
-    await show(notice())
-    expect(region()?.textContent).toContain('Groceries')
-    await act(async () => updateNoticeSettings({ showNames: false }))
-    expect(region()?.textContent).not.toContain('Groceries')
-    expect(region()?.textContent).toContain('A chat needs you')
-    expect(confirmed()).toHaveLength(1)
   })
 
   it('N36: "done" goes by itself, what needs the person stays', async () => {
     await mount()
     await show(notice())
     await show(notice({ id: 'n-b', session_id: 'chat-b', kind: 'done' }))
-    expect(region()?.textContent).toContain('A chat is done')
+    expect(region()?.textContent).toContain('Chat completed')
     mocks.call.mockResolvedValue({
       open: [{ ...notice(), revision: revision - 2_000 }],
     })
     await pass(DONE_TOAST_MS + 1_000)
-    expect(region()?.textContent).not.toContain('A chat is done')
+    expect(region()?.textContent).not.toContain('Chat completed')
     expect(region()?.textContent).toContain('A chat needs you')
   })
 
   it('N15: four chats are one line, with nothing to open', async () => {
     await mount()
     await show(notice({ kind: 'done', chats: ['a', 'b', 'c', 'd'] }))
-    expect(region()?.textContent).toContain('4 chats are done')
+    expect(region()?.textContent).toContain('4 chats completed')
     expect(button('Open chat')).toBeUndefined()
   })
 

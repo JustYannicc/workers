@@ -124,7 +124,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/Toast.tsx': {
     max: 1,
     reason:
-      'phone chrome: notices lie below the two bars, which are 56px each on phones, 48px and 44px on desktop',
+      'phone chrome: messages lie below the two bars, which are 56px each on phones, 48px and 44px on desktop',
   },
   'components/workspace/TabStrip.tsx': { max: 7, reason: TOUCH },
   'components/workspace/WorkspaceHeader.tsx': {

@@ -4,8 +4,7 @@
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: which ones are up is decided in `lib/notices`, this only
- * draws them; the words say no more than what happened, and the chat's name
- * where the person asked for it.
+ * draws them.
  */
 import {
   CircleAlert,

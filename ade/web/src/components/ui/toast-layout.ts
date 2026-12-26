@@ -2,8 +2,32 @@
  * From T3 Code (apps/web/src/components/ui/toast.logic.ts at 72387102edd).
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: only the layout of the stack is taken over.
+ * Changed for iii: nothing about toasts that belong to a thread.
  */
+
+/**
+ * An update by the same id keeps what it doesn't name, so one without a
+ * button says so: `actionProps: { children: '' }`.
+ */
+export function hasVisibleToastAction(actionProps: unknown): boolean {
+  if (actionProps == null || typeof actionProps !== 'object') return false
+  if (!('children' in actionProps)) return false
+  const children = actionProps.children
+  return children != null && children !== false && children !== ''
+}
+
+const LONG_ERROR_TOAST_DESCRIPTION_MIN_CHARS = 180
+
+export function isLongErrorToastDescription(
+  type: unknown,
+  description: unknown,
+): boolean {
+  return (
+    type === 'error' &&
+    typeof description === 'string' &&
+    description.length >= LONG_ERROR_TOAST_DESCRIPTION_MIN_CHARS
+  )
+}
 
 export function shouldHideCollapsedToastContent(
   visibleToastIndex: number,

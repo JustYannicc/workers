@@ -138,14 +138,14 @@ export function NotificationSettings() {
       />
       <SettingsRow
         id={GENERAL_ANCHOR.noticesNames}
-        label="Show chat names in notices"
-        description="Off, a notice says what happened, not in which chat."
+        label="Show chat names in system notifications"
+        description="A locked screen shows them too. Inside the ADE a notification says which chat either way."
         layout="inline"
         control={
           <Switch
-            aria-label="Show chat names in notices"
+            aria-label="Show chat names in system notifications"
             checked={showNames}
-            disabled={mode === 'off'}
+            disabled={!hasDesktopNotifications(mode)}
             onCheckedChange={(checked) =>
               updateNoticeSettings({ showNames: checked })
             }

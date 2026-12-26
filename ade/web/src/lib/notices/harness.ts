@@ -22,8 +22,12 @@ export interface Notice {
   /** The main chat, also when it was one of its sub-agents. */
   session_id: string
   kind: NoticeKind
+  /** What it needs the person for. Absent: the harness doesn't say. */
+  asks?: 'approval' | 'input'
   /** Only ever compared: it rises, by any amount. */
   revision: number
+  /** The revision that was news. Those after it only say it in other words. */
+  news: number
   /** The chats of one notice for several that are done. */
   chats?: string[]
 }
@@ -78,7 +82,7 @@ const record = (value: unknown): Raw =>
 
 /** `null` for one this console doesn't know how to show. */
 export function parseNotice(value: unknown): Notice | null {
-  const { id, session_id, kind, revision, chats } = record(value)
+  const { id, session_id, kind, asks, revision, news, chats } = record(value)
   const known = KINDS.find((name) => name === kind)
   if (
     typeof id !== 'string' ||
@@ -94,7 +98,9 @@ export function parseNotice(value: unknown): Notice | null {
     id,
     session_id,
     kind: known,
+    ...(asks === 'approval' || asks === 'input' ? { asks } : {}),
     revision,
+    news: typeof news === 'number' ? Math.min(news, revision) : revision,
     ...(ids.length > 1 ? { chats: ids } : {}),
   }
 }

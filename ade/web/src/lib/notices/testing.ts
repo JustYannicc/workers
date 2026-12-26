@@ -313,6 +313,7 @@ export function notice(patch: Partial<Notice> = {}): Notice {
     session_id: 'chat-a',
     kind: 'needs-you',
     revision,
+    news: patch.revision ?? revision,
     ...patch,
   }
 }

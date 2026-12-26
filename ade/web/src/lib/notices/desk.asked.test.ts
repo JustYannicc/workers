@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   behind,
   both,
+  change,
   closeBrowser,
   emit,
   FakeNotification,
@@ -151,5 +152,58 @@ describe('N18: asked again for the same revision', () => {
     })
     await wait(0)
     expect(sounds(window)).toEqual(['completed', 'failed'])
+  })
+})
+
+describe('N18: the approval is given, a question still waits: other words, no news', () => {
+  const asked = () => notice({ asks: 'approval' })
+  const reworded = (was: ReturnType<typeof asked>) => ({
+    ...was,
+    asks: 'input' as const,
+    revision: was.revision + 1,
+  })
+
+  it('closed by the person, it stays closed, also after a reload', async () => {
+    const window = await inFront()
+    const was = asked()
+    show(was)
+    window.notices.desk.dismiss(was)
+    change(reworded(was))
+    harness.open = [reworded(was)]
+    window.reload()
+    await wait(START_MS)
+    expect(window.toasts()).toEqual([])
+    // The next thing that waits is news again.
+    const next = notice({ asks: 'input', revision: was.revision + 2 })
+    show(next)
+    expect(window.toasts()).toEqual([next])
+  })
+
+  it('learned only on a reconnect, it changes in its place', async () => {
+    const window = await inFront()
+    const was = asked()
+    show(was)
+    const [{ key }] = window.notices.desk.toasts()
+    window.connection('reconnecting')
+    harness.open = [reworded(was)]
+    window.connection('connected')
+    await wait(START_MS)
+    expect(window.notices.desk.toasts()).toEqual([
+      { key, notice: reworded(was) },
+    ])
+    expect(sounds(window)).toHaveLength(1)
+  })
+
+  it('asked to ring once more for it, it only confirms', async () => {
+    const window = await inFront()
+    const was = asked()
+    show(was)
+    await wait(1_000)
+    show(reworded(was))
+    window.toasts()
+    await wait(1_000)
+    expect(sounds(window)).toHaveLength(1)
+    expect(window.toasts()).toEqual([reworded(was)])
+    expect(harness.shown.at(-1)).toBe(`n-a:${was.revision + 1}`)
   })
 })

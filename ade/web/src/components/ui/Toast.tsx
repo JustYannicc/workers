@@ -1,33 +1,38 @@
 /**
- * From T3 Code (apps/web/src/components/ui/toast.tsx at 72387102edd).
+ * The console's messages in the corner. From T3 Code
+ * (apps/web/src/components/ui/toast.tsx at 72387102edd).
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: the console's buttons, icons and colours; one stack at the
- * top right; no expandable text, copy button, second action, toasts tied to a
- * thread or toasts at an element; a toast says whether it can be read.
+ * top right; a toast says whether it can be read; an update starts its time
+ * again, also when it takes away the button that was just pressed. Left out: toasts tied to a thread and toasts at an element. What is
+ * in a toast is in `toast-body.tsx`.
+ *
+ *   const id = toastManager.add(stackedToast({ type: 'loading', title, timeout: 0 }))
+ *   toastManager.update(id, stackedToast({ type: 'success', title }))
+ *   toastManager.close(id)
+ *
+ * `update` leaves one alone that was closed; `add` with the same `id` brings
+ * it back.
  */
 import { Toast } from '@base-ui/react/toast'
 import { X } from '@iii-workers/icons'
 import {
   type CSSProperties,
-  type ReactNode,
+  type RefObject,
   useEffect,
   useEffectEvent,
+  useRef,
 } from 'react'
-import { Button, buttonVariants } from '@/components/shadcn/button'
+import { Button } from '@/components/shadcn/button'
+import { cn } from '@/lib/utils'
+import { ToastBodyContent, type ToastData } from './toast-body'
 import {
   buildVisibleToastLayout,
   shouldHideCollapsedToastContent,
-} from '@/components/ui/toast-layout'
-import { cn } from '@/lib/utils'
+} from './toast-layout'
 
-export interface ToastData {
-  leadingIcon?: ReactNode
-  /** Closes by itself after this long in front of the person. */
-  dismissAfterVisibleMs?: number
-  /** Whether it lies in front, or behind another one. */
-  onReadable?: (readable: boolean) => void
-}
+export { stackedToast } from './toast-helpers'
 
 type ToastManager = ReturnType<typeof Toast.createToastManager<ToastData>>
 type ToastManagerListener = Parameters<ToastManager[' subscribe']>[0]
@@ -62,13 +67,16 @@ export const toastManager = createBufferedToastManager()
 function ToastVisibleAutoDismiss({
   toastId,
   dismissAfterVisibleMs,
+  held,
 }: {
   toastId: string
   dismissAfterVisibleMs: number | undefined
+  /** The pointer or the focus is on the messages: its time starts after that. */
+  held: boolean
 }) {
   // It pauses on visibilitychange, focus and blur: only visible time counts.
   useEffect(() => {
-    if (!dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return
+    if (held || !dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return
     let remainingMs = dismissAfterVisibleMs
     let startedAtMs: number | null = null
     let timeoutId: number | undefined
@@ -102,7 +110,7 @@ function ToastVisibleAutoDismiss({
       window.removeEventListener('blur', syncTimer)
       pause()
     }
-  }, [dismissAfterVisibleMs, toastId])
+  }, [held, dismissAfterVisibleMs, toastId])
 
   return null
 }
@@ -137,6 +145,51 @@ const consumeToastEscape: NonNullable<Toast.Root.Props['onKeyDown']> = (
   event.nativeEvent.stopPropagation()
 }
 
+/**
+ * An update can take away the button the pointer or the focus is on. The
+ * browser reports no leaving of an element that is gone, so Base UI would hold
+ * the stack open, and its time, for good. This says it in the browser's place.
+ */
+function useLeaveOfGoneButtons(
+  viewport: RefObject<HTMLElement | null>,
+  toasts: readonly unknown[],
+) {
+  const touched = useRef(false)
+  const pointerLeft = useEffectEvent((to: EventTarget | null) => {
+    viewport.current?.dispatchEvent(
+      new MouseEvent('mouseout', { bubbles: true, relatedTarget: to }),
+    )
+  })
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: looks after every change of a toast.
+  useEffect(() => {
+    if (!viewport.current?.contains(document.activeElement))
+      viewport.current?.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true }),
+      )
+    // A tap counts as a pointer that came, and no finger ever says it left.
+    if (touched.current) pointerLeft(document.body)
+  }, [viewport, toasts])
+
+  useEffect(() => {
+    let inside = false
+    const down = ({ pointerType }: PointerEvent) => {
+      touched.current = pointerType === 'touch'
+    }
+    const over = ({ target }: MouseEvent) => {
+      const was = inside
+      inside = viewport.current?.contains(target as Node) ?? false
+      if (was && !inside) pointerLeft(target)
+    }
+    document.addEventListener('mouseover', over)
+    document.addEventListener('pointerdown', down, true)
+    return () => {
+      document.removeEventListener('mouseover', over)
+      document.removeEventListener('pointerdown', down, true)
+    }
+  }, [viewport])
+}
+
 export function ToastProvider({
   children,
   ...props
@@ -152,9 +205,12 @@ export function ToastProvider({
 function Toasts() {
   const { toasts } = Toast.useToastManager<ToastData>()
   const layout = buildVisibleToastLayout(toasts)
+  const viewport = useRef<HTMLDivElement>(null)
+  useLeaveOfGoneButtons(viewport, toasts)
   return (
     <Toast.Portal>
       <Toast.Viewport
+        ref={viewport}
         aria-label="Notifications"
         // viewport: phone chrome. Below the console's bar and the pane's: one that
         // waits for the person must not lie on their buttons.
@@ -203,31 +259,29 @@ function Toasts() {
             swipeDirection={['right', 'up']}
             toast={toast}
           >
-            {/* An update in place starts its time again. */}
-            <ToastVisibleAutoDismiss
-              key={`dismiss-${toast.updateKey}`}
-              dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
-              toastId={toast.id}
-            />
             <div className="absolute -top-1.5 -right-1.5 z-20">
-              <Toast.Close
+              <Button
                 aria-label="Dismiss notification"
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="outline"
-                    className="rounded-full"
-                  />
-                }
+                className="rounded-full bg-popover dark:bg-popover"
+                onClick={() => toastManager.close(toast.id)}
+                size="icon-xs"
+                variant="outline"
               >
                 <X aria-hidden />
-              </Toast.Close>
+              </Button>
             </div>
             <Toast.Content
               data-toast-content=""
               render={(props, { expanded, behind }) => (
                 <div {...props}>
                   {props.children}
+                  {/* An update in place starts its time again. */}
+                  <ToastVisibleAutoDismiss
+                    key={`dismiss-${toast.updateKey}`}
+                    dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
+                    held={expanded}
+                    toastId={toast.id}
+                  />
                   {(expanded || !behind) &&
                   !toast.limited &&
                   toast.transitionStatus !== 'ending' ? (
@@ -239,7 +293,7 @@ function Toasts() {
                 </div>
               )}
               className={cn(
-                'pointer-events-auto flex min-h-0 items-center justify-between gap-1.5 overflow-y-visible py-3 pr-6 pl-3.5 text-sm transition-opacity duration-250 [overflow-x:clip] data-expanded:opacity-100',
+                'pointer-events-auto min-h-0 overflow-y-visible text-sm transition-opacity duration-250 [overflow-x:clip] data-expanded:opacity-100',
                 shouldHideCollapsedToastContent(
                   visibleIndex,
                   layout.items.length,
@@ -247,25 +301,7 @@ function Toasts() {
                   'not-data-expanded:pointer-events-none not-data-expanded:opacity-0',
               )}
             >
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5">
-                <div className="flex min-w-0 gap-2">
-                  {toast.data?.leadingIcon ? (
-                    <div className="flex h-lh w-4 shrink-0 items-center justify-center">
-                      {toast.data.leadingIcon}
-                    </div>
-                  ) : null}
-                  <Toast.Title className="min-w-0 font-medium wrap-break-word" />
-                </div>
-                {toast.description ? (
-                  <Toast.Description className="line-clamp-2 min-w-0 wrap-break-word text-muted-foreground" />
-                ) : null}
-              </div>
-              {/* An update leaves out what is undefined, so none is ''. */}
-              {toast.actionProps?.children ? (
-                <Toast.Action
-                  className={cn(buttonVariants({ size: 'xs' }), 'shrink-0')}
-                />
-              ) : null}
+              <ToastBodyContent toast={toast} />
             </Toast.Content>
           </Toast.Root>
         ))}

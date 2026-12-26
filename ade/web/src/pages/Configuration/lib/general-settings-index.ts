@@ -134,7 +134,7 @@ const NOTICE_FIELDS: SettingsSearchField[] = [
   },
   {
     key: 'notifications-names',
-    label: 'Show chat names in notices',
+    label: 'Show chat names in system notifications',
     trail: ['Notifications'],
     keywords: ['privacy', 'title', 'name', 'hide'],
     anchor: A.noticesNames,
