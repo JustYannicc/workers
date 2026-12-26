@@ -242,7 +242,17 @@ async fn a_side_chat_that_consults_its_conversation_is_not_forked() {
     let fake = Fake::with_codex(TurnStatus::Completed).await;
     fake.data.lock().unwrap().codex["capabilities"]["side_chats"] = json!(true);
     let side = fake.open().await.session_id;
-    let error = fake.fork(json!({ "session_id": side })).await.unwrap_err();
+    let fork = json!({ "session_id": side });
+    let error = fake.fork(fork.clone()).await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
+    // Nor when only its record still says what it is.
+    {
+        let mut data = fake.data.lock().unwrap();
+        let metadata = &mut data.sessions.get_mut(&side).unwrap()["metadata"];
+        let mark = metadata.as_object_mut().unwrap();
+        mark.remove(consult::SIDE_CHAT_CONSULTS).unwrap();
+    }
+    let error = fake.fork(fork).await.unwrap_err();
     assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
     assert!(fake.calls_to("session::fork").is_empty());
     // Its conversation can be.

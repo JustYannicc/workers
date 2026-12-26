@@ -363,7 +363,7 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
     if fork.metadata(crate::side_chat::SIDE_CHAT_OF).is_some() {
         return Err(refused(
             "side_chat",
-            "This is a side chat. Use its summary to take it back to its conversation, or keep it as a conversation first.",
+            "This is a side chat. Use its summary to take it back to its conversation.",
             id,
         ));
     }

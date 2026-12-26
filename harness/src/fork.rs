@@ -161,15 +161,18 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
                 from,
             ));
         }
-        // It may do what the conversation it consults may; a copy on its own
-        // would be judged by nothing.
-        if metadata.contains_key(side_chat::consult::SIDE_CHAT_CONSULTS) {
-            return Err(refused(
-                "cannot_fork",
-                "This side chat looks things up in its conversation and can't be forked. Fork the conversation instead.",
-                from,
-            ));
-        }
+    }
+    // It may do what the conversation it consults may; a copy on its own would
+    // be judged by nothing. Its record says so even without the mark.
+    let marked = original.metadata.as_ref();
+    if marked.is_some_and(|m| m.contains_key(side_chat::consult::SIDE_CHAT_CONSULTS))
+        || side_chat::consult::record(deps, from).await?.is_some()
+    {
+        return Err(refused(
+            "cannot_fork",
+            "This side chat looks things up in its conversation and can't be forked. Fork the conversation instead.",
+            from,
+        ));
     }
     let wanted = given(req.entry_id);
     let named = given(req.title);
