@@ -140,12 +140,27 @@ export function NewChatDialog({
   const opening = useRef(0)
   // It closes a moment after its draft has left: that goes once.
   const left = useRef(false)
+  /** The files that could not be attached, by name. */
+  const [unread, setUnread] = useState<string[]>([])
   const read = async (files: readonly File[]) => {
     const own = opening.current
     setReading((count) => count + 1)
-    const found = await attachmentsFromFiles([...files]).catch(() => [])
+    setUnread([])
+    const results = await Promise.allSettled(
+      files.map((file) => attachmentsFromFiles([file])),
+    )
     // The dialog was closed: these belong to nothing any more.
     if (own !== opening.current) return
+    const failed = files.filter((_, i) => results[i].status === 'rejected')
+    if (failed.length > 0) {
+      // To go on without them is for the person to say, with another press.
+      wait(null)
+      const names = failed.map((file) => file.name || 'the pasted file')
+      setUnread((current) => [...current, ...names])
+    }
+    const found = results.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value : [],
+    )
     setAttachments((current) => [...current, ...found])
     setReading((count) => count - 1)
   }
@@ -166,6 +181,7 @@ export function NewChatDialog({
     setText(start?.text ?? '')
     setAttachments([])
     setReading(0)
+    setUnread([])
     wait(null)
     left.current = false
     if (start?.files.length) void read(start.files)
@@ -342,6 +358,16 @@ export function NewChatDialog({
               </li>
             ))}
           </ul>
+        ) : null}
+
+        {unread.length > 0 ? (
+          <p role="alert" className="px-4 pb-2 text-xs text-alert">
+            {`Couldn't read ${unread.join(', ')}, so ${
+              unread.length === 1 ? "it isn't" : "they aren't"
+            } attached. Attach ${
+              unread.length === 1 ? 'it' : 'them'
+            } again, or go on without.`}
+          </p>
         ) : null}
 
         {projectCloneBanner ? (
