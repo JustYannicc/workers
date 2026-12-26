@@ -32,7 +32,7 @@ vi.mock('@/lib/working-dir', async (o) => ({
   ...(await o<object>()),
   // The last used folder is that of the project, and is not on the disk.
   fetchNewChatWorkingDir: async (isBeingCloned: (dir: string) => boolean) =>
-    isBeingCloned('/w/web') ? '/w/web' : null,
+    isBeingCloned('/w/web') ? '/w/web' : '/w/default',
 }))
 vi.mock('@/lib/iii-client', () => ({
   // Never answers, so what a test puts in place stands.
@@ -95,6 +95,7 @@ const seed = (state: string | null) =>
 
 let root: Root
 const onUpdateModel = vi.fn()
+const onUpdateWorkingDir = vi.fn()
 const show = (conversation: Conversation) =>
   act(async () =>
     root.render(
@@ -106,7 +107,7 @@ const show = (conversation: Conversation) =>
           catalogLoading={false}
           onUpdateModel={onUpdateModel}
           onUpdateThinkingLevel={vi.fn()}
-          onUpdateWorkingDir={vi.fn()}
+          onUpdateWorkingDir={onUpdateWorkingDir}
           onAppendMessage={vi.fn()}
           onPatchMessage={vi.fn()}
           onCompactConversation={vi.fn()}
@@ -122,6 +123,7 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }))
   onUpdateModel.mockClear()
+  onUpdateWorkingDir.mockClear()
   mocks.ctx.prefillWorkingDir.mockClear()
   setChatCapabilitiesForTests({ projects: true })
   root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -151,15 +153,67 @@ it.each(['running', 'failed', 'stopped'])(
 )
 
 it.each([
-  ['running', 1],
-  [null, 0],
+  ['running', '/w/web', 'web'],
+  [null, '/w/default', undefined],
 ])(
   'puts a new chat into the project after a reload: clone %s',
-  async (state, times) => {
+  async (state, dir, awaits) => {
     seed(state)
     await show({ ...chat, workingDir: undefined })
-    expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledTimes(times)
-    if (times)
-      expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledWith('new', '/w/web')
+    expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledExactlyOnceWith(
+      'new',
+      dir,
+      awaits,
+    )
   },
 )
+
+it('waits for the projects before it fills in a folder', async () => {
+  await show({ ...chat, workingDir: undefined })
+  expect(mocks.ctx.prefillWorkingDir).not.toHaveBeenCalled()
+  await act(async () => seed('running'))
+  expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledExactlyOnceWith(
+    'new',
+    '/w/web',
+    'web',
+  )
+})
+
+const filledIn = {
+  ...chat,
+  workingDirPrefilled: true,
+  workingDirAwaits: 'web',
+}
+
+it.each([
+  ['on screen', true],
+  ['not on screen', false],
+])(
+  'the folder goes with its project while the chat is %s',
+  async (_where, there) => {
+    seed('failed')
+    if (there) await show(filledIn)
+    await act(async () => seedChatProjectsForTests([]))
+    if (!there) await show(filledIn)
+    expect(onUpdateWorkingDir).toHaveBeenCalledExactlyOnceWith('new', null)
+  },
+)
+
+it('a folder somebody picked stays when its project goes', async () => {
+  seed('failed')
+  await show(chat)
+  await act(async () => seedChatProjectsForTests([]))
+  expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+})
+
+it('the folder stays while the harness is away', async () => {
+  seed('running')
+  await show(filledIn)
+  await act(async () => {
+    setChatCapabilitiesForTests({ projects: false })
+    seedChatProjectsForTests(null)
+  })
+  await act(async () => setChatCapabilitiesForTests({ projects: true }))
+  await act(async () => seed('running'))
+  expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+})

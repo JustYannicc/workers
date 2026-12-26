@@ -1078,6 +1078,25 @@ export function ChatView({
   const projectsPending = chatProjects.available && !chatProjects.loaded
   const projectsRef = useRef(chatProjects.projects)
   projectsRef.current = chatProjects.projects
+  // A folder that was only filled in goes with the project that was to bring
+  // it. Only a list that was read says that the project is gone.
+  const projectsKnown =
+    chatProjects.available && chatProjects.loaded && chatProjects.error === null
+  useEffect(() => {
+    const awaits = conversation.workingDirAwaits
+    if (!conversation.draft || conversation.workingDir == null || !awaits)
+      return
+    if (projectsKnown && !chatProjects.projects.some(({ id }) => id === awaits))
+      onUpdateWorkingDir(conversation.id, null)
+  }, [
+    projectsKnown,
+    chatProjects.projects,
+    conversation.id,
+    conversation.draft,
+    conversation.workingDir,
+    conversation.workingDirAwaits,
+    onUpdateWorkingDir,
+  ])
   const executionBlocked =
     readOnly || harnessBlocked || sessionHydrating || workingDirResolving
   // Only sending waits for the clone: the model and the rest can be chosen.
@@ -2396,12 +2415,15 @@ export function ChatView({
     // Until they are read, nobody knows whether the folder is being cloned.
     if (projectsPending) return
     let cancelled = false
-    void fetchNewChatWorkingDir((folder) =>
-      projectsRef.current.some(
+    const projectCloningTo = (folder: string) =>
+      projectsRef.current.find(
         ({ clone, folders }) => clone !== undefined && folders.includes(folder),
-      ),
+      )
+    void fetchNewChatWorkingDir(
+      (folder) => projectCloningTo(folder) !== undefined,
     ).then((dir) => {
-      if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
+      if (!cancelled && dir)
+        prefillWorkingDir(conversation.id, dir, projectCloningTo(dir)?.id)
     })
     return () => {
       cancelled = true
