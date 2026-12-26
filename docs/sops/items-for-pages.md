@@ -17,7 +17,8 @@ by name with `engine::functions::list`, and a new service needs no new page.
 | `<worker>::items::on-change` | A private event: these items changed, read them again |
 
 A field that the service does not have is left out. Never fill one with a guess,
-an empty text or a zero.
+an empty text or a zero. A list that is named here without a `?` is always
+there, empty when there is nothing in it.
 
 ## An item
 
@@ -70,7 +71,7 @@ Request: `{ kind, sources?, places?, mine?, state?, filters?, search?, view?, so
 - `sort` is `updated` (the default), `created` or `oldest`. `limit` is 50 when
   omitted and 100 at most.
 
-Answer: `{ items, next?, total?, problems, unsupported?, read_at, late?, refresh_after_ms }`
+Answer: `{ items, next?, total?, problems, unsupported, read_at, late?, refresh_after_ms }`
 
 | Rule | Why |
 |---|---|
@@ -89,7 +90,7 @@ Answer: `{ items, next?, total?, problems, unsupported?, read_at, late?, refresh
 
 Request: `{ id, account?, before?, fresh? }`
 
-Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, can, unread?, more?, milestone?, problems?, read_at, late?, refresh_after_ms }`
+Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, can, unread, more?, milestone?, problems, read_at, late?, refresh_after_ms }`
 
 - `body` is `{ markup, value, base_url?, cut? }`. Say what markup it is and
   convert nothing. `cut` is true when this is only the start of a very long text.

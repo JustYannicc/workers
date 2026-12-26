@@ -295,14 +295,16 @@ pub(crate) async fn read(cfg: &Config, r: &ReadRequest) -> Result<ReadResponse, 
         let got = whole(cfg, &repo, number, before, fresh, Some(KEEPS_UP)).await;
         let got = got.map_err(|e| Problem::of(cfg, &asked, &e, Some(&place)).into_error())?;
         let login = &got.value.answer.viewer.login;
-        if owns(cfg, told, &me, login, got.asked).await? {
+        let mine = owns(cfg, told, &me, login, got.asked).await;
+        if mine.map_err(|e| Problem::of(cfg, &asked, &e, Some(&place)).into_error())? {
             return answer(cfg, &asked, &me, &repo, number, &got);
         }
         // gh signed in as somebody else in between, or they have another name
         // on GitHub now. What one can do is not told as another's.
         forget(&me);
     }
-    Err(who::changed())
+    let asked = host.asked(None);
+    Err(Problem::of(cfg, &asked, &who::changed(), None).into_error())
 }
 
 fn answer(

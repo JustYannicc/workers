@@ -367,6 +367,8 @@ async fn it_leaves_the_queue_while_it_is_in_it() {
             .any(|a| a.action == "leave_queue")
     );
     assert_eq!(action(&got, "merge").queues, Some(true));
+    // There is one day at a time.
+    drop(day);
     let without = opened(&Day::new().await, PULL).await;
     assert_eq!(action(&without, "merge").queues, None);
 }

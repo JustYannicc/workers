@@ -918,8 +918,8 @@ every worker with such items answers, so the page needs to know none of them:
 | Function | Asks | Answers |
 |---|---|---|
 | `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
-| `github::items::list` | `{ kind, places?, mine?, state?, filters?, search?, sort?, cursor?, limit? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
-| `github::items::read` | `{ id, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
+| `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
+| `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
 | `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
 | `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
@@ -945,7 +945,8 @@ const list = await iii.call('github::items::list', {
 **What can be done.** Each entry of `can` names the function to call and the part
 of its input that is fixed. A merge has the commit and the branch that were
 read, so what goes in is what was on the screen. Where `asks` is true, a page
-asks the person itself before it changes something. `approve` has it while
+asks the person itself before it changes something. `queues` is true for a merge
+that only puts it into the merge queue of its branch. `approve` has it while
 auto-merge is on, since GitHub may merge right after.
 `blocked` says why something cannot be done now: a merge that waits for
 a review, a locked conversation, a review of one's own that was never sent. `can`

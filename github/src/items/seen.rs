@@ -113,8 +113,10 @@ pub(crate) fn since(repo: &str, number: u64, node: &Value, read_at: DateTime<Utc
     let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = seen.get(&(repo.to_ascii_lowercase(), number));
     let known = known.filter(|s| s.at > read_at && s.looked.elapsed() < HOLDS);
-    // Only a page has the numbers of the checks past the first hundred.
-    let more = contexts(node)["totalCount"].as_u64().unwrap_or(0) > 100;
+    // Only a page has the numbers of the checks past the first hundred, and the
+    // place in a merge queue, which moves without a change to the item.
+    let more =
+        contexts(node)["totalCount"].as_u64().unwrap_or(0) > 100 || node["isInMergeQueue"] == true;
     match known {
         None => Since::Unknown,
         Some(s) if s.stamp != stamp(node) => Since::Moved,
@@ -169,6 +171,9 @@ mod tests {
         let commit = &mut many["commits"]["nodes"][0]["commit"];
         commit["statusCheckRollup"]["contexts"]["totalCount"] = json!(140);
         assert!(matches!(since(&many, read_at), Since::Unknown));
+        let mut queued = page.clone();
+        queued["isInMergeQueue"] = json!(true);
+        assert!(matches!(since(&queued, read_at), Since::Unknown));
         // A check began.
         looked("seen/repo", pull, 1, &both("IN_PROGRESS").0, asked_at);
         assert!(matches!(since(&page, read_at), Since::Moved));
