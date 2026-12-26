@@ -18,7 +18,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::doorbell;
 use super::theme_showing::{Change, MOST_CHANGES, Seen, Showing};
@@ -49,6 +49,10 @@ pub struct ListInput {
     /// Give the colours of this one theme.
     #[serde(default)]
     pub id: Option<String>,
+    /// What isn't a field; see `no_others`.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub others: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -75,6 +79,7 @@ pub struct ListOutput {
 }
 
 async fn list(store: &ThemeStore, input: ListInput) -> Result<ListOutput, Refused> {
+    no_others(&input.others, "`id`")?;
     let themes = store.load().await?;
     let own = BUILT_IN.iter().map(|id| Listed {
         id: id.to_string(),
@@ -103,8 +108,8 @@ async fn list(store: &ThemeStore, input: ListInput) -> Result<ListOutput, Refuse
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct AgentSetInput {
-    /// The theme to show, or to change if colours or a name come with it.
-    /// Leave it out to make a new one.
+    /// The theme to show, or to change if colours or a name come with it; the
+    /// ids are in `ade::themes::list`. Leave it out to make a new one.
     #[serde(default)]
     pub id: Option<String>,
     /// 1 to 48 letters, digits and spaces. A new theme needs one.
@@ -123,6 +128,29 @@ pub struct AgentSetInput {
     /// function directly; give the id in a call from code, a pipe or the CLI.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// What isn't a field; see `no_others`.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub others: Map<String, Value>,
+}
+
+/// Refuses a field that isn't there, so that `drak` is said and not left out
+/// without a word. Not `deny_unknown_fields`: the engine adds keys of its own
+/// to a call, such as `_caller_worker_id`, and that would refuse every one.
+fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), Refused> {
+    let unknown: Vec<_> = others
+        .keys()
+        .filter(|key| !key.starts_with('_'))
+        .take(5)
+        .map(|key| format!("`{}`", key.chars().take(40).collect::<String>()))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(Refused::Invalid(format!(
+        "unknown fields: {}; the fields are {fields}. Nothing was changed",
+        unknown.join(", ")
+    )))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -150,6 +178,10 @@ async fn set(
     asking: Option<String>,
     watched: bool,
 ) -> Result<AgentSetOutput, Refused> {
+    no_others(
+        &input.others,
+        "`id`, `name`, `light`, `dark` and `session_id`",
+    )?;
     let offer = Offer {
         id: input.id.clone(),
         name: input.name.as_deref().map(agent_name).transpose()?,
@@ -333,12 +365,14 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
         })
         .description(
             "Make, change or show a colour theme of the console. Only when the person asked for a \
-             look, never on your own idea. A new theme: `name` and `light`, `dark` or both, with \
-             `background` and `primary` at least; the other colours are worked out. The same `id` \
-             again changes a theme an agent made that nobody kept yet; `id` alone shows any \
-             theme, `iii` is the console's own look. It shows where this chat is open, over what \
-             the person chose, with Undo and Keep. Colours are moved where text or a warning \
-             could not be read: `adjusted` names them. At most 4 changes a minute.",
+             look, never on your own idea. A new theme: `name`, and both `light` and `dark` unless \
+             they want only one, each with `background` and `primary` at least; the other colours \
+             are worked out. The same `id` again changes a theme an agent made that nobody kept \
+             yet: a mode you give replaces all colours of that mode, and `ade::themes::list` with \
+             `id` has the present ones. `id` alone shows any theme, `iii` is the console's own \
+             look. It shows where this chat is open, over what the person chose, with Undo and \
+             Keep. Colours are moved where text or a warning could not be read: `adjusted` names \
+             them. Tell the person what `note` says. At most 4 changes a minute.",
         ),
     );
 
@@ -602,12 +636,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_field_that_is_not_there_is_said_and_changes_nothing() {
+        let bench = bench();
+        let input = |value: Value| serde_json::from_value::<AgentSetInput>(value).unwrap();
+        let colors = json!({ "background": "#102018" });
+        let made = bench
+            .set(input(json!({ "name": "Forest", "dark": colors,
+                "_caller_worker_id": "harness" })))
+            .await
+            .unwrap();
+        for (wrong, field) in [
+            (json!({ "id": made.id, "drak": colors }), "`drak`"),
+            (json!({ "id": made.id, "colors": colors }), "`colors`"),
+            (
+                json!({ "name": "Sea", "dark": colors, "lihgt": colors }),
+                "`lihgt`",
+            ),
+        ] {
+            let Err(Refused::Invalid(why)) = bench.set(input(wrong)).await else {
+                panic!("{field} was taken");
+            };
+            assert!(why.contains(field) && why.contains("`light`"), "{why}");
+        }
+        assert_eq!(bench.store.load().await.unwrap().len(), 1);
+        let wrong = serde_json::from_value(json!({ "theme": made.id })).unwrap();
+        assert!(list(&bench.store, wrong).await.is_err());
+        // The contract names the fields alone.
+        let schema = json!(schemars::schema_for!(AgentSetInput));
+        let fields: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["dark", "id", "light", "name", "session_id"]);
+    }
+
+    #[tokio::test]
     async fn the_list_says_what_an_agent_can_change() {
         let bench = bench();
         let made = bench.set(forest()).await.unwrap();
         let mut kept = bench.store.load().await.unwrap().remove(0);
         let input = ListInput {
             id: Some(made.id.clone()),
+            ..ListInput::default()
         };
         let all = list(&bench.store, input).await.unwrap();
         assert_eq!(all.themes.len(), BUILT_IN.len() + 1);

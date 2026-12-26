@@ -647,6 +647,18 @@ async fn themes(client: &IIIClient) {
     let (said, ()) = tokio::join!(asked, window);
     assert_eq!(said["shown"], true, "{said:#}");
     assert_eq!(said["adjusted"], json!(["warning"]));
+    // The engine's own keys in a call are fine, a misspelled one is refused.
+    let wrong = json!({ "id": said["id"], "drak": { "background": "#200000" } });
+    match client
+        .call(CallRequest::new("ade::themes::set", wrong))
+        .await
+    {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "THEMES_INVALID");
+            assert!(message.contains("`drak`"), "{message}");
+        }
+        other => panic!("a misspelled field was taken: {other:?}"),
+    }
     assert_eq!(
         call(client, "delete", json!({ "id": said["id"] })).await,
         json!({ "ok": true })
