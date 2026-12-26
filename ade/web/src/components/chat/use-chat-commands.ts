@@ -98,7 +98,8 @@ interface ChatCommandsHost {
  * (an agent's own command of that name comes first), and
  * `/clear` has the next message start a fresh session. `/goal` shows, pauses,
  * resumes and clears the chat's goal; with other words it is the message that
- * sets one, and the harness reads it. A command that a worker
+ * sets one, and the harness reads it. `/usage-limits` shows how much of the
+ * plan is used. A command that a worker
  * brings runs there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
