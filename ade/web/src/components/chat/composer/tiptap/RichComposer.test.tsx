@@ -563,6 +563,34 @@ it('keeps the keyboard where the lock and the choice of a mode change places', a
   expect(document.activeElement).toBe(field())
 })
 
+it('shows the lock beside the mode, and keeps it when the word goes', async () => {
+  await render({ permissionModeLocked: 'Not in the list.' })
+  const lock = button('approval mode: Manual, locked')
+  // Manual's own icon is a lock as well: one more says that it is one.
+  const icons = [...lock.querySelectorAll('svg')]
+  expect(icons).toHaveLength(2)
+  expect(lock.querySelector('[data-slot="select-label"]')?.textContent).toBe(
+    'Manual',
+  )
+  expect(icons.some((icon) => icon.dataset.slot)).toBe(false)
+})
+
+it('does not come back with the question about Full when the lock lifts', async () => {
+  await render()
+  await act(async () => button('approval mode').click())
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((option) => option.textContent?.includes('Full'))
+      ?.click(),
+  )
+  const asks = () => document.body.textContent?.includes('Enable full')
+  expect(asks()).toBe(true)
+  await render({ permissionModeLocked: 'Not in the list.' })
+  expect(asks()).toBe(false)
+  await render()
+  expect(asks()).toBe(false)
+})
+
 it('on a phone says why the mode cannot be changed, and lets nobody pick', async () => {
   phone = true
   const lockedReason = 'Not in the list.'

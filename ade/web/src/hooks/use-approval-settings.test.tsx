@@ -140,15 +140,16 @@ describe('a refused change of the mode', () => {
   })
 
   it.each([
-    ['made', 'auto', null],
-    ['not made', 'manual', 'no answer'],
+    ['made', 'TIMEOUT', 'auto', null],
+    ['not made', 'TIMEOUT', 'manual', 'no answer'],
+    ['made by a gate that is gone', 'invocation_stopped', 'auto', null],
   ] as const)(
     'a change without an answer that was %s',
-    async (_, held, error) => {
+    async (_, code, held, error) => {
       const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
       const get = await mount()
       vi.mocked(setApprovalMode).mockRejectedValueOnce({
-        code: 'TIMEOUT',
+        code,
         message: 'no answer',
       })
       let answer: (read: ApprovalSettingsRead) => void = () => {}
@@ -188,6 +189,27 @@ describe('a refused change of the mode', () => {
 })
 
 describe('a console that may not change the mode', () => {
+  it('goes by the newest answer when an older one comes later', async () => {
+    const locked = { settings: base, lockedReason: 'Not in the list.' }
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce(locked)
+    const get = await mount()
+    let late: (read: ApprovalSettingsRead) => void = () => {}
+    vi.mocked(getApprovalSettings)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          late = resolve
+        }),
+      )
+      .mockResolvedValueOnce({ settings: base, lockedReason: null })
+    await act(async () => {
+      void get().readAgain()
+      await get().readAgain()
+    })
+    expect(get().lockedReason).toBeNull()
+    await act(async () => late(locked))
+    expect(get().lockedReason).toBeNull()
+  })
+
   it('may again once the gate says so, without opening the chat anew', async () => {
     vi.mocked(getApprovalSettings).mockResolvedValueOnce({
       settings: base,
