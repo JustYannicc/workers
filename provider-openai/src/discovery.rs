@@ -29,7 +29,7 @@ pub fn models_url(api_url: &str) -> Option<String> {
 /// a local server may also expose embedding models on /v1/models. OpenAI's list
 /// does not say what a model is for, so this names what is no chat model: any
 /// other name shows, also of a family that is new.
-const NON_CHAT: [&str; 16] = [
+const NON_CHAT: [&str; 17] = [
     "embed",
     "whisper",
     "tts",
@@ -38,6 +38,7 @@ const NON_CHAT: [&str; 16] = [
     "image",
     "moderation",
     "realtime",
+    "gpt-live",
     "transcribe",
     "search",
     "babbage",
@@ -241,6 +242,7 @@ mod tests {
         assert!(!is_chat_model("whisper-1"));
         assert!(!is_chat_model("dall-e-3"));
         assert!(!is_chat_model("gpt-4o-realtime-preview"));
+        assert!(!is_chat_model("gpt-live-1.2"));
         assert!(!is_chat_model("gpt-image-1"));
         assert!(!is_chat_model("omni-moderation-latest"));
         assert!(!is_chat_model("davinci-002"));
