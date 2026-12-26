@@ -17,7 +17,9 @@ import {
 import {
   type GhPullRequest,
   type GhRunner,
+  NOT_YET,
   type PullRequestRef,
+  readPullRequest,
   runGh,
 } from './chat-aside'
 import {
@@ -213,8 +215,8 @@ async function readAgain(gh: GhRunner, pr: PullRequestRef, asked: AskedMerge) {
 }
 
 /**
- * Merge it now, if it still is what the question showed; the error text, or
- * null when it went through.
+ * Merge it now, if it still is what the question showed. Returns what the
+ * person has to know, or null when it went through.
  */
 export async function mergeNow(
   gh: GhRunner,
@@ -225,7 +227,7 @@ export async function mergeNow(
   const now = await readAgain(gh, pr, asked)
   if ('problem' in now) return now.problem
   if (now.blocked) return `${now.blocked} Nothing was merged.`
-  return runGh(gh, [
+  const error = await runGh(gh, [
     'pr',
     'merge',
     String(pr.number),
@@ -236,6 +238,15 @@ export async function mergeNow(
     '--match-head-commit',
     asked.head,
   ])
+  // The queue was in the question already.
+  return error || method === 'queue' ? error : stillOpen(gh, pr)
+}
+
+/** `gh` is as happy with a place in a merge queue as with a merge, and doesn't
+ * say which it was. */
+async function stillOpen(gh: GhRunner, pr: PullRequestRef) {
+  const after = await readPullRequest(gh, pr)
+  return 'state' in after && after.state === 'open' ? NOT_YET : null
 }
 
 /** With nothing missing GitHub doesn't wait: then it is a merge now. */
@@ -259,11 +270,12 @@ export function mergeQuestion(
     : queues
       ? 'Add to the merge queue'
       : methodLabel('squash')
-  const waits = !now
-    ? autoMergeWaits('github', queues)
-    : queues
-      ? QUEUE_WAITS
-      : ''
+  const waits = now ? '' : autoMergeWaits('github', queues)
+  // `gh pr view` doesn't tell whether there is one.
+  const queue = queues
+    ? QUEUE_WAITS
+    : `If ${base} has a merge queue, it goes in there instead.`
+  const what = `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}.`
   return {
     /** What the second click does. */
     question: sureLabel(does, {
@@ -278,21 +290,24 @@ export function mergeQuestion(
       ? `Now at ${commit}.`
       : queues
         ? 'It is merged when its turn comes.'
-        : 'It is merged now.',
+        : `Merges at once. ${queue}`,
     /** All of it, before the first click too. */
-    what: `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}. ${waits}`.trim(),
+    what: [what, waits, now || !queues ? queue : ''].filter(Boolean).join(' '),
   }
 }
 
 /**
- * Hand it over to GitHub, if it still is what the question showed; the error
- * text, or null when it went through. GitHub merges at once what was meant
- * for later: between this look and the merge a moment stays.
+ * Hand it over to GitHub, if it still is what the question showed. Returns what
+ * the person has to know, or null when it went through. GitHub itself refuses a
+ * newer commit, but not another branch to go into, and it merges at once what
+ * was meant for later. Between this look and the merge a moment stays.
  */
 export async function mergeWhenReady(
   gh: GhRunner,
   pr: PullRequestRef,
   asked: MergeFacts,
+  /** The question said that it goes into the merge queue. */
+  queues = false,
 ): Promise<string | null> {
   const now = await readAgain(gh, pr, asked)
   if ('problem' in now) return now.problem
@@ -313,5 +328,6 @@ export async function mergeWhenReady(
     '--match-head-commit',
     asked.head,
   ])
-  return error && refusal(does, error)
+  if (error) return refusal(does, error)
+  return does === 'merge' && !queues ? stillOpen(gh, pr) : null
 }

@@ -118,10 +118,14 @@ import {
   ghSource,
   githubWorkerGh,
   isDefaultBranch,
+  isOver,
   type KanbanBoard,
   keepUnread,
+  keptRow,
   linkSourceMessages,
   NO_ANSWER,
+  NOT_YET,
+  overByNow,
   type PullRequestAction,
   type PullRequestRef,
   type PullRequestRow,
@@ -170,6 +174,7 @@ import {
   builtOn,
   pullRequestButton,
   whyNoLonger,
+  whyOld,
 } from '@/lib/pull-request-button'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { useRunningServers } from '@/lib/running-servers'
@@ -734,6 +739,12 @@ export function ChatContextPanel({
     [withGh],
   )
   const [pullRequests, setPullRequests] = useState<PullRequestRow[]>([])
+  const {
+    begin: beginRead,
+    read: readOnePr,
+    isRead,
+    withRead,
+  } = useReadOnOpen(withGh)
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
   const [prTick, setPrTick] = useState(0)
@@ -748,6 +759,7 @@ export function ChatContextPanel({
     }
     let alive = true
     void (async () => {
+      const at = beginRead()
       const gh = await withGh()
       const read = gh
         ? await readPullRequests(ghSource(gh), {
@@ -762,8 +774,10 @@ export function ChatContextPanel({
       const sameBranch = readTarget.current === target
       readTarget.current = target
       // Without any answer (`gh` out of reach) the rows stay as they are.
-      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
-      else if (!sameBranch) setPullRequests([])
+      setPullRequests((shown) => {
+        if (read) return keepUnread(read, shown, sameBranch, at)
+        return sameBranch ? shown.map((row) => keptRow(row, at)) : []
+      })
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -842,8 +856,16 @@ export function ChatContextPanel({
         '[data-reorder-item="prs"]',
       ) ?? null,
   })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pullRequests re-runs it, also for a new read
+  useEffect(() => {
+    const at = beginRead()
+    setPullRequests((shown) => overByNow(shown, engineRows, at))
+  }, [engineRows, pullRequests])
   const readKeys = new Set(pullRequests.map(pullRequestKey))
-  const { read: readOnePr, isRead, withRead, problemOf } = useReadOnOpen(withGh)
+  /** The list's last read says how these stand for a merge. */
+  const freshKeys = new Set(
+    pullRequests.filter((pr) => pr.merge && !pr.failedAt).map(pullRequestKey),
+  )
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -859,7 +881,7 @@ export function ChatContextPanel({
     linked.filter((item) => item.state).map((item) => item.id),
   )
   const listedPrs = [
-    ...pullRequests.map((pr) => (pr.merge ? pr : withRead(pr))),
+    ...pullRequests.map(withRead),
     ...engineRows
       .filter(
         (pr) =>
@@ -886,17 +908,27 @@ export function ChatContextPanel({
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
-  const [prError, setPrError] = useState<string | null>(null)
+  const [prNotice, setPrNotice] = useState<{
+    /** The pull request it is about; an issue has none. */
+    key?: string
+    text: string
+  } | null>(null)
+  const notice = (pr: PullRequestRef, text: string) =>
+    setPrNotice({ key: pullRequestKey(pr), text: `#${pr.number}: ${text}` })
+  // "Not merged yet" goes once it is.
+  const prError =
+    prNotice?.text.endsWith(NOT_YET) &&
+    listedPrs.some((pr) => pullRequestKey(pr) === prNotice.key && isOver(pr))
+      ? null
+      : prNotice?.text
   const rereadPrs = () => setPrTick((tick) => tick + 1)
   /** Reads it again, after an error too: the row may be old, or it went
    * through after all. */
   const answered = (pr: PullRequestRef, error?: string | null) => {
-    if (error) setPrError(`#${pr.number}: ${error}`)
+    if (error) notice(pr, error)
     rereadPrs()
-    if (!readKeys.has(pullRequestKey(pr))) void readOnePr(pr)
+    if (!freshKeys.has(pullRequestKey(pr))) void readOnePr(pr)
   }
-  /** How each row stood when a merge was last asked about. */
-  const mergeAskedOn = useRef(new Map<string, PullRequestRow['merge']>())
   const { write: writeTask, notice: taskNotice } = usePullRequestTasks({
     withGh,
     onAskAgent,
@@ -906,18 +938,23 @@ export function ChatContextPanel({
     const gh = await withGh()
     if (!gh) return
     busy(pr, true)
-    setPrError(null)
+    setPrNotice(null)
     try {
       // It opens its question, which reads the list again after an answer.
       if (action === 'merge') {
-        mergeAskedOn.current.set(pullRequestKey(pr), pr.merge)
         const problem = await askToMerge(gh, pr)
         if (problem) answered(pr, problem)
         return
       }
       const error =
         action === 'merge-when-ready'
-          ? pr.merge && (await mergeWhenReady(gh, pr, pr.merge))
+          ? pr.merge &&
+            (await mergeWhenReady(
+              gh,
+              pr,
+              pr.merge,
+              hasQueue(pr, pr.merge.base),
+            ))
           : await runPullRequestAction(gh, pr, action)
       answered(pr, error)
     } finally {
@@ -946,15 +983,10 @@ export function ChatContextPanel({
     ask: askToMerge,
     dialog: mergeDialog,
     hasQueue,
-  } = useMergeQuestion(answered, (asked, subject) => {
+  } = useMergeQuestion(beginRead, answered, (asked, subject) => {
     const key = pullRequestKey(asked)
     const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
-    return whyNoLonger(
-      row,
-      subject,
-      mergeAskedOn.current.get(key),
-      row && builtOn(row, listedPrs),
-    )
+    return whyNoLonger(row, subject, row && builtOn(row, listedPrs))
   })
   const writePrTask = async (
     pr: PullRequestRow,
@@ -1275,10 +1307,10 @@ export function ChatContextPanel({
   })
   const { pullRequestWatch: canWatch } = useKnownChatCapabilities()
   const stopWatching = async (pr: PullRequestRow, watch: ChatWatch) => {
-    setPrError(null)
+    setPrNotice(null)
     await watches
       .turnOff(watch)
-      .catch((error: unknown) => setPrError(`#${pr.number}: ${errText(error)}`))
+      .catch((error: unknown) => notice(pr, errText(error)))
   }
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
@@ -1315,12 +1347,12 @@ export function ChatContextPanel({
   }, [onDismissPullRequest])
   /** Take an item off; a pull request also where the conversation names it. */
   const unlink = async (id: string, pr: PullRequestRef | null) => {
-    setPrError(null)
+    setPrNotice(null)
     try {
       await unlinkItem(conversation.id, id)
       if (pr) dismiss.current?.(pullRequestKey(pr))
     } catch (error) {
-      setPrError(linkErrorText(error))
+      setPrNotice({ text: linkErrorText(error) })
     }
   }
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
@@ -1912,10 +1944,12 @@ export function ChatContextPanel({
                     onTopOf={builtOn(pr, listedPrs)}
                     queues={hasQueue(pr, pr.merge?.base)}
                     canWrite={ghVia !== null}
-                    problem={problemOf(pr)}
                     onOpen={() => {
-                      const isListed = readKeys.has(pullRequestKey(pr))
-                      if (ghVia && !(isListed && pr.merge)) void readOnePr(pr)
+                      if (
+                        ghVia &&
+                        (pr.isOld || !freshKeys.has(pullRequestKey(pr)))
+                      )
+                        void readOnePr(pr)
                     }}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
@@ -2002,11 +2036,13 @@ export function ChatContextPanel({
               headline={
                 prError.endsWith(NO_ANSWER)
                   ? 'No answer from GitHub'
-                  : 'Not changed'
+                  : prError.endsWith(NOT_YET)
+                    ? 'Not merged yet'
+                    : 'Not changed'
               }
               detail={prError}
               action={
-                <Button variant="secondary" onClick={() => setPrError(null)}>
+                <Button variant="secondary" onClick={() => setPrNotice(null)}>
                   Dismiss
                 </Button>
               }
@@ -2912,7 +2948,6 @@ function PullRequestMenu({
   busy,
   canMerge,
   canWrite,
-  problem,
   onTopOf,
   queues,
   onOpen,
@@ -2940,8 +2975,6 @@ function PullRequestMenu({
   /** The row's button merges it now. */
   canMerge: boolean
   canWrite: boolean
-  /** Why nobody can say how it stands for a merge. */
-  problem?: string
   /** The open pull request it is built on. */
   onTopOf?: number
   /** The branch it goes into has a merge queue. */
@@ -2966,6 +2999,7 @@ function PullRequestMenu({
       </span>
     ) : null
   const autoFixReason = autoFixAvailable ? null : 'needs gh'
+  const old = whyOld(pr)
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -3013,9 +3047,14 @@ function PullRequestMenu({
           <>
             <DropdownMenuSeparator />
             {newChatTask ? (
-              <DropdownMenuItem disabled={busy} onSelect={newChatTask.onSelect}>
+              <DropdownMenuItem
+                disabled={busy || old !== null}
+                aria-describedby={old ? `${ids}-task` : undefined}
+                onSelect={newChatTask.onSelect}
+              >
                 <MessagesSquare aria-hidden className="size-4 text-ink-faint" />
                 {newChatTask.label}
+                {reason('task', old)}
               </DropdownMenuItem>
             ) : null}
             {onWatch ? (
@@ -3040,14 +3079,14 @@ function PullRequestMenu({
               canWrite={canWrite}
               canMerge={canMerge}
               busy={busy}
-              problem={problem}
               onTopOf={onTopOf}
               queues={queues}
               onTurnOn={() => onAction('merge-when-ready')}
               onTurnOff={() => onAction('cancel-merge-when-ready')}
             />
             <DropdownMenuItem
-              disabled={!canWrite || busy}
+              disabled={!canWrite || busy || old !== null}
+              aria-describedby={old ? `${ids}-draft` : undefined}
               onSelect={() => onAction(draft ? 'ready' : 'draft')}
             >
               {draft ? (
@@ -3059,6 +3098,7 @@ function PullRequestMenu({
                 />
               )}
               {draft ? 'Ready for review' : 'Convert to draft'}
+              {reason('draft', old)}
             </DropdownMenuItem>
           </>
         ) : null}

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 
 /** Which one button a pull request's row has: the thing to do next. */
-import type { PullRequestRow } from '@/lib/chat-aside'
+import { isOver, type PullRequestRow } from '@/lib/chat-aside'
 import type { ChecksState } from '@/lib/pull-request-checks'
 
 /** How it stands for a merge, as GitHub said with the row's own read. */
@@ -24,14 +24,35 @@ export const nothingMissing = ({ status }: Pick<MergeFacts, 'status'>) =>
   ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status)
 
 export type PullRequestButton =
-  | { kind: 'resolve' | 'ready' | 'fix' }
+  /** `blocked`: why nobody can say whether that is still the thing to do. */
+  | { kind: 'resolve' | 'ready' | 'fix'; blocked?: string }
   /** The agent is on it already: said in the place of Fix and Resolve. */
   | { kind: 'auto-fix' }
   /** `blocked`: why it can't be merged now. */
   | { kind: 'merge'; blocked: string | null }
 
-/** Conflicts first, then draft, failing checks, and only then the merge. */
+/**
+ * Why nothing is done from this row: a newer read is under way or got no
+ * answer. Null when it shows the newest there is.
+ */
+export const whyOld = (
+  pr: Pick<PullRequestRow, 'isOld' | 'problem'>,
+): string | null => (pr.isOld ? (pr.problem ?? 'reading…') : null)
+
+/** The next thing to do; grey, with the reason, on a row that is old. */
 export function pullRequestButton(
+  pr: PullRequestRow,
+  context: { autoFix: boolean; onTopOf?: number },
+): PullRequestButton | null {
+  const button = nextThing(pr, context)
+  const old = whyOld(pr)
+  return old && button && button.kind !== 'auto-fix'
+    ? { ...button, blocked: old }
+    : button
+}
+
+/** Conflicts first, then draft, failing checks, and only then the merge. */
+function nextThing(
   pr: PullRequestRow,
   {
     autoFix,
@@ -42,7 +63,7 @@ export function pullRequestButton(
   const { merge } = pr
   if (pr.state !== 'open' && pr.state !== 'draft') return null
   // Nobody knows how it stands: no button that says otherwise.
-  if (!merge || pr.checksRead === false) return null
+  if (!merge || (pr.checksRead === false && !pr.isOld)) return null
   if (isConflicting(merge)) return { kind: autoFix ? 'auto-fix' : 'resolve' }
   if (pr.state === 'draft') return { kind: 'ready' }
   if (pr.checks === 'fail') return { kind: autoFix ? 'auto-fix' : 'fix' }
@@ -114,24 +135,24 @@ export function otherStep(
 
 /**
  * The same for a question about `asked`, as the row is by now. The question
- * reads anew, so a row that still names what it named at the click (`before`)
- * is the older of the two, not the newer.
+ * reads anew, at `asked.at`: a row from an earlier read says nothing newer.
  */
 export function whyNoLonger(
   pr: PullRequestRow | undefined,
-  asked: AskedMerge,
-  before?: AskedMerge,
+  asked: AskedMerge & { at: number },
   onTopOf?: number,
 ): string | null {
-  if (!pr?.merge) return null
-  if (pr.checksRead === false)
+  if (!pr) return null
+  if (isOver(pr)) return `It is ${pr.state} now.`
+  if (pr.isOld && !pr.problem) return 'It is being read again.'
+  if (pr.isOld || pr.checksRead === false)
     return "GitHub doesn't answer now, so nobody knows how it stands."
-  if (pr.state !== 'open') return `It is ${pr.state} now.`
-  const { merge } = pr
-  const unread = merge.head === before?.head && merge.base === before.base
+  const isNewer = (pr.readAt ?? 0) > asked.at
+  if (!pr.merge) return isNewer ? 'GitHub did not say how it stands.' : null
+  if (pr.state !== 'open') return `It is a ${pr.state} now.`
   return (
-    (unread ? null : changedSince(asked, merge)) ??
-    whyNoMerge(merge, pr.checks, onTopOf)
+    (isNewer ? changedSince(asked, pr.merge) : null) ??
+    whyNoMerge(pr.merge, pr.checks, onTopOf)
   )
 }
 

@@ -60,7 +60,7 @@ export function PullRequestButton({
     )
   const { kind } = state
   const { label, busy: busyLabel, does, red } = WORDS[kind]
-  const blocked = state.kind === 'merge' ? state.blocked : null
+  const blocked = state.blocked ?? null
   const off = busy || blocked !== null
   return (
     <>

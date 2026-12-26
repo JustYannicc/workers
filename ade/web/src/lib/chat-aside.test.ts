@@ -18,6 +18,7 @@ import {
   keepUnread,
   lastSpokenEntry,
   NO_ANSWER,
+  overByNow,
   type PullRequestRow,
   parseGithubRemote,
   parseNumstat,
@@ -383,8 +384,16 @@ describe('pull requests', () => {
             : [{ bucket: 'pending' }]
       return { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
     })
-    const read = async (last: PullRequestRow[], sameBranch = true) =>
-      keepUnread(await readPullRequests(source, opts), last, sameBranch)
+    let at = 0
+    const read = async (last: PullRequestRow[], sameBranch = true) => {
+      at += 1
+      return keepUnread(
+        await readPullRequests(source, opts),
+        last,
+        sameBranch,
+        at,
+      )
+    }
     const first = await read([])
     expect(first.map((row) => [row.number, row.checks])).toEqual([
       [9, 'pending'],
@@ -395,7 +404,7 @@ describe('pull requests', () => {
     down = ['list', 'view', 'checks']
     // Nobody knows how the open one stands now; the merged one stays merged.
     expect(await read(first)).toEqual([
-      { ...first[0], checksRead: false },
+      { ...first[0], checksRead: false, readAt: 1, failedAt: 3 },
       first[1],
     ])
     // Another branch: its own pull request goes, a mentioned one stays.
@@ -414,6 +423,10 @@ describe('pull requests', () => {
       counts: { running: 0 },
     })
     expect(withCounts(later, { 'o/r#9': null })[0].checks).toBeNull()
+    // Merged since they were asked for: it has none any more.
+    const over = [{ ...first[0], state: 'merged' as const, counts: null }]
+    const late = { total: 1, passed: 1, failed: 0, running: 0 }
+    expect(withCounts(over, { 'o/r#9': late })[0].counts).toBeNull()
     // Answered, and gone: it goes.
     down = []
     const gone = { ...first[0], number: 7 }
@@ -429,6 +442,46 @@ describe('pull requests', () => {
       await source("no checks reported on the 'x' branch").checks('o/r', 1),
     ).toEqual([])
     expect(await source('HTTP 403: rate limit').checks('o/r', 1)).toBeNull()
+  })
+
+  it('keeps what the engine knew of one that is over', async () => {
+    const open: PullRequestRow = {
+      repo: 'o/r',
+      number: 9,
+      url: 'u9',
+      title: 'Ours',
+      state: 'open',
+      checks: 'pending',
+      counts: null,
+      additions: 1,
+      deletions: 2,
+      autoMerge: true,
+      headRefName: 'feat/x',
+      mentioned: false,
+      readAt: 1,
+    }
+    const engine = (state: PullRequestRow['state']) => [
+      { ...open, title: 'Theirs', state },
+    ]
+    const old = { ...open, checksRead: false as const, failedAt: 2 }
+    const merged = overByNow([old], engine('merged'), 3)
+    expect(merged[0]).toMatchObject({
+      title: 'Ours',
+      state: 'merged',
+      autoMerge: false,
+      checks: null,
+      checksRead: undefined,
+    })
+    // The engine can no longer say.
+    expect(overByNow(merged, engine('open'), 4)).toBe(merged)
+    // Its news is up to two minutes old: a later answer may have reopened it.
+    const rows = [open]
+    expect(overByNow(rows, engine('closed'), 5)).toBe(rows)
+    expect(overByNow([old], engine('closed'), 5)[0]).toMatchObject({
+      state: 'closed',
+      failedAt: 5,
+    })
+    expect(overByNow(rows, engine('merged'), 6)[0].state).toBe('merged')
   })
 
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {

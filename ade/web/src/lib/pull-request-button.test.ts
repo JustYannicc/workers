@@ -5,6 +5,7 @@ import {
   type MergeFacts,
   mergeBlocked,
   pullRequestButton,
+  whyNoLonger,
 } from './pull-request-button'
 
 const facts = (over: Partial<MergeFacts> = {}): MergeFacts => ({
@@ -65,6 +66,28 @@ describe('the one button', () => {
     }
   })
 
+  it('is grey on an old row, whatever it is for, and says why', () => {
+    const old = { isOld: true, checksRead: false } as const
+    for (const [kind, over] of [
+      ['merge', {}],
+      ['ready', { state: 'draft' }],
+      ['fix', { checks: 'fail' }],
+      ['resolve', { merge: conflict }],
+    ] as const) {
+      expect(button({ ...over, ...old, problem: 'No answer.' })).toEqual({
+        kind,
+        blocked: 'No answer.',
+      })
+      // Being read again.
+      expect(button({ ...over, ...old })?.kind).toBe(kind)
+      expect(button({ ...over, ...old })).toHaveProperty('blocked', 'reading…')
+    }
+    // The agent is on it, there is nothing to press.
+    expect(button({ checks: 'fail', ...old }, true)).toEqual({
+      kind: 'auto-fix',
+    })
+  })
+
   it('leaves to Auto-fix what Auto-fix does', () => {
     expect(button({ checks: 'fail' }, true)).toEqual({ kind: 'auto-fix' })
     expect(button({ merge: conflict }, true)).toEqual({ kind: 'auto-fix' })
@@ -97,5 +120,27 @@ describe('what is in the way of a merge', () => {
       kind: 'merge',
       blocked: 'It builds on #8, which has to go in first.',
     })
+  })
+})
+
+describe('a question about a merge, by the row as it is since', () => {
+  const asked = { head: 'c0ffee', base: 'main', at: 5 }
+  const why = (over: Partial<PullRequestRow>) => whyNoLonger(row(over), asked)
+
+  it('goes by which read is the later one, not by which came in last', () => {
+    const pushed = { merge: facts({ head: 'badcafe' }) }
+    expect(why({ ...pushed, readAt: 4 })).toBeNull()
+    expect(why({ ...pushed, readAt: 6 })).toContain('A newer commit, badcafe')
+    expect(why({ merge: undefined, readAt: 4 })).toBeNull()
+    expect(why({ merge: undefined, readAt: 6 })).toContain('did not say')
+  })
+
+  it('can not be answered on an old row, or once it is over', () => {
+    const old = { readAt: 4, isOld: true } as const
+    expect(why({ ...old, problem: 'x' })).toContain("doesn't answer now")
+    expect(why(old)).toBe('It is being read again.')
+    expect(why({ readAt: 6, state: 'merged', merge: undefined })).toBe(
+      'It is merged now.',
+    )
   })
 })

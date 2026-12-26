@@ -32,6 +32,7 @@ it('asks about one pull request at a time, whichever answer comes first', async 
   let ask: ReturnType<typeof useMergeQuestion>['ask'] | undefined
   function Panel() {
     const merge = useMergeQuestion(
+      () => 1,
       () => {},
       () => null,
     )

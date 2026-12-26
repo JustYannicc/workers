@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { NO_ANSWER } from '@/lib/chat-aside'
+import { NO_ANSWER, NOT_YET } from '@/lib/chat-aside'
 import {
   type ChatCapabilities,
   setChatCapabilitiesForTests,
@@ -28,6 +28,10 @@ const github = vi.hoisted(() => ({
   refuse: null as string | null,
   /** `gh` is cut off when it changes something. */
   cutOff: false,
+  /** Nothing can be read. */
+  down: false,
+  /** What a merge makes of it. */
+  after: {} as Record<string, unknown>,
   /** The number this chat's watch is on; null when it can't be read. */
   watched: null as number | null,
   unwatch: null as string | null,
@@ -64,7 +68,7 @@ vi.mock('@/lib/iii-client', () => ({
       }
       if (fn === 'harness::observers::dispose') return { removed: true }
       if (fn === 'github::run::failed-log') return { steps: github.steps }
-      if (fn !== 'github::exec') throw new Error(fn)
+      if (fn !== 'github::exec' || github.down) throw new Error(fn)
       const said = (value: unknown) => ({
         value: { exit_code: 0, stdout: JSON.stringify(value), stderr: '' },
       })
@@ -83,6 +87,8 @@ vi.mock('@/lib/iii-client', () => ({
               },
             }
       }
+      if (args[1] === 'merge' && !github.refuse)
+        github.pr = { ...github.pr, ...github.after }
       return {
         value: {
           exit_code: github.cutOff ? null : github.refuse ? 1 : 0,
@@ -250,6 +256,8 @@ beforeEach(() => {
     steps: [],
     refuse: null,
     cutOff: false,
+    down: false,
+    after: { state: 'MERGED' },
     watched: null,
     unwatch: null,
     calls: [],
@@ -530,6 +538,102 @@ describe('Merge', () => {
   })
 })
 
+describe('a row that is old', () => {
+  const states = {
+    Merge: {},
+    Ready: { isDraft: true },
+    Fix: {},
+    Resolve: { mergeable: 'CONFLICTING' },
+  }
+  it.each(Object.keys(states) as (keyof typeof states)[])(
+    'has a grey "%s" that says why, until GitHub answers again',
+    async (word) => {
+      Object.assign(github.pr, states[word])
+      if (word === 'Fix') github.checks = FAILED
+      await render()
+      expect(next()).toEqual([`${word} #9`])
+      github.down = true
+      await reread()
+      const grey = button(`${word} #9`)
+      expect(grey?.getAttribute('aria-disabled')).toBe('true')
+      const reason = grey?.getAttribute('aria-describedby') ?? ''
+      expect(document.getElementById(reason)?.textContent).toBe(
+        'GitHub gave no answer.',
+      )
+      await press(`${word} #9`)
+      expect(question()).toBeNull()
+      expect(ask).not.toHaveBeenCalled()
+      expect(wrote()).toEqual([])
+      github.down = false
+      await reread()
+      expect(button(`${word} #9`)?.getAttribute('aria-disabled')).toBeNull()
+    },
+  )
+
+  it('has nothing in its menu that goes by it either', async () => {
+    for (const over of [{ isDraft: true }, { mergeable: 'CONFLICTING' }]) {
+      Object.assign(github.pr, over)
+      github.down = false
+      await (root ? reread() : render())
+      github.down = true
+      await reread()
+      await press('Actions for o/r#9')
+      const items = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].filter((el) =>
+        /^(Ready for|Convert|Resolve in)/.test(el.textContent ?? ''),
+      )
+      expect(items.length).toBeGreaterThan(0)
+      for (const item of items) {
+        expect(item.getAttribute('aria-disabled')).toBe('true')
+        expect(item.textContent).toContain('gh could not run.')
+        await act(async () => item.click())
+      }
+      await press('Actions for o/r#9')
+      Object.assign(github.pr, { isDraft: false })
+    }
+    expect(wrote()).toEqual([])
+    expect(newChat).not.toHaveBeenCalled()
+  })
+
+  it('turns no auto-merge off', async () => {
+    Object.assign(github.pr, { autoMergeRequest: { enabledAt: 'x' } })
+    await render()
+    github.down = true
+    await reread()
+    await press('Actions for o/r#9')
+    expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => mergeItem()?.click())
+    expect(wrote()).toEqual([])
+  })
+
+  it('takes the answer to a question away', async () => {
+    await render()
+    await press('Merge #9')
+    expect(confirm()?.disabled).toBe(false)
+    github.down = true
+    await reread()
+    expect(question()?.textContent).toContain("GitHub doesn't answer now")
+    expect(confirm()?.disabled).toBe(true)
+  })
+})
+
+describe('Merge, and what came of it', () => {
+  it('says that it is not merged yet, until it is', async () => {
+    github.after = {}
+    await render()
+    await press('Merge #9')
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(question()).toBeNull()
+    expect(section()?.textContent).toContain('Not merged yet')
+    expect(section()?.textContent).toContain(`#9: ${NOT_YET}`)
+    Object.assign(github.pr, { state: 'MERGED' })
+    await reread()
+    expect(section()?.textContent).not.toContain('Not merged yet')
+  })
+})
+
 describe('"Merge when ready" beside the button', () => {
   it('gives the same reason for one that builds on another', async () => {
     github.below = {
@@ -581,6 +685,8 @@ describe('"Merge when ready" beside the button', () => {
 
   it('does not offer the merge again when nobody knows how it ended', async () => {
     github.cutOff = true
+    // Read again, it still looks open.
+    github.after = {}
     await render()
     await press('Merge #9')
     await act(async () => confirm()?.click())

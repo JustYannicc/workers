@@ -5,7 +5,12 @@
  */
 import { type ReactNode, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { type GhRunner, NO_ANSWER, type PullRequestRef } from '@/lib/chat-aside'
+import {
+  type GhRunner,
+  NO_ANSWER,
+  NOT_YET,
+  type PullRequestRef,
+} from '@/lib/chat-aside'
 import { errText } from '@/lib/errors'
 import {
   type MergeMethod,
@@ -16,12 +21,17 @@ import {
   readMergeSubject,
 } from '@/lib/merge-when-ready'
 
+/** What was asked about, and which read that was. */
+type AskedSubject = MergeSubject & { at: number }
+
 export function useMergeQuestion(
+  /** Numbers a read as it begins (`use-read-on-open`). */
+  beginRead: () => number,
   /** After a yes, however it ended: how it stands is read again. `problem`:
-   * nobody knows how it ended, and the question is closed. */
+   * it isn't merged for all we know, and the question is closed. */
   answered: (pr: PullRequestRef, problem?: string) => void,
   /** Why it is no longer right, as the panel sees it since. */
-  whyNot: (pr: PullRequestRef, subject: MergeSubject) => string | null,
+  whyNot: (pr: PullRequestRef, asked: AskedSubject) => string | null,
 ): {
   /** Opens the question; answers why there is none to ask, else null. */
   ask: (gh: GhRunner, pr: PullRequestRef) => Promise<string | null>
@@ -33,7 +43,7 @@ export function useMergeQuestion(
   const [asked, setAsked] = useState<{
     gh: GhRunner
     pr: PullRequestRef
-    subject: MergeSubject
+    subject: AskedSubject
     method: MergeMethod
   } | null>(null)
   // From the click until the question is closed.
@@ -42,6 +52,7 @@ export function useMergeQuestion(
   const ask = async (gh: GhRunner, pr: PullRequestRef) => {
     if (underWay.current) return null
     underWay.current = true
+    const at = beginRead()
     const read = await Promise.all([
       readMergeSubject(gh, pr),
       readMergeRules(pr),
@@ -59,7 +70,12 @@ export function useMergeQuestion(
     }
     if (rules.method === 'queue')
       setQueues((known) => new Set(known).add(`${pr.repo}@${subject.base}`))
-    setAsked({ gh, pr, subject, method: rules.method })
+    setAsked({
+      gh,
+      pr,
+      subject: { ...subject, at },
+      method: rules.method,
+    })
     return null
   }
 
@@ -83,8 +99,9 @@ export function useMergeQuestion(
         if (!asked) return
         const { gh, pr, subject, method } = asked
         const error = await mergeNow(gh, pr, subject, method)
-        // It may be merged: no "Retry" over a question that is out of date.
-        if (error === NO_ANSWER) return answered(pr, error)
+        // GitHub took it, or may have: no "Retry" over a question that is out
+        // of date.
+        if (error === NO_ANSWER || error === NOT_YET) return answered(pr, error)
         answered(pr)
         if (error) throw new Error(error)
       }}
