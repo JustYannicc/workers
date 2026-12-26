@@ -27,6 +27,12 @@ can't hold. Then a yes doesn't fit, and the call is refused.
 ## The check by itself
 
 ```rust
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    item: String,
+}
+
 let handler = move |whole: Whole<Request>| async move {
     let yes = take_yes(&iii, "shop::order", &whole).await?;
     order(yes, whole.call()).await
@@ -36,6 +42,15 @@ let handler = move |whole: Whole<Request>| async move {
 - **`Whole<T>`** is a `T` to the outside, and keeps the call as it came. The yes is
   to that. A struct drops what it doesn't know, and a digest of it would be of
   something else. Nobody can change one of the two without the other.
+- **`T` wants `#[serde(deny_unknown_fields)]`,** and so does each struct inside it:
+  without it a misspelt field is left out in silence, and the person allowed
+  something else than what is done. What the engine adds to a call,
+  `_caller_worker_id`, is taken out before `T` is read.
+- **A call that can't be read** is an error that says where and what was expected, such
+  as `now.price: a value of another kind, expected u64`, and never what was given:
+  errors go into the traces. What a function is called with goes there too, unless
+  the worker sets `III_DISABLE_TRACE_PAYLOADS=1` before it connects. One that takes a
+  person's words does.
 - **`take_yes`** calls `approval::receipt::consume` and answers a `Yes`, which
   nothing else makes and nobody can copy. Let what sends the request take it by
   value: then nothing is sent without one, and one yes gives one request. It ends
@@ -52,6 +67,7 @@ let handler = move |whole: Whole<Request>| async move {
   `no_receipts`, `gate_unavailable`.
 - **`mark_as`** puts into the metadata of such a function what a gate and a guard go
   by: `on_behalf`, `asks_each_time`, `approval_describe` and `receipt_key`.
+  **`register_describer`** registers the function that writes the line.
 
 The worker needs the gate's public key, an Ed25519 key in SPKI PEM: in the file that
 `APPROVAL_RECEIPT_KEY_FILE` names, or in `approval-receipt.pub` where it runs. It is
@@ -66,13 +82,12 @@ call is the fields of `Act` with `now` beside them.
 | | |
 | --- | --- |
 | `wrong` | Why it is refused whatever a person says. The line says so to them, and no yes is used up |
-| `line` | What the person reads, from the call alone. None refuses it as `too_long`, and signs that nobody sees or that turn the text around as `unreadable` |
+| `line` | What the person reads, from the call alone. None refuses it as `too_long`, and signs that nobody sees or that turn the text around as `unreadable`, also those that some emoji are made of |
 | `look` | Reads `now` again after the yes. It is not given what the caller claimed. Where anything is otherwise: `not_what_was_approved`, and nothing is changed |
 | `act` | Takes an `Approved`, which only comes from a yes and a look that found the same. The `Yes` comes out of it with the parts, for what sends the request |
 
-Register `answer::<F>` as the function and `describe::<F>` as its describer, and put
-`mark::<F>` into the function's metadata: `on_behalf`, `asks_each_time`,
-`approval_describe`, and `receipt_key` with what key there is.
+Register `answer::<F>` as the function with `mark::<F>` in its metadata, and
+`describe::<F>` with `register_describer`.
 
 Both structs want `#[serde(deny_unknown_fields)]`, and each struct inside them. A
 test with `loose_parts::<F>()` finds one that has it not, and a part that can be
@@ -81,7 +96,8 @@ anything.
 ## From another repository
 
 A worker elsewhere takes it by commit, with all 40 characters and the same one in
-both places:
+both places. Take one that a tag keeps: a commit that is on no branch any more can
+disappear, and then the worker doesn't build.
 
 ```toml
 [dependencies]
@@ -100,17 +116,34 @@ one, its `IIIClient` is another type.
 
 ```rust
 let mut metadata = json!({ "title": "Order" });
-mark_as(&mut metadata, Mark::Sends, "shop::order::describe");
+mark_as(&mut metadata, Mark::Spends, "shop::order");
 let order = RegisterFunction::new_async(handler).metadata(metadata);
 iii.register_function("shop::order", order);
+
+register_describer(&iii, "shop::order", |arguments| async move {
+    line_of(&arguments)
+});
 ```
 
-The describer gets `{ "arguments": … }`, the call that waits, and answers
-`{ "summary": "…" }`: one line of at most 256 characters with all that a person has
-to know. It changes nothing and answers at once. A function that is an `Asks` has it
-in `describe::<F>`. The gate holds a call only if its settings say so: whoever runs
-it puts `shop::order` into `always_ask`. A call that isn't held has no yes, and is
-refused.
+`line_of` is the worker's own: it gets the arguments of the call that waits, and
+makes one line of at most 256 characters with all that a person has to know. It
+changes nothing and answers at once. A function that is an `Asks` has it in
+`describe::<F>`.
+
+**Without a describer that the gate takes, a person decides on the bare arguments,**
+and nobody is told why. The gate takes one that says `read_only: true`, that the same
+worker registered, and that has what the function has before its first `::`.
+`register_describer` sees to the first and the last. The second is yours: give it the
+client that the function is registered with. A describer that a worker registers by
+itself is called as `describer_of` says, and has
+`{ "internal": true, "read_only": true }` for its metadata.
+
+**The mark says what the function does in a person's name:** `Spends` their money,
+`Sends` something to somebody or takes it from them, `ActsPhysically`,
+`Administers`, or `DeletesForGood`.
+
+The gate holds a call only if its settings say so: whoever runs it puts
+`shop::order` into `always_ask`. A call that isn't held has no yes, and is refused.
 
 **The key comes from whoever runs the gate.** They give each worker the public half,
 as said above. The private half stays with the gate; no worker needs it.
@@ -125,7 +158,9 @@ as said above. The private half stays with the gate; no worker needs it.
 4. Act once, on what `whole.call()` holds. Hand the `Yes` over by value to what
    sends the request: `async fn send(yes: Yes<'_>, order: &Request)`. Then nothing
    gets there without one, and a second request with the same yes doesn't compile.
-   Nor does a yes that is kept for longer than its call.
+   Nor does a yes that is kept for longer than the `Whole` it was given for.
+5. No type sees what an HTTP client does by itself. Switch its retries and its
+   redirects off for that request, or one yes can become two.
 
 Where nobody knows afterwards whether it was done, say that, and don't try again.
 `answer::<F>` does the first three for an `Asks`, and hands its `act` the rest.

@@ -1,18 +1,22 @@
 //! What a function is given: the call as it came, and what is read out of it.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaGenerator;
+use schemars::r#gen::{SchemaGenerator, SchemaSettings};
 use schemars::schema::Schema;
 use serde::de::{DeserializeOwned, Error};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use serde_path_to_error::{Path, Segment};
 
 use crate::asks::Asks;
 use crate::canonical::arguments;
 
 /// A call of a handler, and the same as it came: a person's yes is to that, not
-/// to what a struct keeps of it. To the outside it is a `T`. Nobody can change one
-/// of the two without the other.
+/// to what a struct keeps of it. To the outside it is a `T`, which is read without
+/// what the engine adds, so a `T` can refuse fields that it doesn't know. Nobody can
+/// change one of the two without the other.
 pub struct Whole<T> {
     call: T,
     given: Value,
@@ -33,10 +37,10 @@ impl<T> Whole<T> {
     }
 }
 
-impl<'de, T: DeserializeOwned> Deserialize<'de> for Whole<T> {
+impl<'de, T: DeserializeOwned + JsonSchema> Deserialize<'de> for Whole<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let given = Value::deserialize(d)?;
-        let call = serde_json::from_value(given.clone()).map_err(D::Error::custom)?;
+        let call = read("", arguments(&given)).map_err(D::Error::custom)?;
         Ok(Self { call, given })
     }
 }
@@ -68,27 +72,107 @@ pub struct Call<A, N> {
 /// The call of a function that asks.
 pub type CallOf<F> = Call<<F as Asks>::Act, <F as Asks>::Now>;
 
-impl<'de, A: DeserializeOwned, N: DeserializeOwned> Deserialize<'de> for Call<A, N> {
+impl<'de, A, N> Deserialize<'de> for Call<A, N>
+where
+    A: DeserializeOwned + JsonSchema,
+    N: DeserializeOwned + JsonSchema,
+{
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         // Taken apart here: serde lets a flattened struct take any field.
         let mut act = arguments(&Value::deserialize(d)?);
         let now = act.as_object_mut().and_then(|fields| fields.remove("now"));
-        let now = now.ok_or_else(|| D::Error::custom("missing field `now`"))?;
-        let unread = |error: serde_json::Error| D::Error::custom(unnamed(&error.to_string()));
+        let missing = || D::Error::custom(format!("{UNREAD}the field `now` is missing"));
         Ok(Self {
-            act: serde_json::from_value(act).map_err(unread)?,
-            now: serde_json::from_value(now).map_err(unread)?,
+            now: read("now", now.ok_or_else(missing)?).map_err(D::Error::custom)?,
+            act: read("", act).map_err(D::Error::custom)?,
         })
     }
 }
 
-/// A field that isn't taken is not repeated: errors go into the traces.
-fn unnamed(said: &str) -> String {
-    match said.split_once("`, expected ") {
-        Some((field, expected)) if field.starts_with("unknown field `") => {
-            format!("a field is in the call that is not taken; expected {expected}")
+/// How each error of [`read`] begins.
+const UNREAD: &str = "The call can't be read: ";
+
+/// Reads a `T` out of what a call has at `place`. An error goes into the traces of
+/// both workers, whatever they keep out of them. So it says where something is wrong
+/// and what was expected there, and nothing of what was given.
+fn read<T: DeserializeOwned + JsonSchema>(place: &str, given: Value) -> Result<T, String> {
+    serde_path_to_error::deserialize(given).map_err(|error| {
+        let said = error.inner().to_string();
+        if said.starts_with(UNREAD) {
+            return said;
         }
-        _ => said.to_string(),
+        let names = names_of::<T>();
+        let what = what_is_wrong(&said, &names);
+        match place_in(place, error.path(), &names).as_str() {
+            "" => format!("{UNREAD}{what}"),
+            place => format!("{UNREAD}{place}: {what}"),
+        }
+    })
+}
+
+/// Every field that a `T` has, also inside of its parts.
+fn names_of<T: JsonSchema>() -> BTreeSet<String> {
+    fn walk(schema: &Value, names: &mut BTreeSet<String>) {
+        match schema {
+            Value::Object(parts) => {
+                let fields = parts.get("properties").and_then(Value::as_object);
+                names.extend(fields.into_iter().flatten().map(|(name, _)| name.clone()));
+                parts.values().for_each(|part| walk(part, names));
+            }
+            Value::Array(parts) => parts.iter().for_each(|part| walk(part, names)),
+            _ => {}
+        }
+    }
+    let schema = SchemaSettings::draft07().into_generator();
+    let schema = serde_json::to_value(schema.into_root_schema_for::<T>());
+    let mut names = BTreeSet::new();
+    walk(&schema.unwrap_or_default(), &mut names);
+    names
+}
+
+/// `now.keeps[].role`. A name that the type doesn't have is the caller's own and is
+/// left out.
+fn place_in(place: &str, path: &Path, names: &BTreeSet<String>) -> String {
+    let mut place = place.to_string();
+    for segment in path {
+        match segment {
+            Segment::Seq { .. } => place.push_str("[]"),
+            Segment::Map { key } if names.contains(key) => {
+                if !place.is_empty() {
+                    place.push('.');
+                }
+                place.push_str(key);
+            }
+            _ => {}
+        }
+    }
+    place
+}
+
+/// What serde said, without the part that repeats what was given. What was expected
+/// is always the last of it. Of an error that a type words by itself nobody can tell
+/// what is in it.
+fn what_is_wrong(said: &str, names: &BTreeSet<String>) -> String {
+    let missing = said.strip_prefix("missing field `");
+    if let Some(name) = missing.and_then(|rest| rest.strip_suffix('`'))
+        && names.contains(name)
+    {
+        return format!("the field `{name}` is missing");
+    }
+    let what = match said {
+        _ if said.starts_with("unknown field `") => "a field that is not taken",
+        _ if said.starts_with("unknown variant `") => "a value that is not taken",
+        _ if said.starts_with("invalid value: ") => "a value that is not taken",
+        _ if said.starts_with("invalid type: ") => "a value of another kind",
+        _ if said.starts_with("invalid length ") => "another number of values",
+        _ => return "it is not what this function takes there".into(),
+    };
+    match said.rsplit_once(", ") {
+        Some((_, end)) if end.starts_with("there are no ") => what.into(),
+        _ => match said.rsplit_once(", expected ") {
+            Some((_, expected)) => format!("{what}, expected {expected}"),
+            None => what.into(),
+        },
     }
 }
 
@@ -142,6 +226,116 @@ mod tests {
                 .contains("`item`")
         );
         assert!(read(json!(["tea"])).is_err());
+    }
+
+    #[test]
+    fn a_struct_that_refuses_other_fields_takes_what_the_engine_delivers() {
+        let given = json!({ "item": "tea", "_caller_worker_id": "w_1" });
+        let whole: Whole<Order> = serde_json::from_value(given.clone()).unwrap();
+        assert_eq!((whole.call().item.as_str(), &whole.given), ("tea", &given));
+        let misspelt = json!({ "itm": "tea", "_caller_worker_id": "w_1" });
+        assert!(serde_json::from_value::<Whole<Order>>(misspelt).is_err());
+        // Only the outermost one is the engine's.
+        let inside = json!({ "price": 1, "in": { "_caller_worker_id": "w_1" } });
+        assert!(serde_json::from_value::<Whole<Shop>>(inside).is_err());
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    #[allow(dead_code)]
+    enum Kind {
+        Tea,
+        Milk,
+    }
+
+    /// Words its error by itself, with what it was given.
+    #[derive(Debug, Default, JsonSchema)]
+    struct Own(#[allow(dead_code)] String);
+
+    impl<'de> Deserialize<'de> for Own {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let given = String::deserialize(d)?;
+            Err(D::Error::custom(format!("{given} is wrong, expected more")))
+        }
+    }
+
+    #[derive(Debug, Default, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields, default)]
+    #[allow(dead_code)]
+    struct Parts {
+        kind: Option<Kind>,
+        list: Vec<Shop>,
+        map: std::collections::BTreeMap<String, u64>,
+        own: Own,
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Nothing {}
+
+    #[test]
+    fn an_error_says_where_and_what_was_expected_and_never_what_was_given() {
+        for (given, wants) in [
+            (
+                json!({ "kind": "SECRET" }),
+                "kind: a value that is not taken, expected `tea` or `milk`",
+            ),
+            (
+                json!({ "list": [{ "price": "SECRET, expected SECRET" }] }),
+                "list[].price: a value of another kind, expected u64",
+            ),
+            (
+                json!({ "list": [{ "price": -77 }] }),
+                "list[].price: a value that is not taken, expected u64",
+            ),
+            (
+                json!({ "list": [{}] }),
+                "list[]: the field `price` is missing",
+            ),
+            (
+                json!({ "map": { "SECRET": "SECRET" } }),
+                "map: a value of another kind, expected u64",
+            ),
+            (
+                json!({ "own": "SECRET" }),
+                "own: it is not what this function takes there",
+            ),
+            (
+                json!({ "SECRET": 1 }),
+                "a field that is not taken, expected one of `kind`, `list`, `map`, `own`",
+            ),
+            (
+                json!({ "list": [{ "SECRET, expected SECRET": 1 }] }),
+                "list[]: a field that is not taken, expected `price`",
+            ),
+        ] {
+            let error = serde_json::from_value::<Whole<Parts>>(given).map(|_| ());
+            let said = error.unwrap_err().to_string();
+            assert_eq!(said, format!("{UNREAD}{wants}"));
+        }
+        let odd = json!({ "SECRET, expected SECRET": 1 });
+        let error = serde_json::from_value::<Whole<Nothing>>(odd).map(|_| ());
+        let said = error.unwrap_err().to_string();
+        assert_eq!(said, format!("{UNREAD}a field that is not taken"));
+        // Through the parts of a call, where it stands in the whole of it.
+        for (given, wants) in [
+            (
+                json!({ "item": "tea", "now": { "price": "SECRET" } }),
+                "now.price: a value of another kind, expected u64",
+            ),
+            (
+                json!({ "item": ["SECRET"], "now": { "price": 3 } }),
+                "item: a value of another kind, expected a string",
+            ),
+            (
+                json!({ "item": "tea", "now": {} }),
+                "now: the field `price` is missing",
+            ),
+        ] {
+            let error = serde_json::from_value::<Whole<Call<Order, Shop>>>(given).map(|_| ());
+            let said = error.unwrap_err().to_string();
+            assert_eq!(said, format!("{UNREAD}{wants}"));
+        }
     }
 
     #[test]

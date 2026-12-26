@@ -717,7 +717,7 @@ async fn each_registers_with_what_a_gate_goes_by() {
         github::webhooks::register(&iii, &cell).await;
     })
     .await;
-    let asks: BTreeMap<&str, &str> = ids().into_iter().collect();
+    let asks: BTreeMap<&str, String> = ids().into_iter().collect();
     assert!(!asks.is_empty());
     for (id, metadata) in &registered {
         let marks = ["on_behalf", "asks_each_time", "receipt_key"];
@@ -730,7 +730,14 @@ async fn each_registers_with_what_a_gate_goes_by() {
             .unwrap_or_else(|| panic!("{id} is not there"));
         let mark = metadata["on_behalf"].as_str().unwrap_or_default();
         assert!(
-            ["sends", "administers", "deletes_for_good"].contains(&mark),
+            [
+                "spends",
+                "sends",
+                "acts_physically",
+                "administers",
+                "deletes_for_good"
+            ]
+            .contains(&mark),
             "{id}: {mark}"
         );
         assert_eq!(metadata["asks_each_time"], true, "{id}");
@@ -740,7 +747,7 @@ async fn each_registers_with_what_a_gate_goes_by() {
         assert!(["signed", "none", "unusable"].contains(&key), "{id}: {key}");
         // A gate takes a describer only under the function's own name, and one that reads.
         assert!(describe.starts_with(&format!("{id}::")), "{describe}");
-        let describer = registered.get(describe);
+        let describer = registered.get(&describe);
         let describer = describer.unwrap_or_else(|| panic!("{describe} is not there"));
         assert_eq!(*describer, json!({ "internal": true, "read_only": true }));
     }

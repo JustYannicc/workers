@@ -137,7 +137,7 @@ impl From<Why> for Error {
 /// }
 /// ```
 ///
-/// And it ends with the call that it was given for:
+/// And it ends with the [`Whole`] that it was given for:
 ///
 /// ```compile_fail,E0515
 /// # use iii_person_approval::{Whole, Yes, take_yes};

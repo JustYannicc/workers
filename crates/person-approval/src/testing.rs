@@ -181,10 +181,7 @@ pub fn unshown<F: Asks>(plain: &Value, samples: &[Value], held: &[(&str, &str)])
     let schema = SchemaSettings::draft07().into_generator();
     let schema = serde_json::to_value(schema.into_root_schema_for::<CallOf<F>>());
     let all = parts(&schema.expect("a schema is JSON"));
-    let line = |call: &Value| {
-        let said = describe::<F>(call.clone());
-        said["summary"].as_str().unwrap_or_default().to_string()
-    };
+    let line = |call: &Value| describe::<F>(call.clone());
     let no = format!("{}: refused", F::SERVICE);
     let mut problems = Vec::new();
     let mut shown = BTreeSet::new();
@@ -258,8 +255,7 @@ mod tests {
 
     impl Asks for Order {
         const ID: &'static str = "shop::order";
-        const DESCRIBE: &'static str = "shop::order::describe";
-        const MARK: Mark = Mark::Sends;
+        const MARK: Mark = Mark::Spends;
         const SERVICE: &'static str = "Shop";
         type With = ();
         type Act = Act;

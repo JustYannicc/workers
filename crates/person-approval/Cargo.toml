@@ -27,6 +27,8 @@ schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
 # Floats as they were sent: a yes is to a digest of the call.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Where in a call something is wrong.
+serde_path_to_error = "0.1"
 sha2 = "0.10"
 
 [dev-dependencies]

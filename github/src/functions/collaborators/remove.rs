@@ -61,7 +61,6 @@ impl AsksHere for Remove {
 
 impl Asks for Remove {
     const ID: &'static str = REMOVE_ID;
-    const DESCRIBE: &'static str = "github::collaborator::remove::describe";
     const MARK: Mark = Mark::Sends;
     const SERVICE: &'static str = "GitHub";
     type With = Here;

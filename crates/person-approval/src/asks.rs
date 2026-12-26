@@ -20,12 +20,12 @@
 
 use std::future::Future;
 
-use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::call::{Call, CallOf, Whole};
@@ -49,8 +49,12 @@ const NO_ROOM: &str = "What your person has to know of it doesn't fit into the l
 /// names that `iii-effect` gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
+    /// It costs money.
+    Spends,
     /// It reaches somebody, or takes something from them.
     Sends,
+    /// It does something in the physical world.
+    ActsPhysically,
     /// It changes what somebody can do from then on, or what a system allows.
     Administers,
     /// What it takes can't be brought back.
@@ -60,7 +64,9 @@ pub enum Mark {
 impl Mark {
     fn name(self) -> &'static str {
         match self {
+            Self::Spends => "spends",
             Self::Sends => "sends",
+            Self::ActsPhysically => "acts_physically",
             Self::Administers => "administers",
             Self::DeletesForGood => "deletes_for_good",
         }
@@ -73,8 +79,6 @@ pub type Wrong = (&'static str, String);
 /// One such function.
 pub trait Asks: Sized + Send + 'static {
     const ID: &'static str;
-    /// Its describer. A gate takes it only under the same prefix.
-    const DESCRIBE: &'static str;
     const MARK: Mark;
     /// The name of the service, before the words of a line that says no.
     const SERVICE: &'static str;
@@ -102,7 +106,8 @@ pub trait Asks: Sized + Send + 'static {
 }
 
 /// A call that a person allowed, of which everything is still as they read it. Only
-/// [`answer`] makes one, nobody can copy it, and it ends with its call.
+/// [`answer`] makes one, nobody can copy it, and it ends with the [`Whole`] that it
+/// was made of.
 pub struct Approved<'call, F: Asks> {
     act: &'call F::Act,
     now: &'call F::Now,
@@ -156,14 +161,23 @@ fn differing(one: &Value, other: &Value, at: &str, names: &mut Vec<String>) {
     }
 }
 
-/// Whether nobody sees that it is there, or it turns the text around it: with one
-/// of those a line reads as something else than it says.
+/// Whether nobody sees that it is there, or it turns the text around it or ends its
+/// line: with one of those a line reads as something else than it says. Those are
+/// the controls, the formats, the two separators and what Unicode calls ignorable,
+/// also the two that some emoji are made of. `unseen.json` holds this to them.
 fn is_unseen(one: char) -> bool {
-    one.is_control()
-        || matches!(one,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+    matches!(
+        one,
+        '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{34f}'
+        | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// The line of a call, or why it is refused whatever a person says.
@@ -199,9 +213,9 @@ pub async fn answer<F: Asks>(
     F::act(with, Approved::of(yes, act, now, &seen)?).await
 }
 
-/// What the describer of `F` answers to a held call. It asks nobody, so it is
-/// there at once.
-pub fn describe<F: Asks>(arguments: Value) -> Value {
+/// What a person reads of a held call of `F`: for [`register_describer`]. It asks
+/// nobody, so it is there at once.
+pub fn describe<F: Asks>(arguments: Value) -> String {
     let no = |why: &str| format!("{}: refused, whatever you say. {why}", F::SERVICE);
     let line = match serde_json::from_value::<CallOf<F>>(arguments) {
         Ok(Call { act, now }) => match line_of::<F>(&act, &now) {
@@ -210,21 +224,72 @@ pub fn describe<F: Asks>(arguments: Value) -> Value {
         },
         Err(_) => no("It isn't a call that this function takes."),
     };
-    json!({ "summary": line.chars().take(LINE).collect::<String>() })
+    shown(&line)
+}
+
+/// As much as a gate shows.
+fn shown(line: &str) -> String {
+    line.chars().take(LINE).collect()
+}
+
+/// The describer of `function`. A gate takes one only under the function's own
+/// prefix and from the same worker, so its name is made here and never given.
+pub fn describer_of(function: &str) -> String {
+    format!("{function}::describe")
+}
+
+/// What a gate hands a describer: the call that waits.
+#[derive(Deserialize, JsonSchema)]
+struct Held {
+    arguments: Value,
+}
+
+/// What a describer answers.
+#[derive(Serialize, JsonSchema)]
+struct Described {
+    summary: String,
+}
+
+/// Registers the describer of `function`: `line` makes of the arguments of a held
+/// call what a person reads, which is `describe::<F>` for an [`Asks`]. It is marked
+/// as one that only reads, without which a gate doesn't call it and says so nowhere.
+/// So `line` has to change nothing, and to answer at once. Register it with the
+/// client that `function` is registered with.
+pub fn register_describer<L, W>(iii: &IIIClient, function: &str, line: L)
+where
+    L: Fn(Value) -> W + Send + Sync + 'static,
+    W: Future<Output = String> + Send + 'static,
+{
+    let handler = move |held: Held| {
+        let line = line(held.arguments);
+        async move {
+            let summary = shown(&line.await);
+            Ok::<_, Error>(Described { summary })
+        }
+    };
+    let what = format!(
+        "Describes a call of {function} in one line, for the person who approves it. Changes nothing."
+    );
+    iii.register_function(
+        describer_of(function),
+        RegisterFunction::new_async(handler)
+            .description(what)
+            .metadata(json!({ "internal": true, "read_only": true })),
+    );
 }
 
 /// Puts into the metadata of `F` what a gate and a guard go by.
 pub fn mark<F: Asks>(metadata: &mut Value) {
-    mark_as(metadata, F::MARK, F::DESCRIBE);
+    mark_as(metadata, F::MARK, F::ID);
 }
 
-/// The same for a function that calls [`take_yes`] itself: what it does in a
-/// person's name, and its describer. It says that a yes is taken for each call,
-/// so only for one that does.
-pub fn mark_as(metadata: &mut Value, mark: Mark, describer: &str) {
+/// The same for a `function` that calls [`take_yes`] itself. It says that a yes is
+/// taken for each call, so only for one that does. It names [`describer_of`] it,
+/// which [`register_describer`] makes.
+pub fn mark_as(metadata: &mut Value, mark: Mark, function: &str) {
     metadata["on_behalf"] = json!(mark.name());
     metadata["asks_each_time"] = json!(true);
-    metadata["approval_describe"] = json!(describer);
+    metadata["approval_describe"] = json!(describer_of(function));
     receipt_key().say(metadata);
 }
 
@@ -287,8 +352,6 @@ fn find_loose(schema: &Value, name: &str, found: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
-
     use super::*;
 
     #[derive(Debug, Deserialize, JsonSchema)]
@@ -314,8 +377,7 @@ mod tests {
 
     impl Asks for Order {
         const ID: &'static str = "shop::order";
-        const DESCRIBE: &'static str = "shop::order::describe";
-        const MARK: Mark = Mark::Sends;
+        const MARK: Mark = Mark::Spends;
         const SERVICE: &'static str = "Shop";
         type With = ();
         type Act = Act;
@@ -346,16 +408,13 @@ mod tests {
 
     #[test]
     fn a_person_reads_the_line_or_that_it_is_refused() {
-        let of = |item: &str| {
-            describe::<Order>(json!({ "item": item, "now": now(3, "a") }))["summary"].clone()
-        };
+        let of = |item: &str| describe::<Order>(json!({ "item": item, "now": now(3, "a") }));
         assert_eq!(of("tea"), "Shop: tea for 3");
         let no = "Shop: refused, whatever you say.";
         assert_eq!(of("nothing"), format!("{no} That is nothing."));
         let long = of(&"tea ".repeat(100));
         assert_eq!(long, format!("{no} {NO_ROOM}"));
         let odd = describe::<Order>(json!({ "item": "tea" }));
-        let odd = odd["summary"].as_str().unwrap();
         assert_eq!(
             odd,
             format!("{no} It isn't a call that this function takes.")
@@ -420,14 +479,27 @@ mod tests {
             "te\u{e0041}a",
         ] {
             let said = describe::<Order>(json!({ "item": odd, "now": now(3, "a") }));
-            let said = said["summary"].as_str().unwrap();
             assert!(
                 said.starts_with("Shop: refused") && !said.contains(odd),
                 "{said:?}"
             );
         }
         let fine = describe::<Order>(json!({ "item": "thé 茶", "now": now(3, "a") }));
-        assert_eq!(fine["summary"], "Shop: thé 茶 for 3");
+        assert_eq!(fine, "Shop: thé 茶 for 3");
+    }
+
+    #[test]
+    fn what_nobody_sees_is_what_the_other_program_counts_as_that() {
+        let examples: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/unseen.json")).unwrap();
+        let runs: Vec<(u32, u32)> = serde_json::from_value(examples["runs"].clone()).unwrap();
+        assert!(runs.len() > 20, "{}", runs.len());
+        for one in '\0'..=char::MAX {
+            let is_there = runs
+                .iter()
+                .any(|(first, last)| (first..=last).contains(&&u32::from(one)));
+            assert_eq!(is_unseen(one), is_there, "{}", one.escape_unicode());
+        }
     }
 
     #[derive(JsonSchema)]
@@ -467,15 +539,22 @@ mod tests {
         let mut metadata = json!({ "title": "Order" });
         mark::<Order>(&mut metadata);
         assert_eq!(metadata["title"], "Order");
-        assert_eq!(metadata["on_behalf"], "sends");
+        assert_eq!(metadata["on_behalf"], "spends");
         assert_eq!(metadata["asks_each_time"], true);
         assert_eq!(metadata["approval_describe"], "shop::order::describe");
         assert_eq!(metadata["receipt_key"], "none");
         let mut same = json!({ "title": "Order" });
-        mark_as(&mut same, Order::MARK, Order::DESCRIBE);
+        mark_as(&mut same, Order::MARK, Order::ID);
         assert_eq!(same, metadata);
-        mark_as(&mut same, Mark::DeletesForGood, "shop::close::describe");
-        assert_eq!(same["on_behalf"], "deletes_for_good");
+        for (mark, name) in [
+            (Mark::Sends, "sends"),
+            (Mark::ActsPhysically, "acts_physically"),
+            (Mark::Administers, "administers"),
+            (Mark::DeletesForGood, "deletes_for_good"),
+        ] {
+            mark_as(&mut same, mark, "shop::close");
+            assert_eq!(same["on_behalf"], name);
+        }
         assert_eq!(same["approval_describe"], "shop::close::describe");
     }
 }

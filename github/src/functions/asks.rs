@@ -4,14 +4,15 @@
 
 use std::time::Duration;
 
-use iii_person_approval::{Asks, CallOf, NOTHING, Whole, Yes, answer, describe, mark};
+use iii_person_approval::{
+    Asks, CallOf, NOTHING, Whole, Yes, answer, describe, describer_of, mark, register_describer,
+};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::OnceCell;
 
-use super::line::Held;
 use super::{FunctionSpec, rules, spec};
 use crate::config::Config;
 use crate::configuration::ConfigCell;
@@ -161,15 +162,15 @@ async fn answered_by<F: AsksHere>(
 }
 
 /// What a person reads of it: that it is refused, where the lists say so.
-async fn described<F: AsksHere>(client: &IIIClient, held: Held, has_lists: bool) -> Value {
+async fn described<F: AsksHere>(client: &IIIClient, arguments: Value, has_lists: bool) -> String {
     if has_lists
-        && let Ok(call) = serde_json::from_value::<CallOf<F>>(held.arguments.clone())
+        && let Ok(call) = serde_json::from_value::<CallOf<F>>(arguments.clone())
         && let Ok(Some((_, why))) =
             tokio::time::timeout(WITHIN, rules::refusal_by_name(client, F::repo(&call.act))).await
     {
-        return json!({ "summary": format!("{}: refused, whatever you say. {why}", F::SERVICE) });
+        return format!("{}: refused, whatever you say. {why}", F::SERVICE);
     }
-    describe::<F>(held.arguments)
+    describe::<F>(arguments)
 }
 
 /// `F` and its describer.
@@ -208,19 +209,10 @@ fn register_one<F: AsksHere>(
             .metadata(metadata),
     );
     let client = iii.clone();
-    let describer = move |held: Held| {
+    register_describer(iii, F::ID, move |arguments| {
         let client = client.clone();
-        async move { Ok::<_, Error>(described::<F>(&client, held, has_lists).await) }
-    };
-    iii.register_function(
-        F::DESCRIBE,
-        RegisterFunction::new_async(describer)
-            .description(format!(
-                "Describes a call of {} in one line, for the person who approves it. Changes nothing and asks GitHub nothing.",
-                F::ID
-            ))
-            .metadata(json!({ "internal": true, "read_only": true })),
-    );
+        async move { described::<F>(&client, arguments, has_lists).await }
+    });
 }
 
 /// Runs `$run::<Function>` for each of them. A new one is entered here.
@@ -251,12 +243,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
     all
 }
 
-fn add_ids<F: AsksHere>(all: &mut Vec<(&'static str, &'static str)>) {
-    all.push((F::ID, F::DESCRIBE));
+fn add_ids<F: AsksHere>(all: &mut Vec<(&'static str, String)>) {
+    all.push((F::ID, describer_of(F::ID)));
 }
 
 /// Each function that asks, and its describer.
-pub fn ids() -> Vec<(&'static str, &'static str)> {
+pub fn ids() -> Vec<(&'static str, String)> {
     let mut all = Vec::new();
     each_that_asks!(add_ids(&mut all));
     all

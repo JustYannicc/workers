@@ -113,7 +113,10 @@ async fn every_write_has_a_row_or_none_on_purpose() {
         "github::pr::on-event",
     ];
     let asks = github::functions::asks::ids();
-    known.extend(asks.iter().flat_map(|(id, describe)| [*id, *describe]));
+    known.extend(
+        asks.iter()
+            .flat_map(|(id, describe)| [*id, describe.as_str()]),
+    );
     known.extend(READS);
     known.extend(WHOLE);
     known.extend(TABLE.iter().flat_map(|row| [row.id, row.any]));
