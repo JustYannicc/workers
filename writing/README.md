@@ -94,11 +94,11 @@ While the worker is stopped, the engine answers `function_not_found`. Treat it l
 1. `model`, when you chose one.
 2. The models of `fallback_models`, in order, as far as the router lists them for a provider that is running and has its key or a sign-in of its own. For a model several providers have, one with its own sign-in (a subscription) goes before one paid by an API key.
 
-Nobody else is asked. The standard order ends with `default`, the default model of every such provider; leave it out, and only what you list gets a text. With an empty `fallback_models` only `model` does, for example to keep every text on a local model.
+Nobody else is asked. The standard order ends with `default`, the default model of every such provider; leave it out, and only what you list gets a text. With an empty `fallback_models` only `model` does, for example to keep every text on a local model. When the router can't list its models, only `model` and the entries that name a default can be asked.
 
 The settings of a kind or a scope can name another model for step 1.
 
-At most six models are asked for one text, each for at most 40 seconds per answer; a slower one is ended with `router::abort`, so that it doesn't go on costing. The next one is asked when a model fails or runs out of output tokens. A model that answers without a usable text is asked once more, and then the call ends with `writing/bad_answer`.
+At most six models are asked for one text, each for at most 40 seconds per answer; a slower one is ended with `router::abort`, so that it doesn't go on costing. If that call fails, the model may still be writing, so nobody else is asked and the call ends with `writing/no_model`. Otherwise the next one is asked when a model fails, takes too long or runs out of output tokens. A model that answers without a usable text is asked once more, and then the call ends with `writing/bad_answer`.
 
 The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Antigravity's default model, then every provider's default model. It is a list of preferences: a model the router doesn't have is skipped.
 
@@ -135,6 +135,18 @@ scopes:
 ## Privacy
 
 The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
+
+## Tests
+
+`tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
+
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+
+```bash
+III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
+```
+
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
 
 ## License
 
