@@ -2271,6 +2271,7 @@ export function ChatView({
             namespace: event.namespace,
             needsHuman: event.needsHuman,
             eachTime: event.eachTime,
+            described: event.described,
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -2287,6 +2288,7 @@ export function ChatView({
           namespace: event.namespace,
           needsHuman: event.needsHuman,
           eachTime: event.eachTime,
+          described: event.described,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -3372,6 +3374,7 @@ export function ChatView({
                     namespace: event.namespace,
                     needsHuman: event.needsHuman,
                     eachTime: event.eachTime,
+                    described: event.described,
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
@@ -3397,6 +3400,7 @@ export function ChatView({
                 namespace: event.namespace,
                 needsHuman: event.needsHuman,
                 eachTime: event.eachTime,
+                described: event.described,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }

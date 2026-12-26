@@ -1473,6 +1473,7 @@ export function applyEntryUpsert(
       namespace: existing.namespace ?? segment.namespace,
       needsHuman: existing.needsHuman,
       eachTime: existing.eachTime,
+      described: existing.described,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),

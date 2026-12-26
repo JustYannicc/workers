@@ -2123,6 +2123,7 @@ describe('applyEntryUpsert', () => {
       sessionId: 'sess-a',
       needsHuman: 'It goes to a customer',
       eachTime: true,
+      described: 'Sends a mail.',
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2141,6 +2142,7 @@ describe('applyEntryUpsert', () => {
       pendingApproval: true,
       needsHuman: 'It goes to a customer',
       eachTime: true,
+      described: 'Sends a mail.',
     })
   })
 
