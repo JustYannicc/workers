@@ -223,6 +223,8 @@ pub struct IssueWatchResponse {
     pub repo: String,
     pub number: u64,
     pub status: WatchState,
+    /// When the watch ends at the latest.
+    pub expires_at: DateTime<Utc>,
     /// Why it ended, once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_because: Option<StoppedBecause>,
@@ -283,6 +285,7 @@ impl Service {
             repo: w.spec.repo.clone(),
             number: w.spec.number,
             status: w.status,
+            expires_at: w.spec.expires_at,
             stopped_because: w.stopped_because,
             untold: Vec::new(),
             omitted_untold: 0,

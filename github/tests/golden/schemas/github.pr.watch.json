@@ -512,6 +512,11 @@
       }
     },
     "properties": {
+      "expires_at": {
+        "description": "When the watch ends at the latest.",
+        "format": "date-time",
+        "type": "string"
+      },
       "health": {
         "$ref": "#/definitions/Health"
       },
@@ -566,6 +571,7 @@
       }
     },
     "required": [
+      "expires_at",
       "health",
       "number",
       "repo",

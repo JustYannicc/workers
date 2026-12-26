@@ -86,6 +86,7 @@ Keep an ended watch for a while (a week is a good number), so that
 |---|---|
 | `watch_id`, and what names the thing | What was asked for |
 | `status` | `preparing`, `active`, `completed` (the thing is done), `expired` or `stopped`. A worker may add states of its own, such as a cleanup that is still running |
+| `expires_at` | When the watch ends at the latest |
 | `stopped_because` | Once it has ended: `done`, `expired`, `unwatched`, `no_observer`, `unreadable` or `no_progress` |
 | `snapshot` | The thing's state at the last look |
 | `health` | The last read error, if any, and what the watch still waits for |

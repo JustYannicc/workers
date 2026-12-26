@@ -302,6 +302,8 @@ pub struct WatchResponse {
     pub repo: String,
     pub number: u64,
     pub status: WatchState,
+    /// When the watch ends at the latest.
+    pub expires_at: DateTime<Utc>,
     /// Why it ended, once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_because: Option<super::ends::StoppedBecause>,

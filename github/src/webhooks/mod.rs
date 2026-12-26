@@ -303,7 +303,7 @@ impl Service {
         Ok(WatchResponse {
             watch_id: id.into(), repo: w.spec.repo.clone(), number: w.spec.number,
             status, via: if polls { WatchVia::Polling } else { WatchVia::Webhooks },
-            stopped_because: w.stopped_because, untold: Vec::new(), omitted_untold: 0,
+            expires_at: w.spec.expires_at, stopped_because: w.stopped_because, untold: Vec::new(), omitted_untold: 0,
             snapshot: w.snapshot.clone(),
             health: Health {
                 enabled: self.config.enabled, pending_jobs: d.jobs.len(),
