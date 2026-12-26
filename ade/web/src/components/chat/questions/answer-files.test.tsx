@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { attachToComposer } from '@/lib/composer-insert'
 
 /** Files go with an answer the way they go with a message, or it says why not. */
 
@@ -44,6 +45,7 @@ import {
   arrives,
   ask,
   button,
+  chat,
   click,
   enter,
   field,
@@ -296,6 +298,149 @@ describe('read from the disk only after its box has gone', () => {
     })
     await until(() => expect(state.files).toMatchObject([{ name: 'two.txt' }]))
     expect(sent()[0][0].attachments).toMatchObject([{ name: 'one.txt' }])
+  })
+})
+
+describe('of the message, read from the disk only after its box has gone', () => {
+  /** Picks a file for the message that is read once this is called. */
+  const pickSlow = async (name = 'slow.txt') => {
+    const input = document.querySelector<HTMLInputElement>('input[type=file]')
+    let read = () => {}
+    const slow = vi
+      .spyOn(FileReader.prototype, 'readAsDataURL')
+      .mockImplementation(function (this: FileReader) {
+        read = () => {
+          Object.defineProperty(this, 'result', {
+            value: 'data:text/plain;base64,eA==',
+          })
+          this.onload?.({} as ProgressEvent<FileReader>)
+        }
+      })
+    const file = new File(['x'], name, { type: 'text/plain' })
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    await act(async () => {
+      input?.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    slow.mockRestore()
+    return async () => {
+      await act(async () => read())
+      await settled()
+    }
+  }
+  const names = () => state.files.map((file) => file.name)
+  const handOver = async () => {
+    await act(async () => {
+      attachToComposer([new File(['x'], 'page.txt', { type: 'text/plain' })])
+    })
+    await until(() => expect(names()).toContain('page.txt'))
+  }
+
+  // Prevents: the old box's list written over what came since.
+  it('leaves what a page added while a question was open', async () => {
+    await show()
+    await attach('first.txt')
+    const read = await pickSlow()
+    await arrives(ask())
+    await handOver()
+    await read()
+    expect(names()).toEqual(['first.txt', 'page.txt', 'slow.txt'])
+    expect(field().textContent?.trim()).toBe('')
+  })
+
+  it('shows beside it once the message is back', async () => {
+    await show()
+    const read = await pickSlow()
+    await arrives(ask())
+    await handOver()
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    await read()
+    expect(names()).toEqual(['page.txt', 'slow.txt'])
+    expect(field().textContent).toContain('page.txt')
+    expect(field().textContent).toContain('slow.txt')
+  })
+
+  it('shows once the question has closed, and nothing else happened', async () => {
+    await show()
+    const read = await pickSlow()
+    await arrives(ask())
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    await read()
+    expect(names()).toEqual(['slow.txt'])
+    expect(field().textContent).toContain('slow.txt')
+  })
+
+  it('leaves what was attached in the box that came after', async () => {
+    await show()
+    await attach('first.txt')
+    const read = await pickSlow()
+    await arrives(ask())
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    await attach('second.txt')
+    await read()
+    expect(names()).toEqual(['first.txt', 'second.txt', 'slow.txt'])
+  })
+
+  it('leaves another late one, for which the box was replaced again', async () => {
+    await show()
+    const read = await pickSlow()
+    await arrives(ask())
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    const readNext = await pickSlow('slower.txt')
+    await read()
+    await readNext()
+    expect(names()).toEqual(['slow.txt', 'slower.txt'])
+    expect(field().textContent).toContain('slower.txt')
+  })
+
+  it('leaves what was attached after another chat was looked at', async () => {
+    await show()
+    const read = await pickSlow()
+    await show(chat, ['b'])
+    await attach('second.txt')
+    await read()
+    expect(names()).toEqual(['second.txt', 'slow.txt'])
+    expect(field().textContent).toContain('slow.txt')
+  })
+
+  // Prevents: a caret and an undo history lost with every file.
+  it('is not what a file read in time is taken for: the box stays', async () => {
+    await show()
+    const first = field()
+    await attach('first.txt')
+    expect(field()).toBe(first)
+    await arrives(ask())
+    settle('q1', { outcome: 'withdrawn' })
+    await rings()
+    const second = field()
+    expect(second).not.toBe(first)
+    await attach('second.txt')
+    expect(field()).toBe(second)
+    expect(names()).toEqual(['first.txt', 'second.txt'])
+  })
+
+  it('does not double the files the message began with', async () => {
+    state.files = [
+      { id: 'saved', name: 'saved.txt', type: 'text/plain', size: 1 },
+    ]
+    await show()
+    const read = await pickSlow()
+    await arrives(ask())
+    await read()
+    expect(names()).toEqual(['saved.txt', 'slow.txt'])
+  })
+
+  it('brings no file back that was taken off since', async () => {
+    await show()
+    await attach('first.txt')
+    const read = await pickSlow()
+    await arrives(ask())
+    state.files = []
+    await read()
+    expect(names()).toEqual(['slow.txt'])
   })
 })
 
