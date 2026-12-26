@@ -102,6 +102,13 @@ export interface ConversationRowProps {
   archivedWith?: string
   /** Putting it to sleep and waking it; absent on an engine without snooze. */
   snooze?: RowSnoozeActions
+  /** Putting it into a group and taking it out, by the menu or by drag. */
+  group?: {
+    grouped: boolean
+    onAsk: () => void
+    onLeave: (keyboard: boolean) => void
+    onDragStart: (event: DragEvent<HTMLDivElement>) => void
+  }
   /** When it wakes, while it is asleep; absent: not by itself. */
   wakesAt?: number
   /** It woke by itself and was not opened since. */
@@ -145,6 +152,7 @@ export function ConversationRow({
   onToggleArchive,
   archivedWith,
   snooze,
+  group,
   wakesAt,
   woke = false,
   unsentText,
@@ -302,6 +310,7 @@ export function ConversationRow({
             projects={projects}
             onMoveToProject={onMoveToProject}
             snooze={snooze}
+            group={group}
             reorder={reorder}
             archived={archived}
             onToggleArchive={onToggleArchive}
@@ -427,8 +436,11 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: reorder ? !renaming : undefined,
-          onDragStart: reorder?.onDragStart,
+          draggable: reorder || group ? !renaming : undefined,
+          onDragStart: (event) => {
+            group?.onDragStart(event)
+            reorder?.onDragStart(event)
+          },
           // Coming in counts as moving: after it a pointer can rest, and let go.
           onDragEnter: reorder?.onDragOver,
           onDragOver: reorder?.onDragOver,
