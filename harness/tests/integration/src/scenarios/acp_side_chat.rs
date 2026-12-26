@@ -53,6 +53,8 @@ pub(super) fn scenario() -> ScenarioFixture {
         ACP_SIDE_CHAT_ACTION,
         json!({ "message": MESSAGE, "side_message": SIDE_MESSAGE }),
     )
+    // The floor counts the run's own session; the agent's two are others.
+    .expect_traces(1)
     .verify(|run| {
         run.expect_assistant_texts([HELLO_REPLY])?;
         run.expect_no_duplicate_messages()
