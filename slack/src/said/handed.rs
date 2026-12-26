@@ -4,9 +4,10 @@
 //! where it came from and which chat it is of. Nothing is sent but the bytes that have
 //! that checksum.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -42,7 +43,7 @@ pub type Answer = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub type Ask = Arc<dyn Fn(&'static str, Value) -> Answer + Send + Sync>;
 
 /// A file that `outgoing::put` answered, unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 pub struct FileRef {
     pub key: String,
     /// SHA-256 of the whole file, in lowercase hex.
@@ -89,23 +90,39 @@ pub struct Seen {
     pub at: String,
     /// Host and path of the page it shows or came from. Only an attachment has none.
     pub page: Option<String>,
+    /// Whether the file's name says the page's host already, and the time.
+    pub name_says: (bool, bool),
 }
 
 impl Seen {
-    /// `attached …`, `a picture of …, …` or `downloaded from …, …`.
+    /// `attached …`, `a picture of …, …, not shown here` or `downloaded from …, …`. The
+    /// short form leaves out what the file's name and its kind say.
     pub fn origin(&self, brief: bool) -> String {
         let page = self.page.as_deref().unwrap_or_default();
         // The host is whole in any case: its start can read as another one.
-        let host = page.split('/').next().unwrap_or_default().chars().count();
+        let host = host_of(page).chars().count();
         let path = if brief { 4 } else { 27 };
-        let page = started(page, host + path).0;
-        let at = &self.at;
+        let page = match brief && self.name_says.0 {
+            true => "that page".into(),
+            false => started(page, host + path).0,
+        };
+        let at = match brief && self.name_says.1 {
+            true => String::new(),
+            false => format!(", {}", self.at),
+        };
         match self.source {
-            Source::Attachment => format!("attached {at}"),
-            Source::Screenshot => format!("a picture of {page}, {at}"),
-            Source::Download => format!("downloaded from {page}, {at}"),
+            Source::Attachment => format!("attached {}", self.at),
+            Source::Screenshot => {
+                let what = if brief { "of" } else { "a picture of" };
+                format!("{what} {page}{at}, not shown here")
+            }
+            Source::Download => format!("downloaded from {page}{at}"),
         }
     }
+}
+
+fn host_of(page: &str) -> &str {
+    page.split('/').next().unwrap_or_default()
 }
 
 /// Why a file isn't sent.
@@ -205,15 +222,43 @@ fn minute(at: &str) -> Option<String> {
     (fits && rest.chars().all(is_part)).then(|| format!("{} {} UTC", &at[..10], &at[11..16]))
 }
 
-/// The bucket that files are handed on in.
+/// A file by its checksum, and the name a call gives it.
+type Named = (FileRef, String);
+
+/// When more files than this are remembered, they are looked at anew.
+const KEPT: usize = 1_000;
+
+/// The bucket that files are handed on in, and what is known of files from before. That
+/// is only for a line that has no time to ask: a call looks again before it sends.
 pub struct Files {
     bucket: String,
     ask: Ask,
+    seen: Mutex<HashMap<Named, Seen>>,
+    /// What a file is by all of its bytes.
+    kinds: Mutex<HashMap<Named, String>>,
+}
+
+fn keep<T>(all: &Mutex<HashMap<Named, T>>, file: &FileRef, filename: &str, value: T) {
+    let mut all = all.lock().unwrap_or_else(|broken| broken.into_inner());
+    if all.len() >= KEPT {
+        all.clear();
+    }
+    all.insert((file.clone(), filename.to_string()), value);
+}
+
+fn kept<T: Clone>(all: &Mutex<HashMap<Named, T>>, file: &FileRef, filename: &str) -> Option<T> {
+    let all = all.lock().unwrap_or_else(|broken| broken.into_inner());
+    all.get(&(file.clone(), filename.to_string())).cloned()
 }
 
 impl Files {
     pub fn new(bucket: String, ask: Ask) -> Self {
-        Self { bucket, ask }
+        Self {
+            bucket,
+            ask,
+            seen: Mutex::default(),
+            kinds: Mutex::default(),
+        }
     }
 
     /// The same over the engine.
@@ -288,7 +333,7 @@ impl Files {
 
     /// All of the file, if it is the one the call names.
     async fn whole(&self, file: &FileRef) -> Result<Vec<u8>, Why> {
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(usize::try_from(file.size).unwrap_or_default());
         while (bytes.len() as u64) < file.size {
             let piece = self.piece(file, bytes.len() as u64, PIECE).await?;
             bytes.extend_from_slice(&piece);
@@ -332,12 +377,27 @@ impl Files {
     pub async fn look(&self, file: &FileRef, filename: &str) -> Result<Seen, Why> {
         let (note, bytes) = tokio::join!(self.note(file, filename), self.sample(file));
         let ((note, at), bytes) = (note?, bytes?);
-        Ok(Seen {
-            about: about(filename, &bytes, file),
+        // The two ends of a large file can say something else than all of it.
+        let kind = kept(&self.kinds, file, filename);
+        let host = note.page.as_deref().map(host_of).unwrap_or_default();
+        let time = note.at[..19].replace(':', "-");
+        let seen = Seen {
+            about: kind.unwrap_or_else(|| about(filename, &bytes, file)),
             source: note.source,
             at,
+            name_says: (
+                !host.is_empty() && filename.starts_with(&format!("{host} ")),
+                filename.contains(&time),
+            ),
             page: note.page,
-        })
+        };
+        keep(&self.seen, file, filename, seen.clone());
+        Ok(seen)
+    }
+
+    /// What it was when somebody looked before.
+    pub fn known(&self, file: &FileRef, filename: &str) -> Option<Seen> {
+        kept(&self.seen, file, filename)
     }
 
     /// The bytes to send, and what they are.
@@ -345,6 +405,7 @@ impl Files {
         self.note(file, filename).await?;
         let bytes = self.whole(file).await?;
         let about = about(filename, &bytes, file);
+        keep(&self.kinds, file, filename, about.clone());
         Ok((bytes, about))
     }
 
@@ -439,27 +500,37 @@ mod tests {
 
     #[test]
     fn where_a_file_is_from_has_its_host_whole() {
-        let seen = |source, page: Option<&str>| Seen {
+        let seen = |source, page: Option<&str>, name_says| Seen {
             about: String::new(),
             source,
             at: "at".into(),
             page: page.map(str::to_string),
+            name_says,
         };
         let page = "accounts.example.com.evil.test/a/very/long/path/to/some/page";
-        let picture = seen(Source::Screenshot, Some(page));
+        let none = (false, false);
+        let picture = seen(Source::Screenshot, Some(page), none);
         assert_eq!(
             picture.origin(false),
-            r#"a picture of "accounts.example.com.evil.test/a/very/long/path/to/som…", at"#
+            r#"a picture of "accounts.example.com.evil.test/a/very/long/path/to/som…", at, not shown here"#
         );
         assert_eq!(
             picture.origin(true),
-            r#"a picture of "accounts.example.com.evil.test/…", at"#
+            r#"of "accounts.example.com.evil.test/…", at, not shown here"#
         );
-        let from = seen(Source::Download, Some("example.com/plan.pdf"));
+        // Only the short form leaves out what stands in the name beside it.
+        let picture = seen(Source::Screenshot, Some("example.org/plan"), (true, true));
+        assert_eq!(
+            picture.origin(false),
+            r#"a picture of "example.org/plan", at, not shown here"#
+        );
+        assert_eq!(picture.origin(true), "of that page, not shown here");
+        let from = seen(Source::Download, Some("example.com/plan.pdf"), none);
         assert_eq!(
             from.origin(false),
             r#"downloaded from "example.com/plan.pdf", at"#
         );
-        assert_eq!(seen(Source::Attachment, None).origin(true), "attached at");
+        let attached = seen(Source::Attachment, None, (false, true));
+        assert_eq!(attached.origin(true), "attached at");
     }
 }

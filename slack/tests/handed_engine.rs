@@ -163,7 +163,7 @@ async fn the_engine_says_which_chat_sends_a_file() {
     let describer = format!("{UPLOAD_ID}::describe");
     let said = call(&harness, &describer, json!({ "arguments": upload })).await;
     let line = said.unwrap()["summary"].as_str().unwrap().to_string();
-    let file = r#"the file "plan.pdf" (a PDF, 17 bytes, a picture of "example.com/pricing", 2026-12-26 13:05 UTC)"#;
+    let file = r#"the file "plan.pdf" (a PDF, 17 bytes, a picture of "example.com/pricing", 2026-12-26 13:05 UTC, not shown here)"#;
     assert!(line.contains(file), "{line}");
     for refused in [
         send(&harness, &upload, Some("s-2")).await,

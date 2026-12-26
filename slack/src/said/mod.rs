@@ -44,7 +44,7 @@ use tokio::time::{Instant, timeout_at};
 pub use calls::{Asks, Request};
 use handed::Why;
 use line::{Line, started};
-use look::{Facts, Names, Wants, look};
+use look::{Facts, Names, Wants, look, look_at_file};
 use say::Say;
 
 use crate::clients::slack::{self, Credentials, Failed};
@@ -324,14 +324,26 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
         return refused;
     }
     let route = call.req.route();
+    let wants = params.wants();
     // The rest is for what comes after Slack's answers.
     let until = began + within * 5 / 6;
+    // The file needs no token. The look goes on after its time, for the next line.
+    let file = tokio::spawn({
+        let (deps, wants) = (deps.clone(), wants.clone());
+        async move { look_at_file(&deps, &wants).await }
+    });
     let creds = timeout_at(until, slack::credentials(deps, id, &route)).await;
     let creds = creds.ok().and_then(Result::ok).map(Arc::new);
-    let (facts, is_all) = match &creds {
-        Some(creds) => seen(deps, creds, params, until).await,
+    let (mut facts, is_all) = match &creds {
+        Some(creds) => seen(deps, creds, &wants, until).await,
         None => (Facts::default(), false),
     };
+    if let (Some((file, name)), Some(files)) = (&wants.file, deps.files.get()) {
+        facts.file = files.known(file, name);
+    }
+    let found = timeout_at(until, file).await.ok().and_then(Result::ok);
+    let facts = facts.with_file(found.flatten());
+    let is_all = is_all && facts.is_all_of(&wants);
     if let Some(why) = facts.no_file {
         let refused = refused(why.words(), Some(why.words()));
         deps.said.give(key, Err(why.words().to_string()), false);
@@ -342,7 +354,7 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
             facts: &facts,
             route: &route,
             brief,
-            lacks: facts.lacks(&params.wants()),
+            lacks: facts.lacks(&wants),
         };
         Line::default().own("Slack: ").and(params.line(id, &say))
     };
@@ -353,7 +365,7 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
         let why = format!(
             "Its line is {} characters too long for a person to read. {}",
             line(true).over(),
-            R::Params::SHORTER
+            params.shorter()
         );
         // With what is missing now, the same call may have a line the next time.
         let refused = refused(&why, is_all.then_some(why.as_str()));
@@ -371,16 +383,15 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
 }
 
 /// What Slack says by then, and what was known before of the rest; and whether Slack
-/// said all of it by then. The look goes on after that, so that the next line has the
+/// had answered everything by then. The look goes on after that, so that the next line has the
 /// names.
-async fn seen<T: Asks>(
+async fn seen(
     deps: &Deps,
     creds: &Arc<Credentials>,
-    call: &T,
+    wants: &Wants,
     until: Instant,
 ) -> (Facts, bool) {
-    let wants = call.wants();
-    let facts = Arc::new(Mutex::new(deps.said.names.known(creds, &wants)));
+    let facts = Arc::new(Mutex::new(deps.said.names.known(creds, wants)));
     let task = tokio::spawn({
         let (deps, creds, facts) = (deps.clone(), creds.clone(), facts.clone());
         let wants = wants.clone();
@@ -388,8 +399,7 @@ async fn seen<T: Asks>(
     });
     let looked = timeout_at(until, task).await;
     let facts = facts.lock().unwrap_or_else(|broken| broken.into_inner());
-    let is_all = matches!(looked, Ok(Ok(None))) && facts.is_all_of(&wants);
-    (facts.clone(), is_all)
+    (facts.clone(), matches!(looked, Ok(Ok(None))))
 }
 
 /// Nothing happened, and why.
@@ -420,11 +430,13 @@ async fn look_now(deps: &Deps, creds: &Credentials, wants: &Wants) -> Result<Fac
     let mut again = true;
     loop {
         let now = Mutex::new(Facts::default());
-        match look(deps, creds, wants, &now).await {
+        let (limited, file) =
+            tokio::join!(look(deps, creds, wants, &now), look_at_file(deps, wants));
+        match limited {
             None => {
-                return Ok(now
-                    .into_inner()
-                    .unwrap_or_else(|broken| broken.into_inner()));
+                let now = now.into_inner();
+                let now = now.unwrap_or_else(|broken| broken.into_inner());
+                return Ok(now.with_file(file));
             }
             Some(wait) if again && wait <= SHORT => tokio::time::sleep(wait).await,
             Some(wait) => return Err(wait),
@@ -467,6 +479,13 @@ pub async fn still<R: Request>(
 ) -> Result<Option<Used>, Error> {
     let Some(used) = used else { return Ok(None) };
     let wants = call.req.params().wants();
+    // An id in the call says who gets a message. Nothing in it says what a file is.
+    if wants.file.is_some() && used.shown().any(|shown| shown.file.is_none()) {
+        deps.said.forget(used.key, &used.others);
+        return Err(changed(
+            "nobody could look at the file when they were asked",
+        ));
+    }
     let now = match look_now(deps, creds, &wants).await {
         Ok(now) => now.folded(),
         Err(wait) => {
@@ -535,7 +554,7 @@ pub async fn read_file(
         return Ok((bytes, None));
     };
     // Of a large file the line knew only the two ends.
-    let is_shown = |facts: &Facts| facts.file.as_ref().is_none_or(|file| file.about == about);
+    let is_shown = |facts: &Facts| facts.file.as_ref().is_some_and(|file| file.about == about);
     if used.shown().all(is_shown) {
         return Ok((bytes, Some(used)));
     }

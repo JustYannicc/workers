@@ -222,7 +222,10 @@ async fn a_file_is_sent_as_it_was_described_and_then_deleted() {
 async fn a_picture_and_a_download_say_of_which_page() {
     let test = start(PLAN).await;
     for (source, said) in [
-        ("screenshot", r#"a picture of "example.com/pricing", 2026"#),
+        (
+            "screenshot",
+            r#"a picture of "example.com/pricing", 2026-12-26 13:05 UTC, not shown here)"#,
+        ),
         ("download", r#"downloaded from "example.com/pricing", 2026"#),
     ] {
         {
@@ -355,18 +358,56 @@ async fn a_large_file_is_what_the_line_said_as_a_whole_too() {
     let error = test.send(&call).await.unwrap_err();
     assert!(error.contains("another kind than the line said"), "{error}");
     assert_eq!(test.steps("/upload"), 0);
+    // Now that it is known, the next line says it, and that yes counts.
+    let line = test.ask(&call).await.summary;
+    assert!(line.contains("(not recognised as plain text, "), "{line}");
+    test.send(&call).await.unwrap();
+}
+
+/// Nothing in the call says what the file is, so nobody said yes to it.
+#[tokio::test]
+async fn a_yes_to_a_file_that_nobody_could_look_at_sends_nothing() {
+    let test = start(PLAN).await;
+    let call = call_of(PLAN);
+    let away = "remote error: UNKNOWN_BUCKET outgoing";
+    test.bucket.lock().unwrap().fails = Some(away);
+    let said = test.ask(&call).await;
+    assert!(said.summary.contains("(17 bytes, couldn't be looked at)"));
+    assert_eq!(said.refused, None);
+    test.bucket.lock().unwrap().fails = None;
+    // Beside another line that has the facts it may still be the one with the yes.
+    let said = test.ask(&call).await;
+    assert!(said.summary.contains("(a PDF, 17 bytes, attached"));
+    let error = test.send(&call).await.unwrap_err();
+    assert!(error.contains("changed: nothing was sent"), "{error}");
+    assert!(error.contains("nobody could look at the file"), "{error}");
+    // Both are used up.
+    let error = test.send(&call).await.unwrap_err();
+    assert!(error.contains("not_described"), "{error}");
+    assert_eq!(test.steps("/upload"), 0);
+    // By itself it sends nothing either.
+    let test = start(PLAN).await;
+    test.bucket.lock().unwrap().fails = Some(away);
+    test.ask(&call).await;
+    test.bucket.lock().unwrap().fails = None;
+    let error = test.send(&call).await.unwrap_err();
+    assert!(error.contains("nobody could look at the file"), "{error}");
+    assert_eq!(test.steps("/upload"), 0);
+    // The next line has them.
+    let said = test.ask(&call).await;
+    assert!(said.summary.contains("(a PDF, 17 bytes, attached"));
+    test.send(&call).await.unwrap();
 }
 
 #[tokio::test]
 async fn a_storage_that_is_away_costs_nobody_a_yes() {
     let test = start(PLAN).await;
     let call = call_of(PLAN);
-    // The person is told that nobody looked, and it is no refusal.
+    let line = test.ask(&call).await.summary;
     let away = "remote error: UNKNOWN_BUCKET outgoing";
     test.bucket.lock().unwrap().fails = Some(away);
-    let said = test.ask(&call).await;
-    assert!(said.summary.contains("(17 bytes, couldn't be looked at)"));
-    assert_eq!(said.refused, None);
+    // What is known of the file from before is in the line all the same.
+    assert_eq!(test.ask(&call).await.summary, line);
     let error = test.send(&call).await.unwrap_err();
     assert!(error.contains("unavailable: nothing was sent"), "{error}");
     assert!(!error.contains("BUCKET"), "{error}");
@@ -376,6 +417,48 @@ async fn a_storage_that_is_away_costs_nobody_a_yes() {
     test.bucket.lock().unwrap().fails = Some(r#"{"code":"OBJECT_NOT_FOUND"}"#);
     let said = test.ask(&call).await;
     assert!(said.refused.unwrap().contains("The file is gone."));
+}
+
+/// The file needs no token, so its facts don't wait for one.
+#[tokio::test]
+async fn a_token_that_is_missing_hides_nothing_of_the_file() {
+    let test = start(PLAN).await;
+    let mut cfg = (*test.deps.cfg().await).clone();
+    cfg.user_token = Some("secret://NOWHERE".into());
+    *test.deps.config.write().await = Arc::new(cfg);
+    let line = test.ask(&call_of(PLAN)).await.summary;
+    assert!(
+        line.contains("(a PDF, 17 bytes, attached 2026-12-26"),
+        "{line}"
+    );
+    assert!(line.contains("couldn't be read"), "{line}");
+}
+
+/// A picture is named by its page and its time.
+#[tokio::test]
+async fn a_picture_has_room_in_a_shared_channel() {
+    let picture = b"\xff\xd8\xff\xe0 made up";
+    let test = start(picture).await;
+    let host = "accounts.example.com";
+    let name = format!("{host} 2026-12-26T13-05-09Z.jpg");
+    {
+        let mut bucket = test.bucket.lock().unwrap();
+        bucket.note["source"] = json!("screenshot");
+        bucket.note["page"] = json!(format!("{host}/a/page"));
+        bucket.note["filename"] = json!(name);
+    }
+    let channel = json!({ "ok": true, "channel": { "id": "C1", "name": "partner-team",
+        "is_channel": true, "is_private": true, "is_ext_shared": true } });
+    let method = "conversations.info";
+    test.answers.lock().unwrap().insert(method, channel);
+    let mut call = call_of(picture);
+    call["filename"] = json!(name);
+    let line = test.ask(&call).await.summary;
+    assert!(line.contains(&name), "{line}");
+    assert!(
+        line.contains("(a JPEG picture, 12 bytes, of that page, not shown here)"),
+        "{line}"
+    );
 }
 
 /// The agent can try again.
