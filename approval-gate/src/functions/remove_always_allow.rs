@@ -5,7 +5,7 @@
 
 use super::Deps;
 use crate::error::ApprovalError;
-use crate::settings::{self, without_grant};
+use crate::settings::without_grant;
 use crate::types::{AlwaysAllowMutationRequest, ApprovalSettings, SettingsResponse};
 
 pub async fn handle(
@@ -13,20 +13,15 @@ pub async fn handle(
     req: AlwaysAllowMutationRequest,
 ) -> Result<SettingsResponse, ApprovalError> {
     super::validate_namespace(req.namespace.as_deref())?;
-    let cfg = deps.config().await;
-    let settings =
-        settings::materialize_and(deps.iii.as_ref(), &req.session_id, &cfg, |base, _now| {
-            ApprovalSettings {
-                always_allow: without_grant(
-                    &base.always_allow,
-                    req.namespace.as_deref(),
-                    &req.function_id,
-                ),
-                ..base
-            }
-        })
-        .await?;
-    Ok(SettingsResponse { settings })
+    deps.change_settings(&req.session_id, |base, _now| ApprovalSettings {
+        always_allow: without_grant(
+            &base.always_allow,
+            req.namespace.as_deref(),
+            &req.function_id,
+        ),
+        ..base
+    })
+    .await
 }
 
 #[cfg(test)]

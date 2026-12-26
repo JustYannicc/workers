@@ -5,6 +5,7 @@
 
 use iii_sdk::IIIClient;
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 use crate::config::WorkerConfig;
 use crate::error::ApprovalError;
@@ -15,6 +16,12 @@ use crate::types::{
 };
 
 pub const SETTINGS_SCOPE: &str = "approval_settings";
+
+/// Held from a mutation's read to its write. Two at once would both start
+/// from the same record, and the second write would take the first one back:
+/// an "always allow" on its way brought back the mode of before a new pick.
+/// One lock for all sessions: mutations are human-driven and rare.
+static WRITES: Mutex<()> = Mutex::const_new(());
 
 /// Tolerant parse: missing fields fall back to their defaults (serde
 /// `#[serde(default)]` on every field); a non-object or unparseable value
@@ -94,8 +101,10 @@ pub async fn read_strict(
 /// First mutation materializes the record from the current defaults, then
 /// applies the mutation; from then on the stored record wins (a later
 /// seed change does not retroactively edit it). The whole record is
-/// written in one `state::set` — mutations are human-driven and rare, so
-/// read-modify-write of one small record is sufficient.
+/// written in one `state::set`, and one mutation waits for the other.
+///
+/// Handlers go through [`crate::functions::Deps::change_settings`], which also
+/// calls `approval::on-settings-changed`.
 pub async fn materialize_and<F>(
     iii: &IIIClient,
     session_id: &str,
@@ -106,6 +115,7 @@ where
     F: FnOnce(ApprovalSettings, i64) -> ApprovalSettings,
 {
     validate_id("session_id", session_id)?;
+    let _one_at_a_time = WRITES.lock().await;
     let now = now_ms();
     let base = read_strict(iii, session_id)
         .await?
@@ -126,6 +136,7 @@ where
 /// defaults). Returns whether a record existed.
 pub async fn clear(iii: &IIIClient, session_id: &str) -> Result<bool, ApprovalError> {
     validate_id("session_id", session_id)?;
+    let _one_at_a_time = WRITES.lock().await;
     let old = state::delete(iii, SETTINGS_SCOPE, session_id)
         .await
         .map_err(|e| ApprovalError::StateUnavailable(format!("settings delete failed: {e}")))?;

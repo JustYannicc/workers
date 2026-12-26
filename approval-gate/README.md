@@ -22,7 +22,8 @@ worker:
    (`approval::list-pending` / `approval::get-pending`) plus two event
    functions (`approval::on-pending-created` /
    `approval::on-pending-resolved`) that notification workers and UIs
-   observe. `PendingApprovalRecord.kind` (`"function"` |
+   observe. A third, `approval::on-settings-changed`, says when a session's
+   settings changed. `PendingApprovalRecord.kind` (`"function"` |
    `"filesystem_access"`) tells a console which prompt to render.
 
 The worker keeps **no resolved-approval history**: a record exists only while
@@ -329,8 +330,8 @@ unchanged.
 
 ## Event functions
 
-Both are private functions: only this worker calls them, anyone may observe
-them, and each handler returns the event it is called with. Neither takes
+All are private functions: only this worker calls them, anyone may observe
+them, and each handler returns the event it is called with. None takes
 args; observers select events with filters on the event's fields. The worker
 calls each function only while something observes it. iii delivers each call
 to every observer whose filters match: fire-and-forget, at-most-once (drops
@@ -341,6 +342,7 @@ are counted per function and reason) and unordered. Reconcile with one
 |---|---|---|---|
 | `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy |
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
+| `approval::on-settings-changed` | none; filter on `input.session_id` | a session's stored settings (mode, `always_allow`, `approved_always`) were written or dropped, by whoever did it; not when the session itself was deleted | `SettingsChangedEvent { session_id, changed_at }` — no value, because delivery is unordered: read `approval::get-settings` for what holds. A new default in the configuration calls nothing |
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the

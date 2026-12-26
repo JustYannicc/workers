@@ -275,6 +275,16 @@ pub struct PendingResolvedEvent {
     pub resolved_at: i64,
 }
 
+/// Event of `approval::on-settings-changed` — a session's stored settings
+/// were written or dropped. Delivery is unordered, so it names no value:
+/// read `approval::get-settings` for what holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsChangedEvent {
+    pub session_id: String,
+    /// ms epoch
+    pub changed_at: i64,
+}
+
 // ---------------------------------------------------------------------------
 // Harness hook contract (harness.md § Hooks › Contract) — only the fields
 // the gate consumes. The harness owns these types; unknown fields are

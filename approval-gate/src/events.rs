@@ -1,15 +1,17 @@
-//! The two event functions this worker calls —
-//! `approval::on-pending-created` / `approval::on-pending-resolved` — and
-//! the [`Emitter`] behind them (the session-manager reactivity model:
-//! consumers observe the function, the emitter calls it only while it is
-//! observed, iii's delivery is fire-and-forget, at-most-once and unordered,
-//! and `list_pending` is the reconciliation read).
+//! The three event functions this worker calls —
+//! `approval::on-pending-created`, `approval::on-pending-resolved` and
+//! `approval::on-settings-changed` — and the [`Emitter`] behind them (the
+//! session-manager reactivity model: consumers observe the function, the
+//! emitter calls it only while it is observed, iii's delivery is
+//! fire-and-forget, at-most-once and unordered; `list_pending` and
+//! `get_settings` are the reconciliation reads).
 //!
-//! Both are private functions whose handlers return the event they are
+//! All are private functions whose handlers return the event they are
 //! called with: only this worker calls them, anyone may observe them, and
-//! neither takes args. Consumers select calls with filters on the event:
-//! `input.session_id`, and `input.session_metadata.<key>` for the tenancy
-//! keys the record denormalizes from its session.
+//! none takes args. Consumers select calls with filters on the event:
+//! `input.session_id`, and for the two pending events
+//! `input.session_metadata.<key>`, the tenancy keys the record denormalizes
+//! from its session.
 
 use std::sync::Arc;
 
@@ -18,7 +20,9 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde::Serialize;
 
-use crate::types::{PendingApprovalRecord, PendingCreatedEvent, PendingResolvedEvent};
+use crate::types::{
+    PendingApprovalRecord, PendingCreatedEvent, PendingResolvedEvent, SettingsChangedEvent,
+};
 
 pub const ON_PENDING_CREATED_FN: &str = "approval::on-pending-created";
 pub const ON_PENDING_CREATED_DESC: &str = "Called when a function call was held for human approval and its inbox record written. \
@@ -31,7 +35,12 @@ pub const ON_PENDING_RESOLVED_DESC: &str = "Called when a pending approval left 
      Called exactly once per record; lets UIs clear badges. No args; filter on \
      input.session_id or input.session_metadata.<key>.";
 
-/// Register both event functions: private, no args, each handler returning
+pub const ON_SETTINGS_CHANGED_FN: &str = "approval::on-settings-changed";
+pub const ON_SETTINGS_CHANGED_DESC: &str = "Called when a session's stored approval settings (mode, always_allow, approved_always) \
+     were written or dropped, by whoever did it. The event names no value: read \
+     approval::get-settings for what holds. No args; filter on input.session_id.";
+
+/// Register the event functions: private, no args, each handler returning
 /// the event it is called with. Runs before `functions::register_all`, whose
 /// handlers call them through the [`Emitter`].
 pub fn register_functions(iii: &IIIClient) {
@@ -47,8 +56,18 @@ pub fn register_functions(iii: &IIIClient) {
             .description(ON_PENDING_RESOLVED_DESC)
             .private(),
     );
+    iii.register_function(
+        ON_SETTINGS_CHANGED_FN,
+        RegisterFunction::new(|event: SettingsChangedEvent| Ok::<_, Error>(event))
+            .description(ON_SETTINGS_CHANGED_DESC)
+            .private(),
+    );
     tracing::info!(
-        functions = ?[ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_FN],
+        functions = ?[
+            ON_PENDING_CREATED_FN,
+            ON_PENDING_RESOLVED_FN,
+            ON_SETTINGS_CHANGED_FN
+        ],
         "registered event functions"
     );
 }
@@ -58,6 +77,7 @@ pub fn register_functions(iii: &IIIClient) {
 pub trait EventSink: Send + Sync {
     async fn pending_created(&self, record: &PendingApprovalRecord);
     async fn pending_resolved(&self, event: &PendingResolvedEvent);
+    async fn settings_changed(&self, event: &SettingsChangedEvent);
 }
 
 /// Fire-and-forget calls of the event functions, made only while something
@@ -107,6 +127,10 @@ impl EventSink for Emitter {
     async fn pending_resolved(&self, event: &PendingResolvedEvent) {
         self.emit(ON_PENDING_RESOLVED_FN, event).await;
     }
+
+    async fn settings_changed(&self, event: &SettingsChangedEvent) {
+        self.emit(ON_SETTINGS_CHANGED_FN, event).await;
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +156,7 @@ mod tests {
         register_functions(&iii);
         assert!(!iii.is_observed(ON_PENDING_CREATED_FN));
         assert!(!iii.is_observed(ON_PENDING_RESOLVED_FN));
+        assert!(!iii.is_observed(ON_SETTINGS_CHANGED_FN));
         let emitter = Emitter::new(iii);
         // Returns at once: an unobserved call never reaches the connection.
         emitter
@@ -216,6 +241,63 @@ mod tests {
                 );
                 let resolved = crate::testkit::log_snapshot(&stack.resolved);
                 assert_eq!(resolved[0]["outcome"], json!("allow"));
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_change_of_the_settings_is_said() {
+        crate::testkit::with_stack(
+            crate::testkit::BootOpts::needs_approval(),
+            |stack| async move {
+                let changes = [
+                    (
+                        "approval::set-mode",
+                        json!({ "session_id": "s_1", "mode": "auto" }),
+                    ),
+                    (
+                        "approval::add-always-allow",
+                        json!({ "session_id": "s_1", "function_id": "shell::run" }),
+                    ),
+                    (
+                        "approval::remove-always-allow",
+                        json!({ "session_id": "s_1", "function_id": "shell::run" }),
+                    ),
+                    (
+                        "approval::approve-always",
+                        json!({ "session_id": "s_1", "function_id": "shell::run" }),
+                    ),
+                    ("approval::clear-settings", json!({ "session_id": "s_1" })),
+                ];
+                for (n, (function_id, payload)) in changes.into_iter().enumerate() {
+                    crate::testkit::call(&stack.iii, function_id, payload)
+                        .await
+                        .unwrap();
+                    assert!(
+                        crate::testkit::wait_for(3_000, || {
+                            crate::testkit::log_snapshot(&stack.settings_changed).len() == n + 1
+                        })
+                        .await,
+                        "{function_id} says so once"
+                    );
+                }
+                // Nothing was stored any more, so nothing changed.
+                crate::testkit::call(
+                    &stack.iii,
+                    "approval::clear-settings",
+                    json!({ "session_id": "s_1" }),
+                )
+                .await
+                .unwrap();
+                crate::testkit::settle().await;
+                let said = crate::testkit::log_snapshot(&stack.settings_changed);
+                assert_eq!(said.len(), 5);
+                for event in said {
+                    assert_eq!(event["session_id"], json!("s_1"));
+                    assert!(event["changed_at"].as_i64().unwrap() > 0);
+                    assert_eq!(event.as_object().unwrap().len(), 2, "names no value");
+                }
             },
         )
         .await;

@@ -33,6 +33,8 @@ use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::ApprovalError;
 use crate::events::EventSink;
+use crate::settings;
+use crate::types::{ApprovalSettings, SettingsChangedEvent, SettingsResponse, now_ms};
 
 // ---------------------------------------------------------------------------
 // Function ID + description constants — single source of truth consumed by
@@ -103,6 +105,31 @@ impl Deps {
     /// snapshots already taken.
     pub async fn config(&self) -> Arc<WorkerConfig> {
         self.config.read().await.clone()
+    }
+
+    /// Change a session's settings, then say so to whoever observes
+    /// `approval::on-settings-changed`.
+    pub async fn change_settings<F>(
+        &self,
+        session_id: &str,
+        mutate: F,
+    ) -> Result<SettingsResponse, ApprovalError>
+    where
+        F: FnOnce(ApprovalSettings, i64) -> ApprovalSettings,
+    {
+        let cfg = self.config().await;
+        let settings = settings::materialize_and(&self.iii, session_id, &cfg, mutate).await?;
+        self.say_settings_changed(session_id).await;
+        Ok(SettingsResponse { settings })
+    }
+
+    pub async fn say_settings_changed(&self, session_id: &str) {
+        self.sink
+            .settings_changed(&SettingsChangedEvent {
+                session_id: session_id.to_string(),
+                changed_at: now_ms(),
+            })
+            .await;
     }
 }
 
@@ -341,16 +368,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
 // Event function catalog.
 // ---------------------------------------------------------------------------
 
-/// The two event functions registered by `events::register_functions`, in
+/// The event functions registered by `events::register_functions`, in
 /// registration order. Each handler returns the event it is called with, so
 /// the request and response schemas are the event's. Golden-tested in
 /// `tests/schemas.rs`.
 pub fn event_catalog() -> Vec<FunctionSpec> {
     use crate::events::{
         ON_PENDING_CREATED_DESC, ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_DESC,
-        ON_PENDING_RESOLVED_FN,
+        ON_PENDING_RESOLVED_FN, ON_SETTINGS_CHANGED_DESC, ON_SETTINGS_CHANGED_FN,
     };
-    use crate::types::{PendingCreatedEvent, PendingResolvedEvent};
+    use crate::types::{PendingCreatedEvent, PendingResolvedEvent, SettingsChangedEvent};
 
     vec![
         spec::<PendingCreatedEvent, PendingCreatedEvent>(
@@ -360,6 +387,10 @@ pub fn event_catalog() -> Vec<FunctionSpec> {
         spec::<PendingResolvedEvent, PendingResolvedEvent>(
             ON_PENDING_RESOLVED_FN,
             ON_PENDING_RESOLVED_DESC,
+        ),
+        spec::<SettingsChangedEvent, SettingsChangedEvent>(
+            ON_SETTINGS_CHANGED_FN,
+            ON_SETTINGS_CHANGED_DESC,
         ),
     ]
 }

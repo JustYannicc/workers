@@ -32,10 +32,10 @@ returns `{ resolved: false }` (duplicate decisions race benignly).
 
 ## Event functions
 
-`approval::on-pending-created` and `approval::on-pending-resolved` are
-private functions: only this worker calls them, and anyone may observe them.
+`approval::on-pending-created`, `approval::on-pending-resolved` and
+`approval::on-settings-changed` are private functions: only this worker calls them, and anyone may observe them.
 Each handler returns the event it is called with, so an observer's `input`
-and `output` are both the event. Neither takes args; select events with
+and `output` are both the event. None takes args; select events with
 filters. The worker calls each function only while something observes it.
 iii's delivery is fire-and-forget, at-most-once (drops are counted per
 function and reason) and **unordered** — reconcile with one
@@ -65,6 +65,14 @@ A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
 `outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
 only), `session_metadata`, `resolved_at`.
+
+### `approval::on-settings-changed`
+
+A session's stored settings were written or dropped, by whoever did it. Event:
+`session_id` and `changed_at`, no value: delivery is unordered, so an older
+event could bring an older mode. Read `approval::get-settings` once per event
+and after a gap. Not called when the session itself was deleted, nor when the
+configuration's default changes. There is no `session_metadata` to filter on.
 
 ### Observing them
 
