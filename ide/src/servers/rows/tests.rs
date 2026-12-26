@@ -317,7 +317,7 @@ fn one_that_shares_its_group_with_what_must_stay_cant_be_stopped() {
     made.runs(90, 40, 90, "acp-client", Some(worker()));
     made.runs(100, 90, 100, "codex", Some(agent_session("another chat")));
     assert_eq!(why(&made), WITH_AGENT);
-    // One started by hand in a terminal of the chat: nothing tells it from the
+    // One started by hand by something of the chat: nothing tells it from the
     // chat's other programs but its name. It listens itself, has a helper that
     // does, or left one behind.
     for (pid, ppid) in [(100, 1), (300, 100), (300, 1)] {

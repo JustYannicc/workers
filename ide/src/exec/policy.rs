@@ -116,6 +116,14 @@ pub const COMPOSE_ENV_KEYS: &[&str] = &[
 /// reads that one as "I am a chat's agent process" (`acp-client/README.md`).
 pub const STARTED_FROM_KEY: &str = "III_STARTED_FROM_SESSION";
 
+/// The iii session id an agent's process, or its shell, has.
+pub const AGENT_SESSION_KEY: &str = "III_SESSION_ID";
+
+/// What names a chat to a child. This worker may itself have been started from
+/// a chat's command, and nothing it starts comes from there: both are taken out
+/// of every child. A caller's `env` may still set [`AGENT_SESSION_KEY`].
+pub const CHAT_ENV_KEYS: &[&str] = &[STARTED_FROM_KEY, AGENT_SESSION_KEY];
+
 /// Why a caller's `env` may not have `key`, when only this worker sets it.
 /// Names compare without case, as Windows does.
 pub fn worker_env_refusal(key: &str) -> Option<String> {

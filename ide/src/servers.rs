@@ -63,7 +63,7 @@ pub struct ListRequest {
 pub enum StartedBy {
     /// By the chat's agent, or something it started.
     Agent,
-    /// In a terminal of the chat.
+    /// In a terminal of this worker.
     Terminal,
     /// By one of the project's scripts; `job_id` names it.
     Script,

@@ -25,7 +25,7 @@
   iii session id of their chat, and everything they start inherits it: a server
   that outlives the command can still be shown with its chat. The worker alone
   sets it; a call's `env` that names it is refused (`S210`), and one the worker
-  inherited itself is taken out.
+  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

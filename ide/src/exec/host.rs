@@ -88,9 +88,9 @@ pub fn build_command(
             cmd.env_remove(k);
         }
     }
-    // This worker may itself have been started from a chat's command: that is
-    // not where this one comes from.
-    cmd.env_remove(STARTED_FROM_KEY);
+    for k in crate::exec::policy::CHAT_ENV_KEYS {
+        cmd.env_remove(k);
+    }
     if let Some(session) = started_from_value(overrides.started_from.as_deref()) {
         cmd.env(STARTED_FROM_KEY, session);
     }

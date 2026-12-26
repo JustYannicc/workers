@@ -29,10 +29,9 @@ use iii_processes::{
 };
 
 use super::{Server, StartedBy};
-use crate::exec::policy::STARTED_FROM_KEY;
+use crate::exec::policy::{AGENT_SESSION_KEY, STARTED_FROM_KEY};
 use crate::jobs::script_chat;
 
-const AGENT_SESSION_KEY: &str = "III_SESSION_ID";
 const WORKER_KEY: &str = "III_WORKER_NAME";
 
 /// Agents a person may start by hand, which then have no chat of their own in
