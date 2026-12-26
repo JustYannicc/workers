@@ -127,6 +127,8 @@ export interface BackgroundDeps {
   permissionMode: PermissionMode | 'stored' | null
   /** Every chat has its place and holds the message itself from here on. */
   onPlaced?: () => void
+  /** One chat's answer, as soon as it is there: others may take long. */
+  onStart?: (start: BackgroundStart, at: number) => void
 }
 
 /**
@@ -187,9 +189,11 @@ export async function startInBackground(
 ): Promise<BackgroundStart[]> {
   const places =
     drafts.length > 1 ? await startChatsTogether(drafts[0], drafts.length) : []
-  const starts = drafts.map((draft, at) =>
-    startOne(message, draft, places[at], deps),
-  )
+  const starts = drafts.map(async (draft, at) => {
+    const start = await startOne(message, draft, places[at], deps)
+    deps.onStart?.(start, at)
+    return start
+  })
   deps.onPlaced?.()
   return Promise.all(starts)
 }

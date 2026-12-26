@@ -7,9 +7,13 @@ import type { ChatBackend } from '@/lib/backend'
 import {
   backgroundNotices,
   dismissBackgroundNotice,
+  noticeKey,
 } from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import type { startInBackground } from '@/lib/start-in-background'
+import type {
+  BackgroundStart,
+  startInBackground,
+} from '@/lib/start-in-background'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload, SeveralModels } from './composer/host'
 
@@ -173,7 +177,8 @@ async function show(conversation: Conversation) {
   })
 }
 afterEach(async () => {
-  for (const { chatId } of backgroundNotices()) dismissBackgroundNotice(chatId)
+  for (const notice of backgroundNotices())
+    dismissBackgroundNotice(noticeKey(notice))
   await act(async () => root.unmount())
   host.remove()
   setChatCapabilitiesForTests(null)
@@ -256,10 +261,14 @@ it('asks every chosen model with Enter, and stays where it is', async () => {
     ]),
   )
   expect(mocks.composer?.severalModels?.choices).toHaveLength(2)
-  mocks.start.mockResolvedValue([
+  const starts: BackgroundStart[] = [
     { chatId: 'c-1', state: 'started', notices: ['a file was not read'] },
     { chatId: 'c-2', state: 'draft', reason: 'signed out', notices: [] },
-  ])
+  ]
+  mocks.start.mockImplementation(async (_message, _chats, { onStart }) => {
+    starts.forEach((start, at) => onStart?.(start, at))
+    return starts
+  })
   await act(async () => mocks.composer?.onSubmit?.(go))
   const [message, chats] = mocks.start.mock.calls[0]
   expect(message).toEqual(go)
@@ -280,4 +289,21 @@ it('offers several models only before the first message', async () => {
   expect(mocks.composer?.severalModels).toBeDefined()
   await show({ ...draft, draft: false })
   expect(mocks.composer?.severalModels).toBeUndefined()
+})
+
+it('asks one model where a profile sets it', async () => {
+  const choice = { harness: 'iii', thinkingLevel: 'default' }
+  await act(async () =>
+    mocks.composer?.severalModels?.onChange([
+      { ...choice, model: 'openai::one' },
+      { ...choice, model: 'openai::two' },
+    ]),
+  )
+  const profile = { id: 'fixed', name: 'Fixed', model: 'openai::one' }
+  await show({ ...draft, agentProfile: profile })
+  expect(mocks.composer?.severalModels).toBeUndefined()
+  await act(async () => mocks.composer?.onSubmit?.(go))
+  expect(mocks.start).not.toHaveBeenCalled()
+  await show(draft)
+  await act(async () => mocks.composer?.severalModels?.onChange(null))
 })

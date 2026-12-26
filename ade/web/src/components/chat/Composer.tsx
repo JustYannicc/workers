@@ -1789,6 +1789,7 @@ export function Composer({
         harnessChoice={harnessChoice}
         modelLockedReason={modelLockedReason ?? modelPaused}
         modelSwitching={modelSwitching}
+        severalModels={severalModels}
         modelProviders={modelProviders}
         showReasoningEffort={harnessControls.effort}
         catalogLoading={catalogLoading}

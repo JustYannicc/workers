@@ -347,16 +347,20 @@ describe('opened by a request', () => {
     expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
   })
 
-  it('marks the first match, not the chat’s model further down', async () => {
-    await render({ value: SOL.id, openRequest: 0 })
-    await render({ value: SOL.id, openRequest: 1, openQuery: 'openai' })
-    const [first] = rows()
-    expect(first).not.toBe(SOL.id)
-    expect(rows()).toContain(SOL.id)
-    expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
-    await enter()
-    expect(onChange).toHaveBeenCalledWith(first, 'default')
-  })
+  it.each([undefined, { choices: null, onChange: () => {} }])(
+    'marks the first match, not the chat’s model further down',
+    async (several) => {
+      const chat = { value: SOL.id, several }
+      await render({ ...chat, openRequest: 0 })
+      await render({ ...chat, openRequest: 1, openQuery: 'openai' })
+      const [first] = rows()
+      expect(first).not.toBe(SOL.id)
+      expect(rows()).toContain(SOL.id)
+      expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
+      await enter()
+      expect(onChange).toHaveBeenCalledWith(first, 'default')
+    },
+  )
 
   it('opens on the list without words, and says when nothing matches', async () => {
     await render({ openRequest: 0 })
@@ -764,6 +768,19 @@ describe('several models at once', () => {
       'SolHigh',
       'Opus',
     ])
+  })
+
+  it('keeps the choice when Right is pressed in the search', async () => {
+    const host = several(LUNA_AND_SOL)
+    await render({ several: host, choice: ONLY_III })
+    await act(async () => trigger().click())
+    await act(async () => {
+      get('[role="dialog"] input').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      )
+    })
+    expect(host.onChange).not.toHaveBeenCalled()
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it('takes Shift as nothing special where only one can be asked', async () => {

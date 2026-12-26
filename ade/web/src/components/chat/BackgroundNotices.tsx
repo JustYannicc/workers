@@ -5,6 +5,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { useListedRows } from '@/hooks/use-listed-rows'
 import {
   dismissBackgroundNotice,
+  noticeKey,
   useBackgroundNotices,
 } from '@/lib/background-notices'
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
@@ -12,6 +13,7 @@ import { isChatStarting } from '@/lib/chat-start'
 import type { Conversation } from '@/types/chat'
 
 interface Shown {
+  key: string
   chatId: string
   title: string
   state: 'starting' | 'started' | 'waits' | 'draft'
@@ -43,45 +45,52 @@ export function BackgroundNotices({
   )
   const notices: Shown[] = [
     ...waiting.map(({ id, title }) => ({
+      key: id,
       chatId: id,
       title,
       state: 'waits' as const,
       text: 'Waits for you: may its setup script run?',
       dismiss: () => setDismissed((ids) => [...ids, id]),
     })),
-    ...useBackgroundNotices().map(
-      ({ chatId, title, reason, unsure, several }) =>
-        reason === undefined
-          ? {
-              chatId,
-              title,
-              state:
-                several && several.started === undefined
-                  ? ('starting' as const)
-                  : ('started' as const),
-              text: !several
-                ? 'Started in background'
-                : several.started === undefined
-                  ? `Starting ${several.of} chats…`
-                  : `${several.started} of ${several.of} started in background`,
-            }
-          : {
-              chatId,
-              title,
-              state: 'draft' as const,
-              text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
-              dismiss: () => dismissBackgroundNotice(chatId),
-            },
-    ),
+    ...useBackgroundNotices().map((notice): Shown => {
+      const { chatId, title, reason, unsure, several } = notice
+      const key = noticeKey(notice)
+      if (reason !== undefined)
+        return {
+          key,
+          chatId,
+          title,
+          state: 'draft',
+          text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
+          dismiss: () => dismissBackgroundNotice(key),
+        }
+      if (several && several.started === undefined)
+        return {
+          key,
+          chatId,
+          title,
+          state: 'starting',
+          text: `Starting ${several.of} chats…`,
+        }
+      return {
+        key,
+        chatId,
+        title,
+        state: 'started',
+        text: several
+          ? `${several.started} of ${several.of} started in background`
+          : 'Started in background',
+      }
+    }),
   ]
   return (
     <div
       role="status"
       className="pointer-events-none absolute inset-x-3 top-14 z-20 flex flex-col items-center gap-2"
     >
-      {notices.map(({ chatId, title, state, text, dismiss }) => (
+      {notices.map(({ key, chatId, title, state, text, dismiss }) => (
         <div
-          key={chatId}
+          key={key}
           data-background-notice={state}
           className="pointer-events-auto flex max-w-full items-center gap-1 rounded-md border border-border bg-popover py-1 pr-1 pl-3 text-body text-popover-foreground shadow-md"
         >
@@ -93,7 +102,7 @@ export function BackgroundNotices({
               variant="ghost"
               size="sm"
               onClick={() => {
-                dismissBackgroundNotice(chatId)
+                dismissBackgroundNotice(key)
                 onOpen(chatId)
               }}
             >

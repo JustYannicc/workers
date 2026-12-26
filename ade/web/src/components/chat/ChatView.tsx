@@ -214,8 +214,8 @@ import { setUpWorktree } from '@/lib/setup-script'
 import {
   askSeveral,
   setSeveralModels,
-  severalModels,
   useSeveralModels,
+  withOwn,
 } from '@/lib/several-models'
 import {
   expandSlashInvocations,
@@ -4134,21 +4134,42 @@ export function ChatView({
     !side &&
     !readOnly &&
     !conversation.parentId &&
+    // Its profile's model would answer in every one of them.
+    !modelLocked &&
     conversationsCtx !== null &&
     backend.queueMessage !== undefined
+  const severalNow = useMemo(
+    () =>
+      severalChosen && effectiveModel
+        ? withOwn(severalChosen, {
+            harness: harnessId,
+            model: effectiveModel,
+            thinkingLevel,
+            speed,
+            modelOptions: conversation.modelOptions,
+          })
+        : severalChosen,
+    [
+      severalChosen,
+      harnessId,
+      effectiveModel,
+      thinkingLevel,
+      speed,
+      conversation.modelOptions,
+    ],
+  )
   /** False when this chat asks one model, or the text is a command. */
   const submitToSeveral = useCallback(
     (payload: ComposerSubmitPayload): boolean => {
-      const from = conversationNowRef.current
-      const choices = severalModels(from.id)
       const send = backend.queueMessage
-      if (!canAskSeveral || !choices || !conversationsCtx || !send) return false
+      if (!canAskSeveral || !severalNow || !conversationsCtx || !send)
+        return false
       const { harness, compact } = harnessSendRef.current
       if (compact && parseCompactCommand(payload.text)) return false
       void askSeveral(
         payload,
-        from,
-        choices,
+        { ...conversationNowRef.current, harness: harnessId },
+        severalNow,
         (id) =>
           harnessCatalog.harnesses.find((entry) => entry.id === id)
             ?.capabilities.profiles ?? id === DEFAULT_HARNESS_ID,
@@ -4167,12 +4188,14 @@ export function ChatView({
           keepsOptions: (chat) =>
             agentKeeps(chat.harness ?? harnessId, chatCaps.optionHarnesses),
           permissionMode,
+          onStart: tellBackgroundStart,
         },
-      ).then((starts) => starts?.forEach(tellBackgroundStart))
+      )
       return true
     },
     [
       canAskSeveral,
+      severalNow,
       conversationsCtx,
       backend,
       harnessCatalog,
@@ -5490,7 +5513,7 @@ export function ChatView({
       switching: modelSwitch.checking,
       several: canAskSeveral
         ? {
-            choices: severalChosen,
+            choices: severalNow,
             onChange: (next) => setSeveralModels(conversation.id, next),
           }
         : undefined,

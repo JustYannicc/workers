@@ -11,11 +11,11 @@ import {
   dismissBackgroundNotice,
   noticeBackgroundStart,
 } from '@/lib/background-notices'
+import { copyAgentOptions } from '@/lib/copy-agent-options'
 import { errText } from '@/lib/errors'
 import { holdMessage, releaseMessage } from '@/lib/held-message'
 import {
   type BackgroundDeps,
-  type BackgroundStart,
   draftLike,
   giveBack,
   startInBackground,
@@ -96,12 +96,29 @@ export function chatsFor(
   )
 }
 
+/** The chat's own model goes with what is chosen in the chat now. */
+export function withOwn(
+  choices: readonly ModelChoice[],
+  own: ModelChoice,
+): readonly ModelChoice[] {
+  return choices.map((choice) => (same(choice, own) ? own : choice))
+}
+
+/** Why no worktrees can be made for the folder the person sees. */
+function noWorktrees(chat: Conversation): string | null {
+  if (chat.noProject)
+    return 'this chat belongs to no project, so there is no git repository for them'
+  if (chat.keepFolder)
+    return 'this chat keeps the folder it was opened in. Pick the project’s own folder first'
+  return null
+}
+
 /**
  * Sends `message` to every one of `choices`, each in a chat and a worktree of
  * its own. `chat` stays the unsent one it is, free for the next question. If
  * the worktrees can't be made none starts, and message and choices are back in
  * it; one chat that is refused later is a draft with the message, and the
- * others go on. Null when none was made.
+ * others go on.
  */
 export async function askSeveral(
   message: ComposerSubmitPayload,
@@ -109,49 +126,62 @@ export async function askSeveral(
   choices: readonly ModelChoice[],
   takesProfiles: (harness: string) => boolean,
   deps: BackgroundDeps,
-): Promise<BackgroundStart[] | null> {
+): Promise<void> {
   const title = message.text
   const of = choices.length
   setSeveralModels(chat.id, null)
   // Making worktrees takes a while. A reload finds the message in this one
   // until the chats hold it themselves; `chat` may hold the next by then.
   const keeper = draftLike(chat)
+  // Two questions in a row are two notices.
+  const notice = { key: keeper.id, chatId: chat.id, title }
   holdMessage(keeper, message.text, message.attachments)
-  noticeBackgroundStart({ chatId: chat.id, title, several: { of } })
-  let starts: BackgroundStart[]
+  noticeBackgroundStart({ ...notice, several: { of } })
   try {
-    starts = await startInBackground(
-      message,
-      chatsFor(chat, choices, takesProfiles),
-      { ...deps, onPlaced: () => releaseMessage(keeper.id) },
+    const why = noWorktrees(chat)
+    if (why) throw new Error(why)
+    const chats = chatsFor(chat, choices, takesProfiles)
+    await copyAgentOptions(
+      chat,
+      chats.filter(
+        (one) => one.harness === chat.harness && deps.keepsOptions(one),
+      ),
     )
+    const starts = await startInBackground(message, chats, {
+      ...deps,
+      onPlaced: () => {
+        releaseMessage(keeper.id)
+        dismissBackgroundNotice(keeper.id)
+      },
+      onStart: (start, at) => {
+        const { chatId, reason, unsure } = start
+        if (reason !== undefined)
+          noticeBackgroundStart({
+            chatId,
+            title,
+            reason: `${modelNameFromId(choices[at].model)}: ${reason}`,
+            unsure,
+          })
+        deps.onStart?.(start, at)
+      },
+    })
+    const started = starts.filter(({ state }) => state === 'started')
+    if (started.length > 0)
+      noticeBackgroundStart({
+        ...notice,
+        chatId: started[0].chatId,
+        several: { of, started: started.length },
+      })
   } catch (err) {
     releaseMessage(keeper.id)
     if (!severalModels(chat.id)) setSeveralModels(chat.id, choices)
     giveBack(message, chat.id, deps)
+    const reason = errText(err)
     noticeBackgroundStart({
-      chatId: chat.id,
-      title,
-      reason: `${errText(err)}. Several models at once need a git repository, for a worktree each`,
+      ...notice,
+      reason: reason.includes('no git repository')
+        ? `${reason}. Several models at once get a git worktree each`
+        : reason,
     })
-    return null
   }
-  dismissBackgroundNotice(chat.id)
-  const started = starts.filter(({ state }) => state === 'started')
-  if (started.length > 0)
-    noticeBackgroundStart({
-      chatId: started[0].chatId,
-      title,
-      several: { of, started: started.length },
-    })
-  starts.forEach(({ chatId, reason, unsure }, at) => {
-    if (reason !== undefined)
-      noticeBackgroundStart({
-        chatId,
-        title,
-        reason: `${modelNameFromId(choices[at].model)}: ${reason}`,
-        unsure,
-      })
-  })
-  return starts
 }

@@ -7,7 +7,10 @@ import { useSyncExternalStore } from 'react'
 export const STARTED_MS = 5_000
 
 export interface BackgroundNotice {
+  /** The chat that Open shows. */
   chatId: string
+  /** What the notice is called, where that isn't its chat. */
+  key?: string
   title: string
   /** Why it did not start; it stays until somebody has seen it. */
   reason?: string
@@ -27,21 +30,24 @@ function show(next: readonly BackgroundNotice[]): void {
   for (const listener of listeners) listener()
 }
 
-export function dismissBackgroundNotice(chatId: string): void {
-  clearTimeout(timers.get(chatId))
-  timers.delete(chatId)
-  if (notices.some((notice) => notice.chatId === chatId))
-    show(notices.filter((notice) => notice.chatId !== chatId))
+export const noticeKey = ({ key, chatId }: BackgroundNotice) => key ?? chatId
+
+export function dismissBackgroundNotice(key: string): void {
+  clearTimeout(timers.get(key))
+  timers.delete(key)
+  if (notices.some((notice) => noticeKey(notice) === key))
+    show(notices.filter((notice) => noticeKey(notice) !== key))
 }
 
 export function noticeBackgroundStart(notice: BackgroundNotice): void {
-  dismissBackgroundNotice(notice.chatId)
+  const key = noticeKey(notice)
+  dismissBackgroundNotice(key)
   show([...notices, notice])
   if (notice.reason !== undefined) return
   if (notice.several && notice.several.started === undefined) return
   timers.set(
-    notice.chatId,
-    setTimeout(() => dismissBackgroundNotice(notice.chatId), STARTED_MS),
+    key,
+    setTimeout(() => dismissBackgroundNotice(key), STARTED_MS),
   )
 }
 

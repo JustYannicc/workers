@@ -60,6 +60,7 @@ import type { ChatProject } from './backend/projects'
 import {
   backgroundNotices,
   dismissBackgroundNotice,
+  noticeKey,
 } from './background-notices'
 import { isChatStarting, stopChatStart } from './chat-start'
 import { composerRefills } from './composer-refills'
@@ -694,15 +695,14 @@ describe('one question to several models', () => {
       several,
     }))
   beforeEach(() => {
-    for (const { chatId } of backgroundNotices())
-      dismissBackgroundNotice(chatId)
+    for (const notice of backgroundNotices())
+      dismissBackgroundNotice(noticeKey(notice))
   })
 
   it('makes a chat for each, in its own worktree, and leaves this one free', async () => {
     const from = chat()
     setSeveralModels(from.id, choices)
-    const starts = await ask(from)
-    expect(starts?.map(({ state }) => state)).toEqual(['started', 'started'])
+    await ask(from)
     expect(mocks.startChatsTogether).toHaveBeenCalledTimes(1)
     expect(
       send.mock.calls.map(([words, model, options]) => [
@@ -731,7 +731,7 @@ describe('one question to several models', () => {
     )
     const from = chat()
     setSeveralModels(from.id, choices)
-    expect(await ask(from)).toBeNull()
+    await ask(from)
     expect(send).not.toHaveBeenCalled()
     expect(list).toEqual([])
     expect(texts.get(from.id)).toBe('fix the build')
@@ -752,9 +752,61 @@ describe('one question to several models', () => {
     expect(texts.get(good.id)).toBeUndefined()
     expect(texts.get(bad.id)).toBe('fix the build')
     expect(told()).toMatchObject([
-      { chatId: good.id, several: { of: 2, started: 1 } },
       { chatId: bad.id, reason: expect.stringContaining('signed out') },
+      { chatId: good.id, several: { of: 2, started: 1 } },
     ])
+  })
+
+  it.each([
+    ['no project', { noProject: true }],
+    ['a folder it keeps', { keepFolder: true }],
+  ])('makes no worktrees elsewhere for a chat with %s', async (_, own) => {
+    const from = chat(own)
+    await ask(from)
+    expect(mocks.startChatsTogether).not.toHaveBeenCalled()
+    expect(texts.get(from.id)).toBe('fix the build')
+    expect(told()[0].reason).toBeDefined()
+  })
+
+  it('tells of git only where git is the reason', async () => {
+    mocks.startChatsTogether.mockRejectedValue(new Error('disk full'))
+    await ask(chat())
+    expect(told()[0].reason).toBe('disk full')
+  })
+
+  it('says at once that one was refused, while another still waits', async () => {
+    let approve = () => {}
+    mocks.setUpWorktree.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          approve = resolve
+        }),
+    )
+    send.mockImplementation(async (_text, model) => {
+      if (model === 'b::two') throw new Error('signed out')
+    })
+    const asking = ask(chat())
+    await vi.waitFor(() =>
+      expect(told()).toMatchObject([
+        { reason: expect.stringContaining('signed out') },
+      ]),
+    )
+    approve()
+    await asking
+    expect(told().at(-1)?.several).toEqual({ of: 2, started: 1 })
+  })
+
+  it('keeps the notices of two questions in a row apart', async () => {
+    mocks.startChatsTogether.mockRejectedValueOnce(new Error('disk full'))
+    const from = chat()
+    await Promise.all([ask(from), ask(from)])
+    expect(told()).toHaveLength(2)
+    expect(told()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'disk full' }),
+        expect.objectContaining({ several: { of: 2, started: 2 } }),
+      ]),
+    )
   })
 
   it('a reload finds the message while the worktrees are being made', async () => {

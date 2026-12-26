@@ -6,6 +6,7 @@ import {
   setSeveralModels,
   severalModels,
   toggleModel,
+  withOwn,
 } from './several-models'
 
 const one: ModelChoice = {
@@ -53,4 +54,9 @@ it('gives every chat its own harness, model and options, and the rest of the cha
   expect(second.modelOptions).toBeUndefined()
   expect(second.speed).toBeUndefined()
   expect(second.agentProfile).toBeUndefined()
+})
+
+it('takes the chat’s own model as it is set now', () => {
+  const now = { ...one, thinkingLevel: 'low', modelOptions: undefined }
+  expect(withOwn([one, two], now)).toEqual([now, two])
 })
