@@ -1,0 +1,34 @@
+[workspace]
+
+[package]
+name = "iii-person-approval"
+version = "0.1.0"
+edition = "2024"
+description = "For a worker whose functions a person decides one call at a time: takes the approval gate's signed yes to exactly this call, once"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Linked by path, never published.
+publish = false
+
+[features]
+# A gate that signs, for a worker's tests.
+testing = []
+
+[dependencies]
+# The exact pin every worker carries, so a build graph has one iii-sdk.
+iii-sdk = "=0.27.0"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+# Ed25519. rustls has it already.
+ring = "0.17"
+# The same major as iii-sdk, so the derived schemas line up.
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+# Floats as they were sent: a yes is to a digest of the call.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }

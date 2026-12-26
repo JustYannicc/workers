@@ -1,0 +1,279 @@
+{
+  "about": "Made with person-approval (github.com/JustYannicc/iii-workers, packages/person-approval: canonical.ts and receipt-key.ts) and a key that was made for this file; its private half was not kept.",
+  "forms": [
+    {
+      "digest": "sha256:f3013f933b9fb80ab6d995e7ad9da36f683837ba1d81e950c943d40111eac2f0",
+      "form": "{\"n\":0}",
+      "sent": "{\"n\":0}"
+    },
+    {
+      "digest": "sha256:f3013f933b9fb80ab6d995e7ad9da36f683837ba1d81e950c943d40111eac2f0",
+      "form": "{\"n\":0}",
+      "sent": "{\"n\":0}"
+    },
+    {
+      "digest": "sha256:2bfd14f43d17fc7cea24e0917a8879b4b2f880b8baeec1b9d90fbaad655e71bd",
+      "form": "{\"n\":1}",
+      "sent": "{\"n\":1}"
+    },
+    {
+      "digest": "sha256:0c31e9341837b3869856e8ea000cdc2668e68a8bd0f291d61c3d7ea52bbcff96",
+      "form": "{\"n\":-1}",
+      "sent": "{\"n\":-1}"
+    },
+    {
+      "digest": "sha256:07d9a0dfbc9139a9cd672736bfaf66d5772cf4f03985012ae7e6161478b1d5cf",
+      "form": "{\"n\":2.5}",
+      "sent": "{\"n\":2.5}"
+    },
+    {
+      "digest": "sha256:8034c4720065eae22c13e6d978d0ee75aa402cdd2c402250692689a4cf8bd7b2",
+      "form": "{\"n\":1.1}",
+      "sent": "{\"n\":1.1}"
+    },
+    {
+      "digest": "sha256:c20c34ed16c837e86b4dcdb33f98c274c9f7da1231f64302082d2cd50743f951",
+      "form": "{\"n\":0.1}",
+      "sent": "{\"n\":0.1}"
+    },
+    {
+      "digest": "sha256:1d8a8e16d9ee625f1fb5ef505413efa212cc020b272ed0f9b3d3d81acf593fde",
+      "form": "{\"n\":0.30000000000000004}",
+      "sent": "{\"n\":0.30000000000000004}"
+    },
+    {
+      "digest": "sha256:694af9772b95df9403774a048bc7b0d78618b2af451e2d50378f639027727b2d",
+      "form": "{\"n\":0.00001}",
+      "sent": "{\"n\":0.00001}"
+    },
+    {
+      "digest": "sha256:5aeaf7be59e6509ba8c99e95562f7774ce683b977b2368f4b1bec6a6c2216872",
+      "form": "{\"n\":0.000015}",
+      "sent": "{\"n\":0.000015}"
+    },
+    {
+      "digest": "sha256:24d2c7949625f85d3a6c4a7e3ceeda4b6aaa5e84b1a5a05756527c68b9b7d7c6",
+      "form": "{\"n\":1e-6}",
+      "sent": "{\"n\":0.000001}"
+    },
+    {
+      "digest": "sha256:ca0289a96d48abcb7088cf5581aadc70f1caed9e151f42cda002d48e68277dd4",
+      "form": "{\"n\":1.5e-7}",
+      "sent": "{\"n\":1.5e-7}"
+    },
+    {
+      "digest": "sha256:64eed9c96f9450a657194d6f99c21593e50b40691e202af07f9618eb241f3318",
+      "form": "{\"n\":123456.789}",
+      "sent": "{\"n\":123456.789}"
+    },
+    {
+      "digest": "sha256:e1da48c6a6089f06ecb4e0a2259e658e3786b2420f52baccdf929ec6460d7b41",
+      "form": "{\"n\":9007199254740991}",
+      "sent": "{\"n\":9007199254740991}"
+    },
+    {
+      "digest": "sha256:66c87d9cb3014e05a11baa97df62282d89d425f22ee15816577c84534e2ef1bb",
+      "form": "{\"n\":9007199254740992}",
+      "sent": "{\"n\":9007199254740992}"
+    },
+    {
+      "digest": "sha256:677b7cb6ac3c8537fe56eee71bf7e62ed18de2c0490d881cbffe3f462d9c48a4",
+      "form": "{\"n\":9007199254740994}",
+      "sent": "{\"n\":9007199254740994}"
+    },
+    {
+      "digest": "sha256:b05a958438727696a33ea9f819b69ca4ea39b5ee89f0f80a61d5f813875f9734",
+      "form": "{\"n\":-9007199254740992}",
+      "sent": "{\"n\":-9007199254740992}"
+    },
+    {
+      "digest": "sha256:343b60d4af301a4349bce5412bb1d9380c9d5a211113554a5baea2b00df6e77b",
+      "form": "{\"n\":1000000000000000}",
+      "sent": "{\"n\":1000000000000000}"
+    },
+    {
+      "digest": "sha256:eeaabeef190f1cc3c67e3f9fb3c801baa5703ab64870a35f3f0d404117cc5c0b",
+      "form": "{\"n\":10000000000000000}",
+      "sent": "{\"n\":10000000000000000}"
+    },
+    {
+      "digest": "sha256:78e08a73561f39cf507aaa76c1fb4d540a1621d87fc9317239fe70f3d674bae4",
+      "form": "{\"n\":15000000000000000}",
+      "sent": "{\"n\":15000000000000000}"
+    },
+    {
+      "digest": "sha256:da6578917c34d6625ccb8eb53d9e73cdb7b0010fbd6365849f1a5dc8db323d86",
+      "form": "{\"n\":123456789012345680}",
+      "sent": "{\"n\":123456789012345680}"
+    },
+    {
+      "digest": "sha256:bdd2b3f22a270bbaf7988ff94df4fc9cccfbc615edf5e58a4f16b484344c04b2",
+      "form": "{\"n\":10000000000000000000}",
+      "sent": "{\"n\":10000000000000000000}"
+    },
+    {
+      "digest": "sha256:ec663afd6a17a8746b0225837f32e4c9247c72d3a18f5e8118bc8f82606d7002",
+      "form": "{\"n\":1e+20}",
+      "sent": "{\"n\":100000000000000000000}"
+    },
+    {
+      "digest": "sha256:f1ee2b60ee95a3170fdc07a577e5f3514ced26867443d69da265acadead81007",
+      "form": "{\"n\":1e+21}",
+      "sent": "{\"n\":1e+21}"
+    },
+    {
+      "digest": "sha256:43aa3651fc317ca537a963a7f2a41681f2e4fea6496a85fd719fa95d770a3f9c",
+      "form": "{\"n\":1.25e+21}",
+      "sent": "{\"n\":1.25e+21}"
+    },
+    {
+      "digest": "sha256:8261d4fe2fd3eeb3dbea954ff257a6bcd9933114d7551f17ce3dbfdfeb36577c",
+      "form": "{\"n\":1e-300}",
+      "sent": "{\"n\":1e-300}"
+    },
+    {
+      "digest": "sha256:cf4df7d2834198d284947133d3ec7a66f3d94e8d447cac6a0783324211b36d43",
+      "form": "{\"n\":5e-324}",
+      "sent": "{\"n\":5e-324}"
+    },
+    {
+      "digest": "sha256:9599e0f9672bfa5d654b432fa5f9b7ee04f35c607b3a3ff01ce97b070f8f2648",
+      "form": "{\"n\":1.7976931348623157e+308}",
+      "sent": "{\"n\":1.7976931348623157e+308}"
+    },
+    {
+      "digest": "sha256:4d4a0a5dafca032c6c56fb114ae533760af098410e30de3bd2c3f49527fc16ab",
+      "form": "{\"n\":4.35}",
+      "sent": "{\"n\":4.35}"
+    },
+    {
+      "digest": "sha256:730f0e3408bff7200d4a8db9c055c91f8fb53694888fba14035103d7f3c9cc89",
+      "form": "{\"n\":0.000012345}",
+      "sent": "{\"n\":0.000012345}"
+    },
+    {
+      "digest": "sha256:ef02bba99bad7ed0d657d04962bbc53df37aa7ae034032064f91c945d1998538",
+      "form": "{\"n\":1234567890123456.8}",
+      "sent": "{\"n\":1234567890123456.8}"
+    },
+    {
+      "digest": "sha256:f398c54ba39dfb2eb3efdd6de0ddcb572675910ca0deb2330e68e5668b33d4b2",
+      "form": "{\"n\":99999999999999.98}",
+      "sent": "{\"n\":99999999999999.98}"
+    },
+    {
+      "digest": "sha256:a3360512bae21434ca060d2ee051ce3e3a953551c6aa154688c92f695b655204",
+      "form": "[0,0,1,-1,2.5,1.1,0.1,0.30000000000000004,0.00001,0.000015,1e-6,1.5e-7,123456.789,9007199254740991,9007199254740992,9007199254740994,-9007199254740992,1000000000000000,10000000000000000,15000000000000000,123456789012345680,10000000000000000000,1e+20,1e+21,1.25e+21,1e-300,5e-324,1.7976931348623157e+308,4.35,0.000012345,1234567890123456.8,99999999999999.98]",
+      "sent": "[0,0,1,-1,2.5,1.1,0.1,0.30000000000000004,0.00001,0.000015,0.000001,1.5e-7,123456.789,9007199254740991,9007199254740992,9007199254740994,-9007199254740992,1000000000000000,10000000000000000,15000000000000000,123456789012345680,10000000000000000000,100000000000000000000,1e+21,1.25e+21,1e-300,5e-324,1.7976931348623157e+308,4.35,0.000012345,1234567890123456.8,99999999999999.98]"
+    },
+    {
+      "digest": "sha256:c47130390505d02e542befeac0ee1d18a404349e3c83d4198abae0951569e877",
+      "form": "{\"\":8,\"B\":3,\"a\":2,\"aa\":9,\"b\":1,\"\":5,\"é\":4,\"￿\":7,\"😀\":6}",
+      "sent": "{\"b\":1,\"a\":2,\"B\":3,\"é\":4,\"\":5,\"😀\":6,\"￿\":7,\"\":8,\"aa\":9}"
+    },
+    {
+      "digest": "sha256:06b2bddb39b0ca3cd354f1752762df0ebb601f244d0aa2c6d24847185e7d1373",
+      "form": "{\"text\":\"a\\\"b\\\\c/d\\n\\r\\t\\b\\f\\u0001\\u001b é 😀  \"}",
+      "sent": "{\"text\":\"a\\\"b\\\\c/d\\n\\r\\t\\b\\f\\u0001\\u001b é 😀  \"}"
+    },
+    {
+      "digest": "sha256:2f98e195af94d74f988bc8b67d0176d521fd95bf1ffe64c19d0a2a95c9c540eb",
+      "form": "{\"login\":\"bo-lee\",\"now\":{\"person\":{\"fork\":null,\"id\":7,\"keeps\":[]},\"place\":{\"visibility\":\"private\"}},\"repo\":\"acme/shop\"}",
+      "sent": "{\"now\":{\"person\":{\"keeps\":[],\"id\":7,\"fork\":null},\"place\":{\"visibility\":\"private\"}},\"login\":\"bo-lee\",\"repo\":\"acme/shop\"}"
+    },
+    {
+      "digest": "sha256:38f8e2b06bac91050ad922f67275f14d2f002b2ec60279f48ace7fdc6730406c",
+      "form": "{\"_caller_worker_id\":\"w\",\"a\":{\"_caller_worker_id\":\"kept\"},\"list\":[[],{},[null,true,false]]}",
+      "sent": "{\"_caller_worker_id\":\"w\",\"a\":{\"_caller_worker_id\":\"kept\"},\"list\":[[],{},[null,true,false]]}"
+    },
+    {
+      "digest": "sha256:5638683081b5aceda62f960bcb919a2c773077b6fdcb2e434beba64c36d0f8d9",
+      "form": "[1,\"two\",{\"three\":3}]",
+      "sent": "[1,\"two\",{\"three\":3}]"
+    },
+    {
+      "digest": "sha256:8bec07b25e67163bf1fe835dbeda2256fb507c6b8a553bf1dcb5ae827d0adc99",
+      "form": "\"alone\"",
+      "sent": "\"alone\""
+    },
+    {
+      "digest": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "form": "null",
+      "sent": "null"
+    },
+    {
+      "digest": "sha256:b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
+      "form": "true",
+      "sent": "true"
+    },
+    {
+      "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "form": "{}",
+      "sent": "{}"
+    },
+    {
+      "digest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "form": "[]",
+      "sent": "[]"
+    }
+  ],
+  "key_id": "ef12c98916e21b26",
+  "other_kind_of_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwn9HbdOoitpneptRYAkErX1LC0LO\nZnonyjNKfvM+5yW+zpiNomHsY0WGtrWKxCcfLgwQLqRDlQ11GE3T6P2evA==\n-----END PUBLIC KEY-----\n",
+  "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAaTB3g8hGUTZm9nOmRkia1HCu6o+EvqmDPOK6RGhD0QA=\n-----END PUBLIC KEY-----\n",
+  "shown_in_part": {
+    "consumed_at": 1766700000004,
+    "function_id": "github::collaborator::remove",
+    "nonce": "44444444444444444444444444444444",
+    "sent": "{\"now\":{\"person\":{\"keeps\":[],\"id\":7,\"fork\":null},\"place\":{\"visibility\":\"private\"}},\"login\":\"bo-lee\",\"repo\":\"acme/shop\"}",
+    "session_id": "s_1",
+    "signature": "5mkKknz6pVe57YKAxulwWds9W3msDNYe/lXIp1ASVe42b8TtgfTnUDCDgl2f3vBWBVTMDgU3lfSvNtfCfBQPBA==",
+    "text": "{\"approved\":true,\"arguments_digest\":\"sha256:2f98e195af94d74f988bc8b67d0176d521fd95bf1ffe64c19d0a2a95c9c540eb\",\"consumed_at\":1766700000004,\"function_id\":\"github::collaborator::remove\",\"namespace\":null,\"nonce\":\"44444444444444444444444444444444\",\"session_id\":\"s_1\",\"v\":1}"
+  },
+  "signed": [
+    {
+      "consumed_at": 1766700000001,
+      "function_id": "github::collaborator::remove",
+      "nonce": "11111111111111111111111111111111",
+      "sent": "{\"now\":{\"person\":{\"keeps\":[],\"id\":7,\"fork\":null},\"place\":{\"visibility\":\"private\"}},\"login\":\"bo-lee\",\"repo\":\"acme/shop\"}",
+      "session_id": "s_1",
+      "signature": "RRyanJHEJeJY0oRmxfHoeX794CUSQbWlemsR4G4BPKQg9RBHfiAMrHG9AMVd6IRJq5q3Oq5PA/Z6idpwFyE/DQ==",
+      "text": "{\"approved\":true,\"arguments_digest\":\"sha256:2f98e195af94d74f988bc8b67d0176d521fd95bf1ffe64c19d0a2a95c9c540eb\",\"consumed_at\":1766700000001,\"function_id\":\"github::collaborator::remove\",\"namespace\":null,\"nonce\":\"11111111111111111111111111111111\",\"session_id\":\"s_1\",\"shown_whole\":true,\"v\":1}"
+    },
+    {
+      "consumed_at": 1766700000002,
+      "function_id": "github::collaborator::remove",
+      "nonce": "22222222222222222222222222222222",
+      "sent": "{\"_caller_worker_id\":\"w\",\"a\":{\"_caller_worker_id\":\"kept\"},\"list\":[[],{},[null,true,false]]}",
+      "session_id": "g_1",
+      "signature": "JntCW+Fq+rfwAJCL4lBppsjEsdQytkCSPgiAHxxdZwsKdOz4PbBIQ2A0CfLW6G019/4wV9T5CGgX1zuud6eICw==",
+      "text": "{\"approved\":true,\"arguments_digest\":\"sha256:38f8e2b06bac91050ad922f67275f14d2f002b2ec60279f48ace7fdc6730406c\",\"consumed_at\":1766700000002,\"function_id\":\"github::collaborator::remove\",\"namespace\":null,\"nonce\":\"22222222222222222222222222222222\",\"session_id\":\"g_1\",\"shown_whole\":true,\"v\":1}"
+    },
+    {
+      "consumed_at": 1766700000003,
+      "function_id": "github::collaborator::remove",
+      "nonce": "33333333333333333333333333333333",
+      "sent": "{}",
+      "session_id": "s_1",
+      "signature": "+gS0jwghCj6uhlggsJXc6Gms3WqyFjUHH+/73ROqdA9/uThgiu2nmCH1t4Z9+wIdMihyxwpy6j4WlpkBY9wcDw==",
+      "text": "{\"approved\":true,\"arguments_digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"consumed_at\":1766700000003,\"function_id\":\"github::collaborator::remove\",\"namespace\":null,\"nonce\":\"33333333333333333333333333333333\",\"session_id\":\"s_1\",\"shown_whole\":true,\"v\":1}"
+    }
+  ],
+  "apart": [
+    {
+      "sent": "{\"n\":1e17}",
+      "there": "{\"n\":100000000000000000}"
+    },
+    {
+      "sent": "{\"n\":9007199254740993}",
+      "there": "{\"n\":9007199254740992}"
+    },
+    {
+      "sent": "{\"n\":9007199254740994.0}",
+      "there": "{\"n\":9007199254740994}"
+    },
+    {
+      "sent": "{\"n\":18446744073709551615}",
+      "there": "{\"n\":1.8446744073709552e+19}"
+    }
+  ]
+}
