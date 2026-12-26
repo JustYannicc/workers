@@ -9,7 +9,7 @@ import { TextEditor } from './TextEditor'
 
 /** Can be changed only where `edit` names it: never after a cut text. */
 export function Description() {
-  const { answer, busy, run } = useItemActions()
+  const { answer, run } = useItemActions()
   const { body, can } = answer
   const [from, setFrom] = useState<string | null>(null)
   const edit = findAction(can, 'edit')
@@ -19,15 +19,15 @@ export function Description() {
     !body.cut
   return (
     <Section title="Description">
-      {from !== null && edit && offered ? (
+      {from !== null ? (
         <TextEditor
           value={from}
           label="Description"
-          busy={!!busy}
-          now={body.value}
+          now={body}
+          edit={offered ? edit : undefined}
           allowEmpty
           onCancel={() => setFrom(null)}
-          onSave={(text) =>
+          onSave={(edit, text) =>
             void run(edit, { body: text }).then(({ became }) => {
               if (became === 'done') setFrom(null)
             })

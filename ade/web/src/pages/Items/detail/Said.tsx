@@ -67,16 +67,16 @@ export function SaidBody({
       : undefined
   const remove = findAction(entry.can, 'delete')
   const value = entry.body?.value ?? ''
-  if (from !== null && edit)
+  if (from !== null)
     return (
       <div className={className}>
         <TextEditor
           value={from}
           label="Edit the comment"
-          busy={!!busy}
-          now={value}
+          now={entry.body}
+          edit={edit}
           onCancel={() => setFrom(null)}
-          onSave={(text) =>
+          onSave={(edit, text) =>
             void run(edit, { [textField(edit)]: text }, entry.id).then(
               ({ became }) => {
                 if (became === 'done') setFrom(null)

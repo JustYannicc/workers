@@ -73,7 +73,12 @@ const codeOf = (error: unknown): string | null => {
 export function problemOf(error: unknown): Problem {
   const message = errorMessage(error)
   const named = CODE_FIRST.exec(message)
-  const words = named ? message.slice(named.index + named[0].length) : message
+  // Some say it twice: `errorMessage` puts an error's code first as well.
+  const words = named
+    ? message
+        .slice(named.index + named[0].length)
+        .replace(new RegExp(`^(?:${named[1]}: )+`), '')
+    : message
   const own = codeOf(error)
   const code =
     CODES.find((name) => name === own) ??

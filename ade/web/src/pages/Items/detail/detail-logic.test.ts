@@ -152,6 +152,16 @@ describe('a push while somebody reads', () => {
     expect(shown.item.state.category).toBe('closed')
   })
 
+  it('takes an edit for no commit, also when the text names one', () => {
+    const edit = (was: string) => act('edit', { input: { number: 12, was } })
+    const now = edit(`Reviewed at ${NEWER}, all good.`)
+    const shown = keepSeen(
+      answerWith({ can: [edit(`Reviewed at ${HEAD}.`)] }),
+      answerWith({ can: [now] }, { branch }),
+    )
+    expect(shown.can).toEqual([now])
+  })
+
   it('notices another base as well', () => {
     const base = { head: 'winter', base: 'trunk', head_sha: HEAD }
     expect(movedTo(seen, answerWith({}, { branch: base }))).toBe('base')
@@ -461,6 +471,27 @@ describe('what became of a write', () => {
     const there = of(answerWith({ talk: [said('mine')] }))
     expect(there).toMatchObject({ became: 'refused', note: 'posted' })
     expect(there.text).toContain('The thread stays open.')
+  })
+
+  it('says what became of a text somebody else has changed', () => {
+    const failure = { code: 'changed', message: 'It is not what `was` says.' }
+    const of = (
+      action: ReturnType<typeof act>,
+      after: typeof before | null,
+      extra = {},
+    ) => outcomeOf({ action, extra, before: beforeOf(before), after, failure })
+    const edit = act('edit')
+    const mine = { body: 'Mine.' }
+    expect(of(edit, before, mine)).toMatchObject({ became: 'refused' })
+    expect(of(edit, before, mine).text).toContain('with theirs beside it')
+    expect(of(edit, null, mine).text).toContain('Refresh first')
+    // Saved before, and the answer got lost.
+    const there = answerWith({ body: { markup: 'markdown', value: 'Mine.' } })
+    expect(of(edit, there, mine)).toEqual({
+      became: 'done',
+      text: 'It says that already.',
+    })
+    expect(of(act('delete'), before).text).toContain('nothing was done')
   })
 
   it('asks again when the commit has moved', () => {

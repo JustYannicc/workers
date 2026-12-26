@@ -227,15 +227,24 @@ export function outcomeOf({
       problem,
     }
   // The worker's words are for whoever calls it, not for whoever typed.
-  if (problem.code === 'changed' && !shows)
+  if (problem.code === 'changed') {
+    if (shows) return { became: 'done', text: 'It says that already.' }
+    const [kept, unread] =
+      action.action === 'edit'
+        ? [
+            'yours was not saved. It is still here, with theirs beside it.',
+            "yours was not saved. It is still here, but theirs couldn't be read. Refresh first.",
+          ]
+        : [
+            'nothing was done. Look at it, then decide again.',
+            "nothing was done. It couldn't be read again. Refresh first.",
+          ]
     return {
       became: 'refused',
-      text:
-        action.action === 'edit'
-          ? 'Somebody has changed this text meanwhile, so yours was not saved. It is still here: look at theirs, then save again.'
-          : 'Somebody has changed this text meanwhile, so nothing was done. Read it again, then decide.',
+      text: `Somebody has changed this text meanwhile, so ${after ? kept : unread}`,
       problem,
     }
+  }
   if (isHalf && sent.length > 0 && !(isWords && shows))
     return {
       became: 'unsure',
