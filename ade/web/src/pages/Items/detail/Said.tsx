@@ -1,6 +1,6 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { FileCode, Trash2 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
 import { Hint } from '../list/hint'
@@ -10,6 +10,7 @@ import { Ago } from './Ago'
 import { findAction } from './allowed-actions'
 import { CommentBody } from './CommentBody'
 import { EditButton } from './EditButton'
+import { useEdit } from './edits'
 import { textField } from './files/actions'
 import { useItemActions } from './item-actions'
 import { TextEditor } from './TextEditor'
@@ -58,8 +59,8 @@ export function SaidBody({
   entry: Talk | TalkReply
   className?: string
 }) {
-  const { busy, run, ask } = useItemActions()
-  const [from, setFrom] = useState<string | null>(null)
+  const { busy, drafts, run, ask } = useItemActions()
+  const { edit: typed, ...typing } = useEdit(drafts, entry.id)
   // Saving a cut text would lose its rest; other markup would open raw.
   const edit =
     entry.body?.markup === 'markdown' && !entry.body.cut
@@ -67,20 +68,19 @@ export function SaidBody({
       : undefined
   const remove = findAction(entry.can, 'delete')
   const value = entry.body?.value ?? ''
-  if (from !== null)
+  if (typed)
     return (
       <div className={className}>
         <TextEditor
-          value={from}
+          {...typed}
           label="Edit the comment"
           now={entry.body}
           edit={edit}
-          onCancel={() => setFrom(null)}
+          onChange={typing.write}
+          onCancel={typing.cancel}
           onSave={(edit, text) =>
-            void run(edit, { [textField(edit)]: text }, entry.id).then(
-              ({ became }) => {
-                if (became === 'done') setFrom(null)
-              },
+            void run(edit, { [textField(edit)]: text }, entry.id, () =>
+              typing.saved(text),
             )
           }
         />
@@ -97,7 +97,7 @@ export function SaidBody({
       <EditButton
         action={edit}
         label="Edit the comment"
-        onClick={() => setFrom(value)}
+        onClick={() => typing.begin(value)}
       />
       {remove ? (
         <span className="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none">

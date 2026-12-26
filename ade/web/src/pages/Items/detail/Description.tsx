@@ -1,7 +1,7 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useState } from 'react'
 import { findAction } from './allowed-actions'
 import { EditButton } from './EditButton'
+import { DESCRIPTION, useEdit } from './edits'
 import { useItemActions } from './item-actions'
 import { SaidText } from './SaidText'
 import { Section } from './Section'
@@ -9,9 +9,9 @@ import { TextEditor } from './TextEditor'
 
 /** Can be changed only where `edit` names it: never after a cut text. */
 export function Description() {
-  const { answer, run } = useItemActions()
+  const { answer, drafts, run } = useItemActions()
   const { body, can } = answer
-  const [from, setFrom] = useState<string | null>(null)
+  const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
   const edit = findAction(can, 'edit')
   const offered =
     edit?.needs?.some(({ field }) => field === 'body') &&
@@ -19,18 +19,17 @@ export function Description() {
     !body.cut
   return (
     <Section title="Description">
-      {from !== null ? (
+      {typed ? (
         <TextEditor
-          value={from}
+          {...typed}
           label="Description"
           now={body}
           edit={offered ? edit : undefined}
           allowEmpty
-          onCancel={() => setFrom(null)}
+          onChange={typing.write}
+          onCancel={typing.cancel}
           onSave={(edit, text) =>
-            void run(edit, { body: text }).then(({ became }) => {
-              if (became === 'done') setFrom(null)
-            })
+            void run(edit, { body: text }, undefined, () => typing.saved(text))
           }
         />
       ) : (
@@ -45,7 +44,7 @@ export function Description() {
           <EditButton
             action={offered ? edit : undefined}
             label="Edit the description"
-            onClick={() => setFrom(body.value)}
+            onClick={() => typing.begin(body.value)}
           />
         </div>
       )}

@@ -1,4 +1,5 @@
 import type { ItemAction } from '../types'
+import { dropEdit, editSent } from './edits'
 import {
   changeDrafts,
   readDrafts,
@@ -46,6 +47,10 @@ const ownWords = ({ action, extra }: Sent) =>
 
 /** Takes the words of a write out of the drafts, once they are there. */
 export function dropSent(key: string, sent: Sent): void {
+  if (sent.action.action === 'edit') {
+    dropEdit(key, ...editSent(sent.action, sent.extra, sent.about))
+    return
+  }
   const name = draftOf(sent)
   changeDrafts(key, (drafts) => {
     let { answers, comments } = drafts
