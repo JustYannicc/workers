@@ -121,13 +121,15 @@ pub(crate) async fn confirm(
 }
 
 /// Store the yes to `seen`, or nothing when the project holds one of them
-/// differently. It is read after the row, as in [`prune`]. An edit can still
-/// come before the yes is there, and be through with its clean-up: so look again.
+/// differently. No edit of this harness comes in between. One of another
+/// harness with the same projects file can: so the project is read after the
+/// row, as in [`prune`], and once more when the yes is there.
 async fn keep(
     deps: &Deps,
     project_id: &str,
     seen: &[SeenScript],
 ) -> Result<(u64, Project), HarnessError> {
+    let _held = deps.projects.hold_scripts().await;
     for _ in 0..TRIES {
         let (current, mut row) = read_row(deps, project_id).await?;
         let (_, project) = stored(deps, project_id)
@@ -248,8 +250,10 @@ pub(crate) async fn mark(deps: &Deps, projects: &mut [Project]) {
 }
 
 /// After a write of the project's scripts, or its end: a changed and a removed
-/// script lose their yes, and a deleted project all of them. Best effort: a yes
-/// left behind counts only for the very script the person saw.
+/// script lose their yes, and a deleted project all of them. The caller holds
+/// [`crate::projects::ProjectsStore::hold_scripts`] since before that write.
+/// Best effort: a yes left behind counts only for the very script the person
+/// saw.
 pub(crate) async fn forget_changed(deps: &Deps, project_id: &str) {
     if let Err(error) = prune(deps, project_id).await {
         tracing::warn!(project = %project_id, %error, "could not drop the yes to changed scripts");

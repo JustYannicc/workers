@@ -368,6 +368,10 @@ pub async fn update(
     let home = projects::home_dir();
     let before = deps.projects.list(&file_path).await?.revision;
     let new_scripts = request.scripts.is_some();
+    let held = match new_scripts {
+        true => Some(deps.projects.hold_scripts().await),
+        false => None,
+    };
     let written = deps
         .projects
         .update(
@@ -391,6 +395,7 @@ pub async fn update(
     if new_scripts {
         confirmed_scripts::forget_changed(deps, &written.project.id).await;
     }
+    drop(held);
     let moved = if request.bring_existing.unwrap_or(false) && !written.added_folders.is_empty() {
         bring_existing(
             deps,
@@ -428,10 +433,12 @@ pub async fn delete(
     match (request.id, request.path) {
         (Some(id), _) => {
             let file_path = deps.cfg().await.projects_file_path.clone();
+            let held = deps.projects.hold_scripts().await;
             let written = deps.projects.delete(&file_path, &id).await?;
             if !written.project.scripts.is_empty() {
                 confirmed_scripts::forget_changed(deps, &id).await;
             }
+            drop(held);
             let released = release(deps, &id).await?;
             emit_changed(deps, written.revision, &id, "deleted").await;
             Ok(ProjectDeleteResponse::Project(ProjectDeleted { released }))
