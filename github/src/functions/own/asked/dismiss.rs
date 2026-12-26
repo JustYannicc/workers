@@ -5,8 +5,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::super::line::{Heard, Said, whole};
-use super::{Asked, Problem};
+use super::super::super::line::{Heard, STARTS, Said, whole};
+use super::super::workflows::OF_COMMIT;
+use super::{Asked, Problem, has_kind, listens};
 use crate::config::Config;
 use crate::functions::writes::{self, dismiss_args};
 use crate::reads::gh::{graphql, rest};
@@ -38,20 +39,26 @@ pub(super) struct Request {
     pub message: String,
 }
 
-pub(super) const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
-  r0: repository(owner: $owner, name: $name) {
+pub(super) fn query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!) {{
+  r0: repository(owner: $owner, name: $name) {{
     id nameWithOwner
-    item: issueOrPullRequest(number: $number) {
+    default: object(expression: \"HEAD\") {OF_COMMIT}
+    item: issueOrPullRequest(number: $number) {{
       __typename
-      ... on Issue { title repository { id nameWithOwner } }
-      ... on PullRequest {
-        title repository { id nameWithOwner } reviewDecision mergeStateStatus
-        autoMergeRequest(includeStack: true) { enabledAt }
-        latestOpinionatedReviews(first: 100) { totalCount nodes { fullDatabaseId state } }
-      }
-    }
-  }
-}";
+      ... on Issue {{ title repository {{ id nameWithOwner }} }}
+      ... on PullRequest {{
+        title repository {{ id nameWithOwner }} reviewDecision mergeStateStatus
+        autoMergeRequest(includeStack: true) {{ enabledAt }}
+        latestOpinionatedReviews(first: 100) {{ totalCount nodes {{ fullDatabaseId state }} }}
+        commits(last: 1) {{ nodes {{ commit {OF_COMMIT} }} }} baseRef {{ target {OF_COMMIT} }}
+      }}
+    }}
+  }}
+}}"
+    )
+}
 
 /// gh and GraphQL leave it out of the name of an app.
 fn login(name: &str) -> String {
@@ -60,6 +67,23 @@ fn login(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Whether a workflow listens to it: none when nobody can tell. GitHub takes them from
+/// the pull request and the branch it goes into.
+fn starts(seen: &Value) -> Option<bool> {
+    let item = &seen["r0"]["item"];
+    let commits = [
+        &item["commits"]["nodes"][0]["commit"],
+        &item["baseRef"]["target"],
+        &seen["r0"]["default"],
+    ];
+    let events: &[&str] = &["pull_request_review"];
+    listens(&commits.map(|commit| (commit, events)), |_, more| {
+        has_kind(more, &["dismissed"]) != Some(false)
+    })
+}
+
+/// Where there is no room for the usual words.
+const STARTS_ONE: &str = "may start a workflow";
 const AUTO: &str = ", and auto-merge may merge it then";
 const FREE: &str = ", which may be free to merge then";
 const ANOTHER: &str = ", which may need another one then";
@@ -151,7 +175,9 @@ impl Asked for Request {
             "repos/{owner}/{name}/pulls/{}/reviews/{}",
             self.number, self.review_id
         );
-        let (found, review) = tokio::join!(graphql(cfg, host, QUERY, vars), rest(cfg, host, &path));
+        let query = query();
+        let (found, review) =
+            tokio::join!(graphql(cfg, host, &query, vars), rest(cfg, host, &path));
         let review = match review {
             Ok(review) => json!({ "author": review["user"]["login"], "state": review["state"] }),
             Err(Error::Remote { code, .. }) if code == "not_found" => Value::Null,
@@ -196,7 +222,9 @@ impl Asked for Request {
     }
 
     fn fits(&self) -> bool {
-        self.said(AUTO).line(&Heard::default()).is_some()
+        self.said(&format!("{AUTO}, and {STARTS_ONE}"))
+            .line(&Heard::default())
+            .is_some()
     }
 
     fn line(&self, seen: &Value) -> String {
@@ -204,7 +232,17 @@ impl Asked for Request {
             title: seen["r0"]["item"]["title"].as_str().map(str::to_string),
             ..Heard::default()
         };
-        self.said(self.then(seen)).line(&heard).unwrap_or_default()
+        let then = self.then(seen);
+        let first = if then.is_empty() { ", which" } else { ", and" };
+        let ways = match starts(seen) {
+            Some(false) => vec![then.to_string()],
+            _ => vec![
+                format!("{then}{first} {STARTS}"),
+                format!("{then}{first} {STARTS_ONE}"),
+            ],
+        };
+        let mut lines = ways.iter().filter_map(|then| self.said(then).line(&heard));
+        lines.next().unwrap_or_default()
     }
 
     fn args(&self, _: &Value) -> Vec<String> {
@@ -219,6 +257,7 @@ impl Asked for Request {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::merging::around::tests::commit;
     use super::*;
 
     fn call(more: Value) -> Request {
@@ -236,7 +275,11 @@ mod tests {
         });
         let more = more.as_object().unwrap().clone();
         item.as_object_mut().unwrap().extend(more);
-        json!({ "r0": { "id": "R", "item": item }, "review": { "author": "Mira", "state": "CHANGES_REQUESTED" } })
+        // Nothing here listens to it.
+        let at = commit("a", &[("ci.yml", "on: pull_request")]);
+        item["commits"] = json!({ "nodes": [{ "commit": at }] });
+        item["baseRef"] = json!({ "target": at });
+        json!({ "r0": { "id": "R", "default": at, "item": item }, "review": { "author": "Mira", "state": "CHANGES_REQUESTED" } })
     }
 
     #[test]
@@ -260,7 +303,7 @@ mod tests {
         // Nobody knows whether auto-merge is on.
         let unknown = call(json!({})).line(&Value::Null);
         assert!(
-            unknown.contains(&format!("#482 in \"acme/shop\"{AUTO}")),
+            unknown.contains(&format!("#482 in \"acme/shop\"{AUTO}, and {STARTS}: ")),
             "{unknown}"
         );
         let approval = |more: Value| call(json!({ "state": "approved" })).line(&seen(more));
@@ -272,6 +315,74 @@ mod tests {
         let more = json!({ "reviewDecision": "APPROVED", "latestOpinionatedReviews": two });
         assert!(!approval(more).contains("which"));
         assert!(!approval(json!({ "reviewDecision": null })).contains("which"));
+    }
+
+    #[test]
+    fn a_workflow_that_listens_to_it_is_said() {
+        let line = |flow: &str, place: &str, more: Value| {
+            let mut seen = seen(more);
+            let at = commit("a", &[("ci.yml", flow)]);
+            *seen.pointer_mut(place).unwrap() = at;
+            call(json!({})).line(&seen)
+        };
+        let clean = || json!({ "mergeStateStatus": "CLEAN" });
+        let places = [
+            "/r0/item/commits/nodes/0/commit",
+            "/r0/item/baseRef/target",
+            "/r0/default",
+        ];
+        for place in places {
+            for flow in [
+                "on: pull_request_review",
+                "on: { pull_request_review: { types: [submitted, dismissed] } }",
+                // Nobody can tell.
+                "on: 7",
+                "on: { pull_request_review: { types: { a: b } } }",
+            ] {
+                let said = line(flow, place, clean());
+                assert!(
+                    said.contains(&format!("\"acme/shop\", which {STARTS}: ")),
+                    "{flow}: {said}"
+                );
+            }
+            for flow in [
+                "on: { pull_request_review: { types: [submitted] } }",
+                "on: pull_request_review_comment",
+                "on: push",
+            ] {
+                let said = line(flow, place, clean());
+                assert!(!said.contains("workflow"), "{flow}: {said}");
+            }
+        }
+        // After what matters more.
+        let auto = json!({ "autoMergeRequest": { "enabledAt": "x" } });
+        for (more, then) in [(json!({}), FREE), (auto, AUTO)] {
+            let said = line("on: pull_request_review", places[0], more);
+            assert!(said.contains(&format!("{then}, and {STARTS}: ")), "{said}");
+        }
+    }
+
+    /// With the longest names it is said in fewer words, and never left out.
+    #[test]
+    fn the_line_has_room_for_what_comes_of_it() {
+        let mut is_short = false;
+        for length in 1..100 {
+            let one = call(
+                json!({ "repo": format!("acme/{}", "r".repeat(length)), "author": "m".repeat(39), "message": "W".repeat(300) }),
+            );
+            if !one.fits() {
+                continue;
+            }
+            let line = one.line(&Value::Null);
+            assert!(line.chars().count() <= 256, "{line}");
+            assert!(line.contains(AUTO) && line.contains(STARTS_ONE), "{line}");
+            is_short |= !line.contains(STARTS);
+        }
+        assert!(is_short);
+        let most = call(
+            json!({ "repo": format!("{}/{}", "o".repeat(20), "r".repeat(30)), "author": "a-review-bot-with-quite-a-long-name-ab[bot]" }),
+        );
+        assert!(most.fits());
     }
 
     #[test]

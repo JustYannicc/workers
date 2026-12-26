@@ -19,10 +19,13 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use serde_yaml_ng::Value as Yaml;
 
 use super::super::line::Held;
 use super::super::strict::Strict;
 use super::super::{FunctionSpec, OK, TextResponse, expect_ok, rules, spec};
+use super::merging::around::has_type;
+use super::workflows::{self, on};
 use super::{WITHIN_MS, place};
 use crate::config::Config;
 use crate::configuration::ConfigCell;
@@ -76,6 +79,34 @@ trait Asked: DeserializeOwned + JsonSchema + Send + Sync + 'static {
 /// The part of a look that a former one has: the workflows of a commit.
 fn known(at: Value) -> Value {
     json!({ "r0": { "at": at } })
+}
+
+/// Whether a workflow takes one of these types of an event. Without types it takes each
+/// of them.
+fn has_kind(event: &Yaml, kinds: &[&str]) -> Option<bool> {
+    match event.get("types") {
+        None | Some(Yaml::Null) => Some(true),
+        _ => has_type(event, kinds),
+    }
+}
+
+/// Whether a workflow of one of these commits listens to one of its events: none when
+/// nobody can tell. `may`: whether what it says of the event can be what happens.
+fn listens(commits: &[(&Value, &[&str])], may: impl Fn(&str, &Yaml) -> bool) -> Option<bool> {
+    let mut is_sure = true;
+    for (commit, events) in commits {
+        for (_, flow) in workflows::read(commit)? {
+            let Some(flow) = flow else {
+                is_sure = false;
+                continue;
+            };
+            let starts = |event: &&str| on(&flow, event).is_some_and(|more| may(event, more));
+            if events.iter().any(starts) {
+                return Some(true);
+            }
+        }
+    }
+    is_sure.then_some(false)
 }
 
 async fn write<W: Asked>(iii: &IIIClient, cfg: &Config, call: W) -> Result<TextResponse, Error> {
@@ -146,7 +177,7 @@ pub(super) fn documents() -> Vec<(&'static str, String)> {
         ("asked, a run", run::query()),
         ("asked, a release", release::query()),
         ("asked, a revert", revert::query()),
-        ("asked, a review", dismiss::QUERY.into()),
+        ("asked, a review", dismiss::query()),
     ]
 }
 

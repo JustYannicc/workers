@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use super::super::super::line::{Heard, STARTS, Said, whole};
 use super::super::branches::takes;
 use super::super::merging::around::has_type;
-use super::super::workflows::{self, OF_COMMIT, on};
-use super::{Asked, Problem};
+use super::super::workflows::OF_COMMIT;
+use super::{Asked, Problem, listens};
 use crate::config::Config;
 use crate::functions::writes::{self, revert_args};
 use crate::reads::gh::graphql;
@@ -44,35 +44,19 @@ fn starts(seen: &Value) -> Option<bool> {
     // As gh and GitHub name it.
     let number = item["number"].as_u64()?;
     let new = format!("revert-{number}-{}", item["headRefName"].as_str()?);
-    let mut is_sure = true;
-    for (commit, events) in [
+    let by_target: &[&str] = &["pull_request_target"];
+    let commits = [
         (
             &item["baseRef"]["target"],
             &["pull_request", "pull_request_target", "push", "create"][..],
         ),
-        (&seen["r0"]["default"], &["pull_request_target"][..]),
-    ] {
-        for (_, flow) in workflows::read(commit)? {
-            let Some(flow) = flow else {
-                is_sure = false;
-                continue;
-            };
-            for event in events {
-                let Some(more) = on(&flow, event) else {
-                    continue;
-                };
-                let all = match *event {
-                    "create" => [Some(true); 2],
-                    "push" => [Some(true), takes(more, &new)],
-                    _ => [has_type(more, &["opened"]), takes(more, into)],
-                };
-                if !all.contains(&Some(false)) {
-                    return Some(true);
-                }
-            }
-        }
-    }
-    is_sure.then_some(false)
+        (&seen["r0"]["default"], by_target),
+    ];
+    listens(&commits, |event, more| match event {
+        "create" => true,
+        "push" => takes(more, &new) != Some(false),
+        _ => has_type(more, &["opened"]) != Some(false) && takes(more, into) != Some(false),
+    })
 }
 
 fn said(call: &Request, how: String) -> Said {

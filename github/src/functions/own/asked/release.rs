@@ -9,10 +9,10 @@ use serde_yaml_ng::Value as Yaml;
 
 use super::super::super::line::{Heard, STARTS, Said, quoted, short, whole};
 use super::super::branches::takes_tag;
-use super::super::merging::around::{has_type, switched};
+use super::super::merging::around::switched;
 use super::super::merging::deploys::{is_foreign, name_of};
 use super::super::workflows::{self, OF_COMMIT, on};
-use super::{Asked, Problem, SEE_REF};
+use super::{Asked, Problem, SEE_REF, has_kind};
 use crate::config::Config;
 use crate::functions::writes::whole_commit;
 use crate::functions::{argv, push_opt};
@@ -60,14 +60,6 @@ pub(super) fn query() -> String {
 }}",
         refs::asks("{ ... on Commit { oid } }")
     )
-}
-
-/// Without types it takes each of them.
-fn has_kind(event: &Yaml, kinds: &[&str]) -> Option<bool> {
-    match event.get("types") {
-        None | Some(Yaml::Null) => Some(true),
-        _ => has_type(event, kinds),
-    }
 }
 
 impl Request {

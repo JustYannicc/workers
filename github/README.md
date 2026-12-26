@@ -669,7 +669,7 @@ person has to read, and has a describer, `…::describe`:
 | `github::workflow::run` | `ref`, which has to be named, and `head_sha`, the commit that it is at | the workflow and its file, the branch or the tag, the commit, the inputs of the call, those that the file sets by default, and which environment it deploys to. Without a sign of one: that it may publish or deploy |
 | `github::release::create` | `commit` in place of `target`, and `latest` (true when omitted, but for a draft and a prerelease) | whether everybody sees it, whether it is the latest, whether its tag is there or made, at which commit, whether that may be a stranger's, and the workflows that start with it |
 | `github::pr::revert` | nothing | which pull request goes back out of which branch, and that a workflow may start with the new one, unless none listens |
-| `github::pr::dismiss-review` | `author` and `state` (`approved` or `changes_requested`) | whose review it is and what it says. That the pull request needs another approval then, may be free to merge, or may be merged by auto-merge, where GitHub says so |
+| `github::pr::dismiss-review` | `author` and `state` (`approved` or `changes_requested`) | whose review it is and what it says. That the pull request needs another approval then, may be free to merge, or may be merged by auto-merge, where GitHub says so. Then that a workflow may start with it, unless none listens |
 
 `github::ref::view { repo, ref }` gives the commit of a branch or a tag. It reads
 alone, and is there without the flag too.
@@ -709,8 +709,6 @@ approval gate is in between.
   The lists don't count for them.
 - GitHub starts a workflow on a branch or a tag, and takes no commit. What is pushed in
   the moment between the last look and the start runs instead.
-- Not said of a review that is taken away: workflows that listen to
-  `pull_request_review`.
 - GitHub's own notes of a release (`generate_notes`) are written after the yes, and
   can name people. The line says that they come, and not what is in them.
 - Not said of a merge: workflows that listen to an issue which it closes, and those of

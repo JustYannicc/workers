@@ -188,6 +188,17 @@ async fn the_person_reads_what_it_does() {
         line,
         format!("{start_of}, and auto-merge may merge it then{end}")
     );
+    let listens = |s: &mut Value| {
+        auto(s);
+        s["workflows"]["bot.yml"] = json!("on: pull_request_review");
+    };
+    let line = day.line(&start, listens, DISMISS, &changes).await;
+    assert_eq!(
+        line,
+        format!(
+            "{start_of}, and auto-merge may merge it then, and may start a workflow with the repository's secrets{end}"
+        )
+    );
     // Something else holds it back too.
     let conflicts = |s: &mut Value| {
         asks(s);
