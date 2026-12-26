@@ -10,19 +10,22 @@ import {
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { useMounted } from '@/hooks/use-mounted'
+import { alreadyListed, engineAt, splitToken } from '@/lib/edit-engine'
 import { checkEngine, switchEngine } from '@/lib/engine-switch'
 import {
   defaultEngineName,
-  displayAddress,
+  engineChoice,
   loadSavedEngines,
   mixedContentError,
+  NOT_SAVED,
   newEngineId,
   parseEngineAddress,
   type SavedEngine,
-  savedEngineKind,
   upsertSavedEngine,
 } from '@/lib/engines'
 import { CloudPanel } from './CloudPanel'
+import { EngineField } from './EngineField'
 
 type Source = 'address' | 'cloud'
 
@@ -46,32 +49,6 @@ type Phase =
   /** The check failed: say why, and offer to keep it for later. */
   | { kind: 'failed'; message: string }
 
-function Row({
-  id,
-  label,
-  hint,
-  children,
-}: {
-  id: string
-  label: string
-  hint?: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-body font-medium text-ink">
-        {label}
-      </label>
-      {children}
-      {hint ? (
-        <p id={`${id}-hint`} className="text-xs text-ink-faint">
-          {hint}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
 /**
  * Add an engine the way the iii app's "Add environment" does: an address,
  * a name, and the optional namespace; plus an access token, since a browser
@@ -82,9 +59,12 @@ function Row({
 export function AddEngineDialog({
   open,
   onOpenChange,
+  onSwitch,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** This tab is about to switch to the engine it added. */
+  onSwitch?: () => void
 }) {
   const ids = useId()
   const [draft, setDraft] = useState<Draft>(EMPTY)
@@ -93,6 +73,7 @@ export function AddEngineDialog({
   const [source, setSource] = useState<Source>('address')
   const addressRef = useRef<HTMLInputElement>(null)
   const alertRef = useRef<HTMLDivElement>(null)
+  const mounted = useMounted()
 
   useEffect(() => {
     if (!open) return
@@ -120,16 +101,17 @@ export function AddEngineDialog({
     if (!parsed.ok) return parsed.error
     const insecure = mixedContentError(parsed.url)
     if (insecure) return insecure
-    if (loadSavedEngines().some((e) => e.url === parsed.url)) {
-      return 'This engine is already in the list.'
-    }
-    const name = draft.name.trim() || defaultEngineName(parsed.url)
-    const token = draft.token.trim()
+    // A token pasted with the address belongs in its own field.
+    const { url, token: pasted } = splitToken(parsed.url)
+    const taken = engineAt(url, loadSavedEngines())
+    if (taken) return alreadyListed(taken)
+    const name = draft.name.trim() || defaultEngineName(url)
+    const token = draft.token.trim() || pasted
     const namespace = draft.namespace.trim()
     return {
       id: newEngineId(),
       name,
-      url: parsed.url,
+      url,
       ...(token ? { token } : {}),
       ...(namespace ? { namespace } : {}),
       addedAt: Date.now(),
@@ -145,6 +127,8 @@ export function AddEngineDialog({
     }
     setPhase({ kind: 'checking' })
     const result = await checkEngine(engine)
+    // The person left meanwhile: nothing is added behind their back.
+    if (!mounted.current) return
     if (!result.ok) {
       setPhase({ kind: 'failed', message: result.message })
       return
@@ -152,16 +136,13 @@ export function AddEngineDialog({
     const saved = result.namespace
       ? { ...engine, namespace: result.namespace }
       : engine
-    upsertSavedEngine(saved)
+    if (!upsertSavedEngine(saved)) {
+      setPhase({ kind: 'failed', message: NOT_SAVED })
+      return
+    }
     onOpenChange(false)
-    void switchEngine({
-      id: saved.id,
-      name: saved.name,
-      address: displayAddress(saved.url),
-      kind: savedEngineKind(saved),
-      home: false,
-      saved,
-    })
+    onSwitch?.()
+    void switchEngine(engineChoice(saved))
   }
 
   const keepForLater = () => {
@@ -170,7 +151,10 @@ export function AddEngineDialog({
       setError(engine)
       return
     }
-    upsertSavedEngine(engine)
+    if (!upsertSavedEngine(engine)) {
+      setError(NOT_SAVED)
+      return
+    }
     onOpenChange(false)
   }
 
@@ -233,10 +217,15 @@ export function AddEngineDialog({
               </TabsList>
             </Tabs>
             {source === 'cloud' ? (
-              <CloudPanel onDone={() => onOpenChange(false)} />
+              <CloudPanel
+                onDone={() => {
+                  onOpenChange(false)
+                  onSwitch?.()
+                }}
+              />
             ) : (
               <>
-                <Row
+                <EngineField
                   id={`${ids}-address`}
                   label="Address"
                   hint="A host alone uses port 49134."
@@ -256,8 +245,8 @@ export function AddEngineDialog({
                     disabled={checking}
                     onChange={(e) => edit({ address: e.target.value })}
                   />
-                </Row>
-                <Row
+                </EngineField>
+                <EngineField
                   id={`${ids}-name`}
                   label="Name"
                   hint="Leave empty to name it after the address."
@@ -272,8 +261,8 @@ export function AddEngineDialog({
                     disabled={checking}
                     onChange={(e) => edit({ name: e.target.value })}
                   />
-                </Row>
-                <Row
+                </EngineField>
+                <EngineField
                   id={`${ids}-token`}
                   label="Access token"
                   hint="Only if the engine asks for one. Kept in this browser."
@@ -289,8 +278,8 @@ export function AddEngineDialog({
                     disabled={checking}
                     onChange={(e) => edit({ token: e.target.value })}
                   />
-                </Row>
-                <Row
+                </EngineField>
+                <EngineField
                   id={`${ids}-namespace`}
                   label="Namespace"
                   hint="Leave empty to use the engine’s own."
@@ -307,7 +296,7 @@ export function AddEngineDialog({
                     disabled={checking}
                     onChange={(e) => edit({ namespace: e.target.value })}
                   />
-                </Row>
+                </EngineField>
               </>
             )}
             {source === 'address' && (error || phase.kind === 'failed') ? (

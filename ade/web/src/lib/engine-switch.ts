@@ -30,6 +30,7 @@ import {
   loadSavedEngines,
   markArriving,
   mixedContentError,
+  NOT_SAVED,
   removeSavedEngine,
   type SavedEngine,
   setActiveEngine,
@@ -148,20 +149,34 @@ export async function checkEngine(
   let opened = false
   let closedAfterOpen = false
   let off: (() => void) | undefined
+  // The SDK leaves a call waiting when its socket closes.
+  let closed = () => {}
+  const closing = new Promise<never>((_, reject) => {
+    closed = () => reject(new Error('closed'))
+  })
+  closing.catch(() => undefined)
   const socket = new Promise<boolean>((resolve) => {
     off = sdk.addConnectionStateListener((state) => {
       if (state === 'connected') {
         opened = true
         resolve(true)
       } else if (state === 'failed' || state === 'disconnected') {
-        if (opened) closedAfterOpen = true
-        else if (state === 'failed') resolve(false)
+        if (opened) {
+          closedAfterOpen = true
+          closed()
+        } else if (state === 'failed') resolve(false)
       }
     })
   })
-  const timer = new Promise<boolean>((resolve) =>
-    setTimeout(() => resolve(false), timeoutMs),
-  )
+  // One limit for the whole check, the connection and the answer.
+  let late = false
+  let clock: ReturnType<typeof setTimeout> | undefined
+  const timer = new Promise<false>((resolve) => {
+    clock = setTimeout(() => {
+      late = true
+      resolve(false)
+    }, timeoutMs)
+  })
   try {
     if (!(await Promise.race([socket, timer]))) {
       return {
@@ -172,12 +187,16 @@ export async function checkEngine(
     }
     let listed: unknown
     try {
-      listed = await sdk.call({
-        function_id: 'engine::workers::list',
-        payload: {},
-        timeoutMs,
-        namespace: 'default',
-      })
+      listed = await Promise.race([
+        sdk.call({
+          function_id: 'engine::workers::list',
+          payload: {},
+          timeoutMs,
+          namespace: 'default',
+        }),
+        closing,
+        timer.then(() => Promise.reject(new Error('late'))),
+      ])
     } catch (error) {
       if (closedAfterOpen) {
         return {
@@ -186,6 +205,15 @@ export async function checkEngine(
           message: home
             ? 'This ADE’s worker is running, but its engine isn’t answering.'
             : `${label.charAt(0).toUpperCase()}${label.slice(1)} closed the connection. If it needs an access token, check the token.`,
+        }
+      }
+      if (late) {
+        return {
+          ok: false,
+          reason: 'unreachable',
+          message: home
+            ? 'This ADE’s engine isn’t answering.'
+            : `${label.charAt(0).toUpperCase()}${label.slice(1)} took the connection but didn’t answer.`,
         }
       }
       const detail =
@@ -207,6 +235,7 @@ export async function checkEngine(
       workers: Array.isArray(workers) ? workers.length : 0,
     }
   } finally {
+    clearTimeout(clock)
     off?.()
     void sdk.shutdown().catch(() => undefined)
   }
@@ -292,6 +321,12 @@ export function __setReloadForTests(reload: (() => void) | null) {
   reloadPage = reload ?? (() => window.location.reload())
 }
 
+/** Load the page again on the engine it is on, after its address changed. */
+export function reloadEngine(name: string): void {
+  markArriving(name)
+  reloadPage()
+}
+
 /** How often, and how long, a computer that is starting is read. */
 export const COMPUTER_POLL_MS = 3_000
 export const COMPUTER_START_LIMIT_MS = 5 * 60_000
@@ -308,7 +343,7 @@ export function __setCloudForTests(
   sleep = wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)))
 }
 
-function cloudMessage(error: unknown): string {
+export function cloudMessage(error: unknown): string {
   return error instanceof CloudError
     ? error.text
     : 'iii Cloud couldn’t answer. Try again.'
@@ -454,8 +489,27 @@ export async function switchEngine(
     return
   }
   // Found now and not pinned: remember where its project runs.
-  if (saved && !saved.namespace && result.namespace) {
-    upsertSavedEngine({ ...saved, namespace: result.namespace })
+  // The newest entry: another tab may have changed it during the check.
+  const now = saved && loadSavedEngines().find((e) => e.id === saved.id)
+  if (saved && !now) {
+    set({
+      phase: 'failed',
+      target,
+      message: 'This engine was removed in another tab.',
+    })
+    return
+  }
+  if (now && (now.url !== saved?.url || now.token !== saved.token)) {
+    // What was checked isn't what the page would load.
+    set({
+      phase: 'failed',
+      target,
+      message: 'This engine was changed in another tab. Try again.',
+    })
+    return
+  }
+  if (now && !now.namespace && result.namespace) {
+    upsertSavedEngine({ ...now, namespace: result.namespace })
   }
   const previous = bootEngineId()
   if (!setActiveEngine(target.id)) {
@@ -471,7 +525,11 @@ export async function switchEngine(
     ? loadSavedEngines().find((e) => e.id === removing)
     : undefined
   if (dropped) {
-    removeSavedEngine(dropped.id)
+    if (!removeSavedEngine(dropped.id)) {
+      setActiveEngine(previous)
+      set({ phase: 'failed', target, message: NOT_SAVED })
+      return
+    }
     // Its keys go on the next load, once this page stops writing them.
     forgetEngineStorageLater(dropped.id)
   }

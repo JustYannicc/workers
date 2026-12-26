@@ -33,6 +33,8 @@ type Behaviour = {
   /** What `engine::workers::list` answers, or throws. */
   list?: unknown
   error?: Error
+  /** The call is never answered, as when its socket closes. */
+  silent?: boolean
 }
 
 const opened: Array<{ url: string; options: unknown; shutdown: () => void }> =
@@ -65,6 +67,7 @@ function fakeRegister(behaviour: Behaviour) {
       },
       call: vi.fn(async () => {
         if (behaviour.error) throw behaviour.error
+        if (behaviour.silent) await new Promise(() => {})
         return behaviour.list
       }),
       shutdown,
@@ -157,6 +160,26 @@ describe('checking an engine', () => {
     })
   })
 
+  it('says at once that an engine closed the connection', async () => {
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open-then-close', silent: true }),
+    })
+    expect(await checkEngine(engine)).toMatchObject({
+      ok: false,
+      reason: 'closed',
+    })
+  })
+
+  it('tells an engine that is silent from one that refuses', async () => {
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', silent: true }),
+    })
+    expect(await checkEngine(engine, 20)).toMatchObject({
+      ok: false,
+      reason: 'unreachable',
+    })
+  })
+
   it('never opens an insecure socket from an HTTPS page', async () => {
     const register = vi.fn()
     __setEngineCheckDepsForTests({ register })
@@ -200,6 +223,27 @@ describe('switching engines', () => {
     expect(reload).not.toHaveBeenCalled()
     vi.advanceTimersByTime(ENGINE_SWITCH_SETTLE_MS)
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('switches to nothing that another tab changed during the check', async () => {
+    const reload = vi.fn()
+    __setReloadForTests(reload)
+    upsertSavedEngine(engine)
+    __setEngineCheckDepsForTests({
+      register: (url, options) => {
+        upsertSavedEngine({ ...engine, url: 'ws://10.0.0.9:1' })
+        return fakeRegister({ socket: 'open', list: { workers: [] } })(
+          url,
+          options,
+        )
+      },
+    })
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    await switchEngine(target)
+    expect(getSwitchState()).toMatchObject({ phase: 'failed' })
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(loadSavedEngines()[0].url).toBe('ws://10.0.0.9:1')
   })
 
   it('stays on the current engine when the target does not answer', async () => {

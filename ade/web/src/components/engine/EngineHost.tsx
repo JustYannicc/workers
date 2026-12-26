@@ -15,10 +15,15 @@ import {
   switchEngine,
   useEngineSwitch,
 } from '@/lib/engine-switch'
-import { HOME_ENGINE_ID, removeSavedEngine, takeArriving } from '@/lib/engines'
+import {
+  type EngineChoice,
+  HOME_ENGINE_ID,
+  removeSavedEngine,
+  takeArriving,
+} from '@/lib/engines'
 import { getIiiClient } from '@/lib/iii-client'
 import { AddEngineDialog } from './AddEngineDialog'
-import { EngineList, useEngineChoices } from './EngineList'
+import { EngineList, openEnginesPage, useEngineChoices } from './EngineList'
 import { EngineOverlayCard } from './EngineOverlayCard'
 import { engineUi, useEngineUi } from './engine-ui'
 import { RemoveEngineDialog } from './RemoveEngineDialog'
@@ -69,6 +74,26 @@ export function useHomeAddress(enabled = true): string | undefined {
 }
 
 /**
+ * Take an engine out of the list. The one this tab is on moves the tab home.
+ * `false` when the browser refused to keep the change.
+ */
+export function forgetEngine(
+  engine: EngineChoice,
+  choices: readonly EngineChoice[],
+): boolean {
+  if (engine.id === bootEngineId()) {
+    // Kept until the move home succeeds: a failed check leaves this tab on
+    // the engine, still in the list.
+    const home = choices.find((c) => c.id === HOME_ENGINE_ID)
+    if (home) void switchEngine(home, { removing: engine.id })
+    return true
+  }
+  if (!removeSavedEngine(engine.id)) return false
+  forgetEngineStorage(engine.id)
+  return true
+}
+
+/**
  * Everything the engine switcher opens over the page, in one place: the
  * engines dialog (the list outside the header), the add form, the remove
  * confirmation, and the overlay a switch shows. Mounted once by each shell.
@@ -115,6 +140,10 @@ export function EngineHost({
               }}
               onRemove={engineUi.askRemove}
               onAdd={engineUi.openAdd}
+              onManage={() => {
+                engineUi.closeList()
+                openEnginesPage()
+              }}
             />
           </div>
         </PanelDialogContent>
@@ -129,19 +158,7 @@ export function EngineHost({
         engine={remove}
         current={removingCurrent}
         onClose={engineUi.closeRemove}
-        onRemoved={(engine) => {
-          if (removingCurrent) {
-            // Kept until the move home succeeds: a failed check leaves this
-            // tab on the engine, still in the list.
-            const homeChoice = choices.find((c) => c.id === HOME_ENGINE_ID)
-            if (homeChoice) {
-              void switchEngine(homeChoice, { removing: engine.id })
-            }
-            return
-          }
-          removeSavedEngine(engine.id)
-          forgetEngineStorage(engine.id)
-        }}
+        onRemoved={(engine) => forgetEngine(engine, choices)}
       />
       <EngineSwitchOverlay />
     </>
@@ -225,8 +242,7 @@ function EngineSwitchOverlay() {
             variant="destructive"
             onClick={() => {
               cancelSwitch()
-              removeSavedEngine(target.id)
-              forgetEngineStorage(target.id)
+              if (removeSavedEngine(target.id)) forgetEngineStorage(target.id)
             }}
           >
             Remove from list

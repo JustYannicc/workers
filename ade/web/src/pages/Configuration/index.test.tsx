@@ -37,6 +37,7 @@ vi.mock('@/hooks/use-container-narrow', () => ({
 }))
 
 vi.mock('@/hooks/use-hash-route', () => ({
+  ENGINES_SETTINGS_HASH: '#/configuration/engines',
   hashForWorkersConfiguration: (id: string) => `#/configuration/${id}`,
   replaceHash: vi.fn(),
   useWorkersConfigurationRoute: () => [
@@ -66,6 +67,10 @@ vi.mock('./tabs/WorkersTab/hooks', () => ({
 
 vi.mock('./tabs/ConsoleSettingsTab', () => ({
   ConsoleSettingsTab: () => <div data-testid="general-settings" />,
+}))
+
+vi.mock('./tabs/EnginesTab', () => ({
+  EnginesTab: () => <div data-testid="engines" />,
 }))
 
 vi.mock('./tabs/WorkersTab/WorkerEditor', () => ({
@@ -180,6 +185,21 @@ describe('Configuration settings workspace', () => {
     expect(html).toContain('Browser')
     expect(html).toContain('Database')
     expect(html).toContain('aria-current="page"')
+  })
+
+  it('shows Engines as a page beside General, and finds it', () => {
+    harness.route = {
+      open: false,
+      configurationId: null,
+      fieldPath: [],
+      engines: true,
+    }
+    const html = renderConfiguration()
+    expect(html).toContain('data-testid="engines"')
+    expect(html).not.toContain('data-testid="general-settings"')
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1)
+    const [result] = searchSettings(sidebarIndex(), 'access token')
+    expect(result.doc.name).toBe('Engines')
   })
 
   it('lists and finds an entry without offering links to fields it cannot edit', () => {

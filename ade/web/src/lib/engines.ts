@@ -15,6 +15,11 @@
  */
 
 import { cloudSocketUrl } from './cloud'
+import {
+  detectedMachine,
+  isMachineKind,
+  type MachineKind,
+} from './machine-kind'
 
 /** The engine behind this ADE worker's `/ws`. */
 export const HOME_ENGINE_ID = 'home'
@@ -23,6 +28,8 @@ export const HOME_ENGINE_ID = 'home'
 export const DEFAULT_ENGINE_PORT = 49134
 
 const LIST_KEY = 'iii-engines'
+/** What this browser calls the home engine, which is never in the list. */
+const HOME_KEY = 'iii-engine-home'
 /** The engine a new tab opens on. */
 const ACTIVE_KEY = 'iii-engine-active'
 /** The engine this tab is on, so two tabs can drive two engines. */
@@ -51,6 +58,12 @@ export interface SavedEngine {
    */
   cloud?: { team: string; computer: string }
   addedAt: number
+  /** The machine the person picked an icon of; unset: the detected one. */
+  icon?: MachineKind
+  /** Listed right after the home engine. */
+  pinned?: boolean
+  /** Switched off: kept in the list, never checked and never offered. */
+  off?: boolean
 }
 
 export type EngineKind = 'local' | 'remote' | 'cloud'
@@ -64,6 +77,9 @@ export interface EngineChoice {
   /** `HOME_ENGINE_ID`: the ADE worker's own engine. */
   home: boolean
   saved?: SavedEngine
+  icon: MachineKind
+  /** The home engine under a name the person gave it. */
+  renamed?: boolean
 }
 
 /** The storage this module reads, before any per-engine scoping. */
@@ -99,6 +115,7 @@ export function rawLocalStorage(): Storage | undefined {
 /** Keys that belong to the browser, not to an engine: never scoped. */
 export const ENGINE_LIST_KEYS = [
   LIST_KEY,
+  HOME_KEY,
   ACTIVE_KEY,
   TAB_ACTIVE_KEY,
   ARRIVING_KEY,
@@ -178,32 +195,103 @@ export function loadSavedEngines(): SavedEngine[] {
           }
         : {}),
       addedAt: typeof engine.addedAt === 'number' ? engine.addedAt : 0,
+      ...(isMachineKind(engine.icon) ? { icon: engine.icon } : {}),
+      ...(engine.pinned === true ? { pinned: true } : {}),
+      ...(engine.off === true ? { off: true } : {}),
     }))
   } catch {
     return []
   }
 }
 
-function saveList(list: SavedEngine[]): void {
-  write(store(), LIST_KEY, JSON.stringify({ engines: list }))
+function saveList(list: SavedEngine[]): boolean {
+  const saved = write(store(), LIST_KEY, JSON.stringify({ engines: list }))
   notify()
+  return saved
 }
 
-export function upsertSavedEngine(engine: SavedEngine): void {
+/** What to say when it did. */
+export const NOT_SAVED =
+  'Not saved: this browser refused it (private mode or full storage).'
+
+/** `false` when this browser refused to keep it. */
+export function upsertSavedEngine(engine: SavedEngine): boolean {
   const list = loadSavedEngines()
   const at = list.findIndex((e) => e.id === engine.id)
   if (at === -1) list.push(engine)
   else list[at] = engine
-  saveList(list)
+  return saveList(list)
+}
+
+/** The home engine's name and icon in this browser. */
+export function loadHomeLook(): { name?: string; icon?: MachineKind } {
+  try {
+    const v = JSON.parse(read(store(), HOME_KEY) ?? '{}') as {
+      name?: unknown
+      icon?: unknown
+    } | null
+    return {
+      ...(typeof v?.name === 'string' && v.name ? { name: v.name } : {}),
+      ...(isMachineKind(v?.icon) ? { icon: v.icon } : {}),
+    }
+  } catch {
+    return {}
+  }
+}
+
+export interface EngineChange {
+  /** Empty: the name it has without one. */
+  name?: string
+  /** `null`: the detected one again. */
+  icon?: MachineKind | null
+  /** Not for the home engine: it is always first and always on. */
+  pinned?: boolean
+  off?: boolean
+}
+
+/**
+ * Change how this browser lists an engine. `false` when the browser refused
+ * to keep it; an engine removed in another tab has nothing left to change.
+ */
+export function changeEngine(id: string, change: EngineChange): boolean {
+  const name = change.name?.trim()
+  if (id === HOME_ENGINE_ID) {
+    const look = {
+      ...loadHomeLook(),
+      ...(name === undefined ? {} : { name: name || undefined }),
+      ...(change.icon === undefined ? {} : { icon: change.icon ?? undefined }),
+    }
+    const saved = write(store(), HOME_KEY, JSON.stringify(look))
+    notify()
+    return saved
+  }
+  const engine = loadSavedEngines().find((e) => e.id === id)
+  if (!engine) return true
+  const saved = upsertSavedEngine({
+    ...engine,
+    ...(name === undefined
+      ? {}
+      : { name: name || defaultEngineName(engine.url) }),
+    ...(change.icon === undefined ? {} : { icon: change.icon ?? undefined }),
+    ...(change.pinned === undefined ? {} : { pinned: change.pinned }),
+    ...(change.off === undefined ? {} : { off: change.off }),
+  })
+  // A new tab doesn't open on an engine that is switched off.
+  if (saved && change.off && read(store(), ACTIVE_KEY) === id) {
+    write(store(), ACTIVE_KEY, null)
+  }
+  return saved
 }
 
 /**
  * Forget an engine. A new tab that would have opened on it opens on the
- * home engine instead; this tab's choice is the caller's to change.
+ * home engine instead; this tab's choice is the caller's to change. `false`
+ * when the browser refused to keep it, so the engine is still there.
  */
-export function removeSavedEngine(id: string): void {
-  saveList(loadSavedEngines().filter((e) => e.id !== id))
+export function removeSavedEngine(id: string): boolean {
+  if (!saveList(loadSavedEngines().filter((e) => e.id !== id))) return false
   if (read(store(), ACTIVE_KEY) === id) write(store(), ACTIVE_KEY, null)
+  return true
 }
 
 export function newEngineId(): string {
@@ -227,6 +315,17 @@ export function activeSavedEngine(): SavedEngine | undefined {
   const id = activeEngineId()
   if (id === HOME_ENGINE_ID) return undefined
   return loadSavedEngines().find((e) => e.id === id)
+}
+
+let connected: SavedEngine | undefined
+
+/** What this page connected with: the list may have changed since. */
+export function noteConnectedEngine(engine: SavedEngine): void {
+  connected = engine
+}
+
+export function connectedEngine(): SavedEngine | undefined {
+  return connected
 }
 
 /**
@@ -263,29 +362,49 @@ export function takeArriving(): string | null {
 }
 
 /**
- * Every engine to offer, home first, then the saved ones in the order they
- * were added. `homeAddress` names the home engine when the ADE worker
- * reported it.
+ * Every engine this browser knows: home first, then the pinned ones, then the
+ * rest, each group in the order it was added. `homeAddress` names the home
+ * engine when the ADE worker reported it.
  */
 export function engineChoices(homeAddress?: string): EngineChoice[] {
+  const look = loadHomeLook()
+  const homeKind = homeAddress ? engineKind(homeAddress) : 'local'
   const home: EngineChoice = {
     id: HOME_ENGINE_ID,
-    name: 'This ADE’s engine',
+    name: look.name ?? 'This ADE’s engine',
     address: homeAddress ? displayAddress(homeAddress) : 'Through this ADE',
-    kind: homeAddress ? engineKind(homeAddress) : 'local',
+    kind: homeKind,
     home: true,
+    icon: look.icon ?? detectedMachine(homeKind),
+    ...(look.name ? { renamed: true } : {}),
   }
+  const saved = loadSavedEngines()
   return [
     home,
-    ...loadSavedEngines().map((saved) => ({
-      id: saved.id,
-      name: saved.name,
-      address: displayAddress(saved.url),
-      kind: savedEngineKind(saved),
-      home: false,
-      saved,
-    })),
+    ...[
+      ...saved.filter((e) => e.pinned),
+      ...saved.filter((e) => !e.pinned),
+    ].map(engineChoice),
   ]
+}
+
+/** A saved engine as the lists show it. */
+export function engineChoice(saved: SavedEngine): EngineChoice {
+  const kind = savedEngineKind(saved)
+  return {
+    id: saved.id,
+    name: saved.name,
+    address: displayAddress(saved.url),
+    kind,
+    home: false,
+    saved,
+    icon: saved.icon ?? detectedMachine(kind),
+  }
+}
+
+/** Everything `engineChoices` reads, as one string that changes with it. */
+export function engineChoicesKey(): string {
+  return JSON.stringify([loadHomeLook(), loadSavedEngines()])
 }
 
 // ── addresses ─────────────────────────────────────────────────────────────
@@ -436,6 +555,13 @@ export function engineSocketUrl(
 export function redactEngineUrl(url: string): string {
   try {
     const parsed = new URL(url)
+    if (
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.searchParams.has('token')
+    ) {
+      return url
+    }
     parsed.username = ''
     parsed.password = ''
     if (parsed.searchParams.has('token')) {
@@ -459,7 +585,13 @@ function notify(): void {
 export function subscribeEngines(listener: () => void): () => void {
   listeners.add(listener)
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === LIST_KEY) listener()
+    if (
+      event.key === null ||
+      event.key === LIST_KEY ||
+      event.key === HOME_KEY
+    ) {
+      listener()
+    }
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', onStorage)

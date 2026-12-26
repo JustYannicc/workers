@@ -29,9 +29,9 @@ import {
 } from '@/lib/cloud'
 import { switchEngine } from '@/lib/engine-switch'
 import {
-  displayAddress,
-  type EngineChoice,
+  engineChoice,
   loadSavedEngines,
+  NOT_SAVED,
   newEngineId,
   type SavedEngine,
   upsertSavedEngine,
@@ -48,24 +48,17 @@ export function engineForComputer(
   const known = loadSavedEngines().find(
     (e) => e.cloud?.team === teamId && e.cloud.computer === computer.id,
   )
-  if (known) return known
+  // Opening one that was switched off switches it on.
+  if (known) {
+    const { off: _off, ...on } = known
+    return on
+  }
   return {
     id: newEngineId(),
     name: computer.name,
     url: computer.engine_url,
     cloud: { team: teamId, computer: computer.id },
     addedAt: Date.now(),
-  }
-}
-
-function choiceOf(saved: SavedEngine): EngineChoice {
-  return {
-    id: saved.id,
-    name: saved.name,
-    address: displayAddress(saved.url),
-    kind: 'cloud',
-    home: false,
-    saved,
   }
 }
 
@@ -355,9 +348,12 @@ function SignedIn({
   const open = (c: CloudComputer, team = teamId) => {
     if (!team) return
     const saved = engineForComputer(team, c)
-    upsertSavedEngine(saved)
+    if (!upsertSavedEngine(saved)) {
+      setError(NOT_SAVED)
+      return
+    }
     onDone()
-    void switchEngine(choiceOf(saved), { start: c.state !== 'running' })
+    void switchEngine(engineChoice(saved), { start: c.state !== 'running' })
   }
 
   const create = async () => {

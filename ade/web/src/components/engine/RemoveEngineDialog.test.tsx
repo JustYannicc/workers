@@ -19,6 +19,7 @@ const engine: EngineChoice = {
   address: 'ada-dev.iii.cloud',
   kind: 'cloud',
   home: false,
+  icon: 'cloud',
   saved: {
     id: 'e1',
     name: 'ada-dev',
@@ -44,7 +45,7 @@ function button(name: string): HTMLButtonElement {
   return found
 }
 
-function render(onRemoved = vi.fn()) {
+function render(onRemoved = vi.fn(() => true)) {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)

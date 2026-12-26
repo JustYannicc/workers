@@ -20,6 +20,12 @@
 
 ### Added
 
+- **Settings › Engines.** A page for every engine this browser knows, with its address and whether
+  it answers. An engine can be renamed, get an icon, be pinned to the top or be switched off, which
+  keeps it in the list and out of the header's menu. Its address, access token and namespace can be
+  edited without removing it, so its open chat and pins stay; a saved token is only used for the
+  address it was entered for. The page checks an engine when it opens, when you come back to the
+  window, when one is new or edited and on "Try again", never on a timer. The header's menu leads there with "Manage engines".
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

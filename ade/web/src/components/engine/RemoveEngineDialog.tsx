@@ -7,7 +7,7 @@ import {
   cloud,
   computerGone,
 } from '@/lib/cloud'
-import type { EngineChoice } from '@/lib/engines'
+import { type EngineChoice, NOT_SAVED } from '@/lib/engines'
 
 /** What Remove also does to an iii Cloud engine's computer. */
 export type CloudRemoval = 'none' | 'stop' | 'delete'
@@ -45,8 +45,9 @@ export function RemoveEngineDialog({
   engine: EngineChoice | null
   /** The tab is on this engine: removing it moves the tab home. */
   current: boolean
-  /** Forget it here (after the cloud action, when one was ticked). */
-  onRemoved: (engine: EngineChoice) => void
+  /** Forget it here (after the cloud action, when one was ticked). `false`
+   *  when the browser refused to keep that. */
+  onRemoved: (engine: EngineChoice) => boolean
   onClose: () => void
 }) {
   const ids = useId()
@@ -127,8 +128,8 @@ export function RemoveEngineDialog({
       onConfirm={() => {
         if (!engine) return
         if (action === 'none' || !ref) {
-          onRemoved(engine)
-          return
+          if (onRemoved(engine)) return
+          return Promise.reject(new Error(NOT_SAVED))
         }
         return (async () => {
           try {
@@ -144,7 +145,7 @@ export function RemoveEngineDialog({
               )
             }
           }
-          onRemoved(engine)
+          if (!onRemoved(engine)) throw new Error(NOT_SAVED)
         })()
       }}
     />
