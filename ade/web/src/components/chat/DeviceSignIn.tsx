@@ -23,6 +23,7 @@ import {
   pollDeviceLogin,
   startDeviceLogin,
 } from '@/lib/onboarding/device-login'
+import { openWebPage } from '@/lib/open-web-page'
 import { cn } from '@/lib/utils'
 
 type Phase = 'idle' | 'fetching' | 'code' | 'waiting' | 'connected' | 'stopped'
@@ -248,7 +249,7 @@ export function DeviceSignIn({
 
   const authenticate = (current: DeviceCode) => {
     void copy(current)
-    window.open(current.verification_uri, '_blank', 'noopener')
+    openWebPage(current.verification_uri)
     watch(current)
   }
 

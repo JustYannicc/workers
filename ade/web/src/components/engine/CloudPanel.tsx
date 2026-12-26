@@ -36,6 +36,7 @@ import {
   type SavedEngine,
   upsertSavedEngine,
 } from '@/lib/engines'
+import { openWebPage } from '@/lib/open-web-page'
 
 /** How often the panel reads the sign-in, and a computer that is settling. */
 const POLL_MS = 2_000
@@ -150,10 +151,7 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
             {Math.max(1, Math.round(pending.expires_in / 60))} min
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              onClick={() => window.open(open, '_blank', 'noopener')}
-            >
+            <Button type="button" onClick={() => openWebPage(open)}>
               <ExternalLink aria-hidden className="size-4" />
               Open iii Cloud
             </Button>
