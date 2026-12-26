@@ -38,6 +38,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The console's messages in the corner are from T3 Code too (commit
+72387102edd), changed for iii and under the license above; each file says what
+changed: web/src/components/ui/Toast.tsx, toast-body.tsx, toast-helpers.ts and
+toast-layout.ts.
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
