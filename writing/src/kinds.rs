@@ -27,8 +27,10 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// When the wanted kind is missing: its worker may have started just now.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
-/// What a worker says about a kind, under `writing_kind`.
+/// What a worker says about a kind, under `writing_kind`. A misspelled field
+/// is refused: its limit or template would be missing without a word.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Kind {
     pub id: String,
     /// What a person calls it, such as "Commit message".
@@ -50,6 +52,18 @@ pub struct Running {
 
 pub type RunningKinds = BTreeMap<String, Running>;
 
+/// A `writing_kind` that doesn't count, for the worker's author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Refused {
+    /// The kind it is about, when that much can be read.
+    pub id: Option<String>,
+    /// The function that has it in its metadata.
+    pub function: String,
+    pub worker: String,
+    /// What is wrong with it, such as a field that doesn't exist.
+    pub problem: String,
+}
+
 /// One short lowercase word, such as `commit` or `release-notes`.
 pub fn is_kind(id: &str) -> bool {
     id.len() <= 40
@@ -61,7 +75,7 @@ pub fn is_kind(id: &str) -> bool {
 
 /// The kinds in an `engine::functions::list` answer. Of two functions with the
 /// same kind, the first by id counts; the built-in ones can't be taken.
-fn parse(response: &Value) -> RunningKinds {
+fn parse(response: &Value) -> (RunningKinds, Vec<Refused>) {
     let mut rows: Vec<&Value> = response["functions"]
         .as_array()
         .into_iter()
@@ -75,30 +89,39 @@ fn parse(response: &Value) -> RunningKinds {
             (kind.id.clone(), Running { kind, worker })
         })
         .collect();
+    let mut refused = Vec::new();
     for row in rows {
         let Some(described) = row["metadata"].get(METADATA_KEY) else {
             continue;
         };
-        match Kind::deserialize(described) {
+        let worker = row["worker_name"].as_str().unwrap_or_default().to_string();
+        let problem = match Kind::deserialize(described) {
             Ok(kind) if is_kind(&kind.id) => {
-                let worker = row["worker_name"].as_str().unwrap_or_default().into();
                 kinds
                     .entry(kind.id.clone())
                     .or_insert(Running { kind, worker });
+                continue;
             }
-            _ => tracing::warn!(
-                function = row["function_id"].as_str(),
-                "its writing_kind can't be read"
-            ),
-        }
+            Ok(_) => "id must be one short lowercase word, such as \"commit\"".into(),
+            Err(error) => error.to_string(),
+        };
+        let function = row["function_id"].as_str().unwrap_or_default().to_string();
+        tracing::warn!(%function, %problem, "its writing_kind doesn't count");
+        refused.push(Refused {
+            id: described["id"].as_str().map(str::to_string),
+            function,
+            worker,
+            problem,
+        });
     }
-    kinds
+    (kinds, refused)
 }
 
 /// What the engine last said about the kinds.
 #[derive(Debug, Clone)]
 pub struct Listed {
     pub kinds: RunningKinds,
+    pub refused: Vec<Refused>,
     /// The engine answered. If not, a kind that is missing may well run.
     pub complete: bool,
 }
@@ -130,16 +153,22 @@ impl Registry {
         let query = json!({ "include_internal": true });
         let now = match engine.call(FUNCTIONS_ID, query, LIST_TIMEOUT_MS).await {
             Ok(response) => {
-                let kinds = parse(&response);
-                let complete = true;
-                Listed { kinds, complete }
+                let (kinds, refused) = parse(&response);
+                Listed {
+                    kinds,
+                    refused,
+                    complete: true,
+                }
             }
             Err(error) => {
                 tracing::warn!(why = %reason(&error), "can't list the kinds, keeping the last list");
-                let last = listed.take().map(|(_, last)| last.kinds);
-                let kinds = last.unwrap_or_else(|| parse(&Value::Null));
-                let complete = false;
-                Listed { kinds, complete }
+                let last = listed.take().map(|(_, last)| (last.kinds, last.refused));
+                let (kinds, refused) = last.unwrap_or_else(|| parse(&Value::Null));
+                Listed {
+                    kinds,
+                    refused,
+                    complete: false,
+                }
             }
         };
         *listed = Some((Instant::now(), now.clone()));
@@ -154,6 +183,8 @@ pub struct KindsRequest {}
 pub struct KindsResponse {
     /// Every kind a running worker brings or the settings name, by id.
     pub kinds: Vec<KindRow>,
+    /// The `writing_kind` declarations that don't count, and why.
+    pub refused: Vec<Refused>,
     /// `false` when the engine didn't answer: these are the last ones it named,
     /// and one with `running: false` may well run.
     pub complete: bool,
@@ -202,6 +233,7 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
     };
     KindsResponse {
         kinds: ids.into_iter().map(row).collect(),
+        refused: listed.refused,
         complete: listed.complete,
     }
 }

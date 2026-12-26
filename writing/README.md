@@ -34,7 +34,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
-| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], complete }` |
+| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], refused: [{ id, function, worker, problem }], complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 
 `scope` says where a text belongs, as a list from general to specific, such as `["project:prj_1", "repo:owner/name"]`. The names are up to the callers. See [Configuration](#configuration) for what it changes.
@@ -70,7 +70,7 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 }
 ```
 
-`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut.
+`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut. A field that doesn't exist is refused, so that a misspelled limit isn't missing without a word: such a kind doesn't count, `writing::kinds` names it under `refused` with what is wrong, and a draft of it fails with `writing/unknown_kind` and the same reason, also with `instructions`.
 
 This worker lists the functions at most every 15 seconds, and sooner when a draft needs a kind it doesn't know yet, so nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced.
 
@@ -85,7 +85,7 @@ The error's `code` says what to do:
 | `writing/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, or the engine didn't list the kinds | Try again later, a limited number of times |
 | `writing/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
 | `writing/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
-| `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind, and the call has no `instructions` | Start the worker that brings it, or send `instructions` |
+| `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is refused | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 While the worker is stopped, the engine answers `function_not_found`. Treat it like `writing/no_model`.
 

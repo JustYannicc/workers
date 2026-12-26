@@ -83,6 +83,26 @@ async fn a_kind_nobody_brings_needs_instructions() {
     assert!(router.asked.lock().unwrap().is_empty());
 }
 
+/// Prevents a draft without the limit that a worker meant to set.
+#[tokio::test]
+async fn a_misspelled_kind_is_refused_with_its_field() {
+    let mut router = Fake::new([]);
+    router.functions = commit_kind();
+    let declared = &mut router.functions[0]["metadata"]["writing_kind"];
+    declared["max_char"] = json!(72);
+    for instructions in [json!(null), json!("Be brief")] {
+        let call = json!({ "kind": "commit", "text": "diff", "instructions": instructions });
+        let error = draft(&router, json!({}), call).await.unwrap_err();
+        assert_eq!(error.code(), "writing/unknown_kind");
+        let why = format!("{error:?}");
+        assert!(
+            why.contains("shell::scm::commit-message") && why.contains("max_char"),
+            "{why}"
+        );
+    }
+    assert!(router.asked.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn an_answer_without_a_draft_is_a_bad_one() {
     let mut router = Fake::new([says("secret text"), says("secret text")]);

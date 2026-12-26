@@ -12,18 +12,38 @@ fn kind(id: &str, label: &str) -> Value {
 
 #[test]
 fn kinds_are_read_from_the_metadata_of_functions() {
-    let kinds = parse(&json!({ "functions": [
+    let mut misspelled = kind("release", "Release notes");
+    misspelled["max_char"] = json!(80);
+    let (kinds, refused) = parse(&json!({ "functions": [
         row("b::two", "b", kind("commit", "Second")),
         row("a::one", "a", kind("commit", "First")),
         row("c::three", "c", kind("title", "Taken")),
         row("d::four", "d", kind("Not A Kind", "Bad")),
         row("e::five", "e", json!({ "id": "half" })),
+        row("g::seven", "g", misspelled),
         { "function_id": "f::six", "worker_name": "f" },
     ] }));
     assert_eq!(kinds.keys().collect::<Vec<_>>(), [CHAT, "commit", TITLE]);
     assert_eq!(kinds["commit"].kind.label, "First");
     assert_eq!(kinds["commit"].worker, "a");
     assert_eq!(kinds[TITLE].worker, "writing");
+
+    // Each one that doesn't count says where it is and what is wrong.
+    let named: Vec<_> = refused
+        .iter()
+        .map(|row| (&*row.function, row.id.as_deref()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("d::four", Some("Not A Kind")),
+            ("e::five", Some("half")),
+            ("g::seven", Some("release"))
+        ]
+    );
+    for (row, word) in refused.iter().zip(["lowercase", "label", "max_char"]) {
+        assert!(row.problem.contains(word), "{row:?}");
+    }
 }
 
 #[tokio::test]
@@ -86,13 +106,16 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         "scopes": { "repo:o/n": { "kinds": { "commit": { "model": "a::b" } } } },
     }))
     .unwrap();
-    let running = parse(&Value::Null);
+    let (running, refused) = parse(&Value::Null);
     let of = |complete| Listed {
         kinds: running.clone(),
+        refused: refused.clone(),
         complete,
     };
     assert!(list(of(true), &config).complete);
-    let KindsResponse { kinds, complete } = list(of(false), &config);
+    let KindsResponse {
+        kinds, complete, ..
+    } = list(of(false), &config);
     assert!(!complete);
     let ids: Vec<_> = kinds.iter().map(|kind| (&*kind.id, kind.running)).collect();
     assert_eq!(
