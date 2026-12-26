@@ -366,29 +366,51 @@ impl Marks {
 /// Why nothing is done there whatever a person says, as far as the name in the call
 /// shows it: for a line, which has no time to ask GitHub.
 pub(crate) async fn refused_by_name(iii: &IIIClient, to: &repo::Repo) -> Option<&'static str> {
+    Some(refusal_by_name(iii, to).await?.1)
+}
+
+/// The same with the code of the error.
+pub(crate) async fn refusal_by_name(
+    iii: &IIIClient,
+    to: &repo::Repo,
+) -> Option<(&'static str, &'static str)> {
     let rules = fetch_config(iii).await.ok()?.repository_rules;
     let refuse = entries(&rules.refuse);
     let (_, owner, name) = to.parts();
     let written = format!("{owner}/{name}");
     if refuse.iter().any(|entry| is_named(&written, entry)) {
-        return Some(
+        return Some((
+            "takes_none",
             "It is on repository_rules.refuse, where nothing is opened, edited or merged.",
-        );
+        ));
     }
     let is_open = refuse.iter().any(Entry::is_unknown);
-    is_open.then_some("An entry of repository_rules.refuse can't be read, and it may be the one.")
+    is_open.then_some((
+        "rules_unreadable",
+        "An entry of repository_rules.refuse can't be read, and it may be the one.",
+    ))
 }
 
 /// An error where `refuse` has the repository, for what opens something there and has
 /// no second function to ask about.
 pub(crate) async fn refuse(iii: &IIIClient, cfg: &Config, to: &repo::Repo) -> Result<(), Error> {
-    let Some(lists) = Lists::of(iii, to, true, true, NOTHING).await? else {
+    refuse_saying(iii, cfg, to, NOTHING).await
+}
+
+/// The same for what opens nothing: `nothing` says what did not happen.
+pub(crate) async fn refuse_saying(
+    iii: &IIIClient,
+    cfg: &Config,
+    to: &repo::Repo,
+    nothing: &str,
+) -> Result<(), Error> {
+    let Some(lists) = Lists::of(iii, to, true, true, nothing).await? else {
         return Ok(());
     };
     let (host, owner, name) = to.parts();
     let (query, vars) = question(owner, name, &lists.refuse);
     let found = graphql(cfg, host, &query, vars).await?;
-    lists.judge(&found.data, to, NOTHING).map(|_| ())
+    lists.judge(&found.data, to, nothing).map(|_| ())
 }
 
 /// The lists as they count for one of the other writes. They are asked about in

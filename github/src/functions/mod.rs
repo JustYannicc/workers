@@ -3,7 +3,9 @@
 //! golden-tested in `tests/schemas.rs`.
 
 pub mod actions;
+pub mod asks;
 pub mod attention;
+pub mod collaborators;
 pub mod commits;
 pub mod info;
 pub mod issue;
@@ -871,6 +873,8 @@ pub fn register_all(
         repository_rules,
     );
     register_viewed(iii, cell, emitter);
+    collaborators::register(iii, cell);
+    asks::register(iii, cell, emitter, repository_rules);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -1041,6 +1045,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
             commits::COMMIT_DESC,
         ),
     ];
+    all.push(spec::<
+        collaborators::ListRequest,
+        collaborators::ListResponse,
+    >(collaborators::LIST_ID, collaborators::LIST_DESC));
+    all.extend(asks::catalog());
     all.extend(crate::reads::catalog());
     all
 }

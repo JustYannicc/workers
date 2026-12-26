@@ -606,6 +606,7 @@ dependencies = [
  "iii-function-titles",
  "iii-http",
  "iii-native-ui",
+ "iii-person-approval",
  "iii-sdk",
  "libc",
  "rand 0.8.8",
@@ -1005,6 +1006,21 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "iii-person-approval"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "iii-sdk",
+ "rand 0.8.8",
+ "ring",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

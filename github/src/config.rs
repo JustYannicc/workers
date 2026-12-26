@@ -62,7 +62,8 @@ pub struct RepositoryRules {
     /// with `-any` in its name does it.
     pub ask: Option<Vec<String>>,
     /// Where no pull request and no issue is opened, edited or merged at all, such as
-    /// projects that take no work by AI. For any other write it counts like `ask`.
+    /// projects that take no work by AI. Nobody's access is taken away there either.
+    /// For any other write it counts like `ask`.
     pub refuse: Option<Vec<String>>,
     /// Where a person is asked before a merge, and before nothing else:
     /// `github::pr::merge` refuses there, and `github::pr::merge-any` does it. It can be

@@ -30,13 +30,13 @@ PAGE = "<img src='data:image/png;base64,iVBORw0KGgo='>"
 # reverted.
 STATES = {2: "CLOSED", 3: "MERGED"}
 VALUES = {
-    "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerPermission": "ADMIN",
+    "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerPermission": "ADMIN", "visibility": "PRIVATE", "permission": "WRITE",
     "conclusion": "SUCCESS", "status": "COMPLETED", "hasIssuesEnabled": True,
     "oid": SHA, "number": 1, "databaseId": 1, "line": 1, "originalLine": 1, "additions": 1, "deletions": 1,
     "changedFiles": 1, "size": 1, "diskUsage": 1, "url": "https://ghe.example/x",
 }
 LISTS = {"nodes", "edges", "fields", "enumValues", "inputFields", "issueTemplates",
-         "pullRequestTemplates", "reactionGroups"}
+         "pullRequestTemplates", "reactionGroups", "permissionSources"}
 
 
 def scalar(name):
@@ -173,7 +173,7 @@ def rest(host, method, path):
         return {"total_count": 1, "workflow_runs": [one]}
     if path.startswith("/search/"):
         return {"total_count": 1, "incomplete_results": False, "items": [one]}
-    return [one] if last in ("releases", "artifacts") and method == "GET" else one
+    return [one] if last in ("releases", "artifacts", "invitations") and method == "GET" else one
 
 
 class Server(BaseHTTPRequestHandler):

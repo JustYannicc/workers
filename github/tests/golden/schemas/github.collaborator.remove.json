@@ -1,0 +1,262 @@
+{
+  "description": "Take somebody's access to a repository away, or take back an invitation that is still open. Your person is asked about each call and sees all of it; it runs once, and only while GitHub says the same as `now`. Read github::collaborator::list first and copy `place` and that person's entry into `now`. What a team or the organization gives them stays. In a private repository GitHub deletes their fork of it. Refused for the signed-in account itself and for the owner.",
+  "function_id": "github::collaborator::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Person": {
+        "additionalProperties": false,
+        "description": "Somebody who has access, or is invited.",
+        "properties": {
+          "fork": {
+            "description": "Their own copy of a repository that is not public. GitHub deletes it with their access. Not looked for in a public one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "here": {
+            "description": "The role that the repository itself gives them. This is what can be taken away; null when their access comes from elsewhere.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "GitHub's number for them, which stays when they change their name.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "invitation": {
+            "description": "The number of their invitation, while they have not said yes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "keeps": {
+            "description": "What else gives them access. It stays.",
+            "items": {
+              "$ref": "#/definitions/Source"
+            },
+            "type": "array"
+          },
+          "login": {
+            "type": "string"
+          },
+          "nobody_else_writes": {
+            "description": "True when nobody but the signed-in account could write there without them. github::pr::merge can merge in such a repository without a question.",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "What they can do there, all sources together: `read`, `triage`, `moderate`, `write`, `maintain`, `admin`, or the name of a role that the organization made. For an invitation, what it offers.",
+            "type": "string"
+          },
+          "sources_known": {
+            "description": "False when GitHub doesn't say what gives them access, or what it says doesn't explain their role.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "keeps",
+          "login",
+          "nobody_else_writes",
+          "role",
+          "sources_known"
+        ],
+        "type": "object"
+      },
+      "Place": {
+        "additionalProperties": false,
+        "description": "Which repository it is, and who asks.",
+        "properties": {
+          "host": {
+            "description": "The server it is on, when that is not github.com.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "GitHub's number for it, which stays when it gets another name.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "`owner/name`, as GitHub writes it now.",
+            "type": "string"
+          },
+          "of_an_organization": {
+            "description": "True when an organization owns it, false for a person's own.",
+            "type": "boolean"
+          },
+          "signed_in_as": {
+            "description": "Who gh is signed in as.",
+            "type": "string"
+          },
+          "visibility": {
+            "description": "`public`, `private` or `internal`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "of_an_organization",
+          "signed_in_as",
+          "visibility"
+        ],
+        "type": "object"
+      },
+      "RemoveNow": {
+        "additionalProperties": false,
+        "description": "What is so, as github::collaborator::list answers it.",
+        "properties": {
+          "person": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Person"
+              }
+            ],
+            "description": "Their entry of `people`."
+          },
+          "place": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Place"
+              }
+            ],
+            "description": "`place` of the answer."
+          }
+        },
+        "required": [
+          "person",
+          "place"
+        ],
+        "type": "object"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "description": "What gives somebody access besides the repository itself.",
+        "properties": {
+          "name": {
+            "description": "The login of the organization, or `organization/team`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "through": {
+            "description": "`organization`, `team` or `enterprise_team`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "through"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "What to do, and beside it what is so now. Both refuse a field they don't take ([`loose_parts`](crate::loose_parts) finds one that doesn't).",
+    "properties": {
+      "login": {
+        "description": "Whose access goes.",
+        "type": "string"
+      },
+      "now": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/RemoveNow"
+          }
+        ],
+        "description": "What is so now, as it was read. Your person reads it, and it is read again after they said yes: where anything is otherwise by then, nothing is done."
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\", by the name it has now.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "login",
+      "now",
+      "repo"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Source": {
+        "additionalProperties": false,
+        "description": "What gives somebody access besides the repository itself.",
+        "properties": {
+          "name": {
+            "description": "The login of the organization, or `organization/team`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "through": {
+            "description": "`organization`, `team` or `enterprise_team`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "through"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::collaborator::remove` response.",
+    "properties": {
+      "host": {
+        "description": "The server, when that is not github.com.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "keeps": {
+        "description": "What still gives them access.",
+        "items": {
+          "$ref": "#/definitions/Source"
+        },
+        "type": "array"
+      },
+      "login": {
+        "type": "string"
+      },
+      "repo": {
+        "description": "`owner/name`.",
+        "type": "string"
+      },
+      "was_invited": {
+        "description": "True when an invitation was taken back, false when access was taken away.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "keeps",
+      "login",
+      "repo",
+      "was_invited"
+    ],
+    "title": "Removed",
+    "type": "object"
+  }
+}

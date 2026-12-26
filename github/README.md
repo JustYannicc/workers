@@ -566,7 +566,8 @@ fork, or when GitHub does not say where they go. On `refuse` `github::issue::cre
 `github::issue::edit` and the `-any` of each write nothing (`takes_none`), and
 nothing either while an entry of it says nothing (`rules_unreadable`). For the other
 functions `refuse` counts like `ask`: a person can still have one answer a question
-there.
+there. `github::collaborator::remove` asks in every repository, and on `refuse` it
+takes nobody's access away.
 
 | Function | Runs without a question |
 |---|---|
@@ -850,6 +851,8 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::run::rerun` | `repo` | Actions: write |
+| `github::collaborator::list` | `repo` and `read:org` | Administration: read |
+| `github::collaborator::remove` | `repo` | Administration: write |
 
 A login that lacks one gets a clear answer instead of an empty one:
 `missing_scope` with GitHub's own words (which name the scope), `saml` when an
@@ -857,6 +860,80 @@ organization wants the token authorized first, `forbidden` when the person has
 no such right in the repository, `not_signed_in` or `bad_token` when there is
 no login or it was taken back. A read that got most of what it asked answers
 with it, and lists what was kept from it in `problems`.
+
+## Who has access
+
+`github::collaborator::list` reads who has access to a repository and who is
+invited, for an admin of it. Of each person it says the role, what gives it to
+them (the repository itself, a team, the organization), and what stays when the
+repository's own part goes.
+
+`github::collaborator::remove` takes that part away, or an invitation that is
+still open. It is one of the functions that a person decides one call at a time:
+
+```json
+{
+  "repo": "acme/shop",
+  "login": "bo-lee",
+  "now": { "place": { "…": "as the list has it" }, "person": { "…": "their entry" } }
+}
+```
+
+- **It runs only on a yes that is signed,** to exactly this call, by somebody who
+  was shown all of it, and once. What an approval policy says of the function does
+  not matter to it. The answer is checked as
+  `iii-person-approval` does it: `approval::receipt::consume`, with the gate's
+  Ed25519 key.
+- **It needs the gate's public key,** in the file that `APPROVAL_RECEIPT_KEY_FILE`
+  names, or in `approval-receipt.pub` where the worker runs. It is read once, at
+  the start. Without a key every call is refused (`needs_approval`), and
+  `receipt_key` in the function's metadata says `none` or `unusable`. An approval
+  gate that keeps no receipts can't answer either (`no_receipts`).
+- **`now` is what the person reads,** so it is part of what they allow. After their
+  yes the worker reads the same at GitHub again. Where anything is otherwise, it
+  answers `not_what_was_approved`, names it, and changes nothing. The yes is used
+  up then.
+- **The line** says who loses which role where, with the server when it isn't
+  github.com. When all access goes, it says so in every form, however short. Of what
+  stays it names each role with what gives it. "Stays the same" is said only when the
+  same role stays. GitHub doesn't say who else reads an internal repository, so there
+  it says that all access may go. It says whether their fork goes. When nobody but the
+  signed-in account could write there afterwards it says that too, since
+  `github::pr::merge` can merge without a question in such a repository. A call
+  without room for that is refused (`too_long`).
+- **Refused whatever a person says,** and no yes is used up: the signed-in account itself
+  (`own_account`), the owner (`is_the_owner`), access that comes from elsewhere
+  alone (`not_from_here`), and what GitHub doesn't say in full (`cannot_tell`): what
+  gives them access, a role it doesn't explain by that, or forks it counts and
+  doesn't show. With `--repository-rules` also a repository on `refuse`
+  (`takes_none`), and any while an entry of it says nothing (`rules_unreadable`). By
+  its name that costs no yes. Under another name GitHub has to say that it is the
+  one, which it is asked after the yes. `ask` changes nothing: it asks anyway.
+- **One sign-in** makes the look and the change. Where gh is signed in as somebody
+  else by then, nothing is changed (`account_changed`).
+- **`outcome_unknown`** means that gh ran and GitHub gave no clear answer. Read the
+  list before you ask again.
+
+Three things it can't know or hold:
+
+- Between the last look and the change there is a moment. GitHub takes no change on
+  the condition that nothing else changed, and documents no address by the
+  repository's number for this one. So a repository that gets another name just then,
+  or a `gh auth switch`, is not seen.
+- GitHub's pages differ on whether a fork of a public repository goes. It is not
+  looked for, and the line doesn't mention it.
+- Where a role that an organization made is among what stays, GitHub doesn't say here
+  what it allows.
+
+In an approval gate it belongs on the lists that hold every call. Its describer,
+`github::collaborator::remove::describe`, has to stay open.
+
+**Whoever adds such a function** writes an `Asks` of
+[`iii-person-approval`](../crates/person-approval)
+and enters it in `each_that_asks!` (`src/functions/asks.rs`). It changes GitHub with
+`Here::change`, which tells a no from no answer. `tests/asks.rs` fails for a function
+without cases, and for a part of `now` that no case changes behind the person's back.
+`unshown` in a test of its own names what the line leaves out.
 
 ## A branch and a commit without a checkout
 

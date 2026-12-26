@@ -109,6 +109,8 @@ an address: another host is refused unless a person listed it in
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
+- See who has access to a repository, or take it from somebody:
+  `github::collaborator::list`, then `github::collaborator::remove`.
 - Anything gh does that has no typed function → `github::exec { args: [...] }`.
 - Any REST endpoint → `github::api { path: "repos/o/r/…", jq? }`.
 
@@ -118,7 +120,7 @@ an address: another host is refused unless a person listed it in
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
   viewed/disable-auto-merge/close/reopen/rerun/cancel/workflow run/release
-  create/branch create/commit create) and both escape hatches are approval-gated by
+  create/branch create/commit create/collaborator remove) and both escape hatches are approval-gated by
   default;
   the read-only surface is allowed (see iii-permissions.yaml).
 - Curated functions error on a non-zero gh exit (the message carries gh's
@@ -162,6 +164,14 @@ an address: another host is refused unless a person listed it in
   comment, close, reopen.
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
   people and milestones).
+- `github::collaborator::list` — who has access and who is invited, with what
+  gives it to each. Only for an admin of the repository.
+- `github::collaborator::remove` — takes it away, or an open invitation. Your
+  person decides each call and sees all of it. Copy `place` and the person's
+  entry of the list into `now: { place, person }` as they are. On
+  `not_what_was_approved` read the list again and ask with what it says; on
+  `outcome_unknown` read it before you ask again. Never use `github::api` or
+  `github::exec` for it instead.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.

@@ -28,7 +28,8 @@ async fn every_public_function_has_a_title() {
     assert_eq!(iii_function_titles::problems(&registered), [""; 0]);
 }
 
-const READS: [&str; 34] = [
+const READS: [&str; 35] = [
+    "github::collaborator::list",
     "github::pending",
     "github::item",
     "github::info",
@@ -111,6 +112,8 @@ async fn every_write_has_a_row_or_none_on_purpose() {
         "github::pr::merge-any::describe",
         "github::pr::on-event",
     ];
+    let asks = github::functions::asks::ids();
+    known.extend(asks.iter().flat_map(|(id, describe)| [*id, *describe]));
     known.extend(READS);
     known.extend(WHOLE);
     known.extend(TABLE.iter().flat_map(|row| [row.id, row.any]));

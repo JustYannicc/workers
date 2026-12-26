@@ -1,0 +1,747 @@
+//! The functions that a person decides one call at a time: the real `github`
+//! binary, a gate that signs its answers, and a gh over one repository. What a
+//! person allowed is done once and as they read it, and nothing else is.
+
+#![cfg(unix)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use github::config::Config;
+use github::configuration;
+use github::events::register_on_called;
+use github::functions::asks::ids;
+use iii_person_approval::testing::{CONSUME, Gate, How, parts};
+use iii_person_approval::{KEY_ENV, NEEDS_APPROVAL, NOT_AS_APPROVED};
+use serde_json::{Value, json};
+
+#[path = "support/loopback.rs"]
+mod loopback;
+use loopback::{Engine, Worker, worker};
+
+const LIST: &str = "github::collaborator::list";
+const REMOVE: &str = "github::collaborator::remove";
+
+struct Day {
+    engine: Arc<Engine>,
+    folder: tempfile::TempDir,
+    gate: Arc<Mutex<Gate>>,
+    worker: Worker,
+}
+
+fn edge(login: &str, id: u64, role: &str, sources: Value) -> Value {
+    json!({
+        "permission": role, "permissionSources": sources,
+        "node": { "login": login, "databaseId": id }
+    })
+}
+
+fn here(role: &str) -> Value {
+    json!({ "permission": role, "roleName": role.to_lowercase(), "source": { "__typename": "Repository" } })
+}
+
+fn of_the_team(role: &str) -> Value {
+    json!({
+        "permission": role, "roleName": role.to_lowercase(),
+        "source": { "__typename": "Team", "slug": "design", "organization": { "login": "acme" } }
+    })
+}
+
+impl Day {
+    /// `with_key`: whether the worker is given the gate's key.
+    async fn new(with_key: bool) -> Self {
+        Self::with(with_key, json!({})).await
+    }
+
+    async fn with(with_key: bool, more: Value) -> Self {
+        Self::start(with_key, more, false).await
+    }
+
+    /// `has_lists`: with `--repository-rules`.
+    async fn start(with_key: bool, more: Value, has_lists: bool) -> Self {
+        let engine = Engine::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        let state = json!({
+            "viewer": "mira", "owner_is": "Organization", "host": "github.com",
+            "tokens": ["one"],
+            "repository": {
+                "databaseId": 1, "nameWithOwner": "acme/shop", "visibility": "PRIVATE",
+                "viewerPermission": "ADMIN"
+            },
+            "people": [
+                edge("mira", 1, "ADMIN", json!([here("ADMIN")])),
+                edge("bo-lee", 7, "WRITE", json!([here("WRITE"), of_the_team("READ")])),
+                edge("cy", 8, "READ", json!([of_the_team("READ")])),
+            ],
+            "invitations": [
+                { "id": 5, "invitee": { "login": "dana", "id": 9 }, "permissions": "admin" },
+                { "id": 6, "invitee": null, "permissions": "read" },
+            ],
+            "forks": ["bo-lee/shop", "eve/shop"],
+            "calls": []
+        });
+        std::fs::write(at("state.json"), state.to_string()).unwrap();
+        Gate::write_key(&at("gate.pub")).unwrap();
+        let gate = Arc::new(Mutex::new(Gate::default()));
+        let answers = gate.clone();
+        *engine.others.lock().unwrap() = Some(Box::new(move |function, asked| {
+            let is_it = function == CONSUME;
+            is_it.then(|| answers.lock().unwrap().answer(asked))
+        }));
+        let mut config = json!({
+            "gh_executable": concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/asks-gh.py"),
+            "token": at("state.json"),
+        });
+        for (name, value) in more.as_object().unwrap() {
+            config[name] = value.clone();
+        }
+        let file = at("gate.pub").to_str().unwrap().to_string();
+        let mut env = Vec::new();
+        if with_key {
+            env.push((KEY_ENV, file.as_str()));
+        }
+        if has_lists {
+            env.push(("GITHUB_REPOSITORY_RULES", "true"));
+            *engine.configuration.lock().unwrap() = Some(config.clone());
+        }
+        let worker = worker(&engine, folder.path(), config, &env);
+        Self {
+            engine,
+            folder,
+            gate,
+            worker,
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.folder.path().join("state.json")
+    }
+
+    fn read(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.state()).unwrap()).unwrap()
+    }
+
+    /// GitHub's side changes by itself.
+    fn change(&self, with: impl FnOnce(&mut Value)) {
+        let mut state = self.read();
+        with(&mut state);
+        std::fs::write(self.state(), state.to_string()).unwrap();
+    }
+
+    /// The gh runs since the last time.
+    fn runs(&self) -> Vec<Value> {
+        let runs = self.read()["calls"].as_array().unwrap().clone();
+        self.change(|state| state["calls"] = json!([]));
+        runs
+    }
+
+    /// The paths that something was deleted at.
+    fn deleted(&self) -> Vec<String> {
+        let runs = self.runs();
+        let deletes = runs.iter().filter(|run| run["args"][1] == "--method");
+        deletes
+            .map(|run| {
+                assert_eq!(run["args"][2], "DELETE");
+                run["args"][3].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    async fn list(&self) -> Value {
+        let request = json!({ "repo": "acme/shop" });
+        self.engine.call(LIST, request).await
+    }
+
+    /// The call an agent makes after it read the list.
+    async fn call_for(&self, login: &str) -> Value {
+        let list = self.list().await;
+        let mut people = list["people"].as_array().unwrap().iter();
+        let person = people.find(|person| person["login"] == login).unwrap();
+        self.runs();
+        json!({
+            "repo": "acme/shop", "login": login,
+            "now": { "place": list["place"], "person": person }
+        })
+    }
+
+    fn allows(&self, how: How, call: &Value) {
+        self.gate.lock().unwrap().decides(how, "s_1", call);
+    }
+
+    /// As the harness runs a call that was held.
+    async fn run(&self, function: &str, call: &Value) -> Result<Value, Value> {
+        let beside = json!({
+            "caller": { "worker_id": "w_1", "worker_name": "harness" },
+            "metadata": { "__harness_session": "s_1" }
+        });
+        self.engine.ask_with(function, call.clone(), beside).await
+    }
+
+    async fn refused(&self, call: &Value) -> (String, String) {
+        let error = self.run(REMOVE, call).await.expect_err("it was done");
+        let words = |key: &str| error[key].as_str().unwrap_or_default().to_string();
+        (words("code"), words("message"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_has_access_and_what_gives_it_to_them() {
+    let day = Day::new(true).await;
+    let list = day.list().await;
+    assert_eq!(
+        list["place"],
+        json!({
+            "host": null, "id": 1, "name": "acme/shop", "visibility": "private",
+            "of_an_organization": true, "signed_in_as": "mira"
+        })
+    );
+    assert_eq!(
+        (&list["invited_by_address"], &list["more"]),
+        (&json!(1), &json!(false))
+    );
+    let people = list["people"].as_array().unwrap();
+    let logins: Vec<_> = people.iter().map(|person| &person["login"]).collect();
+    assert_eq!(logins, ["mira", "bo-lee", "cy", "dana"]);
+    let team = json!([{ "role": "read", "through": "team", "name": "acme/design" }]);
+    assert_eq!(
+        people[1],
+        json!({
+            "id": 7, "login": "bo-lee", "role": "write", "here": "write", "keeps": team,
+            "sources_known": true, "fork": "bo-lee/shop", "invitation": null,
+            "nobody_else_writes": false
+        })
+    );
+    assert_eq!(
+        (&people[2]["here"], &people[2]["keeps"]),
+        (&json!(null), &team)
+    );
+    assert_eq!(
+        (&people[3]["invitation"], &people[3]["role"]),
+        (&json!(5), &json!("admin"))
+    );
+
+    let one = json!({ "repo": "acme/shop", "login": "BO-lee" });
+    // This gh finds a login only as it is written; GitHub finds it in any case.
+    let one = day.engine.call(LIST, one).await;
+    assert_eq!(one["people"], json!([]));
+    let one = json!({ "repo": "acme/shop", "login": "bo-lee" });
+    let one = day.engine.call(LIST, one).await;
+    assert_eq!(one["people"], json!([people[1]]));
+
+    for permission in ["WRITE", "READ"] {
+        day.change(|state| state["repository"]["viewerPermission"] = json!(permission));
+        let request = json!({ "repo": "acme/shop" });
+        let error = day.engine.ask(LIST, request).await.unwrap_err();
+        assert_eq!(error["code"], "not_an_admin", "{error}");
+    }
+    assert!(day.deleted().is_empty());
+}
+
+/// In a repository of one's own, whether anybody else could still write there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_says_when_nobody_else_can_write_there() {
+    let day = Day::new(true).await;
+    let alone = async |login: &str| {
+        day.call_for(login).await["now"]["person"]["nobody_else_writes"].clone()
+    };
+    day.change(|state| {
+        state["owner_is"] = json!("User");
+        state["repository"]["nameWithOwner"] = json!("acme/shop");
+        state["viewer"] = json!("acme");
+        state["people"] = json!([
+            edge("acme", 1, "ADMIN", json!(null)),
+            edge("bo-lee", 7, "WRITE", json!(null)),
+            edge("cy", 8, "READ", json!(null)),
+        ]);
+        state["invitations"] = json!([]);
+    });
+    assert_eq!(alone("bo-lee").await, true);
+    assert_eq!(alone("cy").await, false);
+    assert_eq!(alone("acme").await, false);
+    // The look at one person says the same as the list of all.
+    let one = json!({ "repo": "acme/shop", "login": "bo-lee" });
+    let one = day.engine.call(LIST, one).await;
+    assert_eq!(one["people"][0]["nobody_else_writes"], true);
+    // Somebody is invited, or an address is.
+    let dana = json!({ "id": 5, "invitee": { "login": "dana", "id": 9 }, "permissions": "read" });
+    for invited in [
+        dana,
+        json!({ "id": 6, "invitee": null, "permissions": "read" }),
+    ] {
+        day.change(|state| state["invitations"] = json!([invited]));
+        assert_eq!(alone("bo-lee").await, false);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_person_allowed_is_done_once() {
+    let mut day = Day::new(true).await;
+    let call = day.call_for("bo-lee").await;
+    day.allows(How::Signs, &call);
+    // What the engine puts beside it is nothing that was allowed.
+    let mut delivered = call.clone();
+    delivered["_caller_worker_id"] = json!("w_1");
+    let done = day.run(REMOVE, &delivered).await.unwrap();
+    assert_eq!(
+        done,
+        json!({
+            "host": null, "repo": "acme/shop", "login": "bo-lee", "was_invited": false,
+            "keeps": [{ "role": "read", "through": "team", "name": "acme/design" }]
+        })
+    );
+    assert_eq!(day.deleted(), ["repos/acme/shop/collaborators/bo-lee"]);
+    let asked = day.gate.lock().unwrap().asked.clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["function_id"], REMOVE);
+    assert_eq!(asked[0]["arguments"], call);
+    assert_eq!(
+        (&asked[0]["signed_only"], &asked[0]["shown_whole"]),
+        (&json!(true), &json!(true))
+    );
+    let nonce = asked[0]["nonce"].as_str().unwrap();
+    assert_eq!(nonce.len(), 32);
+
+    // The same once more, and another one with that yes.
+    let (code, words) = day.refused(&call).await;
+    assert_eq!(code, NEEDS_APPROVAL, "{words}");
+    let again = day.gate.lock().unwrap().asked[1]["nonce"].clone();
+    assert_ne!(again, nonce);
+    assert!(day.runs().is_empty(), "GitHub was asked without a yes");
+
+    // An invitation goes by its number.
+    let call = day.call_for("dana").await;
+    day.allows(How::Signs, &call);
+    let done = day.run(REMOVE, &call).await.unwrap();
+    assert_eq!(done["was_invited"], true);
+    assert_eq!(day.deleted(), ["repos/acme/shop/invitations/5"]);
+
+    // Nobody but who asked learns whom it was about.
+    day.worker.stop().await;
+    let wire = std::mem::take(&mut *day.engine.wire.lock().unwrap());
+    let span = format!("execute {REMOVE}");
+    let holds = |bytes: &[u8], words: &str| {
+        bytes
+            .windows(words.len())
+            .any(|part| part == words.as_bytes())
+    };
+    assert!(
+        wire.iter()
+            .any(|(path, bytes)| path == "/otel" && holds(bytes, &span))
+    );
+    for (path, bytes) in &wire {
+        let to_the_gate = holds(bytes, CONSUME);
+        let has_a_name = holds(bytes, "bo-lee") || holds(bytes, "dana");
+        // The trace of gh's own run has no names either.
+        assert!(
+            to_the_gate || !has_a_name,
+            "{path}: {}",
+            String::from_utf8_lossy(bytes)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_yes_that_counts_nothing_is_asked_of_github() {
+    let day = Day::new(true).await;
+    let call = day.call_for("bo-lee").await;
+    for (how, why) in [
+        (How::SaysNo, "(not_allowed)"),
+        (How::ShowsPart, "(not_shown_in_full)"),
+        (How::SignsNothing, "(receipt_unsigned)"),
+        (How::Forges, "(receipt_unsigned)"),
+    ] {
+        day.allows(how, &call);
+        let (code, words) = day.refused(&call).await;
+        assert_eq!(code, NEEDS_APPROVAL);
+        assert!(words.contains(why), "{how:?}: {words}");
+    }
+    // Another call than the one that was allowed: each of its parts.
+    let mut others = vec![call.clone(), call.clone(), call.clone()];
+    others[0]["now"]["person"]["role"] = json!("read");
+    others[1]["now"]["place"]["id"] = json!(2);
+    others[2]["repo"] = json!("ACME/shop");
+    for other in others {
+        day.allows(How::Signs, &call);
+        let (code, words) = day.refused(&other).await;
+        assert_eq!(code, NEEDS_APPROVAL);
+        assert!(words.contains("(arguments_changed)"), "{words}");
+    }
+    // Whoever calls it another way, whatever the gate has.
+    let harness = json!({ "worker_id": "w_1", "worker_name": "harness" });
+    let session = json!({ "__harness_session": "s_1" });
+    for beside in [
+        json!({}),
+        json!({ "caller": harness }),
+        json!({ "metadata": session }),
+        json!({ "caller": { "worker_id": "w_2", "worker_name": "somebody" }, "metadata": session }),
+        json!({ "caller": harness, "metadata": { "__approval_session": "s_1" } }),
+    ] {
+        day.allows(How::Signs, &call);
+        let asked = day.engine.ask_with(REMOVE, call.clone(), beside.clone());
+        let error = asked.await.unwrap_err();
+        assert_eq!(error["code"], NEEDS_APPROVAL, "{beside}: {error}");
+        assert!(
+            day.gate.lock().unwrap().has_a_yes(),
+            "{beside} took the yes"
+        );
+    }
+    // The gate is gone.
+    *day.engine.others.lock().unwrap() = None;
+    let (_, words) = day.refused(&call).await;
+    assert!(words.contains("(no_receipts)"), "{words}");
+    assert!(day.runs().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_without_the_key_does_nothing_and_says_so() {
+    let day = Day::new(false).await;
+    let call = day.call_for("bo-lee").await;
+    day.allows(How::Signs, &call);
+    let (code, words) = day.refused(&call).await;
+    assert_eq!(code, NEEDS_APPROVAL);
+    assert!(words.contains("APPROVAL_RECEIPT_KEY_FILE"), "{words}");
+    assert!(
+        day.gate.lock().unwrap().asked.is_empty(),
+        "the yes was taken"
+    );
+    assert!(day.runs().is_empty());
+    assert_eq!(day.engine.metadata_of(REMOVE)["receipt_key"], "none");
+    let day = Day::new(true).await;
+    day.list().await;
+    let metadata = day.engine.metadata_of(REMOVE);
+    assert_eq!(metadata["receipt_key"], "signed");
+    assert_eq!(metadata["receipt_key_id"].as_str().unwrap().len(), 16);
+}
+
+fn person<'a>(state: &'a mut Value, login: &str) -> &'a mut Value {
+    let mut people = state["people"].as_array_mut().unwrap().iter_mut();
+    people.find(|edge| edge["node"]["login"] == login).unwrap()
+}
+
+type Change = fn(&mut Value);
+
+/// One part of `now`, and how GitHub changes it after a person said yes.
+struct Case {
+    part: &'static str,
+    /// What is so before that, where it isn't as at first.
+    before: Change,
+    change: Change,
+}
+
+/// What a function that asks is tried with.
+struct Tried {
+    /// Whom the call is about, for the list.
+    login: &'static str,
+    cases: Vec<Case>,
+}
+
+/// The cases of a function. Whoever adds one adds them here: without them the
+/// test fails.
+fn tried(function: &str) -> Option<Tried> {
+    let case = |part, change: Change| Case {
+        part,
+        before: |_| (),
+        change,
+    };
+    match function {
+        REMOVE => Some(Tried {
+            login: "bo-lee",
+            cases: vec![
+                case("now.place.host", |s| s["host"] = json!("ghe.example.com")),
+                case("now.place.id", |s| s["repository"]["databaseId"] = json!(2)),
+                case("now.place.name", |s| {
+                    s["repository"]["nameWithOwner"] = json!("acme/store");
+                }),
+                case("now.place.visibility", |s| {
+                    s["repository"]["visibility"] = json!("PUBLIC");
+                }),
+                case("now.place.of_an_organization", |s| {
+                    s["owner_is"] = json!("User")
+                }),
+                case("now.place.signed_in_as", |s| s["viewer"] = json!("nora")),
+                case("now.person.id", |s| {
+                    person(s, "bo-lee")["node"]["databaseId"] = json!(70);
+                }),
+                case("now.person.login", |s| {
+                    person(s, "bo-lee")["node"]["login"] = json!("Bo-Lee");
+                }),
+                case("now.person.role", |s| {
+                    person(s, "bo-lee")["permission"] = json!("ADMIN")
+                }),
+                case("now.person.here", |s| {
+                    person(s, "bo-lee")["permissionSources"][0] = here("ADMIN");
+                }),
+                case("now.person.keeps", |s| {
+                    person(s, "bo-lee")["permissionSources"] = json!([here("WRITE")]);
+                }),
+                case("now.person.keeps[].role", |s| {
+                    person(s, "bo-lee")["permissionSources"][1] = of_the_team("WRITE");
+                }),
+                case("now.person.keeps[].through", |s| {
+                    person(s, "bo-lee")["permissionSources"][1]["source"] =
+                        json!({ "__typename": "Organization", "login": "acme" });
+                }),
+                case("now.person.keeps[].name", |s| {
+                    person(s, "bo-lee")["permissionSources"][1]["source"]["slug"] = json!("ops");
+                }),
+                case("now.person.sources_known", |s| {
+                    person(s, "bo-lee")["permissionSources"] = json!(null);
+                }),
+                case("now.person.fork", |s| s["forks"] = json!([])),
+                case("now.person.invitation", |s| {
+                    s["people"].as_array_mut().unwrap().remove(1);
+                    s["invitations"] = json!([
+                        { "id": 4, "invitee": { "login": "bo-lee", "id": 7 }, "permissions": "write" }
+                    ]);
+                }),
+                Case {
+                    part: "now.person.nobody_else_writes",
+                    // Only so in a repository of one's own.
+                    before: |s| {
+                        s["owner_is"] = json!("User");
+                        s["viewer"] = json!("acme");
+                        s["people"] = json!([edge("bo-lee", 7, "WRITE", json!(null))]);
+                        s["invitations"] = json!([]);
+                    },
+                    change: |s| {
+                        let cy = edge("cy", 8, "WRITE", json!(null));
+                        s["people"].as_array_mut().unwrap().push(cy);
+                    },
+                },
+            ],
+        }),
+        _ => None,
+    }
+}
+
+/// Each thing that a person read is read again: GitHub changes it after they said
+/// yes, one at a time, and nothing is done. A function without cases fails, and so
+/// does a new part of one, also one inside a list or of what can be left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_otherwise_by_then_stops_it() {
+    let day = Day::new(true).await;
+    let at_first = day.read();
+    for spec in github::functions::asks::catalog() {
+        let function = spec.function_id;
+        let Tried { login, cases } =
+            tried(function).unwrap_or_else(|| panic!("{function} has no cases here"));
+        let schema = serde_json::to_value(&spec.request_schema).unwrap();
+        let mut all = parts(&schema);
+        all.retain(|part| part.starts_with("now."));
+        let has: BTreeSet<String> = cases.iter().map(|case| case.part.to_string()).collect();
+        assert_eq!(all, has, "{function}");
+
+        for Case {
+            part,
+            before,
+            change,
+        } in cases
+        {
+            std::fs::write(day.state(), at_first.to_string()).unwrap();
+            day.change(before);
+            let call = day.call_for(login).await;
+            day.change(change);
+            day.allows(How::Signs, &call);
+            let error = day.run(function, &call).await.expect_err("it was done");
+            // A login that is written another way is not found by this gh.
+            if part != "now.person.login" {
+                assert_eq!(
+                    error["code"], NOT_AS_APPROVED,
+                    "{function}, {part}: {error}"
+                );
+                let words = error["message"].as_str().unwrap();
+                let list = part.split("[]").next().unwrap();
+                assert!(words.contains(list), "{list} is not named: {words}");
+            }
+            assert!(day.deleted().is_empty(), "{function}, {part}: it was done");
+        }
+    }
+}
+
+/// Another account that gh is signed in to by then changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_is_done_as_who_it_was_read() {
+    let day = Day::with(true, json!({ "token": "" })).await;
+    let call = day.call_for("bo-lee").await;
+    for (tokens, wants) in [
+        (json!(["one", "two"]), Some("account_changed")),
+        (json!(["one"]), None),
+    ] {
+        day.change(|state| state["tokens"] = tokens);
+        day.allows(How::Signs, &call);
+        let done = day.run(REMOVE, &call).await;
+        match wants {
+            Some(code) => {
+                assert_eq!(done.unwrap_err()["code"], code);
+                assert!(day.deleted().is_empty());
+            }
+            None => {
+                done.unwrap();
+                assert_eq!(day.deleted().len(), 1);
+            }
+        }
+    }
+}
+
+/// `refuse` holds whatever a person says, by any name of the repository, and `ask`
+/// is for functions that wouldn't ask by themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_changes_nothing_where_the_lists_refuse_it() {
+    let line = async |day: &Day, call: &Value| {
+        let held = json!({ "arguments": call });
+        let said = day.engine.call(&format!("{REMOVE}::describe"), held).await;
+        said["summary"].as_str().unwrap().to_string()
+    };
+    // The list, the code, and whether the person reads it and keeps their yes.
+    for (refuse, wants, by_name) in [
+        ("Acme/Shop", "takes_none", true),
+        ("acme/*", "takes_none", true),
+        ("shop", "rules_unreadable", true),
+        ("acme/old-shop", "takes_none", false),
+    ] {
+        let rules = json!({ "repository_rules": { "ask": [], "refuse": [refuse] } });
+        let day = Day::start(true, rules, true).await;
+        day.change(|state| state["known"] = json!({ "acme/old-shop": "acme/shop" }));
+        let call = day.call_for("bo-lee").await;
+        day.allows(How::Signs, &call);
+        let (code, words) = day.refused(&call).await;
+        assert_eq!(code, wants, "{refuse}: {words}");
+        assert!(words.starts_with("Nothing was changed."), "{words}");
+        assert_eq!(day.gate.lock().unwrap().has_a_yes(), by_name, "{refuse}");
+        assert!(day.deleted().is_empty(), "{refuse}: it was done");
+        let is_refused = line(&day, &call).await.starts_with("GitHub: refused");
+        assert_eq!(is_refused, by_name, "{refuse}");
+    }
+    let elsewhere = json!({ "ask": ["acme/shop"], "refuse": ["acme/mailer"] });
+    let not_in_force = json!({ "ask": [], "refuse": ["acme/shop"] });
+    for (rules, has_lists) in [(elsewhere, true), (not_in_force, false)] {
+        let rules = json!({ "repository_rules": rules });
+        let day = Day::start(true, rules, has_lists).await;
+        let call = day.call_for("bo-lee").await;
+        assert!(line(&day, &call).await.starts_with("GitHub: @bo-lee loses"));
+        day.allows(How::Signs, &call);
+        day.run(REMOVE, &call).await.unwrap();
+        assert_eq!(day.deleted().len(), 1);
+    }
+}
+
+/// What GitHub counts and doesn't show is never taken for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fork_that_is_not_shown_is_an_answer_that_is_not_whole() {
+    let day = Day::new(true).await;
+    let call = day.call_for("bo-lee").await;
+    day.change(|state| state["hidden_forks"] = json!(1));
+    let list = day.engine.ask(LIST, json!({ "repo": "acme/shop" })).await;
+    assert_eq!(list.unwrap_err()["code"], "cannot_tell");
+    day.allows(How::Signs, &call);
+    let (code, _) = day.refused(&call).await;
+    assert_eq!(code, "cannot_tell");
+    assert!(day.deleted().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_is_wrong_costs_no_yes() {
+    let day = Day::new(true).await;
+    let call = day.call_for("bo-lee").await;
+    let mine = day.call_for("mira").await;
+    let team = day.call_for("cy").await;
+    let mut misspelt = vec![call.clone(), call.clone(), call.clone(), call.clone()];
+    misspelt[0]["logn"] = json!("cy");
+    misspelt[1]["now"]["persn"] = json!(1);
+    misspelt[2]["now"]["person"]["forks"] = json!(1);
+    misspelt[3]["now"]["person"]["keeps"][0]["rol"] = json!("admin");
+    let mut unread = call.clone();
+    unread.as_object_mut().unwrap().remove("now");
+    misspelt.push(unread);
+    let mut other = call.clone();
+    other["login"] = json!("cy");
+    let known = [
+        (mine, "own_account"),
+        (team, "not_from_here"),
+        (other, "other_person"),
+    ];
+    let known = known.into_iter().map(|(call, code)| (call, Some(code)));
+    for (call, wants) in known.chain(misspelt.into_iter().map(|call| (call, None))) {
+        day.allows(How::Signs, &call);
+        let (code, words) = day.refused(&call).await;
+        if let Some(wants) = wants {
+            assert_eq!(code, wants, "{words}");
+        }
+        assert_ne!(code, NEEDS_APPROVAL, "{call}");
+        assert!(
+            day.gate.lock().unwrap().asked.is_empty(),
+            "the gate was asked: {call}"
+        );
+        // A person who is asked about it reads that it will not be done.
+        let held = json!({ "arguments": call });
+        let line = day.engine.call(&format!("{REMOVE}::describe"), held).await;
+        let line = line["summary"].as_str().unwrap();
+        assert!(line.starts_with("GitHub: refused"), "{line}");
+    }
+    assert!(day.runs().is_empty());
+
+    let held = json!({ "arguments": call });
+    let line = day.engine.call(&format!("{REMOVE}::describe"), held).await;
+    assert_eq!(
+        line["summary"],
+        "GitHub: @bo-lee loses the role Write in acme/shop, keeps Read through the team acme/design. Can no longer: manage its issues, edit others' issues and comments, change its code or use its secrets. Their fork bo-lee/shop may be deleted. As @mira"
+    );
+    assert!(day.runs().is_empty(), "the line asked GitHub");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn githubs_no_and_its_silence_are_told_apart() {
+    let day = Day::new(true).await;
+    let call = day.call_for("bo-lee").await;
+    for (flag, wants) in [("forbids", "forbidden"), ("goes_away", "outcome_unknown")] {
+        day.change(|state| state[flag] = json!(true));
+        day.allows(How::Signs, &call);
+        let (code, words) = day.refused(&call).await;
+        assert_eq!(code, wants, "{words}");
+        assert_eq!(day.deleted().len(), 1);
+        day.change(|state| state[flag] = json!(false));
+    }
+}
+
+/// Every function that a person decides one call at a time says so to a gate and
+/// a guard, and has its describer. No other one says it.
+#[tokio::test]
+async fn each_registers_with_what_a_gate_goes_by() {
+    let registered = iii_function_titles::registered(async |iii| {
+        let cell = configuration::config_cell(Config::default());
+        let called = register_on_called(&iii);
+        github::functions::register_all(&iii, &cell, &called, true);
+        github::reads::register_all(&iii, &cell);
+        github::webhooks::register(&iii, &cell).await;
+    })
+    .await;
+    let asks: BTreeMap<&str, &str> = ids().into_iter().collect();
+    assert!(!asks.is_empty());
+    for (id, metadata) in &registered {
+        let marks = ["on_behalf", "asks_each_time", "receipt_key"];
+        let marked = marks.iter().any(|name| !metadata[*name].is_null());
+        assert_eq!(marked, asks.contains_key(id.as_str()), "{id}: {metadata}");
+    }
+    for (id, describe) in asks {
+        let metadata = registered
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} is not there"));
+        let mark = metadata["on_behalf"].as_str().unwrap_or_default();
+        assert!(
+            ["sends", "administers", "deletes_for_good"].contains(&mark),
+            "{id}: {mark}"
+        );
+        assert_eq!(metadata["asks_each_time"], true, "{id}");
+        assert_eq!(metadata["read_only"], Value::Null, "{id}");
+        assert_eq!(metadata["approval_describe"], describe, "{id}");
+        let key = metadata["receipt_key"].as_str().unwrap_or_default();
+        assert!(["signed", "none", "unusable"].contains(&key), "{id}: {key}");
+        // A gate takes a describer only under the function's own name, and one that reads.
+        assert!(describe.starts_with(&format!("{id}::")), "{describe}");
+        let describer = registered.get(describe);
+        let describer = describer.unwrap_or_else(|| panic!("{describe} is not there"));
+        assert_eq!(*describer, json!({ "internal": true, "read_only": true }));
+    }
+}

@@ -1,0 +1,194 @@
+{
+  "description": "Read-only. Who has access to a repository, and who is invited: the role of each, what gives it to them, and what stays when github::collaborator::remove takes the repository's own part away. Only for an admin of the repository. `place` and an entry of `people`, as they are, make the `now` of that function.",
+  "function_id": "github::collaborator::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "login": {
+        "description": "Only this person. In an organization with more than a thousand people that finds everybody.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo"
+    ],
+    "title": "ListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Person": {
+        "additionalProperties": false,
+        "description": "Somebody who has access, or is invited.",
+        "properties": {
+          "fork": {
+            "description": "Their own copy of a repository that is not public. GitHub deletes it with their access. Not looked for in a public one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "here": {
+            "description": "The role that the repository itself gives them. This is what can be taken away; null when their access comes from elsewhere.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "GitHub's number for them, which stays when they change their name.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "invitation": {
+            "description": "The number of their invitation, while they have not said yes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "keeps": {
+            "description": "What else gives them access. It stays.",
+            "items": {
+              "$ref": "#/definitions/Source"
+            },
+            "type": "array"
+          },
+          "login": {
+            "type": "string"
+          },
+          "nobody_else_writes": {
+            "description": "True when nobody but the signed-in account could write there without them. github::pr::merge can merge in such a repository without a question.",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "What they can do there, all sources together: `read`, `triage`, `moderate`, `write`, `maintain`, `admin`, or the name of a role that the organization made. For an invitation, what it offers.",
+            "type": "string"
+          },
+          "sources_known": {
+            "description": "False when GitHub doesn't say what gives them access, or what it says doesn't explain their role.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "keeps",
+          "login",
+          "nobody_else_writes",
+          "role",
+          "sources_known"
+        ],
+        "type": "object"
+      },
+      "Place": {
+        "additionalProperties": false,
+        "description": "Which repository it is, and who asks.",
+        "properties": {
+          "host": {
+            "description": "The server it is on, when that is not github.com.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "GitHub's number for it, which stays when it gets another name.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "`owner/name`, as GitHub writes it now.",
+            "type": "string"
+          },
+          "of_an_organization": {
+            "description": "True when an organization owns it, false for a person's own.",
+            "type": "boolean"
+          },
+          "signed_in_as": {
+            "description": "Who gh is signed in as.",
+            "type": "string"
+          },
+          "visibility": {
+            "description": "`public`, `private` or `internal`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "of_an_organization",
+          "signed_in_as",
+          "visibility"
+        ],
+        "type": "object"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "description": "What gives somebody access besides the repository itself.",
+        "properties": {
+          "name": {
+            "description": "The login of the organization, or `organization/team`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "through": {
+            "description": "`organization`, `team` or `enterprise_team`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "through"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::collaborator::list` response.",
+    "properties": {
+      "invited_by_address": {
+        "description": "Open invitations to an address that GitHub names nobody for. They can be taken back on GitHub's page.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "more": {
+        "description": "True when there are more people than were read: ask for one by `login`.",
+        "type": "boolean"
+      },
+      "people": {
+        "items": {
+          "$ref": "#/definitions/Person"
+        },
+        "type": "array"
+      },
+      "place": {
+        "$ref": "#/definitions/Place"
+      }
+    },
+    "required": [
+      "invited_by_address",
+      "more",
+      "people",
+      "place"
+    ],
+    "title": "ListResponse",
+    "type": "object"
+  }
+}

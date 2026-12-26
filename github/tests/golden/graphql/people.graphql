@@ -1,0 +1,22 @@
+query($owner: String!, $name: String!, $login: String, $after: String) {
+  viewer { login }
+  r0: repository(owner: $owner, name: $name) {
+    databaseId nameWithOwner url visibility viewerPermission
+    owner { __typename login }
+    collaborators(first: 100, after: $after, affiliation: ALL, login: $login) {
+      pageInfo { hasNextPage endCursor }
+      edges {
+        permission
+        permissionSources {
+          permission roleName
+          source {
+            __typename
+            ... on Organization { login }
+            ... on Team { slug organization { login } }
+          }
+        }
+        node { databaseId login }
+      }
+    }
+  }
+}

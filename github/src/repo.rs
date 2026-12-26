@@ -103,6 +103,13 @@ checked! {
 }
 
 checked! {
+    /// The login of one person.
+    Login,
+    is_name,
+    "login must be the name of a person on GitHub"
+}
+
+checked! {
     /// A value that stands by itself in gh's arguments, where one that starts
     /// with `-` would be read as a flag.
     Word,
