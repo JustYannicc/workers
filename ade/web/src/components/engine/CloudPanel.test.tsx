@@ -333,20 +333,24 @@ describe('CloudPanel', () => {
   })
 
   it('shows a new computer the browser could not save, and makes no second one', async () => {
+    const made: Record<string, unknown>[] = []
     routes = {
       'GET /cloud/session': () => ({
         signed_in: true,
         teams: [{ id: 't1', name: 'Ada', personal: true }],
         team_id: 't1',
       }),
-      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
-      'POST /cloud/teams/t1/computers': () => ({
-        id: 'c1',
-        name: 'ada-dev',
-        url: 'https://ada-dev.iii.cloud',
-        engine_url: 'wss://ada-dev.iii.cloud/_iii/ws',
-        state: 'running',
-      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: made }),
+      'POST /cloud/teams/t1/computers': () => {
+        made.push({
+          id: 'c1',
+          name: 'ada-dev',
+          url: 'https://ada-dev.iii.cloud',
+          engine_url: 'wss://ada-dev.iii.cloud/_iii/ws',
+          state: 'creating',
+        })
+        return made[0]
+      },
     }
     const onDone = vi.fn()
     render(<CloudPanel onDone={onDone} />)
@@ -368,10 +372,11 @@ describe('CloudPanel', () => {
     expect(onDone).not.toHaveBeenCalled()
     expect(switchEngine).not.toHaveBeenCalled()
     expect(host.textContent).toContain('Not saved')
-    expect(host.textContent).toContain('ada-dev')
+    // Once, and the list's own answer leaves the reason standing.
+    expect(host.querySelectorAll('[data-cloud-computer]')).toHaveLength(1)
     expect(() => button('Create and open')).toThrow()
     pinRawStores(localStorage, sessionStorage)
-    click(button('Open'))
+    click(button('Open when ready'))
     expect(switchEngine).toHaveBeenCalledTimes(1)
     expect(
       calls.filter((c) => c === 'POST /cloud/teams/t1/computers'),

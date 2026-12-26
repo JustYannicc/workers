@@ -12,6 +12,7 @@ import {
   checkEngine,
   ENGINE_RELOAD_STUCK_MS,
   ENGINE_SWITCH_SETTLE_MS,
+  finishSwitch,
   getSwitchState,
   projectNamespace,
   stayAfterSwitch,
@@ -19,6 +20,7 @@ import {
 } from './engine-switch'
 import {
   activeEngineId,
+  changeEngine,
   engineChoices,
   HOME_ENGINE_ID,
   loadSavedEngines,
@@ -288,6 +290,72 @@ describe('switching engines', () => {
     expect(reload).not.toHaveBeenCalled()
     expect(getSwitchState().phase).toBe('failed')
     expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+  })
+
+  it('compares once more when the overlay reloads', async () => {
+    vi.useFakeTimers()
+    const reload = vi.fn()
+    __setReloadForTests(reload)
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+    })
+    upsertSavedEngine(engine)
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    await switchEngine(target)
+    vi.advanceTimersByTime(ENGINE_SWITCH_SETTLE_MS + ENGINE_RELOAD_STUCK_MS)
+    expect(getSwitchState()).toMatchObject({ phase: 'connected', stuck: true })
+    upsertSavedEngine({ ...engine, off: true })
+    finishSwitch()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(getSwitchState().phase).toBe('failed')
+  })
+
+  it('puts back what new tabs open on, and never one that is off', async () => {
+    vi.useFakeTimers()
+    __setReloadForTests(vi.fn())
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: { workers: [] } }),
+    })
+    const other = { ...engine, id: 'other', url: 'ws://127.0.0.1:2' }
+    upsertSavedEngine(engine)
+    upsertSavedEngine(other)
+    localStorage.setItem('iii-engine-active', 'other')
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    await switchEngine(target)
+    expect(localStorage.getItem('iii-engine-active')).toBe(engine.id)
+    stayAfterSwitch()
+    expect(localStorage.getItem('iii-engine-active')).toBe('other')
+    sessionStorage.clear()
+    expect(activeEngineId()).toBe('other')
+    // Also when the chosen one is switched off in between.
+    await switchEngine(target)
+    changeEngine(engine.id, { off: true })
+    finishSwitch()
+    expect(getSwitchState().phase).toBe('failed')
+    expect(localStorage.getItem('iii-engine-active')).toBe('other')
+    sessionStorage.clear()
+    upsertSavedEngine({ ...other, off: true })
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+  })
+
+  it('takes a namespace that another tab found at the same time', async () => {
+    __setReloadForTests(vi.fn())
+    upsertSavedEngine(engine)
+    __setEngineCheckDepsForTests({
+      register: (url, options) => {
+        upsertSavedEngine({ ...engine, namespace: 'proj' })
+        return fakeRegister({
+          socket: 'open',
+          list: { workers: [{ name: 'harness', namespace: 'proj' }] },
+        })(url, options)
+      },
+    })
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    await switchEngine(target)
+    expect(getSwitchState().phase).toBe('connected')
   })
 
   it('remembers what was to be removed when the way home fails', async () => {

@@ -143,10 +143,18 @@ describe('RemoveEngineDialog', () => {
     await settle()
     expect(document.body.textContent).toContain('iii Cloud deleted it')
     expect(calls.length).toBe(before + 1)
+    // Nothing to ask of iii Cloud any more, and no claim that it stays there.
+    expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(0)
+    expect(document.body.textContent).toContain(
+      'iii Cloud deleted the computer',
+    )
+    await act(async () => button('Retry remove').click())
+    await settle()
+    expect(document.body.textContent).toContain('iii Cloud deleted it, but')
     onRemoved.mockReturnValue(true)
-    await act(async () => button('Retry remove and delete').click())
+    await act(async () => button('Retry remove').click())
     await settle()
     expect(calls.length).toBe(before + 1)
-    expect(onRemoved).toHaveBeenCalledTimes(2)
+    expect(onRemoved).toHaveBeenCalledTimes(3)
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
@@ -30,6 +30,12 @@ function allowedFor(c: CloudComputer): Allowed {
 
 const NOTHING: Allowed = { stop: false, delete: false }
 
+/** Why it is still in the list, and what iii Cloud has done by then. */
+function refused(done: CloudRemoval): string {
+  if (done === 'none') return NOT_SAVED
+  return `iii Cloud ${done === 'delete' ? 'deleted' : 'stopped'} it, but it is still in the list. ${NOT_SAVED}`
+}
+
 /**
  * "Remove engine?". For an iii Cloud engine it also offers to stop or
  * delete the computer, each only when iii Cloud allows it: Remove alone
@@ -56,12 +62,12 @@ export function RemoveEngineDialog({
   const [action, setAction] = useState<CloudRemoval>('none')
 
   /** What iii Cloud has done already, when the list then refused the change. */
-  const done = useRef<CloudRemoval>('none')
+  const [done, setDone] = useState<CloudRemoval>('none')
 
   useEffect(() => {
     setAllowed(NOTHING)
     setAction('none')
-    done.current = 'none'
+    setDone('none')
     if (!ref) return
     let live = true
     void cloud.computer(ref.team, ref.computer).then(
@@ -77,14 +83,21 @@ export function RemoveEngineDialog({
   }, [ref])
 
   const where = current ? ' and moves this tab to this ADE’s engine' : ''
+  // What is done stays said, and is never asked of iii Cloud again.
+  const canStop = allowed.stop && done === 'none'
+  const canDelete = allowed.delete && done !== 'delete'
   const description =
-    action === 'delete'
-      ? `iii Cloud deletes the computer and, 7 days later, its disk. This can’t be undone.`
-      : action === 'stop'
-        ? `The ADE forgets it${where}, and iii Cloud stops the computer. You can start it again from iii Cloud.`
-        : ref
-          ? `The ADE forgets it${where}. The computer stays in iii Cloud as it is.`
-          : `The ADE forgets its address, its access token and what this browser kept for it${where}. Nothing on the engine changes.`
+    done === 'delete'
+      ? `iii Cloud deleted the computer. The ADE still has to forget it${where}.`
+      : action === 'delete'
+        ? `iii Cloud deletes the computer and, 7 days later, its disk. This can’t be undone.`
+        : done === 'stop'
+          ? `iii Cloud stopped the computer. The ADE still has to forget it${where}.`
+          : action === 'stop'
+            ? `The ADE forgets it${where}, and iii Cloud stops the computer. You can start it again from iii Cloud.`
+            : ref
+              ? `The ADE forgets it${where}. The computer stays in iii Cloud as it is.`
+              : `The ADE forgets its address, its access token and what this browser kept for it${where}. Nothing on the engine changes.`
 
   const option = (value: 'stop' | 'delete', label: string) => (
     <span className="flex items-center gap-2.5 text-sm text-ink">
@@ -108,12 +121,10 @@ export function RemoveEngineDialog({
       description={
         <>
           {description}
-          {allowed.stop || allowed.delete ? (
+          {canStop || canDelete ? (
             <span className="mt-4 flex flex-col gap-3">
-              {allowed.stop
-                ? option('stop', 'Also stop it in iii Cloud')
-                : null}
-              {allowed.delete
+              {canStop ? option('stop', 'Also stop it in iii Cloud') : null}
+              {canDelete
                 ? option('delete', 'Also delete it in iii Cloud')
                 : null}
             </span>
@@ -133,14 +144,9 @@ export function RemoveEngineDialog({
         if (!engine) return
         if (action === 'none' || !ref) {
           if (onRemoved(engine)) return
-          return Promise.reject(new Error(NOT_SAVED))
+          return Promise.reject(new Error(refused(done)))
         }
         return (async () => {
-          // Done there already, and only the list was left to change.
-          if (done.current === action) {
-            if (!onRemoved(engine)) throw new Error(NOT_SAVED)
-            return
-          }
           try {
             if (action === 'delete') await cloud.remove(ref.team, ref.computer)
             else await cloud.power(ref.team, ref.computer, 'stop')
@@ -154,12 +160,11 @@ export function RemoveEngineDialog({
               )
             }
           }
-          done.current = action
-          if (!onRemoved(engine)) {
-            throw new Error(
-              `iii Cloud ${action === 'delete' ? 'deleted' : 'stopped'} it, but it is still in the list. ${NOT_SAVED}`,
-            )
-          }
+          if (onRemoved(engine)) return
+          // Only the list is left: the next try leaves iii Cloud alone.
+          setDone(action)
+          setAction('none')
+          throw new Error(refused(action))
         })()
       }}
     />

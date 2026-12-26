@@ -304,10 +304,13 @@ export function newEngineId(): string {
 
 /** The id this tab is on: its own choice, else the browser's, else home. */
 export function activeEngineId(): string {
-  const id = read(tabStore(), TAB_ACTIVE_KEY) ?? read(store(), ACTIVE_KEY)
+  const own = read(tabStore(), TAB_ACTIVE_KEY)
+  const id = own ?? read(store(), ACTIVE_KEY)
   if (!id || id === HOME_ENGINE_ID) return HOME_ENGINE_ID
-  // A removed engine falls back to home rather than to a dead address.
-  return loadSavedEngines().some((e) => e.id === id) ? id : HOME_ENGINE_ID
+  // A removed engine falls back to home rather than to a dead address. One
+  // that is switched off keeps the tab that is on it and gets no new one.
+  const engine = loadSavedEngines().find((e) => e.id === id)
+  return engine && (own !== null || !engine.off) ? id : HOME_ENGINE_ID
 }
 
 /** The saved engine this tab is on; `undefined` on the home engine. */
@@ -334,10 +337,27 @@ export function connectedEngine(): SavedEngine | undefined {
  * land on the old engine, so the caller must not report a switch.
  */
 export function setActiveEngine(id: string): boolean {
-  const tab = write(tabStore(), TAB_ACTIVE_KEY, id)
+  if (!write(tabStore(), TAB_ACTIVE_KEY, id)) return false
   // New tabs following along is a nicety; this tab's choice is the switch.
   write(store(), ACTIVE_KEY, id)
-  return tab
+  return true
+}
+
+/**
+ * Remember what a switch is about to change. The function returned puts it
+ * back: this tab's engine, and the one new tabs open on, unless another tab
+ * has chosen since.
+ */
+export function rememberChoice(tabEngine: string): (chosen: string) => void {
+  const forNewTabs = read(store(), ACTIVE_KEY)
+  return (chosen) => {
+    write(tabStore(), TAB_ACTIVE_KEY, tabEngine)
+    // Empty when another tab switched the chosen one off or removed it.
+    const now = read(store(), ACTIVE_KEY)
+    if (now === null || now === chosen) {
+      write(store(), ACTIVE_KEY, forNewTabs)
+    }
+  }
 }
 
 /**
