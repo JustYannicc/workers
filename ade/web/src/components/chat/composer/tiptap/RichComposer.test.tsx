@@ -563,6 +563,29 @@ it('keeps the keyboard where the lock and the choice of a mode change places', a
   expect(document.activeElement).toBe(field())
 })
 
+it('gives the reason in a tooltip or in its popover, never in both', async () => {
+  const lockedReason = 'Not in the list.'
+  await render({ permissionModeLocked: lockedReason })
+  const lock = button('approval mode: Manual, locked')
+  const point = () =>
+    act(async () => {
+      for (const type of ['pointerenter', 'mouseenter'])
+        lock.dispatchEvent(new MouseEvent(type))
+      lock.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  const tooltip = () => document.querySelector('[data-slot="tooltip-content"]')
+  await point()
+  expect(tooltip()?.textContent).toContain(lockedReason)
+  await click('approval mode: Manual, locked')
+  await act(async () => {
+    lock.dispatchEvent(new MouseEvent('mouseleave'))
+  })
+  await point()
+  expect(document.body.textContent?.split(lockedReason)).toHaveLength(2)
+  expect(tooltip()).toBeNull()
+})
+
 it('shows the lock beside the mode, and keeps it when the word goes', async () => {
   await render({ permissionModeLocked: 'Not in the list.' })
   const lock = button('approval mode: Manual, locked')

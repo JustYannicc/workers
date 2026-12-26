@@ -1,5 +1,5 @@
 import { type IconProps, Lock } from '@iii-workers/icons'
-import type { ComponentType } from 'react'
+import { type ComponentType, useState } from 'react'
 import {
   Popover,
   PopoverContent,
@@ -37,6 +37,7 @@ export function LockedModelLabel({
   onOpen?: () => void
   className?: string
 }) {
+  const [open, setOpen] = useState(false)
   const trigger = (
     <PopoverTrigger
       data-locked-model=""
@@ -61,9 +62,16 @@ export function LockedModelLabel({
     </PopoverTrigger>
   )
   return (
-    <Popover onOpenChange={(open) => open && onOpen?.()}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) onOpen?.()
+      }}
+    >
       {Icon ? (
-        <Tooltip>
+        // Not both with the same words.
+        <Tooltip disabled={open}>
           <TooltipTrigger render={trigger} />
           <TooltipContent side="top">{hint}</TooltipContent>
         </Tooltip>

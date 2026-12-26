@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
-import { describe, expect, it, vi } from 'vitest'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type ApprovalSettings,
   type ApprovalSettingsRead,
@@ -36,6 +36,7 @@ vi.mock('@/lib/backend/approval-settings', async (orig) => ({
   setApprovalMode: vi.fn(),
 }))
 
+let mounted: Root | undefined
 async function mount() {
   let hook: ReturnType<typeof useApprovalSettings> | undefined
   function Probe() {
@@ -43,6 +44,7 @@ async function mount() {
     return null
   }
   const root = createRoot(document.createElement('div'))
+  mounted = root
   await act(async () => root.render(<Probe />))
   return () => hook as ReturnType<typeof useApprovalSettings>
 }
@@ -141,11 +143,11 @@ describe('a refused change of the mode', () => {
 
   it.each([
     ['made', 'TIMEOUT', 'auto', null],
-    ['not made', 'TIMEOUT', 'manual', 'no answer'],
+    ['not made so far', 'TIMEOUT', 'manual', 'auto'],
     ['made by a gate that is gone', 'invocation_stopped', 'auto', null],
   ] as const)(
     'a change without an answer that was %s',
-    async (_, code, held, error) => {
+    async (_, code, held, unsure) => {
       const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
       const get = await mount()
       vi.mocked(setApprovalMode).mockRejectedValueOnce({
@@ -166,11 +168,80 @@ describe('a refused change of the mode', () => {
         answer({ settings: { ...base, mode: held }, lockedReason: null }),
       )
       expect(get().settings.mode).toBe(held)
-      if (error) expect(get().modeError).toContain(error)
-      else expect(get().modeError).toBeNull()
+      expect(get().modeUnsure).toBe(unsure)
+      expect(get().modeError).toBeNull()
+      await act(async () => get().dismissModeError())
+      expect(get().modeUnsure).toBeNull()
       quiet.mockRestore()
     },
   )
+
+  describe('that may still be made', () => {
+    const noAnswer = { code: 'TIMEOUT', message: 'no answer' }
+    const reads = () => vi.mocked(getApprovalSettings).mock.calls.length
+    const later = (ms: number) =>
+      act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      vi.mocked(getApprovalSettings).mockClear()
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.mocked(console.error).mockRestore()
+    })
+    async function pickFull() {
+      const get = await mount()
+      vi.mocked(setApprovalMode).mockRejectedValueOnce(noAnswer)
+      await act(async () => void get().setMode('full'))
+      expect(get().settings.mode).toBe('manual')
+      expect(get().modeUnsure).toBe('full')
+      return get
+    }
+
+    it('shows the mode as soon as a slow gate has stored it', async () => {
+      const get = await pickFull()
+      await later(3_000)
+      expect(get().modeUnsure).toBe('full')
+      vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+        settings: { ...base, mode: 'full' },
+        lockedReason: null,
+      })
+      await later(7_000)
+      expect(get().settings.mode).toBe('full')
+      expect(get().modeUnsure).toBeNull()
+      expect(get().modeError).toBeNull()
+      const asked = reads()
+      await later(300_000)
+      expect(reads()).toBe(asked)
+    })
+
+    it('says that it was not made after five minutes', async () => {
+      const get = await pickFull()
+      await later(299_000)
+      expect(get().modeError).toBeNull()
+      await later(1_000)
+      expect(get().modeUnsure).toBeNull()
+      expect(get().modeError).toContain('no answer')
+      expect(get().settings.mode).toBe('manual')
+    })
+
+    it('stops asking once another mode is picked, or the chat is left', async () => {
+      const get = await pickFull()
+      vi.mocked(setApprovalMode).mockResolvedValueOnce(base)
+      await act(async () => get().setMode('manual'))
+      expect(get().modeUnsure).toBeNull()
+      const asked = reads()
+      await later(300_000)
+      expect(reads()).toBe(asked)
+
+      await pickFull()
+      const before = reads()
+      await act(async () => mounted?.unmount())
+      await later(300_000)
+      expect(reads()).toBe(before)
+    })
+  })
 
   it('says nothing of a refused change once a later one was made', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})

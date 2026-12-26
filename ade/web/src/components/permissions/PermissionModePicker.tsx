@@ -10,7 +10,7 @@ import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
 import { PERMISSION_MODE_ICONS } from './PermissionButton'
 
-const MODES: Array<{
+export const MODES: Array<{
   value: PermissionMode
   label: string
   description: string
