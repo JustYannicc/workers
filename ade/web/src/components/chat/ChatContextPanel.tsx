@@ -182,6 +182,7 @@ import {
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
+import { isWatchEvent } from '@/lib/watches'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
@@ -1270,7 +1271,7 @@ export function ChatContextPanel({
     sessionId: conversation.id,
     live: observerListing.live,
     active: active && connectionState === 'connected',
-    reread: `${observerEvents.length} ${conversation.status} ${focusTick}`,
+    reread: `${observerEvents.filter((event) => isWatchEvent(event.observer?.function_id)).length} ${conversation.status} ${focusTick}`,
   })
   const { pullRequestWatch: canWatch } = useKnownChatCapabilities()
   const stopWatching = async (pr: PullRequestRow, watch: ChatWatch) => {
@@ -2345,6 +2346,7 @@ export function ChatContextPanel({
                 <WatchRow
                   key={watch.key}
                   watch={watch}
+                  open={openObserverId === observer.id}
                   onOpen={() => setOpenObserverId(observer.id)}
                   onTurnOff={watches.turnOff}
                 />

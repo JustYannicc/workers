@@ -10,7 +10,10 @@ import { formatDateTime } from '@iii-dev/console-ui/format'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 
 export interface WatchTarget {
-  /** One per watch, whatever number of observers it has. */
+  /**
+   * One per watch, whatever number of observers it has. Without the
+   * namespace, which the record of a delivery does not say.
+   */
   key: string
   /** `<worker>::<thing>`: `watch-status` and `unwatch` hang off it. */
   prefix: string
@@ -27,10 +30,16 @@ export interface WatchState {
   stoppedBecause?: string
   snapshot: Record<string, unknown>
   lastError?: string
+  /** The last read failed, so this is what the worker said before. */
+  silent?: boolean
   expiresAt?: number
 }
 
 const EVENT = /^([^:]+::.+)::on-event$/
+
+/** Whether a watch can have raised this function's event. */
+export const isWatchEvent = (functionId: string | undefined) =>
+  functionId !== undefined && EVENT.test(functionId)
 
 const recordOf = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -57,7 +66,7 @@ export function watchTarget(observer: SessionObserverInfo): WatchTarget | null {
   if (!prefix || !watchId) return null
   const { namespace } = observer
   return {
-    key: [namespace ?? '', prefix, watchId].join('\0'),
+    key: [prefix, watchId].join('\0'),
     prefix,
     watchId,
     ...(namespace ? { namespace } : {}),
@@ -70,6 +79,7 @@ const ABOUT_THE_WATCH = new Set([
   'status',
   'stopped_because',
   'stop_on',
+  'via',
   'expires_at',
   'created_at',
   'updated_at',
@@ -117,37 +127,17 @@ export function parseWatch(value: unknown): WatchState | null {
 
 const words = (text: string) => text.replaceAll('_', ' ').toLowerCase()
 
-const PASSED = ['success', 'neutral', 'skipped']
-const FAILED = [
-  'failure',
-  'error',
-  'cancelled',
-  'timed_out',
-  'action_required',
-  'startup_failure',
-]
-
-/** The checks of the snapshot's head in words, when it carries any. */
-function checksInWords(snapshot: Record<string, unknown>): string | undefined {
-  const outcomes = Object.values(recordOf(snapshot.ci))
-    .map(recordOf)
-    .filter((check) => !snapshot.head_sha || check.sha === snapshot.head_sha)
-    // A commit status has its outcome in `status` and no `conclusion`.
-    .map((check) => textOf(check.conclusion) ?? textOf(check.status) ?? '')
-  if (outcomes.length === 0) return undefined
-  if (outcomes.some((outcome) => FAILED.includes(outcome)))
-    return 'a check failed'
-  return outcomes.every((outcome) => PASSED.includes(outcome))
-    ? 'checks passed'
-    : 'checks running'
-}
-
-/** How the thing stands at the last look. */
-function stateInWords(watch: WatchState): string | undefined {
-  if (watch.status === 'preparing') return 'starting'
-  if (watch.lastError) return 'the last look failed'
-  const state = textOf(watch.snapshot.state)
-  return checksInWords(watch.snapshot) ?? (state && words(state))
+/** How the thing stands at the last look, and what is wrong with looking. */
+function stateInWords(watch: WatchState): string[] {
+  const { silent, lastError } = watch
+  const starting = watch.status === 'preparing' && !lastError
+  const state = starting ? 'starting' : textOf(watch.snapshot.state)
+  // The error can be the worker's own and not this watch's, so it takes the
+  // place of nothing.
+  const trouble = silent
+    ? 'its state cannot be read now'
+    : lastError && 'its worker reports a problem'
+  return [state && words(state), trouble].filter((part) => !!part) as string[]
 }
 
 /** `until 18:43`, `until tomorrow`, `until Friday`, `until 3 Aug 2026`. */
@@ -181,12 +171,12 @@ function endInWords(watch: WatchState): string {
   const { status, snapshot } = watch
   const reason =
     watch.stoppedBecause ?? (status === 'completed' ? 'done' : status)
-  if (reason === 'done') {
+  const known = ENDED[reason]
+  if (reason === 'done' || !known) {
     if (snapshot.merged === true) return 'merged'
-    const state = textOf(snapshot.state)
-    if (state) return words(state)
   }
-  return ENDED[reason] ?? words(reason)
+  const state = reason === 'done' ? textOf(snapshot.state) : undefined
+  return state ? words(state) : (known ?? words(reason))
 }
 
 /** The watch as its row says it: what, and how it stands or why it ended. */
@@ -200,6 +190,6 @@ export function watchLine(
   const until = watch.expiresAt && untilInWords(watch.expiresAt, now)
   return {
     label: `Watching ${thing}`,
-    detail: [stateInWords(watch), until].filter(Boolean).join(' · '),
+    detail: [...stateInWords(watch), until].filter(Boolean).join(' · '),
   }
 }

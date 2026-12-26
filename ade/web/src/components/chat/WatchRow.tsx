@@ -9,16 +9,19 @@ import { cn } from '@/lib/utils'
 import { watchLine } from '@/lib/watches'
 
 /**
- * One watch in the Observers section: what is being watched, how it stands
- * and until when, with its switch; after it ended, why. The row opens the
- * details of its observer.
+ * One watch in the Observers section: what is being watched and how it stands
+ * (and until when, if the worker says so), with its switch; after it ended,
+ * why. The row opens the details of its observer.
  */
 export function WatchRow({
   watch,
+  open,
   onOpen,
   onTurnOff,
 }: {
   watch: ChatWatch
+  /** Its details are open. */
+  open: boolean
   onOpen: () => void
   onTurnOff: (watch: ChatWatch) => Promise<void>
 }) {
@@ -33,6 +36,7 @@ export function WatchRow({
     >
       <Pressable
         aria-label={`Show ${label}${detail ? `, ${detail}` : ''}`}
+        aria-current={open ? 'true' : undefined}
         title={detail ? `${label} · ${detail}` : label}
         className="flex min-w-0 flex-1 items-center self-stretch rounded-sm text-left"
         onClick={onOpen}
@@ -64,7 +68,7 @@ export function WatchRow({
         open={confirming}
         onOpenChange={setConfirming}
         title={`Stop watching ${watch.state.thing ?? 'this'}?`}
-        description="This chat is no longer told about it. To watch it again, ask in the chat."
+        description="This chat is no longer told about it. If the agent is waiting for it, it gets a message that its observer was removed. To watch it again, ask in the chat."
         confirmLabel="Stop watching"
         busyLabel="Stopping…"
         tone="danger"

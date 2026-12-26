@@ -21,6 +21,8 @@ import { ChatContextPanel } from './ChatContextPanel'
 
 /** The made-up worker `parcels` keeps the standard; each verb can fail. */
 let answers: Record<string, unknown>
+/** What a call is rejected with, as the SDK does it: an object of the wire. */
+let fails: Record<string, { code: string; message: string }>
 const ACTIVE = {
   watch_id: 'w1',
   parcel: 'P-77',
@@ -132,6 +134,7 @@ const confirm = () =>
 beforeEach(() => {
   window.localStorage.clear()
   resetFoldedGroups()
+  fails = {}
   answers = {
     'parcels::parcel::watch-status': ACTIVE,
     'parcels::parcel::unwatch': {
@@ -144,6 +147,7 @@ beforeEach(() => {
   mocks.observe.mockReset()
   mocks.call.mockReset()
   mocks.call.mockImplementation((id: string) => {
+    if (fails[id]) return Promise.reject(fails[id])
     const answer = answers[id]
     return answer === undefined || answer instanceof Error
       ? Promise.reject(answer ?? new Error(`no function ${id}`))
@@ -155,6 +159,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await act(async () => root.unmount())
   document.body.innerHTML = ''
 })
@@ -170,7 +175,7 @@ describe('a watch in the Observers section', () => {
       [
         'parcels::parcel::watch-status',
         { watch_id: 'w1' },
-        { namespace: 'home' },
+        { timeoutMs: 15_000, namespace: 'home' },
       ],
     ])
   })
@@ -196,6 +201,122 @@ describe('a watch in the Observers section', () => {
     })
     expect(watchRows()).toHaveLength(1)
     expect(observerRows()).toHaveLength(0)
+  })
+
+  it('is one row after a reload, when the records do not say the namespace', async () => {
+    await render({
+      observers: [observer('o2', { namespace: 'home' })],
+      observerEvents: [delivered('o1')],
+    })
+    expect(watchRows()).toHaveLength(1)
+    expect(observerRows()).toHaveLength(0)
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(1)
+  })
+
+  it('asks again once an observer says in which namespace the worker is', async () => {
+    mocks.call.mockImplementation((_id: string, _payload, options) =>
+      options.namespace === 'home'
+        ? Promise.resolve(ACTIVE)
+        : Promise.reject({ code: 'function_not_found', message: 'not here' }),
+    )
+    const observerEvents = [delivered('o1')]
+    await render({ observers: [], observerEvents })
+    expect(watchRows()).toHaveLength(0)
+    await render({
+      observers: [observer('o2', { namespace: 'home' })],
+      observerEvents,
+    })
+    expect(watchRows()).toHaveLength(1)
+    expect(observerRows()).toHaveLength(0)
+  })
+
+  it('reads once more after a read that failed, and not while it is out of sight', async () => {
+    const later: (() => void)[] = []
+    const wait = globalThis.setTimeout
+    const LATER = 20_000
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      run: () => void,
+      ms?: number,
+    ) => (ms === LATER ? later.push(run) : wait(run, ms))) as typeof setTimeout)
+    const cleared = vi.spyOn(globalThis, 'clearTimeout')
+    const show = (n: number, active = true) =>
+      render({
+        observers: [],
+        observerEvents: Array.from({ length: n }, (_, i) => delivered(`o${i}`)),
+        active,
+      })
+    await show(1)
+    fails['parcels::parcel::watch-status'] = { code: 'timeout', message: '' }
+    await show(2)
+    expect(watchRows()[0].textContent).toContain('cannot be read now')
+    expect(later).toHaveLength(1)
+    delete fails['parcels::parcel::watch-status']
+    later[0]()
+    await settle()
+    expect(watchRows()[0].textContent).toBe('Watching P-77out for delivery')
+
+    fails['parcels::parcel::watch-status'] = { code: 'timeout', message: '' }
+    await show(3)
+    expect(later).toHaveLength(2)
+    await show(3, false)
+    expect(cleared).toHaveBeenCalledWith(2)
+  })
+
+  it('keeps its row while the worker does not answer, and drops a watch the worker does not know', async () => {
+    const reread = (n: number) =>
+      render({
+        observers: [],
+        observerEvents: Array.from({ length: n }, (_, i) => delivered(`o${i}`)),
+      })
+    await reread(1)
+    // The SDK rejects with the wire's object, not with an Error.
+    fails['parcels::parcel::watch-status'] = {
+      code: 'function_not_found',
+      message: 'Function parcels::parcel::watch-status not found',
+    }
+    await reread(2)
+    expect(watchRows().map((row) => row.textContent)).toEqual([
+      'Watching P-77out for delivery · its state cannot be read now',
+    ])
+    fails['parcels::parcel::watch-status'] = {
+      code: 'invocation_failed',
+      message: 'watch not found',
+    }
+    await reread(3)
+    expect(watchRows()).toHaveLength(0)
+    expect(observerRows()).toHaveLength(3)
+  })
+
+  it('stands before what has ended, also with no observer for the moment', async () => {
+    mocks.call.mockImplementation((_id: string, { watch_id }) =>
+      Promise.resolve({
+        ...(watch_id === 'w4' ? ACTIVE : ENDED),
+        parcel: watch_id,
+      }),
+    )
+    const events = ['w1', 'w2', 'w3', 'w4'].map((watch_id) => {
+      const event = delivered(`o-${watch_id}`)
+      return {
+        ...event,
+        observer: { ...event.observer, args: { watch_id } },
+      } as SystemMessage
+    })
+    await render({ observers: [], observerEvents: events })
+    expect(watchRows()[0].textContent).toContain('Watching w4')
+  })
+
+  it('is not read again for the event of another observer', async () => {
+    await render()
+    const tick = delivered('o9')
+    await render({
+      observerEvents: [
+        {
+          ...tick,
+          observer: { ...tick.observer, function_id: 'cron::on-tick' },
+        } as SystemMessage,
+      ],
+    })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(1)
   })
 
   it('reads when it comes into sight and when the event arrives, and observes nothing itself', async () => {
@@ -245,6 +366,116 @@ describe('turning a watch off', () => {
     )
     expect(callsOf('harness::observers::dispose')).toHaveLength(0)
     expect(watchRows()[0].dataset.watchRow).toBe('live')
+  })
+
+  it('goes on when the watch ended and only the answer was lost', async () => {
+    await open()
+    answers['parcels::parcel::unwatch'] = new Error('timeout')
+    answers['parcels::parcel::watch-status'] = {
+      ...ACTIVE,
+      status: 'stopped',
+      stopped_because: 'unwatched',
+    }
+    await confirm()
+    expect(callsOf('harness::observers::dispose')).toHaveLength(1)
+    expect(watchRows()[0].dataset.watchRow).toBe('ended')
+  })
+
+  it('does not say it is still watching when nobody can tell', async () => {
+    await open()
+    answers['parcels::parcel::unwatch'] = new Error('timeout')
+    answers['parcels::parcel::watch-status'] = new Error('timeout')
+    await confirm()
+    expect(dialog()?.textContent).toContain(
+      'Could not confirm that it stopped: timeout',
+    )
+    expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+  })
+
+  it('removes every observer of the watch', async () => {
+    await render({ observers: [observer('o1'), observer('o2')] })
+    await click(watchRows()[0].querySelector('[role="switch"]'))
+    await confirm()
+    expect(callsOf('harness::observers::dispose')).toHaveLength(2)
+  })
+
+  it('believes the worker, not the words of the error, that it goes on', async () => {
+    await open()
+    fails['parcels::parcel::unwatch'] = {
+      code: 'invocation_failed',
+      message: 'webhook not found',
+    }
+    await confirm()
+    expect(dialog()?.textContent).toContain('Still watching')
+    expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+  })
+
+  it('removes nothing when the worker answers something else than an end', async () => {
+    for (const answer of [null, { ok: true }, ACTIVE]) {
+      answers['parcels::parcel::unwatch'] = answer
+      await open()
+      await confirm()
+      expect(dialog()?.textContent).toContain('Still watching')
+      expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+      await click(
+        dialog()?.querySelector(
+          '[data-slot="dialog-footer"] button:first-child',
+        ),
+      )
+    }
+  })
+
+  it('takes a watch for gone only when the worker says so about the watch', async () => {
+    await open()
+    fails['parcels::parcel::unwatch'] = {
+      code: 'invocation_failed',
+      message: 'webhook not found',
+    }
+    fails['parcels::parcel::watch-status'] = {
+      code: 'timeout',
+      message: 'no answer',
+    }
+    await confirm()
+    expect(dialog()?.textContent).toContain(
+      'Could not confirm that it stopped: webhook not found',
+    )
+    expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+  })
+
+  it('goes on when the worker has forgotten the watch', async () => {
+    await open()
+    fails['parcels::parcel::unwatch'] = {
+      code: 'invocation_failed',
+      message: 'watch not found',
+    }
+    fails['parcels::parcel::watch-status'] = fails['parcels::parcel::unwatch']
+    await confirm()
+    expect(callsOf('harness::observers::dispose')).toHaveLength(1)
+  })
+
+  it('keeps its place and its dialog until the observer is gone too', async () => {
+    mocks.call.mockImplementation((id: string, payload) =>
+      id === 'harness::observers::dispose'
+        ? Promise.reject({ code: 'timeout', message: 'no answer' })
+        : Promise.resolve({
+            ...ACTIVE,
+            parcel: payload.watch_id,
+            ...(id.endsWith('unwatch')
+              ? { status: 'stopped', stopped_because: 'unwatched' }
+              : {}),
+          }),
+    )
+    // Five are more than show at once.
+    await render({
+      observers: ['w1', 'w2', 'w3', 'w4', 'w5'].map((watch_id) =>
+        observer(`o-${watch_id}`, { args: { watch_id } }),
+      ),
+    })
+    await click(watchRows()[0].querySelector('[role="switch"]'))
+    await confirm()
+    expect(dialog()?.textContent).toContain(
+      'The watch is off, but its observer is still listed',
+    )
   })
 
   it('says the watch is off when only the observer stayed, and retries that alone', async () => {

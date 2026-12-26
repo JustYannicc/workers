@@ -16,7 +16,7 @@ const observer = (
 describe('which watch an observer belongs to', () => {
   it('reads the watch id from the args or from a filter that pins it', () => {
     const target = {
-      key: '\0parcels::parcel\0w1',
+      key: 'parcels::parcel\0w1',
       prefix: 'parcels::parcel',
       watchId: 'w1',
     }
@@ -34,7 +34,7 @@ describe('which watch an observer belongs to', () => {
   it('keeps the namespace the worker is hosted in', () => {
     expect(
       watchTarget(observer({ namespace: 'home', args: { watch_id: 'w1' } })),
-    ).toMatchObject({ namespace: 'home', key: 'home\0parcels::parcel\0w1' })
+    ).toMatchObject({ namespace: 'home', key: 'parcels::parcel\0w1' })
   })
 
   it('leaves every other observer alone', () => {
@@ -66,7 +66,9 @@ describe('what the watch follows', () => {
     expect(watchThing({ url: 'https://www.example.com/prices/' })).toBe(
       'example.com/prices',
     )
-    expect(watchThing({ status: 'active', parcel: 'P-77' })).toBe('P-77')
+    expect(
+      watchThing({ status: 'active', via: 'polling', parcel: 'P-77' }),
+    ).toBe('P-77')
   })
 
   it('has no name to show when the worker gives none', () => {
@@ -94,37 +96,41 @@ describe('the line a person reads', () => {
     })
   })
 
-  it('reads the checks of a snapshot, only those of its head', () => {
-    const checks = (...rows: [string, string, string | null][]) =>
+  it('concludes nothing from the checks of a snapshot', () => {
+    const check = (conclusion: string) => ({
+      name: 'test',
+      sha: 'new',
+      status: 'completed',
+      conclusion,
+    })
+    expect(
       line({
         status: 'active',
         snapshot: {
           state: 'open',
           head_sha: 'new',
-          ci: Object.fromEntries(
-            rows.map(([sha, status, conclusion], i) => [
-              `c${i}`,
-              { sha, status, conclusion },
-            ]),
-          ),
+          // The same check, run again.
+          ci: {
+            'check_run:1': check('failure'),
+            'check_run:2': check('success'),
+          },
         },
-      })?.detail
-    expect(checks(['new', 'in_progress', null])).toBe('checks running')
-    expect(
-      checks(['new', 'completed', 'failure'], ['new', 'in_progress', null]),
-    ).toBe('a check failed')
-    expect(checks(['new', 'completed', 'success'])).toBe('checks passed')
-    expect(checks(['old', 'completed', 'failure'])).toBe('open')
+      })?.detail,
+    ).toBe('open')
   })
 
-  it('says when a look failed instead of an old state', () => {
+  it('says a problem of the worker beside the state, not in its place', () => {
+    const trouble = {
+      snapshot: { state: 'open' },
+      health: { last_error: 'outbox publication failed' },
+    }
+    const detail = 'open · its worker reports a problem'
+    expect(line({ status: 'active', ...trouble })?.detail).toBe(detail)
+    // A watch that ran for days can answer this while its worker recovers.
+    expect(line({ status: 'preparing', ...trouble })?.detail).toBe(detail)
     expect(
-      line({
-        status: 'active',
-        snapshot: { state: 'out_for_delivery' },
-        health: { last_error: '503' },
-      })?.detail,
-    ).toBe('the last look failed')
+      line({ status: 'preparing', snapshot: { state: 'open' } })?.detail,
+    ).toBe('starting')
   })
 
   it.each([
@@ -148,6 +154,16 @@ describe('the line a person reads', () => {
         snapshot: { state: 'closed', merged: true },
       })?.detail,
     ).toBe('Ended: merged')
+    expect(
+      line({ status: 'cleanup_pending', snapshot: { merged: true } })?.detail,
+    ).toBe('Ended: merged')
+    expect(
+      line({
+        status: 'stopped',
+        stopped_because: 'unwatched',
+        snapshot: { merged: true },
+      })?.detail,
+    ).toBe('Ended: it was turned off')
   })
 
   it('shows a state of the worker’s own in its words', () => {
