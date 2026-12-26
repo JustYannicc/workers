@@ -292,15 +292,13 @@ describe('NewChatDialog', () => {
       // a key that is still held down.
       const enter = (repeat: boolean) =>
         act(async () =>
-          document.body
-            .querySelector('textarea')
-            ?.dispatchEvent(
-              new KeyboardEvent('keydown', {
-                key: 'Enter',
-                bubbles: true,
-                repeat,
-              }),
-            ),
+          document.body.querySelector('textarea')?.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Enter',
+              bubbles: true,
+              repeat,
+            }),
+          ),
         )
       await enter(true)
       expect(onCreate).not.toHaveBeenCalled()
