@@ -329,6 +329,13 @@ fn one_that_shares_its_group_with_what_must_stay_cant_be_stopped() {
         made.listens(pid, "127.0.0.1", 5173);
         assert_eq!(why(&made), WITH_AGENT, "{pid} under {ppid}");
     }
+    // Beside it: a script that starts both has one group for them.
+    let mut made = Made::new();
+    made.runs(200, 1, 200, "sh", Some(started_from("chat")));
+    made.runs(300, 200, 200, "node", Some(started_from("chat")));
+    made.runs(301, 200, 200, "claude", Some(started_from("chat")));
+    made.listens(300, "127.0.0.1", 5173);
+    assert_eq!(why(&made), WITH_AGENT);
     // A terminal's program: this worker's, and anybody's.
     let mut made = with(80);
     made.runs(80, WORKER, 80, "zsh", None);

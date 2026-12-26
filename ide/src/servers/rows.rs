@@ -467,10 +467,13 @@ impl<'a> Look<'a> {
         }) {
             return Some(WITH_AGENT);
         }
-        // One started by hand, above the server or leading its group. One below
-        // it is something the server uses itself.
-        let mut above = lineage.iter().filter(|pid| members.contains(pid));
-        if above.any(|pid| self.is_agent(*pid)) || self.is_agent(group) {
+        // One started by hand: a script's `vite & claude` are one group. One
+        // below the server is something the server uses itself.
+        let is_below_it = |pid: u32| {
+            let above = self.table.lineage(pid);
+            above.iter().skip(1).any(|it| Some(it) == lineage.first())
+        };
+        if any(&|pid| self.is_agent(pid) && !is_below_it(pid)) {
             return Some(WITH_AGENT);
         }
         if any(&|pid| {

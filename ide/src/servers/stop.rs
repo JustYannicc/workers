@@ -162,6 +162,10 @@ async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
         None => false,
     };
     if !by_its_job {
+        // Asking its job took a moment.
+        if !members(group).await.iter().any(|it| first.contains(it)) {
+            return Ok(StopState::Stopped);
+        }
         signal(group, Signal::End)?;
     }
     if have_ended(group, &first, LOOKS).await {
