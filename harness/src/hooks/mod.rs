@@ -182,7 +182,7 @@ pub struct ModelRef {
 }
 
 impl ModelRef {
-    fn of(options: &crate::types::turn::TurnOptions) -> Self {
+    pub(crate) fn of(options: &crate::types::turn::TurnOptions) -> Self {
         // A caller may name both in the model (`provider::model`), with or
         // without the provider beside it.
         let (model, provider) = crate::agents::split_catalog_key(&options.model);

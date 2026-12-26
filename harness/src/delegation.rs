@@ -445,6 +445,7 @@ pub(crate) async fn spawn(
         turn_id,
         reused,
         report: added.report(),
+        model_kept: None,
     })
 }
 

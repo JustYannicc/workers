@@ -315,9 +315,17 @@ pub struct SendResponse {
     /// True when `idempotency_key` matched an earlier send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplicated: Option<bool>,
-    /// What `options.reasoning` resolved to; absent when the send named none.
+    /// What `options.reasoning` resolved to; absent when the send named none,
+    /// and beside `model_kept`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ResolvedReasoning>,
+    /// The model the new turn runs on, set only when it isn't the one this
+    /// send would have run on: the conversation moved on meanwhile, and
+    /// `harness::hook::on-pre-model-switch` had not judged this switch. The
+    /// turn before gives the reasoning too. Name the model again with the next
+    /// send to ask. A `deduplicated` answer doesn't repeat it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_kept: Option<crate::hooks::ModelRef>,
     /// Set when the message was the `/compact` command: nothing was appended
     /// and no turn ran. The compaction runs in the background; its start and
     /// outcome reach every client through the transcript and
@@ -344,9 +352,27 @@ pub struct StartOutcome {
     pub deduplicated: bool,
     /// What `options.reasoning` resolved to, when the send named a preset.
     pub reasoning: Option<ResolvedReasoning>,
+    /// See [`SendResponse::model_kept`].
+    pub model_kept: Option<crate::hooks::ModelRef>,
 }
 
 impl StartOutcome {
+    /// The new turn runs on `kept`, not on the model of the send.
+    fn keeping(self, kept: Option<crate::hooks::ModelRef>) -> Self {
+        if let Some(model) = &kept {
+            tracing::warn!(
+                session_id = %self.session_id,
+                turn_id = %self.turn_id,
+                ?model,
+                "the conversation moved on before its pre_model_switch hook judged this switch; it keeps its model"
+            );
+        }
+        Self {
+            model_kept: kept,
+            ..self
+        }
+    }
+
     /// The answer to a send that was already taken in.
     fn deduplicated(first: &IdemRecord) -> Self {
         Self {
@@ -356,6 +382,7 @@ impl StartOutcome {
             queued: false,
             deduplicated: true,
             reasoning: None,
+            model_kept: None,
         }
     }
 }
@@ -605,6 +632,7 @@ async fn handle_with_delivery_lock(
         queued: out.queued.then_some(true),
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
+        model_kept: out.model_kept,
         compaction: None,
     })
 }
@@ -671,6 +699,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            model_kept: None,
             compaction: None,
         });
     }
@@ -718,6 +747,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            model_kept: None,
             compaction: None,
         });
     }
@@ -786,6 +816,7 @@ async fn start_compaction(
         queued: None,
         deduplicated: None,
         reasoning: None,
+        model_kept: None,
         compaction: Some(CompactionStarted {
             compaction_id,
             entry_id,
@@ -1371,7 +1402,8 @@ async fn start_with_delivery_lock(
     }
 
     Ok(StartOutcome {
-        reasoning: resolved_reasoning,
+        // What was resolved is about the model that was not taken.
+        reasoning: resolved_reasoning.filter(|_| outcome.model_kept.is_none()),
         ..outcome
     })
 }
@@ -1861,6 +1893,7 @@ async fn try_enqueue(
             queued: true,
             deduplicated: false,
             reasoning: None,
+            model_kept: None,
         };
         return Ok(Some((outcome, entry_id)));
     }
@@ -1873,6 +1906,7 @@ async fn try_enqueue(
         queued: true,
         deduplicated: false,
         reasoning: None,
+        model_kept: None,
     };
     let outcome = match recheck {
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
@@ -3158,12 +3192,13 @@ async fn seed_or_merge(
                         queued: false,
                         deduplicated: false,
                         reasoning: None,
+                        model_kept: None,
                     })
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
-                    rebase_seed_options(&mut options, Some(previous), d)?;
-                    seed_new(
+                    let kept = rebase_seed_options(&mut options, Some(previous), d)?;
+                    let started = seed_new(
                         deps,
                         cfg,
                         session_id,
@@ -3172,13 +3207,14 @@ async fn seed_or_merge(
                         Opening::of(session_id, d, queued),
                         d.lineage,
                     )
-                    .await
+                    .await?;
+                    Ok(started.keeping(kept))
                 }
             }
         }
         previous => {
-            rebase_seed_options(&mut options, previous.as_ref(), d)?;
-            seed_new(
+            let kept = rebase_seed_options(&mut options, previous.as_ref(), d)?;
+            let started = seed_new(
                 deps,
                 cfg,
                 session_id,
@@ -3187,7 +3223,8 @@ async fn seed_or_merge(
                 Opening::of(session_id, d, queued),
                 d.lineage,
             )
-            .await
+            .await?;
+            Ok(started.keeping(kept))
         }
     }
 }
@@ -3195,12 +3232,13 @@ async fn seed_or_merge(
 /// A seed takes what the record it seeds over holds now, not what the send
 /// read at its start: the skill state and, for a send that inherited it, the
 /// prompt identity, which that turn may have extended in between. So does a
-/// model the `pre_model_switch` hook was not asked about.
+/// model the `pre_model_switch` hook was not asked about, which is returned.
 fn rebase_seed_options(
     options: &mut TurnOptions,
     previous: Option<&TurnRecord>,
     d: &Delivery<'_>,
-) -> Result<(), HarnessError> {
+) -> Result<Option<crate::hooks::ModelRef>, HarnessError> {
+    let mut kept = None;
     // Only while that record runs as the agent the send inherited: the
     // send's function ceiling was clamped to that agent at its start.
     if d.inherits_prompt
@@ -3215,11 +3253,12 @@ fn rebase_seed_options(
         options.model = previous.options.model.clone();
         options.provider = previous.options.provider.clone();
         inherit_prior_reasoning(options, &previous.options);
+        kept = Some(crate::hooks::ModelRef::of(options));
     }
     if !d.skills_explicit {
         rebase_terminal_skill_options(options, previous, false)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn rebase_terminal_skill_options(
@@ -3476,6 +3515,7 @@ pub(crate) async fn seed_new(
         queued: false,
         deduplicated: false,
         reasoning: None,
+        model_kept: None,
     })
 }
 

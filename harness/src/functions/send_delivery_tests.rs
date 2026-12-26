@@ -1207,14 +1207,23 @@ async fn a_switch_the_hook_did_not_see_does_not_happen() {
         let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
         data.state.get_mut(&key).unwrap()["status"] = json!("completed");
     };
-    stack.data.lock().unwrap().meanwhile = Some(("session::ensure", Box::new(ends)));
-    let req = json!({"session_id": "s", "message": "go on", "model": "another-model"});
-    handle(&stack.deps, serde_json::from_value(req).unwrap())
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.meanwhile = Some(("session::ensure", Box::new(ends)));
+        data.model = json!({"id": "another-model", "provider": "p",
+            "context_window": 1_000_000, "max_output_tokens": 1_000});
+    }
+    let req = json!({"session_id": "s", "message": "go on", "model": "another-model",
+        "options": {"reasoning": "lowest"}});
+    let out = handle(&stack.deps, serde_json::from_value(req).unwrap())
         .await
         .unwrap();
     let after = turn().await;
     assert_ne!(after.turn_id, before.turn_id, "the send started a turn");
     assert_eq!(after.options.model, before.options.model);
+    let kept = out.model_kept.expect("the answer says so");
+    assert_eq!(kept.model, before.options.model);
+    assert!(out.reasoning.is_none(), "it was for the other model");
 }
 
 /// A send with no options into a session whose turn failed on a transient

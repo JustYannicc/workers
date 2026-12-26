@@ -714,6 +714,7 @@ pub(crate) async fn inject(
         queued,
         deduplicated,
         reasoning: None,
+        model_kept: None,
     };
     // Not the transcript: an entry appended before a failed launch never ran.
     if let Some(id) = entry_id
@@ -945,6 +946,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         queued: None,
         deduplicated: None,
         reasoning: None,
+        model_kept: None,
         compaction: None,
     }
 }

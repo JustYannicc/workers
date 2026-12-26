@@ -37,6 +37,8 @@ pub struct ChildIds {
     /// were retained (in-turn reuse is confined to a child the caller spawned).
     pub reused: bool,
     pub report: Report,
+    /// See [`send::SendResponse::model_kept`].
+    pub model_kept: Option<crate::hooks::ModelRef>,
 }
 
 /// Guarded spawn from a live turn (the dispatch path AND the approval-release
@@ -181,6 +183,14 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
+    let kept = child.model_kept.as_ref().map(|kept| {
+        format!(
+            "\nmodel_kept: the session moved on meanwhile and runs on {}, not on the model this \
+             spawn would have used.",
+            json!(kept)
+        )
+    });
+    let kept = kept.unwrap_or_default();
     let wait = match child.report {
         Report::On(Mode::All) => {
             "\nWhen it ends, its final reply notifies you as `[notification] child <name> finished: …` \
@@ -208,15 +218,19 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
              child health; its transcript is partial while status is running."
         }
     };
+    let mut details = json!({
+        "child_session_id": child.session_id,
+        "child_turn_id": child.turn_id,
+        "reused": child.reused,
+        "report": child.report.as_str(),
+    });
+    if let Some(kept) = &child.model_kept {
+        details["model_kept"] = json!(kept);
+    }
     ResultData {
-        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
+        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{kept}{wait}"))],
         is_error: false,
-        details: json!({
-            "child_session_id": child.session_id,
-            "child_turn_id": child.turn_id,
-            "reused": child.reused,
-            "report": child.report.as_str(),
-        }),
+        details,
     }
 }
 
@@ -1289,6 +1303,7 @@ async fn seed_child(
         turn_id: outcome.turn_id,
         reused,
         report,
+        model_kept: outcome.model_kept,
     })
 }
 
@@ -2784,7 +2799,27 @@ mod tests {
             turn_id: "t_child".into(),
             reused,
             report,
+            model_kept: None,
         }
+    }
+
+    #[test]
+    fn a_spawn_says_which_model_the_session_kept() {
+        let mut child = ids(true, Report::Off);
+        child.model_kept = Some(crate::hooks::ModelRef {
+            model: "m".into(),
+            provider: Some("p".into()),
+        });
+        let result = spawned_result(&child);
+        assert_eq!(
+            result.details["model_kept"],
+            json!({ "model": "m", "provider": "p" })
+        );
+        let text = ContentBlock::join_text(&result.content);
+        assert!(
+            text.contains(r#"runs on {"model":"m","provider":"p"}"#),
+            "{text}"
+        );
     }
 
     #[test]
