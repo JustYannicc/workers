@@ -49,7 +49,7 @@
                 "type": "null"
               }
             ],
-            "description": "As github::linked-items::read answers them."
+            "description": "As github::linked-items::read counts them. Not there when it has none, and also when the login may not see them: only that function tells which."
           },
           "head": {
             "description": "Its newest commit. The name of a branch can be used again, and in another clone it can be another branch: with this one's commit it is the same.",

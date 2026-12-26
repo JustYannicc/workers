@@ -50,7 +50,8 @@ pub struct FoundItem {
     /// the same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// As github::linked-items::read answers them.
+    /// As github::linked-items::read counts them. Not there when it has none, and
+    /// also when the login may not see them: only that function tells which.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<LinkedChecks>,
     /// As github::linked-items::read answers it.

@@ -165,6 +165,8 @@ fn chain(node: &Value, others: &Value) -> Stack {
     }))
 }
 
+const NOT_KNOWN: &str = "the stacks of linked pull requests are not known";
+
 /// Whether the log didn't say this of this host within the last hour: a chat's
 /// items are read after each of its turns.
 fn is_news(host: &str, code: &str) -> bool {
@@ -211,12 +213,14 @@ pub(super) async fn stacks(cfg: &Config, host: &str, items: &[&Value]) -> Vec<St
             Err(Error::Remote { code, message, .. }) => Some((code, message)),
             Err(other) => Some(("failed".to_string(), other.to_string())),
         };
-        if let Some((code, message)) = why
-            && is_news(host, &code)
-        {
+        if let Some((code, message)) = why {
             let repositories: Vec<_> = repos.iter().map(|(repo, _)| *repo).collect();
-            let message = cut(&message, 300);
-            tracing::warn!(%host, ?repositories, %code, %message, "the stacks of linked pull requests are not known");
+            let said = cut(&message, 300);
+            if is_news(host, &code) {
+                tracing::warn!(%host, ?repositories, %code, %said, "{NOT_KNOWN}");
+            } else {
+                tracing::debug!(%host, ?repositories, %code, %said, "{NOT_KNOWN}");
+            }
         }
     }
     let of = |node: &Value| {
