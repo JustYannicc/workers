@@ -52,6 +52,12 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'A vertical Scroll with pull to refresh under a horizontal one of chips.',
   },
   {
+    id: 'scroll-snap',
+    title: 'Stops at a child',
+    component: 'Scroll',
+    description: 'Catalogue 6: a drag comes to rest at a card, which onSelect says and at goes to.',
+  },
+  {
     id: 'spacer',
     title: 'Spacer',
     component: 'Spacer',
@@ -130,6 +136,14 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'A data-URI PNG, covered, contained and as rounded thumbnails.',
   },
   {
+    id: 'image-file',
+    title: 'A file of the worker',
+    component: 'Image',
+    description:
+      'Catalogue 6: a screenshot the app fetches itself, a part of it, a pointer where it was pressed, and zoom.',
+    height: 520,
+  },
+  {
     id: 'status-panel',
     title: 'StatusPanel',
     component: 'StatusPanel',
@@ -141,6 +155,71 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'Markdown',
     description: 'Headings, lists, a table and code; links come back to the app through onLink.',
     height: 560,
+  },
+  {
+    id: 'markdown-images',
+    title: 'Pictures in the text',
+    component: 'Markdown',
+    description: 'Catalogue 6: the pictures it is given, by their address in the text, each a button.',
+    height: 560,
+  },
+
+  // ── Media ─────────────────────────────────────────────────────────────────
+  {
+    id: 'video',
+    title: 'Video',
+    component: 'Video',
+    description: 'A recording of the worker with marks on its bar, and rows that go to them.',
+    height: 560,
+  },
+  {
+    id: 'html-view',
+    title: 'HtmlView',
+    component: 'HtmlView',
+    description: 'A published page with a slider of its own, in a sealed box; its link asks before it opens.',
+  },
+  {
+    id: 'html-view-page',
+    title: 'At a width of its own',
+    component: 'HtmlView',
+    description: 'Catalogue 7: a page laid out as a phone, a tablet or a computer, with handles that change its width.',
+    height: 560,
+  },
+
+  // ── The canvas (catalogue 7) ──────────────────────────────────────────────
+  {
+    id: 'canvas',
+    title: 'Canvas',
+    component: 'Canvas',
+    description:
+      'Four screens, one being drawn and one to come, with notes, a bar by the selected one and steps of zoom.',
+    height: 560,
+  },
+  {
+    id: 'canvas-playing',
+    title: 'A board that plays',
+    component: 'Canvas',
+    description: "A board's live page in its place, whose links go to the other boards.",
+    height: 560,
+  },
+  {
+    id: 'compare',
+    title: 'Compare',
+    component: 'Compare',
+    description: 'A screen before and after a round, in the three modes, and on the two pages of a foldable.',
+    height: 620,
+  },
+  {
+    id: 'blocks',
+    title: 'Blocks',
+    component: 'Blocks',
+    description: 'What is drawn and what is to come, as a line and as tiles, and more than fit.',
+  },
+  {
+    id: 'pin',
+    title: 'Pin',
+    component: 'Pin',
+    description: 'The numbers of four notes, in their four states, beside their words.',
   },
 
   // ── Inputs ────────────────────────────────────────────────────────────────
@@ -157,6 +236,12 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'Button',
     description: 'All six kinds, regular, with an icon, small and disabled.',
     height: 620,
+  },
+  {
+    id: 'button-hold',
+    title: 'Held',
+    component: 'Button',
+    description: 'Catalogue 6: a button that works while it is held, and cancels when the finger slides away.',
   },
   {
     id: 'icon-button',
@@ -313,6 +398,14 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 560,
   },
   {
+    id: 'chart-ahead',
+    title: 'What is still to come',
+    component: 'Chart',
+    description:
+      'Catalogue 6: bars planned, hollow after the line of now; a voice whose bars turn solid as they are said.',
+    height: 560,
+  },
+  {
     id: 'gauge',
     title: 'Gauge',
     component: 'Gauge',
@@ -343,6 +436,12 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'Waveform',
     description: 'A recording that plays and seeks, with a marker, and waveforms in hues.',
   },
+  {
+    id: 'waveform-mic',
+    title: 'The microphone',
+    component: 'Waveform',
+    description: 'Catalogue 6: hold to talk; the app draws the sound and sends it to the worker.',
+  },
 
   // ── Time and data (catalogue 5) ───────────────────────────────────────────
   {
@@ -370,6 +469,13 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'DataGrid',
     description: 'Orders sorted by a title and filtered by a column summary, with an empty state.',
     height: 560,
+  },
+  {
+    id: 'data-grid-checked',
+    title: 'Rows marked',
+    component: 'DataGrid',
+    description: 'Catalogue 6: a box per row, and a button for all those marked, also the ones a filter hides.',
+    height: 520,
   },
   {
     id: 'countdown',
@@ -413,6 +519,12 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 520,
   },
   {
+    id: 'diff-words',
+    title: 'Word by word',
+    component: 'Diff',
+    description: 'Catalogue 6: a text somebody corrected, in two sizes, and the fields of an object.',
+  },
+  {
     id: 'treemap',
     title: 'Treemap',
     component: 'Treemap',
@@ -435,6 +547,12 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 520,
   },
   {
+    id: 'page-shortcuts',
+    title: 'Keys',
+    component: 'Page',
+    description: 'Catalogue 6: j and k to move, Cmd or Ctrl with Enter to approve, and the same without a keyboard.',
+  },
+  {
     id: 'list-detail',
     title: 'ListDetail',
     component: 'ListDetail',
@@ -454,6 +572,13 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'RemoteScreen',
     description: "A worker's live browser screen and its wire (the web preview shows a placeholder).",
     height: 480,
+  },
+  {
+    id: 'remote-screen-zoom',
+    title: 'Enlarged',
+    component: 'RemoteScreen',
+    description: 'Catalogue 6: a computer on a phone: enlarge it, go to where the agent pressed, see its pointer.',
+    height: 520,
   },
 
   // ── Home widgets (catalogue 4) ────────────────────────────────────────────
@@ -519,6 +644,18 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 520,
   },
   {
+    id: 'api-chat',
+    title: 'iii.chat',
+    topic: 'api',
+    description: 'Catalogue 6: the Chat opened with a text to send, or at a conversation.',
+  },
+  {
+    id: 'api-mic',
+    title: 'iii.mic',
+    topic: 'api',
+    description: 'Catalogue 6: a note recorded at once, and sent when the worker says where.',
+  },
+  {
     id: 'api-storage',
     title: 'iii.storage',
     topic: 'api',
@@ -536,6 +673,12 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'Clipboard and URLs',
     topic: 'api',
     description: 'Copy text, open https and mailto URLs, and a scheme the SDK refuses.',
+  },
+  {
+    id: 'api-files',
+    title: 'Files of the worker',
+    topic: 'api',
+    description: 'Catalogue 7: a file the worker has, copied, shared and saved without passing through the script.',
   },
 ]
 

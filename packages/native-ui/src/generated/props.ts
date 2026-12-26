@@ -3,20 +3,36 @@
 import type { JSX } from 'solid-js'
 import type {
   Binding,
+  Block,
+  Board,
+  CanvasCursor,
+  CanvasInset,
+  CanvasLabel,
+  CanvasPin,
+  CanvasPlaying,
+  CanvasView,
   ChartLive,
   ChartSeries,
   ChartThreshold,
   ChartTones,
+  ComparePin,
   DialMark,
   FlowLink,
   FlowNode,
   GridSort,
   HeatCell,
+  HostFile,
   IconName,
   JsonValue,
   LineMarks,
+  MarkdownImages,
   NodeRef,
   Padding,
+  PageResize,
+  PageShortcut,
+  PageSize,
+  PicturePoint,
+  PictureRegion,
   Prop,
   SentencePart,
   StepItem,
@@ -26,23 +42,29 @@ import type {
   ValueHint,
   ValuePath,
   ValueProp,
+  VideoMark,
 } from '../types'
 import type {
   AvatarShape,
   Axis,
   BadgeVariant,
   BarStack,
+  BlocksSize,
   BoxAlign,
   ButtonKind,
+  CanvasMode,
   ChartKind,
   ChipTone,
+  CompareMode,
   CountdownKind,
   CrossAlign,
   Curve,
   DiffKind,
   DotTone,
   GaugeKind,
+  HoldPhase,
   Hue,
+  ImageAnchor,
   ImageFit,
   ImeAction,
   KeyboardType,
@@ -50,13 +72,16 @@ import type {
   MainArrange,
   Overflow,
   PickerKind,
+  PinState,
   RemoteMode,
+  SnapAlign,
   StatChart,
   StatusVariant,
   TextAlign,
   TextRole,
   TimeStyle,
   Tone,
+  WaveSource,
 } from './catalog'
 
 /** The props every component takes. */
@@ -83,6 +108,7 @@ export interface CommonProps {
 /** Column (1). */
 export interface ColumnProps extends CommonProps {
   gap?: Prop<number>
+  /** stretch: its block children fill its width. A Column that stretches, as it does unless told otherwise, and has no width of its own (width, or a weight in a Row) takes all the width there is on a phone, in a Row too, where it leaves none to what comes after it: give it one, or another align. */
   align?: Prop<CrossAlign>
   /** Where the children sit along the Column: over its whole height, a filled one's too (height -1, a weight, a stretch). */
   justify?: Prop<MainArrange>
@@ -92,6 +118,7 @@ export interface ColumnProps extends CommonProps {
 /** Row (2). Two texts side by side: put a weight on the one that may give way; the host sets no rule of its own. */
 export interface RowProps extends CommonProps {
   gap?: Prop<number>
+  /** stretch: its block children fill its height. A Row that stretches and has no height of its own (height, a weight in a Column, or a Row around it that stretches) takes all the height there is on a phone, and leaves none to what comes after it: give it one, or leave align out. On a desktop it is as tall as its tallest child. In a vertical scroller there is no height to take: on a phone each child keeps its own there. */
   align?: Prop<CrossAlign>
   /** Where the children sit along the Row: over its whole width, a filled one's too (width -1, a weight, a stretch). */
   justify?: Prop<MainArrange>
@@ -110,7 +137,12 @@ export interface ScrollProps extends CommonProps {
   gap?: Prop<number>
   axis?: Prop<Axis>
   refreshing?: Prop<boolean>
+  /** Catalogue 6: where a drag or a fling comes to rest. none: anywhere. start: with a child's start edge at the Scroll's own (after its padding). center: with a child's middle at the Scroll's middle. The last children, which can't reach it, rest at the end of the content. A fling may pass several. On a computer, with the pointer over a horizontal Scroll that snaps, a round 32 dp button at each side that has more goes back or on to the nearest child that rests somewhere else. Ignored in a widget and in a Scroll inside another on the same axis (a plain stack there). */
+  snap?: Prop<SnapAlign>
+  /** Catalogue 6, with snap: the child to be at, from 0. The first one of a new node is there at once. A new value moves there in 250 ms (at once with reduced motion); while a finger is down it waits for it to let go. The same value again, null, or the child the last select said moves nothing, so the person's own drag stays until the script asks for another. An at that moved it forgets the last select: after select 1 and at 3, at 1 moves back to 1. Past the last = the last. */
+  at?: Prop<number>
   onRefresh?: (item?: any) => void
+  onSelect?: (index: number) => void
   children?: JSX.Element
 }
 
@@ -140,6 +172,8 @@ export interface TextProps extends CommonProps {
   align?: Prop<TextAlign>
   selectable?: Prop<boolean>
   overflow?: Prop<Overflow>
+  /** Catalogue 6: the size of the letters, for a figure larger than the largest role: 16 to 120 (clamped), in the unit a role's size has, so it grows with the person's text size; null = the role's. The role gives the face and the weight. From 32 up a line is 1.1 times as tall and letters 0.02 em closer; under 32 the role's own line to size and its letters. It wraps, cuts and takes maxLines as any Text, and never shrinks to fit. */
+  size?: Prop<number>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
@@ -200,10 +234,25 @@ export interface EmptyStateProps extends CommonProps {
 
 /** Image (17). */
 export interface ImageProps extends CommonProps {
-  /** A data URI (data:image/png|jpeg|webp;base64,...), at most limits.maxImageBytes decoded. Nothing else: no URLs. */
+  /** A data URI (data:image/png|jpeg|webp;base64,...), at most limits.maxImageBytes decoded. Nothing else: no URLs. A larger one, or one the script has no other use for: file (catalogue 6). */
   src?: Prop<string>
   fit?: Prop<ImageFit>
   radius?: Prop<number>
+  /** Catalogue 6: a picture the worker has, fetched by the host (media.file): PNG, JPEG, WebP or GIF (its first frame), at most limits.maxPictureBytes and 8,192 px a side, decoded no larger than what is on screen needs. With src too, src is drawn until the file is there (a small one first, then the sharp one). While it loads with no src: a faint still box, only for an Image that never had a picture. When file changes, the picture it has stays until the new one is there (a src that came with it is drawn meanwhile); if the new one fails, the old one goes and the failure shows. So when it is to show something else's picture (another order's), draw a new Image (<Show keyed>): the old one would stand for it meanwhile. */
+  file?: Prop<HostFile>
+  /** Catalogue 6: width over height of the whole picture, also when region shows a part of it, for the room the Image takes before its picture is there. null = none until then, the picture's own after. The picture's own always wins once known. */
+  aspect?: Prop<number>
+  /** Catalogue 6: the part of the picture to show (media.region). Without zoom, the Image's own shape is the region's, aspect × w / h (w and h as cut to the picture); with zoom, the whole picture's, aspect. With no height, given nor from the parent, it is as tall as that shape asks for its width, and with only a height as wide. To go back to the same region after the person moved the picture, subscribe to region and set the signal that holds it again. */
+  region?: Prop<PictureRegion>
+  /** Catalogue 6: a pointer on the picture (media.point). */
+  point?: Prop<PicturePoint>
+  /** Catalogue 6: the person can enlarge the picture and move it (media.zoom). Ignored in a widget and in a List template. */
+  zoom?: Prop<boolean>
+  /** Catalogue 6: which part of the picture stays with fit cover: center, or top: its top edge stays and the bottom is cut (a phone's screen in a small frame). The sides are cut evenly in both. Ignored with contain, and with region or zoom. */
+  anchor?: Prop<ImageAnchor>
+  onPress?: (x: number, y: number) => void
+  onRegion?: (x: number, y: number, w: number, h: number) => void
+  onError?: (message: string) => void
 }
 
 /** StatusPanel (18). */
@@ -224,7 +273,10 @@ export interface MarkdownProps extends CommonProps {
   selectable?: Prop<boolean>
   /** The small type of a comment or a card; false = body. */
   dense?: Prop<boolean>
+  /** Catalogue 6: the pictures of the text, by their address as written in it: {<address>: {src? | file?, w?, h?, alt?, play?}}, at most limits.maxMarkdownImages. src a data URI as Image.src, file as Image.file; w and h its size, for its shape before it is there; alt instead of the text's own; play: true draws a play mark over it (a video's still). Alone in its paragraph: as wide as the text at most, never enlarged past w (1 px = 1 dp), 420 dp tall at most (560 in a wide window), keeping its shape, corners 8 dp, a hairline around it; several with nothing but spaces between them stand side by side and wrap. In a table's cell: as wide as the cell, 240 dp tall at most. Among words, a heading's too: as tall as the line, 240 dp wide at most. Alone in its paragraph with no w and h and nothing fetched yet: a box of 160 × 90 dp. An address images doesn't have, or whose picture fails, shows as its alt text, as before; one with neither src nor file shows an empty box of its shape (still loading). With open subscribed each picture is a button, its alt what a screen reader says. A picture that is itself a link sends open when it is subscribed, else link. */
+  images?: Prop<MarkdownImages>
   onLink?: (href: string) => void
+  onOpen?: (href: string) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
   children?: JSX.Element | Binding
 }
@@ -238,8 +290,11 @@ export interface ButtonProps extends CommonProps {
   small?: Prop<boolean>
   enabled?: Prop<boolean>
   loading?: Prop<boolean>
+  /** Catalogue 6: the key that does the same, as in a Page's shortcuts (a, mod+enter: media.shortcuts), drawn small at the button's end as the system writes it, by the desktop only: a phone and a tablet draw nothing. Only a hint, never the way it works: the Page's shortcuts do that. What is no key is not drawn. A screen reader doesn't read it. */
+  keys?: Prop<string>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
+  onHold?: (phase: HoldPhase) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
   children?: JSX.Element | Binding
 }
@@ -255,6 +310,7 @@ export interface IconButtonProps extends CommonProps {
   size?: Prop<number>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
+  onHold?: (phase: HoldPhase) => void
 }
 
 /** TextField (22). */
@@ -276,6 +332,8 @@ export interface TextFieldProps extends CommonProps {
   enabled?: Prop<boolean>
   /** Forced off for url, email and password keyboards. */
   autocorrect?: Prop<boolean>
+  /** Catalogue 6: the text in this role (its size, weight and face; mono is then ignored), with no box: a plain 1 dp line under it, 2 dp in the ink with the focus, in the danger tone with an error. The placeholder in the same role, muted; label, hint and error as before. null = the field as it is. */
+  role?: Prop<TextRole>
   onChange?: (text: string) => void
   onSubmit?: (text: string) => void
   onFocus?: (focused: boolean) => void
@@ -364,7 +422,7 @@ export interface TimePickerProps extends CommonProps {
   onChange?: (value: string) => void
 }
 
-/** Sentence (29). Catalogue 5: a sentence with gaps the person fills, in place of a form: the words muted, each slot in the ink with a 2 dp line under it, muted, or the ink for the active one. It wraps as one text does, at spaces; a slot longer than the line wraps too, its line under every row of it. Each slot is a button with a target 44 pt / 48 dp tall (the rows are far enough apart). The editor of a slot is the script's: it shows one under the sentence when select says which. A screen reader reads the sentence as a whole, then each slot as a button: its text, its label, active or not. Without select the slots are ink words with no line and no button. */
+/** Sentence (29). Catalogue 5: a sentence with gaps the person fills, in place of a form: the words muted, each slot in the ink with a 2 dp line under it, muted, or the ink for the active one. It wraps as one text does, at spaces, and never runs past its end (a slot that is to stay whole is written with no-break spaces, U+00A0); a slot longer than the line wraps too, its line under every row of it. Each slot is a button with a target 44 pt / 48 dp tall (the rows are far enough apart). The editor of a slot is the script's: it shows one under the sentence when select says which. A screen reader reads the sentence as a whole, then each slot as a button: its text, its label, active or not. Without select the slots are ink words with no line and no button. */
 export interface SentenceProps extends CommonProps {
   /** In order, at most limits.maxSentenceParts: a string (words), or a slot {id, text, label?}: label says what the slot is for, to a screen reader (days, time). One space goes between two parts, none before a part that starts with one of . , ; : ! ? ) and none after one that ends with (. A slot with an empty text shows …. [] draws nothing and takes no space. */
   parts?: Prop<readonly SentencePart[]>
@@ -401,6 +459,7 @@ export interface ListBaseProps extends CommonProps {
 /** ListRow (31). */
 export interface ListRowProps extends CommonProps {
   title?: Prop<string>
+  /** One line under the title. Where it is too long, it is cut in the middle with subtitleMono (a path, an id), at its end otherwise (a sentence). */
   subtitle?: Prop<string>
   icon?: Prop<IconName>
   selected?: Prop<boolean>
@@ -422,6 +481,10 @@ export interface ListRowProps extends CommonProps {
   zone?: Prop<string>
   /** Catalogue 5: the time's colour (warning for a start shared with another); default = the ink. */
   timeTone?: Prop<Tone>
+  /** Catalogue 6: the subtitle's colour, for the reason under a name (Mira approved, 1 check failed); default = its usual faint ink. Never the colour alone: the words say it too. */
+  subtitleTone?: Prop<Tone>
+  /** Catalogue 6: how many lines the title may take, 1 to 3 (clamped): it wraps to them, then it is cut at its end. The stroke of hue is as tall as the text; the time and the chevron stay where they are for one line. */
+  titleLines?: Prop<number>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   leading?: JSX.Element
@@ -455,16 +518,19 @@ export interface LanesProps extends CommonProps {
   children?: JSX.Element
 }
 
-/** DataGrid (34). Catalogue 5: a table of many rows. Its rows come as a List's do, by listSplice, and are drawn only while in view; each is {key, cells}: key a string or a number, unique (as List's keys), cells one scalar (string, number, true, false) or null per column, in the order of columns (the SDK projects the app's rows into this: a list comes as how many items it has, an object as its keys in one line, a text past limits.maxGridCellChars cut there with a …). Missing cells are null, extra ones are ignored. It takes the size its parent gives (weight, height) and scrolls inside itself, both ways. In a wide window (env.windowClass): a header that stays on top, rows 44 dp tall with a hairline between, and the first column that stays at the start while the others scroll sideways (then it takes 60 % of the width at most). In a compact window: no header, no sort and no summaries; each row is a card: the first column as its title, the second and third columns under it as title and value (the script puts a Meter or a menu over the grid for what the header did). A cell is one line, cut at its end. No rows: the header, then the empty slot. A screen reader gets a table with named columns (each row in a compact window: the title, then column and value). Not for a List template. */
+/** DataGrid (34). Catalogue 5: a table of many rows. Its rows come as a List's do, by listSplice, and are drawn only while in view; each is {key, cells, tones?}: key a string or a number, unique (as List's keys), cells one scalar (string, number, true, false) or null per column, in the order of columns (the SDK projects the app's rows into this: a list comes as how many items it has, an object as its keys in one line, a text past limits.maxGridCellChars cut there with a …). Missing cells are null, extra ones are ignored. tones (catalogue 6): a tone name or null per column, in the same order, only in a row that has one: that cell's colour, over the muted of empty's words too (a choice keeps its chip's); null, default, a missing or an unknown name = its usual ink. Never the colour alone. It takes the size its parent gives (weight, height) and scrolls inside itself, both ways. In a wide window (env.windowClass): a header that stays on top, rows 44 dp tall with a hairline between, and the first column that stays at the start while the others scroll sideways (then it takes 60 % of the width at most). In a compact window: no header, no sort and no summaries; each row is a card: the first column as its title, the second and third columns under it as title and value (the script puts a Meter or a menu over the grid for what the header did). A cell is one line, cut at its end. No rows: the header, then the empty slot. A screen reader gets a table with named columns (each row in a compact window: the title, then column and value). Not for a List template. */
 export interface DataGridBaseProps extends CommonProps {
   /** {id, dir}: the column the rows are in order of, dir a sortDir name (missing = asc): an arrow after its title, up for asc, down for desc. The host never sorts: rows are drawn as they came. null or no such column = no arrow. */
   sort?: Prop<GridSort>
   /** The key of the row picked (a string or a number): the app's selected fill. null or no such row = none. Nothing is optimistic. */
   selected?: Prop<string | number>
+  /** Catalogue 6: the keys of the rows marked, an array; null = the grid has no boxes. With an array: a box at the start of each row, before the first column and staying with it, 44 pt / 48 dp wide to the touch; in a wide window one in the header too, empty, full, or with a dash when only some of the rows are marked: it marks every row the grid has now, or, all of them marked, none. A tap on the box marks; anywhere else on the row is select, as before. A shift click marks every row from the one whose mark was touched last, by a tap or Space, also one that took it off. Keys: Space marks the row picked, shift with an arrow marks while it moves. The box changes at once; check says the new keys, and the host goes back to checked when the script keeps another. */
+  checked?: Prop<readonly (string | number)[]>
   onSelect?: (key: string | number) => void
   onEndReached?: (item?: any) => void
   onSort?: (column: string) => void
   onFilter?: (column: string, value: JsonValue) => void
+  onCheck?: (keys: (string | number)[]) => void
   /** Shown in the rows' place while there are none (the header stays, so a filter can be taken off). */
   empty?: JSX.Element
   /** After the last row, scrolling with the rows (a Spinner while older rows load). */
@@ -496,6 +562,8 @@ export interface TimestampProps extends CommonProps {
   style?: Prop<TimeStyle>
   role?: Prop<TextRole>
   tone?: Prop<Tone>
+  /** Catalogue 6, style elapsed only: the size of the digits (16 to 120), shrunk to fit the width it has, as Countdown.size for its digits: the code face with digits of one width, in weight 500, a line 1.1 times as tall and letters 0.06 em closer; null = the role's size and weight. The other styles ignore it. */
+  size?: Prop<number>
 }
 
 /** CodeView (72). */
@@ -507,11 +575,13 @@ export interface CodeViewProps extends CommonProps {
   lineNumbers?: Prop<boolean>
   /** The number of the first line (an excerpt of a file). */
   startLine?: Prop<number>
-  /** Lines to mark, numbered as shown (from startLine): [12, [20, 24]] marks 12 and 20 to 24. */
+  /** Lines to mark, counted from startLine: [12, [20, 24]] marks 12 and 20 to 24. */
   highlight?: Prop<LineMarks>
   /** false: long lines scroll sideways, the whole block together. */
   wrap?: Prop<boolean>
   selectable?: Prop<boolean>
+  /** Catalogue 6: the number to draw at each line of text, in order, in place of the one counted from startLine, or null for none (a hunk's title), so that a patch shows the file's own lines. lineNumbers stays the switch: without it no gutter is drawn. A shorter list leaves the rest blank; so is an entry that isn't a whole number up to 2^53, once a fraction has lost its fraction (12.7 is 12). Missing, or a value that isn't a list = counted, as before. The gutter is as wide as the widest. highlight and select count from startLine whatever is drawn, as a patch may draw a number twice. Copying never takes the numbers. */
+  numbers?: Prop<readonly (number | null)[]>
   onSelect?: (line: number) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
   children?: JSX.Element | Binding
@@ -577,8 +647,12 @@ export interface ChartProps extends CommonProps {
   selected?: Prop<number>
   /** Catalogue 5, bars only. beside: as before. opposed: one slot per point and a zero line across the plot; the first series goes up from it, every other one down, in order, each starting where the one before ended (written above; deleted and expired below). All share one scale. A negative value is its absolute value. min is ignored; max is the top, and the bottom is as deep as the data (null: the tallest bar up and the deepest stack down share the height in proportion). A 2 dp gap on each side of the zero line. */
   stack?: Prop<BarStack>
-  /** Catalogue 5, bars only: {at, every}: the points are counts per stretch of time, and time goes on without the script. at: when the last point's stretch began, epoch ms; every: how long each stretch is, ms (both > 0, else ignored). With n points and k = floor((now - at) / every) when that is above 0: the host drops the first k points and puts as many empty ones (0) after the last, so there are always n slots and the last one is the stretch now is in. With one series that last bar is drawn in the ink (unless it has a tone). The bars slide one slot in 250 ms when a stretch begins, and as many when a new series comes with a later at; with reduced motion they jump. So the script sends series and at only when something happened, and no timer. tones and selected stay with their points. select gives the index in series as it was sent: a stretch the host added has n, n + 1, …; the stretch of index i began at at + (i - n + 1) * every. labels are ignored: the readout's title is the time the stretch began, and axes writes that time under the first slot and now (the word) under the last. */
+  /** Catalogue 5, bars only: {at, every}: the points are counts per stretch of time, and time goes on without the script. at: when the last point's stretch began, epoch ms; every: how long each stretch is, ms (both > 0, else ignored). With n points and k = floor((now - at) / every) when that is above 0: the host drops the first k points and puts as many empty ones (0, with no tick of zeros) after the last, so there are always n slots and the last one is the stretch now is in. With one series that last bar is drawn in the ink (unless it has a tone). The bars slide one slot in 250 ms when a stretch begins, and as many when a new series comes with a later at; with reduced motion they jump. So the script sends series and at only when something happened, and no timer. tones and selected stay with their points. select gives the index in series as it was sent: a stretch the host added has n, n + 1, …; the stretch of index i began at at + (i - n + 1) * every. labels are ignored: the readout's title is the time the stretch began, and axes writes that time under the first slot and now (the word) under the last. */
   live?: Prop<ChartLive>
+  /** Catalogue 6, bars only: the points still to come, as series (number[] with one series, number[][] with one array per series, all the same length), at most limits.maxChartPoints with series' (past it the oldest points of series go first); [] = none, and no line of now. Their slots follow the last point's, on the same scale: the bars hollow, a 1.5 dp outline in the series' hue (a bar under 4 dp wide: the hue at 35 %), and between the last point and the first of them a line down the whole plot, 1.5 dp, in the ink: now. With live, time takes them too: with n points, m ahead and k as in live, the bars are points k to k + n + m - 1 of series followed by ahead, the ones up to n - 1 + k solid and the others hollow (empty past the end), so one turns solid by itself when its stretch begins, and the line stays where it is; with axes too, now is written under the slot now is in, and the last slot's time at the end. select gives their index after series' (n, n + 1, …); labels go on through them; tones do not reach them. */
+  ahead?: Prop<ChartSeries>
+  /** Catalogue 6, bars only: a point of 0 is drawn, as a tick 2 dp tall in the faint tone, as wide as its bar: it was read, and there was none. null still draws nothing: it was not read. Where several series share a slot (stack opposed) one tick, only when every series read there is 0. With zeros on, a bar that isn't 0 is at least 3 dp tall, each series' own, so that one error among sixty is never drawn smaller than the tick of a zero; where an opposed stack then has too little room, its largest bar gives up the difference. The empty points that live adds as time passes draw no tick until the script sends a 0 there: nobody read them. Not for the bars of ahead, but for one that live has turned solid. */
+  zeros?: Prop<boolean>
   onSelect?: (index: number) => void
 }
 
@@ -614,14 +688,16 @@ export interface MeterProps extends CommonProps {
   thickness?: Prop<number>
   /** Catalogue 5: the segment picked: it keeps its colour and the others go to 35 % of theirs, in the bar (the empty track stays) and in the legend (the whole entry: dot, label and value). null or not a segment = none, all at full colour. Nothing is optimistic. With select subscribed a tap on a segment, or on its legend entry, sends its index, also when it is the one selected (the script decides whether that clears it); a tap goes to the nearest segment, over a height of 44 pt / 48 dp whatever the thickness, and never to the empty track; on a legend entry it goes to that entry's segment, and in the gap between the bar and the legend to the bar's. Each segment is then a button for a screen reader: its label, its value, its share of the total, selected or not. */
   selected?: Prop<number>
+  /** Catalogue 6: tone names (enums.tone) per segment: a tone wins over the segment's hue, in the bar and in its dot of the legend; null, default, a missing or an unknown name = the hue. */
+  tones?: Prop<readonly (Tone | null)[]>
   onSelect?: (index: number) => void
 }
 
 /** Steps (77). */
 export interface StepsProps extends CommonProps {
-  /** [{title, detail?, state?, progress?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step. */
+  /** [{title, detail?, state?, progress?, end?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step; end (catalogue 6) a few words at the end of the title's line, in codeSmall and muted (14:22), vertical and not compact only: the title wraps before it. */
   items?: Prop<readonly StepItem[]>
-  /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them (scrolls sideways when they do not fit). */
+  /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them, at least 88 dp a step (from catalogue 6 on: 88 where any step shows a detail, 64 otherwise, so 64 with compact); scrolls sideways when they do not fit. */
   axis?: Prop<Axis>
   /** Titles only: no details and no progress. */
   compact?: Prop<boolean>
@@ -638,7 +714,19 @@ export interface WaveformProps extends CommonProps {
   hue?: Prop<Hue>
   /** Fractions 0..1: ticks over the bars (comments, chapters). */
   markers?: Prop<readonly number[]>
+  /** Catalogue 6. peaks: as before. mic: the sound of the recording that runs now (media.mic), drawn by the host with nothing from the script: a bar per 50 ms, 3 dp wide and 2 dp apart, as tall as it is loud, the newest at the end edge and the older ones moving to the start; with no recording, a row of dots. peaks, progress, markers and select are ignored. */
+  source?: Prop<WaveSource>
   onSelect?: (fraction: number) => void
+}
+
+/** Blocks (79). Catalogue 7: a block for each thing, done, being done and to come: the screens of a round, a drawing as it goes. In one row, in the array's order from the start side, with corners of 2 dp (line) or 4 dp (tile). It takes no touch: put it in a Card or a row. Good in a widget and in a List template. */
+export interface BlocksProps extends CommonProps {
+  /** Required: what a screen reader says for all of it (3 of 6 screens are drawn). */
+  label?: Prop<string>
+  /** [{state?, w?, hue?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the ink at 35 %, so that what is new stands out. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays as it is. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. */
+  items?: Prop<readonly Block[]>
+  /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. */
+  size?: Prop<BlocksSize>
 }
 
 /** Countdown (80). Catalogue 5: the time left until a moment, counted by the host (timeAndData.clock). left = max(0, until - now), in whole seconds rounded up, so it shows zero exactly when the moment comes, and stays there. A screen reader says the time left in words (3 minutes 12 seconds) when it gets to the node, and never announces each second. */
@@ -670,7 +758,7 @@ export interface TimelineProps extends CommonProps {
   now?: Prop<boolean>
   /** The zone of the ticks and the times (timeAndData.zone). */
   zone?: Prop<string>
-  /** [{id, label, detail?, hue?, marks, band?, note?}], at most limits.maxTimelineTracks, and limits.maxTimelineMarks marks in all, counted in order. hue: the track's dot before the label and its marks; missing = the ink. marks: [{at, for?, id?, state?}]: at, epoch ms; for, how long, ms (missing = 0); state a markState name (timeAndData.marks; missing = ok). A mark is a box with 2 dp corners from at to at + for, 4 dp wide at least (3 when dense), 70 % of the lane's height; one partly outside from..to is cut at the edge, one that ends before from or starts at or after to is not drawn. Where marks overlap the later in the array is on top. band: {every, from?, to?}: the schedule starts every that many ms, too often to draw each: a stripe of 2 dp ticks 4 dp apart, at a fixed rhythm that says often and not how often, as tall as a mark up to now and 2 dp tall after it, from..to the timeline's own when missing; marks are drawn over it (the runs that failed). note: a few muted words at the lane's end, over the surface's background where they cross a highlight, drawn only when the track has no band and none of its marks is inside from..to (Next Mon 08:00). [] draws the axis alone. */
+  /** [{id, label, detail?, detailTone?, hue?, marks, band?, note?, muted?}], at most limits.maxTimelineTracks, and limits.maxTimelineMarks marks in all, counted in order. detailTone (catalogue 6): a tone name, the detail's colour, for the lane that asks for attention; missing = as before. hue: the track's dot before the label and its marks; missing = the ink. marks: [{at, for?, id?, state?}]: at, epoch ms; for, how long, ms (missing = 0); state a markState name (timeAndData.marks; missing = ok). A mark is a box with 2 dp corners from at to at + for, 4 dp wide at least (3 when dense), 70 % of the lane's height; one partly outside from..to is cut at the edge, one that ends before from or starts at or after to is not drawn. Where marks overlap the later in the array is on top. band: {every, from?, to?}: the schedule starts every that many ms, too often to draw each: a stripe of 2 dp ticks 4 dp apart, at a fixed rhythm that says often and not how often, as tall as a mark up to now and 2 dp tall after it, from..to the timeline's own when missing; marks are drawn over it (the runs that failed). note: a few muted words at the lane's end, over the surface's background where they cross a highlight, drawn only when the track has no band and none of its marks is inside from..to (Next Mon 08:00). It never lies under the line of now: it moves to the side of it with room, else it isn't drawn. muted (catalogue 6): true = the track's dot, label, marks and band in the muted ink, whatever its hue, for something the person silenced or switched off; a failed mark keeps its height and loses its red. A screen reader hears what the label and the detail say, not that it is muted: say it there. [] draws the axis alone. */
   tracks?: Prop<readonly TimelineTrack[]>
   /** [{at, for, tone?, label?}], at most limits.maxTimelineHighlights: a stretch of time marked down every lane, under the marks, a 12 % fill of tone (missing = muted), 12 dp wide at least around its middle. label: what it means, for a screen reader (two start together), read before the lanes. */
   highlights?: Prop<readonly TimelineHighlight[]>
@@ -678,8 +766,10 @@ export interface TimelineProps extends CommonProps {
   selected?: Prop<string>
   /** The small form, for a widget: lanes 24 dp tall, no detail, no axis labels and no chip (the now line and the marks stay). */
   dense?: Prop<boolean>
-  /** The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width. */
+  /** The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width. 0 = no names: neither a lane's dot nor its label is drawn, and a screen reader still says them. */
   labelWidth?: Prop<number>
+  /** Catalogue 6, with now: the words in the chip on the axis (now, Today), in place of the time; null = the time. A screen reader says them too. */
+  nowLabel?: Prop<string>
   onSelect?: (track: string, mark: string | null) => void
 }
 
@@ -725,7 +815,7 @@ export interface ValueViewProps extends CommonProps {
   base?: ValueProp
   /** The scalars are controls: toggle a switch, choice its options as chips (a menu past 6), number and text a field (several lines for a text with a line break or over 80 characters), time the platform's picker with seconds. edit [path, value] comes at once from a switch, a choice or a picker; from a field 300 ms after the last key and not in the middle of a composition, and always before any other event of the app (so a press on Save finds it). The value keeps the JSON type that was there: a number field sends only what reads as a finite number (a comma is taken as the point where env.locale writes it so) and else shows its text as wrong and sends nothing; a choice sends the option's value as given; a time that was a number is sent as epoch ms, one that was a string as RFC 3339 in UTC, to the second, or the millisecond when the old one had them. A null is edited only when a hint gives its kind, and starts empty. A field that has the focus keeps what the person types whatever value says; the script takes the edit into value, or the row goes back when the focus leaves. No keys or items are added or removed here. A field whose path has limits.maxValueDepth steps is never editable. Ignored in a List template. */
   editable?: Prop<boolean>
-  /** [{path, kind?, options?, decimals?, note?}]: what the JSON alone does not say about the value at path (timeAndData.path; null as a step = every item of a list). kind: a valueKind name; one that does not fit the value there (toggle on a string, number on true) is ignored. options: the choices (timeAndData.valueKinds), and kind is choice without saying it. decimals: for a number, when it is not being edited (editable: while its field does not have the focus). note: instead of the kind in words at the row's end (one of 4, from the other 213 keys). Two for one path: the later wins, field by field. */
+  /** [{path, kind?, options?, decimals?, note?, tone?}]: what the JSON alone does not say about the value at path (timeAndData.path; null as a step = every item of a list). kind: a valueKind name; one that does not fit the value there (toggle on a string, number on true) is ignored. options: the choices (timeAndData.valueKinds), and kind is choice without saying it. decimals: for a number, when it is not being edited (editable: while its field does not have the focus). note: instead of the kind in words at the row's end (one of 4, from the other 213 keys). tone (catalogue 6): a tone name, the value's colour while it is read; while it is edited, its usual ink. Never the colour alone: the note, or the words around it, say what is wrong. Two for one path: the later wins, field by field. */
   hints?: Prop<readonly ValueHint[]>
   /** [path, …]: the objects and lists that are open, applied when the node appears and each time this prop changes; in between the person opens and closes, and a new value keeps what is open by path. null = none but the top. */
   expanded?: Prop<readonly ValuePath[]>
@@ -740,12 +830,14 @@ export interface DiffProps extends CommonProps {
   before?: ValueProp
   /** Not set: there is nothing now (deleted). With neither set nothing is drawn and it takes no space; with equal values, No change, muted, in env.locale. */
   after?: ValueProp
-  /** Both in the small code face, one line per entry, cut at its end (first the old value, down to 8 characters, then the new, then the path in its middle). inline: the path and a colon in the ink, the old value struck through and muted, a muted arrow, the new one in the ink; added: a plus in the success tone, the path, a colon, the new; removed: a minus in the danger tone, the path, a colon, the old struck through. block: a line in the danger tone's ink (a minus, the path, a colon and the old value) on a faint danger fill, then one in the success tone's ink (a plus, the path, a colon and the new one) on a faint success fill; only the one that applies when added or removed; the lines of one Diff in one box with 8 dp corners. The whole value's own change (path []) has no path and no colon. A screen reader says: path, from old to new; path, added, new; path, removed, old. */
+  /** Both in the small code face, one line per entry, cut at its end (first the old value, down to 8 characters, then the new, then the path in its middle). inline: the path and a colon in the ink, the old value struck through and muted, a muted arrow, the new one in the ink; added: a plus in the success tone, the path, a colon, the new; removed: a minus in the danger tone, the path, a colon, the old struck through. block: a line in the danger tone's ink (a minus, the path, a colon and the old value) on a faint danger fill, then one in the success tone's ink (a plus, the path, a colon and the new one) on a faint success fill; only the one that applies when added or removed; the lines of one Diff in one box with 8 dp corners. The whole value's own change (path []) has no path and no colon. A screen reader says: path, from old to new; path, added, new; path, removed, old. words (Catalogue 6): for texts that people wrote. Two strings: one paragraph in role, wrapped, line breaks kept, with what stayed in the ink, what went struck through in the danger tone on a faint danger fill, and what came in the success tone on a faint success fill, found word by word (media.words). Where a stretch that went is followed at once by one that came, and neither the end of the first nor the start of the second is white space, the host draws one space between them, in neither fill and never struck through (spaceBefore in vectors/words.json says where); a screen reader and a copy of the text don't have it, nor do the segments of media.words. Any other change in it (an object's field) is its path and a colon on a line, muted, then its paragraph; a value that is no string is written in one line first, and two that read the same but differ in type are both shown as JSON (1 and "1"). max counts changes, not words. A screen reader says the new text, then what went and what came. */
   kind?: Prop<DiffKind>
   /** timeAndData.path: only what is at this path is compared, on both sides (nothing there = not set); the paths written stay whole. null = all of it. */
   path?: Prop<ValuePath>
   /** How many changes are drawn; then one muted line says how many more there are. 0, or more than limits.maxDiffLines = that limit. */
   max?: Prop<number>
+  /** Catalogue 6: with words, the text's size and weight. inline and block keep the small code face. */
+  role?: Prop<TextRole>
 }
 
 /** Treemap (86). Catalogue 5: a box split into tiles, each as large as its share. It takes the size its parent gives; with no height of its own or its parent's, 240 dp. The layout is squarified (Bruls, Huizing, van Wijk), the same on every host: the items with a value above 0, largest first (equal ones in the given order), their areas scaled to fill the box; each row lies along the shorter side of what is left (along the height, at the start, when they are equal) and takes the next item as long as that does not make the worst ratio of its tiles worse; then the next row begins in the rest. Every tile then gives up 2 dp on each side (4 dp between two), corners 8 dp. Right to left mirrors it. A new set of items moves in 250 ms, growing out of the tile that was opened when there is one; with reduced motion it just changes. A screen reader gets a list, largest first: the label, the detail, its share in percent, selected or not, and the action to open it; the items too small to draw are in it, those of 0 at its end. */
@@ -773,12 +865,25 @@ export interface FlowProps extends CommonProps {
   onSelect?: (id: string) => void
 }
 
+/** Pin (88). Catalogue 7: a note's number as a Canvas draws it (surface.pin), beside the note's words in a list: 24 dp across. It takes no touch: the row does. A screen reader says the number and the state in words, or a11yLabel. */
+export interface PinProps extends CommonProps {
+  /** The number, 1 to 999; null = none. */
+  n?: Prop<number>
+  /** draft: a ring, a note not sent. waiting: a dashed ring. doing: an arc that goes round. done: full, with a check. */
+  state?: Prop<PinState>
+  /** Not none: this colour in place of the ink. */
+  hue?: Prop<Hue>
+}
+
 /** Page (40). */
 export interface PageProps extends CommonProps {
   title?: Prop<string>
   subtitle?: Prop<string>
   subtitleMono?: Prop<boolean>
   topBar?: Prop<boolean>
+  /** Catalogue 6: keys that do something in this page: [{id, keys, label}], at most limits.maxPageShortcuts (media.shortcuts). shortcut says which. */
+  shortcuts?: Prop<readonly PageShortcut[]>
+  onShortcut?: (id: string) => void
   body?: JSX.Element
   actions?: JSX.Element
   top?: JSX.Element
@@ -820,7 +925,7 @@ export interface WidgetProps extends CommonProps {
   children?: JSX.Element
 }
 
-/** Sheet (50). */
+/** Sheet (50). A bottom sheet over the page; on the desktop, a dialog. The host brings the inset at the sides, 20 dp each, under the title too: content adds none of its own there, or it sits further in than the title. */
 export interface SheetProps extends CommonProps {
   open?: Prop<boolean>
   title?: Prop<string>
@@ -835,14 +940,138 @@ export interface RemoteScreenProps extends CommonProps {
   session?: Prop<string>
   wire?: Prop<JsonValue>
   enabled?: Prop<boolean>
+  /** interact: what the person does goes to the remote. view: it is only shown. longPress is sent in either mode, whatever the app's catalogue. In apps of catalogue 6 on, with view and no zoom it takes no touch, unless longPress is subscribed: a drag scrolls what holds it, and a tap is its Card's press. */
   mode?: Prop<RemoteMode>
   mobile?: Prop<boolean>
   keyboard?: Prop<boolean>
   placeholder?: Prop<string>
   maxScale?: Prop<number>
+  /** Catalogue 6: the person can enlarge the picture and move it on the device (media.zoom); the remote notices nothing. A tap still goes to the place it touches. While enlarged, one finger's drag moves the picture instead of scrolling the remote, and two fingers' drag scrolls the remote, at the place between them; with a mouse the drag moves the picture and the wheel scrolls the remote. At the whole picture one finger scrolls, as before. A double tap is two taps, never a zoom. */
+  zoom?: Prop<boolean>
+  /** Catalogue 6: the part of the picture to show (media.region), with or without zoom. The same one again: as Image.region. */
+  region?: Prop<PictureRegion>
+  /** Catalogue 6: a pointer on the picture (media.point): where the last press was. */
+  point?: Prop<PicturePoint>
   onLongPress?: (x: number, y: number) => void
   onFrame?: (width: number, height: number, modeChanged: boolean) => void
   onError?: (message: string) => void
   onKeyboard?: (open: boolean) => void
   onReady?: (item?: any) => void
+  onRegion?: (x: number, y: number, w: number, h: number) => void
+}
+
+/** Video (65). Catalogue 6: a recording the worker has, played in the page. Nothing is fetched until the person taps it or at asks for a moment: before that it is poster (or a dark box), a round play button in the middle and, at the bottom end, how long it is when seconds says so. A tap plays it in place, with the app's own player: play and pause, a bar to move along with the time played and the whole, the sound on or off when it has any, full screen (where the bar, the marks and Back work too). While it loads, a ring on the play button with how much has come. It plays as soon as enough is there. One Video plays at a time in the app. It pauses when it leaves the screen or the app goes to the background, and never plays in the background or in picture in picture. The device's silent switch counts. As wide as its box, tall as the recording's shape (then black bars never show unless the height is given). In a widget: the poster and the play mark, whatever at says; nothing is fetched. Not for a List template. A screen reader: label, how long, then the player's own controls; the marks as a list of buttons. */
+export interface VideoProps extends CommonProps {
+  /** The recording (media.file): MP4 with H.264, or WebM where the device plays it; what the device can't play is an error (media.failure). */
+  src?: Prop<HostFile>
+  /** Its still, a data URI as Image.src. */
+  poster?: Prop<string>
+  /** Required: what it shows, for a screen reader and the full screen's title. */
+  label?: Prop<string>
+  /** How long it is, for the poster; the recording's own wins once known. */
+  seconds?: Prop<number>
+  /** Width over height, for the room it takes; null = the poster's own shape, or 16:9. The recording's own wins once known. */
+  aspect?: Prop<number>
+  /** Moments worth going to: [{at, label?, tone?}], at in seconds, at most limits.maxVideoMarks: a 3 dp tick on the bar in the tone (missing = the ink). The label shows over the bar for the 1.5 s after the moment passes and while the bar is held near it. A press of the bar within 12 dp of a mark goes to the mark. */
+  marks?: Prop<readonly VideoMark[]>
+  /** A moment to go to, in seconds. Every set is a request, also one with the value it had: it goes there, playing on if it plays. If it never played, it loads and stays at that frame, also when at comes with the node. null asks for nothing. To go back to the same moment, subscribe to time and set the signal that holds it again. */
+  at?: Prop<number>
+  /** Starts again at its end. */
+  loop?: Prop<boolean>
+  onTime?: (seconds: number, playing: boolean) => void
+  onError?: (message: string) => void
+  onReady?: (item?: any) => void
+}
+
+/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed), where on some devices the person can tap and not type. It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. How many live at once in the whole app: six in view (one more shows its label and Show, and a press on that gives it the room of the one that has been in view longest) and up to two out of view, the last two seen: a third gives back the first of them, a host may let them go after a minute, and one let go of opens again as new. So a page keeps nothing that matters only in itself. Out of sight it is silent, whatever its script starts, Web Audio too, and what sounded goes on when it is back; there is no speechSynthesis on any device, and on an iPhone or an iPad a frame inside the page has no Web Audio at all. Its history is its own: pushState and replaceState keep their state, also with an address that changes the query or the place in the page (?tab=2, #costs; another path isn't promised), and back and forward go along them and those places. On an iPhone or an iPad location stays about:blank all the same: a page reads where it is from history.state. Catalogue 7: page gives it a width of its own, whatever the box's. */
+export interface HtmlViewProps extends CommonProps {
+  /** The page, whole, at most limits.maxHtmlChars, counted as JavaScript's length; more is too_big. A new value loads it again. */
+  html?: Prop<string>
+  /** The same as a file (media.file), UTF-8, instead of html: for a page the script doesn't read. At most limits.maxHtmlChars too, once decoded; more is too_big. html wins when both are set. */
+  src?: Prop<HostFile>
+  /** Required: what it is, for a screen reader. */
+  label?: Prop<string>
+  /** Catalogue 7: {w, h?, radius?}: the size the page is laid out at, in dp, whatever the box's; it is drawn as large as lets all of it be in the box, never larger than its size (surface.page). null = as wide as the box. */
+  page?: Prop<PageSize>
+  /** Catalogue 7: {min, max, stops?: [{w, h?, label}]}: a handle at each side of the page, with which the person changes its width (surface.resize). Ignored without page and in a widget. */
+  resize?: Prop<PageResize>
+  /** Catalogue 7, with page: where a foldable bends, a soft shadow down the page's middle, 24 dp wide, black at 9 % in its middle and nothing at its sides; it takes no touch. A host that can't draw over its web view draws in its place two lines, 2 dp wide and 8 tall, in the faint tone, right over the page and right under it, at its middle. */
+  fold?: Prop<boolean>
+  /** Catalogue 7: a picture of the page (media.file), drawn in its place until its first frame: as wide as the page is drawn, from its top, cut at its bottom. A cover that fails, or a page that does, leaves the box as without one. */
+  cover?: Prop<HostFile>
+  onLink?: (href: string) => void
+  onError?: (message: string) => void
+  onReady?: (item?: any) => void
+  onFrame?: (w: number, h: number, scale: number) => void
+  onEnd?: (w: number, h: number) => void
+}
+
+/** Canvas (67). Catalogue 7: a surface with pictures at their places, that the person moves and enlarges: the screens an agent draws, a library of them, a table to pick from. The script gives the boards and hears what was tapped; the camera, the gestures, which file of a picture is fetched and when, and the page that plays are the host's (surface). It takes the size its parent gives (weight, height; 400 dp with neither) and draws no ground of its own: the page's shows. For a screen reader: surface.reader. In a widget and in a List template: its label, nothing else. */
+export interface CanvasProps extends CommonProps {
+  /** Required: what the surface holds, for a screen reader (Checkout, 8 screens). */
+  label?: Prop<string>
+  /** [{id, x, y, w, h, title?, playable?, files?, state?, dim?, radius?, a11y?}], at most limits.maxCanvasBoards. x, y, w, h: its place and size in units (surface.world). title: over it (surface.words). playable: true draws a small play sign before the title, which is a button with play subscribed (surface.press). files: [{w, fn, payload?, key?}], its picture at several widths in px, from which the host takes the one it needs (surface.pictures). state: a name of enums.boardState, missing or unknown = ready. ready: its picture. planned: a dashed outline, for one not drawn yet, or not there at the time shown, or without the words looked for. drawing: diagonal lines that move over the picture it has, or over nothing. dim: true draws it at a quarter of its ink. radius: its corners, in units (default 24), never more than 10 dp on the screen. All these: surface.look. a11y: what a screen reader says for it; missing = the title. */
+  boards?: Prop<readonly Board[]>
+  /** [{id, x, y, text, detail?, role?, hue?, place?, minZoom?}], at most limits.maxCanvasLabels: words at a place in the world, always at their own size on the screen (surface.words): the name of a section over its boards, a canvas's name under them. */
+  labels?: Prop<readonly CanvasLabel[]>
+  /** [{id, board, x, y, n?, state?, hue?, active?, a11y?}], at most limits.maxCanvasPins: a note's number at a place of a board (x and y fractions of it), always at its own size on the screen (surface.pin). state: a name of enums.pinState. */
+  pins?: Prop<readonly CanvasPin[]>
+  /** A board's id, or an array of ids: the outline (surface.look), and what bar stands by. Several share one outline, as a canvas of a library does. Ids that aren't there are ignored; null, or none there = none. */
+  selected?: Prop<string | readonly string[]>
+  /** browse. point: to say where: a crosshair for a pointer, and every tap at once, with no double tap; everything still moves (surface.press), and Escape is dismiss. still: a table that doesn't move, for a few boards in a page that scrolls: taps and keys as ever, no drag, wheel, pinch, double tap nor map (surface.moving). */
+  mode?: Prop<CanvasMode>
+  /** Where to go: {all: true}, {boards: [ids]}, {x, y, w, h} in units, each with pad? in dp, or {by: n}, n times larger around the middle (surface.view). Every set is a request, also one with the value it had. null asks for nothing; a new node with none shows all. */
+  view?: Prop<CanvasView>
+  /** {top?, end?, bottom?, start?} in dp, missing or not above 0 = 0: the room at each side that something the script draws over the surface takes. What is left is the free area, in which everything is placed (surface.camera). The boards are drawn under it all the same. */
+  inset?: Prop<CanvasInset>
+  /** {board, src, page?}: the live page of a board, in its place while the surface rests (surface.playing). src as HtmlView.src, page as HtmlView.page without radius. null = none, and the page is gone. */
+  playing?: Prop<CanvasPlaying>
+  /** {board, x?, y?, label}: the agent at work, at a place of a board (fractions of it, missing = 0.5): an arrow 22 dp tall with its tip there, in the ink with an edge of the ground's colour, and label (its name, at most 40 characters) beside its foot on a small chip, the ink as its fill. Always at that size. A new place: it slides there in 600 ms, starting and ending slowly; with reduced motion it jumps. It takes no tap. Not drawn when the board isn't there, or plays. */
+  cursor?: Prop<CanvasCursor>
+  /** The small copy of the whole surface at the bottom, while not all of it is in view (surface.map). */
+  map?: Prop<boolean>
+  onPress?: (board: string | null, x: number, y: number) => void
+  onLongPress?: (board: string | null, x: number, y: number) => void
+  onSelect?: (id: string) => void
+  onOpen?: (pin: string) => void
+  onPlay?: (board: string) => void
+  onRegion?: (x: number, y: number, w: number, h: number, zoom: number) => void
+  onLink?: (href: string) => void
+  onDismiss?: (item?: any) => void
+  onReady?: (item?: any) => void
+  onError?: (message: string) => void
+  /** What can be done with the selected board, in one row of small buttons that the host keeps by it (surface.bar). */
+  bar?: JSX.Element
+  /** Slot 0 (`bar`). */
+  children?: JSX.Element
+}
+
+/** Compare (68). Catalogue 7: before and after of one picture, in one frame. Each is as wide as the frame, from its top; what goes past the frame's bottom is cut, and under a shorter one the ground shows. The frame has the shape of the after once it is known, else of the before, else aspect (with region, of that part of it); it is as wide as its box and as tall as that shape asks, or, with a height given too, by fit. It has the hairline of a board (surface.look), inside its edge and with its corners, over both pictures and under the line and the pins; side by side, and on a fold, each of the two frames has it. Each picture is a media.file (at most limits.maxPictureBytes and 8,192 px a side), with a still box in the faint fill until it is there and media.failure in its place when it can't be shown; when one changes the old one stays until the new one is there. In a widget: the after with its label, whatever mode says. In a List template: the after alone. A screen reader: in wipe a slider named label, whose value is the two labels with what is seen of each (Before 50 %, Now 50 %; missing = before and now, in env.locale); in side and fold two pictures, each with label and its own name; in hold the after, with an action that shows the before and one that goes back. */
+export interface CompareProps extends CommonProps {
+  /** Required: what the two pictures show, for a screen reader. */
+  label?: Prop<string>
+  /** The picture as it was (media.file). */
+  before?: Prop<HostFile>
+  /** The picture as it is (media.file). */
+  after?: Prop<HostFile>
+  /** The before's name (Before, round 3). wipe and hold: on a small chip at the bottom of its side, 12 dp from the edges, #0A0A0A with white words in both themes, not drawn while its side is narrower than the chip and 24 dp. side and fold: in small over the picture, 10 dp from it, muted; when only one of the two has a name, the line over the other stays empty, so that both pictures are as large. */
+  beforeLabel?: Prop<string>
+  /** The after's name: as beforeLabel, over the picture in the ink. */
+  afterLabel?: Prop<string>
+  /** Width over height, for the room it takes before a picture is there; null = 1. The pictures' own always wins. */
+  aspect?: Prop<number>
+  /** wipe: one over the other, cut at a line: the before on its start side, the after on its end side. The line is 2 dp of #0A0A0A with a round 44 dp knob in its middle, of the same with a white ring and two arrows, whole inside the frame. A drag sideways from anywhere in the frame moves it, and a tap brings it there in 200 ms; a drag up or down belongs to what holds the Compare. side: one beside the other, the before first, 48 dp apart (16 in a box under 600 dp wide), each in half of what is left. hold: only the after, and the before while it is pressed: at once with a mouse, after 150 ms with a finger, so that a drag still scrolls; Space or Enter held too. */
+  mode?: Prop<CompareMode>
+  /** wipe: where the line is, 0..1 of the frame from the start side. A new value brings it there in 200 ms; until one comes, where the person left it stays. The arrow keys move it by 0.05, Home and End to the sides. */
+  at?: Prop<number>
+  /** True: while env.posture is book and the hinge (env.hinge) is inside the Compare's width, the hinge is the line, whatever mode says: the before alone on the page at the start, the after alone on the one at the end, each as in side in the middle of its page, 16 dp from the hinge at least. In any other posture, mode. */
+  fold?: Prop<boolean>
+  /** With a height given: contain: the frame as large as fits the box, in its middle. cover: the frame is the box itself, the pictures as wide as it and cut at the bottom (or, where they would end before it, as tall as it and cut evenly at the sides): the top of a phone's screen in a low frame. */
+  fit?: Prop<ImageFit>
+  /** The corners of the frame, or of each picture where they stand apart. */
+  radius?: Prop<number>
+  /** [{x, y, n?, state?, hue?, active?, side?}], at most limits.maxCanvasPins: the notes that asked for the change, at their places in fractions of a picture, as a Canvas draws them (surface.pin). side: before (missing too) or after. They are cut with their picture, are no buttons, and a screen reader skips them. */
+  pins?: Prop<readonly ComparePin[]>
+  /** Shows a part of both pictures: [x, y, w, h] in fractions of a picture, read and placed as media.region says (its node's box is the frame here); null, or anything else = all of them. In every mode, on a fold, in a widget and in a List template. The frame has the part's shape, the after's (or what stands for it until it is there) times w / h, w and h as cut to the picture, and then height and fit say how large it is, as without a region. Each picture shows the same fractions of its own size. So two sizes of one shape show the same place; where the shapes differ the after's part fills the frame, and the before's is whole inside it, in its middle, with more of the before around it, or the ground where it has no more. With a height and fit cover both are so, in the frame that is the box. A new value: the frame has its new shape at once, and each picture goes on in it from where it was drawn, from the frame's top left, to its new place in 300 ms, slowing down, its pins with it; at once with reduced motion. The line stays at the same fraction of the frame, and a tap still moves it: a Compare has no press. conformance: vectors/surface.json, compares. */
+  region?: Prop<PictureRegion>
 }

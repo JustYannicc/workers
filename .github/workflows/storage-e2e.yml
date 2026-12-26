@@ -3,6 +3,7 @@ run-name: 'Test · storage_e2e · ${{ github.event_name }}'
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'storage/**'
       - '.github/workflows/storage-e2e.yml'
@@ -19,9 +20,15 @@ env:
 jobs:
   script-tests:
     name: Script self-tests
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -65,9 +72,15 @@ jobs:
 
   e2e:
     name: Harness (--providers=all)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -130,6 +143,7 @@ jobs:
     # backend directly (tests/e2e/writes.rs): MinIO for S3, fake-gcs-server
     # for GCS. The harness above covers the same functions through the engine.
     name: Write controls (MinIO, fake-gcs)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

@@ -77,7 +77,7 @@ wins over a seed that loads, too; when the seed's `never`, `always_ask` or
 running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client `deciders` admits, by default all but
-three (see [Who decides](#who-decides)); here, `iii call`:
+a few (see [Who decides](#who-decides)); here, `iii call`:
 
 ```bash
 # A held call shows up in the inbox…
@@ -340,7 +340,8 @@ The engine stamps every call with the name of the connection that made it
 | Caller | Name |
 |---|---|
 | a call an agent makes through the harness | `harness` |
-| a call through `mcp-server` | `mcp-server` |
+| a call through `mcp-server` | `mcp-server`, or the name it runs under: compose names it after its container |
+| a call through `rbac-proxy` | `rbac-proxy:<...>:<name>`, or `<name>` when the proxy's auth function granted that name in `worker_names` |
 | an observer's delivery | `iii-engine` |
 | `iii call` | `iii-cli:call`, or `<hostname>:<pid>` when the CLI's telemetry is off (as in CI) |
 | a page the console hosts | `browser:` and eight hex characters, new with every connection |
@@ -353,12 +354,21 @@ caller the configuration's `deciders` names, and answer anyone else
 `approval/not_a_decider` without changing anything. So does
 `approval::get-pending` with `full_arguments: true`.
 
-- **The default is `["*"]`**: every caller except `harness`, `mcp-server` and
-  `iii-engine`. The console, `iii call` and every other worker decide as they
-  do without the list.
-- **`harness`, `mcp-server` and `iii-engine` never decide**, whatever the list
-  says, and a list that names one is refused as a whole. They are the only
-  names always refused.
+- **The default is `["*"]`**: every caller except those that never decide. The
+  console, `iii call` and every other worker decide as they do without the
+  list.
+- **`harness`, `mcp-server`, `iii-engine` and every name that starts with
+  `rbac-proxy:` never decide**, whatever the list says, and a list that names
+  one is refused as a whole. No other name is always refused. A client behind
+  `rbac-proxy` that decides for a person needs a fixed name, granted in the
+  proxy's `worker_names`. A page the console hosts takes a new name with every
+  connection, so behind the proxy it cannot decide.
+- **A harness or MCP server under another name can decide by default.** The
+  gate knows them by the names `harness` and `mcp-server` alone. One that
+  compose named after its container, such as `mcp-server-team`, or that
+  `rbac-proxy` granted another name, is a worker like any other to it, and its
+  agents can approve calls under `*`. List the connections people decide from
+  instead, and leave `*` out.
 - **`["iii-cli:call"]`** takes decisions only from `iii call`.
 - **A prefix entry** ends in `:` and admits every name that starts with it.
   `browser:` lets the console decide, and with it every page the console

@@ -1,4 +1,5 @@
 workers:
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   a2ui:
     source:
       path: a2ui
@@ -38,7 +39,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   acp:
     source:
       path: acp
@@ -198,7 +199,7 @@ workers:
       targets: *id001
       frontends:
       - workspace_root: .
-        source_path: canvas/ui
+        source_path: canvas/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -343,6 +344,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: computer/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: computer/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -729,6 +749,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: github/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   grok:
     source:
@@ -812,6 +851,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: iii-cloud/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: iii-cloud/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -1274,6 +1332,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   stories:
     source:
       path: stories
@@ -1305,7 +1364,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   llm-router:
     source:
       path: llm-router
@@ -1415,6 +1474,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: memory/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: memory/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -1902,6 +1980,26 @@ workers:
         version: 1.97.1
       binary: queue
       targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: queue/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   tunnel:
     source:
@@ -2044,6 +2142,7 @@ workers:
       binary: secrets
       targets: *id001
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   security-scan:
     source:
       path: security-scan
@@ -2075,7 +2174,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   sentinel:
     source:
       path: sentinel
@@ -2090,6 +2189,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: sentinel/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: sentinel/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -2366,6 +2484,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   telegram-bot:
     source:
       path: telegram-bot
@@ -2377,7 +2496,7 @@ workers:
         version: 1.97.1
       binary: telegram-bot
       targets: *id001
-    publish: true
+    publish: false
   tmux:
     source:
       path: tmux
@@ -2535,6 +2654,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   vscode:
     source:
       path: vscode
@@ -2560,7 +2680,7 @@ workers:
       include:
       - dist/bundle/index.mjs
       - iii.worker.yaml
-    publish: true
+    publish: false
   web:
     source:
       path: web

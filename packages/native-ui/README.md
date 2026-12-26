@@ -84,7 +84,10 @@ page per new piece, with the testTags a host's instrumented tests use, and
 [`examples/catalog3`](examples/catalog3) for catalogue 3 (`build:catalog3`,
 `dist/catalog3.js`: a dashboard-like overview, then a page per piece) and
 [`examples/catalog5`](examples/catalog5) for catalogue 5 (`build:catalog5`,
-`dist/catalog5.js`).
+`dist/catalog5.js`) and [`examples/catalog6`](examples/catalog6) for
+catalogue 6 (`build:catalog6`, `dist/`, with what its functions answer) and
+[`examples/catalog7`](examples/catalog7) for catalogue 7 (`build:catalog7`,
+the same).
 
 ### Pages
 
@@ -109,11 +112,22 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `catalog: 5` for catalogue 5 (`Slider`, `TimePicker`, `Sentence`,
 `DataGrid`, `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
-`Divider` and `Meter`), and give the worker's descriptor the same
+`Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
+`Image.file`, `region`, `point`, `zoom` and `anchor`, `Scroll.snap`,
+`Markdown.images`, `Text.size`, `TextField.role`, `ListRow.subtitleTone` and
+`titleLines`, `CodeView.numbers`, `Timestamp.size`, `DataGrid.checked`,
+`Diff kind="words"`, `Chart.ahead` and `zeros`, `Meter.tones`,
+`Timeline.nowLabel`, `Waveform.source`, `onHold`, `Button.keys`,
+`Page.shortcuts`, `iii.chat` and `iii.mic`), `catalog: 7` for catalogue 7
+(`Canvas`, `Compare`, `Blocks`, `Pin`, `HtmlView.page`, `resize`, `fold` and
+`cover`, `iii.clipboard.writeFile`, and a `file` in `iii.share` and
+`iii.saveFile`),
+and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
-generated `SINCE` table says which version added what); an app that needs
-none of it keeps 1, as the browser does, and runs on older apps too.
+generated `SINCE` table says which version added what), except for a file
+given to a request, which fails (`unsupported`); an app that needs none of it
+keeps 1, as the browser does, and runs on older apps too.
 Widgets (catalogue 4, below) don't raise it: each declaration carries its
 own catalogue, so the pages keep running on older apps, and a widget's view
 uses `Stat.chart` and `Chart.curve` without a warning (the SDK can't tell a
@@ -136,7 +150,8 @@ One component per catalogue type, with the catalogue's names: `Column`,
 `CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps` and `Waveform`;
 catalogue 5 adds `Slider`, `TimePicker`, `Sentence`, `DataGrid`,
 `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`, `Diff`, `Treemap`
-and `Flow`.
+and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
+`Canvas`, `Compare`, `Blocks` and `Pin`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -149,21 +164,27 @@ and `Flow`.
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
   `onEndReached`, `onFrame`, `onError`, `onKeyboard`, `onReady`, `onLink`,
   `onDrop`, `onStartReached`, `onEnd`, `onCommit`, `onEdit`, `onSort`,
-  `onFilter`, `onOpen`). A handler
+  `onFilter`, `onOpen`, `onHold`, `onShortcut`, `onRegion`, `onCheck`,
+  `onTime`). A handler
   subscribes the node; the host only sends subscribed events and only arms
   the gestures behind them (no long-press haptic without `onLongPress`).
 - **Slots**: `children` is slot 0; the other slots are props named after
   them (`actions`, `top`, `bottom`, `leading`, `trailing`, `list`, `detail`,
   `emptyDetail`, `header`, `empty`, `footer`, `control`). Where slot 0 has another name
   (`EmptyState.actions`, `StatusPanel.action`, `Page.body`,
-  `Sheet.content`, `Lanes.lanes`), that prop works too.
+  `Sheet.content`, `Lanes.lanes`, `Canvas.bar`), that prop works too.
 - **Text**: the JSX children of `Text`, `Button`, `Badge`, `Chip`,
   `Markdown`, `Checkbox` and `CodeView` become their `text`
   (`<Text>Count {n()}</Text>`). Text anywhere else is not shown (a warning
   in the log).
 - **Icons**: an `icon` prop takes a Lucide name; `ICONS` (and the type
-  `KnownIcon`, which the editor offers) is the list every catalogue 3 host
-  bundles (`catalog.json` › `icons`). Another name draws a neutral square.
+  `KnownIcon`, which the editor offers) is the list the hosts of this
+  catalogue bundle (`catalog.json` › `icons`). Another name draws a neutral
+  square. Ten of them came with catalogue 6, and the build doesn't tell an
+  app that declares less: `arrow-down-to-line`, `audio-lines`, `book-open`,
+  `chart-no-axes-column-increasing`, `folder-x`,
+  `message-circle-question-mark`, `message-square-plus`, `mic`, `pen-line`
+  and `wrench`.
 - `Switch`, `Checkbox`, `Segmented` and `Lanes` show the person's change at once; if the
   app does not take it (the `checked`/`selected` prop stays), the SDK sends
   the app's value back.
@@ -180,6 +201,21 @@ and `Flow`.
   `onKeyboard(false)` when the person closes the keyboard, `onError(message)`
   when the stream fails. The wire of the browser and the placeholders:
   design §6.7 and §6.8, `catalog.json` › `remoteScreen`.
+  From the iii app that draws catalogue 6 on, what the person does reaches the
+  functions of `input` in the order it was done: keys and text once everything
+  before them was answered, a press, a long press or a scroll once the keys
+  and the text before it were. So answer
+  as soon as the act is done: a press that is answered when its page has
+  loaded holds back what is typed after it. **Answer with an error only when
+  the act didn't happen**: an error throws away what already waits behind it,
+  or what was typed after a press on a field would land in another one. An
+  act that never left does the same: nothing goes out more than 15 s after
+  the person did it (`onLongPress` isn't called then either). The app says it
+  once, and what the person does from then on goes as ever. The error is one
+  that the function itself answers, its own `timeout` too. A call that got no
+  answer in 15 s, lost its connection once it had left or was ended by the
+  engine may have happened: the app says that once, and it counts as answered
+  and drops nothing.
 
 ### Catalogue 2: Markdown, Lanes, drag and drop, hues, listFill
 
@@ -285,11 +321,23 @@ sends `true`); `strike` crosses a checked label out (a to-do).
 <Timestamp at={run.started_at} style="elapsed" role="code" />
 ```
 
+With `elapsed`, `size` (catalogue 6) makes it a clock: the size of its
+digits, 16 to 120, shrunk to fit, as `Countdown`'s.
+
 **`CodeView`** shows code (the children or `text`) in the app's code theme:
 `language` colours what the host knows, `diff` colours added and removed
 lines; `lineNumbers` from `startLine`, `highlight` marks lines or ranges
 (`[12, [20, 24]]`), `wrap` or a sideways scroll; `onSelect(line)` gets a tap
 on a line. Past `limits.maxCodeChars` the host draws the start and a note.
+`numbers` (catalogue 6) are the ones to show instead, one per line, null for
+none: the file's own in a pull request's patch. `onSelect` and `highlight`
+still count from `startLine`, so look the line up in your list:
+
+```tsx
+<CodeView language="diff" lineNumbers numbers={own} onSelect={(line) => comment(own[line - 1])}>
+  {patch}
+</CodeView>
+```
 
 **`Stat`** is a dashboard tile: `label`, `value` (formatted by the script)
 with a `unit`, an `icon` in a `hue`, a `delta` in a `deltaTone`, a `detail`
@@ -351,7 +399,8 @@ index 0 keep the screen where it was.
 
 **A toast with an action**: `iii.ui.toast(text, { action: 'Undo', kind? })`
 resolves `true` when the person tapped the action, `false` when the toast
-went away (at once on an older host).
+went away (at once on an older host). A toast sits above the `Page`'s
+`bottom` (or a Sheet's fixed end) and above the keyboard, never on them.
 
 ```tsx
 const undo = await iii.ui.toast('Message deleted', { action: 'Undo' })
@@ -396,8 +445,9 @@ body's edge.
 An iii app of an older catalogue shows "Needs a newer iii app" instead of an
 app that declares 5, so declare it only when a page uses one of these; a
 widget declares its own catalogue, and the app's other widgets keep running.
-The docs site's web preview draws catalogue 4: it shows a catalogue 5
-example's source, and the iii app draws it.
+The docs site's web preview draws little of catalogues 5 and 6 (HtmlView, a
+picture's `file`, a Text's `size`, `snap`, a Button's `keys`, a held button):
+of the rest it shows an example's source, and the iii app draws it.
 
 **`Countdown`** counts down to `until`: `digits` (3:12, 1:02:33), `ring`
 (the digits in a ring that empties from `from` to `until`), `text` (in 3
@@ -416,7 +466,9 @@ their marks, a `now` line and `highlights` (a span across the lanes). A mark
 turns by itself; `state` says `failed`, `running` or `missed`. A lane too
 frequent to draw takes a `band: { every }` with only its exceptions as
 marks. `onSelect(track, mark)`; `mark` is null off a mark. `labelWidth` is
-the width of the names, so a Chart can line up under the hours.
+the width of the names, so a Chart can line up under the hours. A track that
+is silenced or switched off is `muted` (catalogue 6), in grey whatever its
+`hue`: say it in its `detail` too.
 
 ```tsx
 <Timeline from={day.start} to={day.end} now zone={zone()} selected={job()} onSelect={setJob}
@@ -528,6 +580,490 @@ What catalogue 5 adds to older pieces:
 - **`Divider`**: `now`, the moment's line between what ran and what will.
 - **`Meter`**: `selected` and `onSelect(index)`, for a tap that filters.
 
+### Catalogue 6: media, gestures, the Chat and the microphone
+
+All of these need `defineApp({ catalog: 6, … })`. The rules every host
+follows are in `catalog.json`, `media`, then in each type's and prop's docs.
+[`examples/catalog6`](examples/catalog6) has a page per piece.
+
+**Files.** A picture, a recording or a page the worker has goes to the
+person without passing through the script: the prop is a `HostFile`,
+`{ fn, payload?, key? }`, and the app itself calls `fn` (a function of your
+namespace) for the bytes, part by part, in any order:
+
+```tsx
+<Image
+  file={{ fn: 'github::artifact::file', payload: { id: 482, path: 'after.png' }, key: 'sha256:9f2c1ab…' }}
+  aspect={390 / 844}
+/>
+```
+
+```
+github::artifact::file  { id, path, offset, length }  →  { data, size, mime }
+```
+
+`data` is the base64 of at most `length` bytes from `offset` (fewer is fine,
+none before the end is a failure), `size` the whole file's, the same every
+time, `mime` its type. With a `key` the app keeps the bytes on the device
+and doesn't ask again: `fn`, `payload` and `key` together name them, so the
+same three must be the same bytes for ever (as `key`, a hash or a commit).
+They go after 7 days (`limits.fileKeepDays`), or with the worker or the
+environment. **Give no `key` to a picture that shows private things**
+(somebody's screen, a document): without one nothing is kept. In a test,
+`host.readFile('shot')` reads it as the app does and throws at an answer the
+app could not use.
+
+**`Image`** takes `file` besides `src` (with both, `src` is drawn until the
+file is there: a small one first, then the sharp one) and `aspect`, the
+whole picture's, the room it takes meanwhile. When `file` changes, the
+picture it has stays until the new one is there: for something else's
+picture (another order's) draw a new Image, inside a `<Show keyed>`. `region`
+shows a part of it, `[x, y, w, h]` in fractions of the whole;
+`regionAround(x, y, w, h?)` makes one around a point, kept inside the
+picture. Without `zoom` the Image then takes the part's own shape. `point`
+draws a pointer on it
+(`{ x, y, tone?, hue? }`), and `zoom` lets the person enlarge and move it:
+`onRegion(x, y, w, h)` says what is in view. `onPress(x, y)` is where in the
+picture it was pressed; in a List template the place comes after the item:
+wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`,
+`point` and `zoom`; with `mode="view"` and no `zoom`, in an app of catalogue
+6 on, it takes no touch unless it has `onLongPress`, so a Card around it gets
+the tap. When the worker refuses a gesture, the app shows its words: the same
+ones at most once in 5 s, other ones at once, in the place of the last.
+
+```tsx
+<Image
+  file={shot().file}
+  region={regionAround(click.x, click.y, 0.4, 0.3)}
+  point={click}
+  zoom
+  onPress={(x, y) => setClick({ x, y })}
+/>
+```
+
+**Going back to a place.** The person moves the picture and presses "The
+button" again: the region is the one it had, and it has to go out again. Two
+things make that work: `onRegion`, so that the SDK hears that the picture
+moved, and a signal of your own that holds the region and says so each time
+it is set (`equals: false`):
+
+```tsx
+const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
+
+<Image file={shot().file} region={region()} zoom onRegion={() => {}} />
+<Button onPress={() => setRegion(regionAround(click.x, click.y, 0.24))}>The button</Button>
+```
+
+A region that is computed (in the JSX, in a memo, out of what a poll
+brought) goes out only when it changes: a render never pulls the picture
+back while the person moves it. `Video`'s `at` is the same, with `onTime`.
+
+**`Video`** plays a recording in the page: `src` (a `HostFile`), `poster` (a
+data URI), `label`, `seconds` and `marks`, the moments worth going to.
+Nothing is fetched before the person taps it, or before `at` asks for a
+moment: then it loads and stays at that frame, also when it is there from
+the start. Give `at` the mark that was picked, never what
+`onTime(seconds, playing)` says, or the bar pulls against the person.
+**`HtmlView`** shows a page somebody published (a report with a slider), from
+`html` or from a file, at most 2,000,000 characters either way
+(`limits.maxHtmlChars`), in a sealed box: its own script runs, but it opens no
+connection, keeps nothing and sees nothing of the app. The box is the host's
+work, not only a policy in the page's header (`media.sealed` in
+`catalog.json`). On Android a page can still have a name looked up, which says
+a few words to whoever answers for it; so there it takes no text from the
+person. Never count on typing in it, on any device: a filter by taps is fine,
+and what the person writes goes in a `TextField`. Nothing should live only in
+the page either: six are alive at once in view, in the whole app (one more
+shows its `label` and Show), and up to two more out of view, the last two
+seen, which a device may let go of after a minute; one let go of opens again
+as new. Out of sight a page is silent, whatever its script starts, and what
+sounded goes on when it is back. No page has `speechSynthesis`; on an iPhone
+or an iPad a frame inside it has no Web Audio either. A page with tabs may
+move along its own history (`pushState` and `replaceState` with a query or a
+place as the address, `?tab=2` or `#costs`, back and forward); on an iPhone
+or an iPad `location` stays `about:blank`, so it reads where it is from
+`history.state`. `onLink(href)` is a link the person pressed; it goes
+nowhere by itself, and any other way the page tries to leave says nothing.
+`onError` may also say `stopped` (the page doesn't answer) or `crashed`. With
+neither `height` nor `weight` it is 400 dp high.
+
+**`Markdown`** draws the pictures you give it in `images`, by the address
+written in the text; the others keep their alt text. `onOpen(address)` makes
+each a button.
+
+```tsx
+<Markdown text={body} images={{ 'shots/after.png': { file, w: 780, h: 1688 } }} onOpen={openPicture} />
+```
+
+What catalogue 6 adds to older pieces:
+
+- **`Scroll`**: `snap="start"` or `"center"`, so that a drag comes to rest at
+  a child, and `onSelect(index)` says which. `at` moves it there from the
+  script; the index `onSelect` gave can go straight back into it.
+- **`Text`**: `size`, in dp (16 to 120), for a figure larger than `display`.
+  It grows with the person's text size as the roles do, wraps and is cut by
+  `maxLines`, and never shrinks to fit: leave it room.
+- **`Image`**: `anchor="top"` with `fit="cover"` keeps the top of a phone's
+  screen in a small frame.
+- **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
+  failed" in `danger`). The words say it too, never the colour alone.
+  `titleLines` lets a title that is a sentence take two lines, or three.
+- **`TextField`**: `role`, for a name written in place (a title, the text of a
+  note): the text in that role over a line, with no box.
+- **A tone, for the one that is wrong**: `tone` in a hint of `ValueView`; a
+  `DataGrid` column's `tone(row)`, from the row alone as `value` is (one that
+  depends on more needs a new function when that changes; where one throws the
+  cell is empty, or has no tone, and the error is reported);
+  `Meter`'s `tones`, over a segment's hue; `detailTone` on a `Timeline`'s
+  track. The words around it say what is wrong, never the colour alone.
+- **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
+- **`Timestamp`**: `size`, a large clock that counts up. **`Timeline`**:
+  `muted` on a track, for one that is silenced or switched off, and
+  `nowLabel`, the words in now's chip in place of the time.
+- **`Steps`**: `end` in an item, a few words at the end of its title's line
+  (`14:22`), in the vertical form that isn't `compact`.
+- **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
+  it there are no boxes), and `onCheck(keys)` with all of them, those of rows
+  a filter hides too. Marking shows at once; set `checked` to what you keep.
+- **`Diff`**: `kind="words"` for texts people wrote, with `role` for their
+  size: what stayed, what went and what came, word by word.
+- **`Chart`** (bars): `ahead`, the points still to come, drawn hollow after a
+  line at now. `onSelect` counts them after the ones of `series`; with
+  `live`, one turns solid when its time comes. `zeros` draws a point of 0 as
+  a small tick, so that "none" and "not read" (null) don't look the same, and
+  no bar that isn't 0 smaller than 3 dp, so that one among sixty still shows.
+  The empty points that `live` adds have no tick until you send a 0 there.
+- **The icon `circle`** is a ring, the choice not taken beside `circle-dot`.
+  In an app that declares an older catalogue it stays the full disc it was.
+- **`Waveform`**: `source="mic"` draws the recording that runs, with nothing
+  from the script.
+- **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
+  while it is held: `start`, `out` (the finger slid away: letting go
+  cancels), `back`, and at the end `release` or `cancel`. Every `start` has
+  its end: when the button leaves the page or hides (`visible`), or its row
+  leaves the List or goes to another template, the SDK itself calls the
+  handler with `cancel`. A short press is still `onPress`.
+  The app's question about the microphone ends the hold with `cancel` too:
+  the first time, the person holds it again to talk.
+- **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
+  as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere),
+  each the character it writes in the person's layout. A press counts once:
+  a key held down doesn't repeat it, but for the bare arrows (`arrowdown`),
+  which move. Put a ListDetail
+  inside the Page, never a Page in its `list`: side by side the shortcuts of
+  the Page around it and of the detail's Page both work, the detail's first.
+  A phone shows nothing of them: never the only way to do something. `keys`
+  on a `Button` writes the key small at its end, on the desktop only; it is
+  a hint, and the shortcut does the work.
+- **`iii.nav.push` from a widget** opens the app with the page on top, within
+  5 s of a touch on a widget of the app (letting go of a held button counts
+  too: talk, then open the Chat with what was said); else `forbidden`, as
+  `iii.chat.start` and `iii.chat.open` from one. In an app that declares an
+  older catalogue it doesn't open the app: there a widget goes to a page with
+  its own `open`.
+
+**The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a new
+conversation's field (the person sends it), `iii.chat.open(session)` one that
+exists. Both resolve false when there is none to open, or when the person left
+the page before the engine answered; `open` also when the engine answers with
+an error, or not within 10 s, and then nothing moves later either. Asked for
+by a page that isn't on screen (a call answered after the person left), they
+wait until it is; from a widget they go at once. What the person had written
+there and not sent stays: `text` goes after it, a blank line between, and the
+app says so. The Chat comes at once, over a Sheet or a menu of the app's own
+too, and the promise resolves as soon as it is there.
+The Sheet leaves the screen with its page and is there again when the person
+comes back: close it in the script if it shouldn't be. Only a question of the
+app's own (`confirm`, `prompt`, `openUrl`, `saveFile` on a computer, the
+microphone's) is answered first. A stranger's text can go in it, for the app
+keeps these forms, which its composers, the engine or Claude Code read as
+more, as words: a `#file(…)`, an `@fn(…)`, an `@database(id="…")` and a
+`/skill:…` get a character nobody sees after their sign; a `/`, `!` or `&`
+that starts the text, and an `@` before a path that leaves the folder or is
+hidden (`@../notes`, `@src/.env`), an MCP server's resource
+(`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash before it,
+which the person sees and the agent reads. Control characters go, and so does
+U+FFFC, which the composers keep for the place of a pill; a text of nothing
+else is `invalid`, as an empty one. What stays as it is: `@src/a.ts`, a file
+of the folder, which an agent may attach (it works there already), and the
+words that Claude Code obeys without a sign: `ultracode` anywhere sets more
+agents to work, and `exit`, `quit`, `:q` or `:wq` (these two with a `!` too)
+as the whole text closes it. Put words of your own around a stranger's, so
+that a text is never only such a word.
+
+**The microphone.** The app records and sends the sound to a function of
+the worker; the script never has it:
+
+```tsx
+let recording: Promise<MicRecording> | undefined
+
+<IconButton
+  icon="mic"
+  label="Hold to talk"
+  onHold={(phase) => {
+    if (phase === 'start') {
+      recording = iii.mic.start({
+        to: { fn: 'voice::dictation::audio', args: { id, seq: '$seq', pcm16: '$pcm', last: '$last' } },
+      })
+      recording.then((r) => r.done).then(({ reason, seconds }) => …, explain)
+    }
+    if (phase === 'release' || phase === 'cancel') recording?.then((r) => r.stop(), () => {})
+  }}
+/>
+```
+
+It is 16-bit mono PCM at 16,000 samples a second, a call each `chunkMs` (200
+by default); in `args`, `$seq` is the call's number, `$pcm` its base64,
+`$last` true in the last one. `start` works only within 5 s of a touch of the
+person: a press, a hold, a long press, a choice, a link pressed (`Markdown`,
+`HtmlView`) or a Page's shortcut that the script got as an event. A choice is
+what they leave chosen, told once at the end: a Slider let go, a time taken,
+something dropped. A yes to `confirm`, an item taken from `actionMenu` and the
+button of a `toast` are touches too, from when they are given. Typing in a
+field, its submit, a `prompt`'s answer, a `ValueView`'s edit, a scroll and a
+focus are none, nor is the end of a hold: `release` and `cancel` take back the
+start's, so a quick tap starts no recording that nobody holds. One touch
+starts one recording: a script that starts again when one ends gets
+`forbidden`, and so it does after the app's own Stop, or on another page than
+the one that was touched, `iii.nav.push` included. The recording uses the
+touch up for a widget's `iii.nav.push` and `iii.chat` too; so does a no
+(`denied`), and only `busy` leaves it. The app asks them once per environment
+and worker, before the first recording, with no default button (Return doesn't
+answer it): `start` rejects with `denied` when they or the system say no (the
+next press may ask again), and with `busy` when a recording runs already.
+Without `to`, the app keeps up to 10 s until `sendTo` says where it goes,
+which covers a worker that has to open a session first. `done` always
+resolves, with `reason`: `stopped`, `limit`, `left`, `interrupted` or
+`failed`. The app shows the person that the microphone is on, with a Stop of
+its own.
+
+### Catalogue 7: a surface of boards, before and after, a page at its own width
+
+All of these need `defineApp({ catalog: 7, … })`. The rules every host
+follows are in `catalog.json`, `surface`, then in each type's and prop's docs.
+[`examples/catalog7`](examples/catalog7) has a page per piece.
+
+**`Canvas`**: pictures at their places on a surface the person moves and
+enlarges. The script gives the boards and hears what was tapped; the camera,
+the gestures, and which file of a picture is fetched and when are the app's,
+so nothing runs in the script while a finger moves.
+
+```tsx
+<Canvas
+  label="Checkout, 8 screens"
+  weight={1}
+  boards={screens().map((s) => ({
+    id: s.id,
+    x: s.x,
+    y: s.y,
+    w: s.w,
+    h: s.h,
+    title: s.title,
+    playable: true,
+    state: s.drawn ? 'ready' : 'drawing',
+    files: [320, 640, 1280].map((w) => ({
+      w,
+      fn: 'canvas::screen::picture',
+      payload: { id: s.id, w },
+      key: `${s.hash}:${w}`,
+    })),
+  }))}
+  labels={[{ id: 'phones', x: 0, y: 0, text: 'Phones', detail: '6 screens' }]}
+  pins={[{ id: 'n1', board: 'cart', x: 0.5, y: 0.8, n: 1, state: 'waiting' }]}
+  selected={selected()}
+  onPress={(board) => setSelected(board)}
+  onSelect={setSelected}
+  onOpen={openNote}
+  onPlay={play}
+/>
+```
+
+- **Places** are in units, which are dp at zoom 1; `x` grows to the right in
+  every language. The boards are told apart by `id`: one that is there with
+  another `x`, `y`, `w` or `h` slides to it, a new one fades in. So to show
+  another drawing use another `Canvas` (`<Show keyed>`), or its boards walk
+  from one to the other.
+- **`title`** stands over a board, after an arrow when it is `playable`. Neither
+  is drawn while the board is under 64 dp wide.
+- **`state`**: `planned` is a dashed outline; `drawing` lays thin, faint lines
+  that move over what the board had, its edge in the ink (a block's `doing` has
+  them strong: it is small).
+- **`files`** is one picture at several widths, each a `HostFile` (above) with
+  `w`, its own width in px. The app takes the narrowest that is wide enough
+  for the size on the screen, so give three or four, twice as wide each time;
+  one alone works, and is heavy in a surface with many. Give each a `key`.
+- **`onPress(board, x, y)`**: a tap, with the place on the board in fractions
+  of it; on no board, `null` and the place in the world. A tap selects nothing
+  by itself. `onSelect(id)`: a board's title, an arrow key, or a label;
+  `onOpen(pin)`: a pin; `onPlay(board)`: the arrow in the title of a
+  `playable` board, for you to set `playing`; without it the arrow is part of
+  the title. `onLongPress` has `onPress`'s arguments. A double tap goes to the
+  board, or to all, and says its first tap as `onPress`.
+- **`view`** asks for a place: `{ all: true }`, `{ boards: ['cart'] }`,
+  `{ x, y, w, h }`, each with `pad` in dp (24), or `{ by: 1.35 }`, a step
+  larger. It asks each time its signal is set, with the same place too, so a
+  button "All" is `setView({ all: true })` and needs nothing else. Make the
+  object anew: a signal set to the very same one says nothing. A place made in
+  the JSX goes out when it changes. A view holds: until the person moves the
+  surface, "all" stays all as boards come and the window changes. One of
+  `boards` that made room for the bar keeps that room when the selection
+  goes, so nothing moves under the finger. With none, a new Canvas shows all.
+- **`onRegion(x, y, w, h, zoom)`** says where it came to rest, whoever moved
+  it. `{ x, y, w, h, pad: 0 }` with what it said goes back there: that is how
+  to open a drawing where the person left it.
+- **`inset`** is the room that something you draw over the surface takes (a
+  strip at the bottom, a panel): what is placed goes in what is left.
+- **`bar`**: buttons for the selected board, which the app keeps by it:
+
+  ```tsx
+  bar={
+    <>
+      <IconButton icon="play" label="Play" onPress={play} />
+      <IconButton icon="copy" label="Copy as a picture" onPress={copy} />
+    </>
+  }
+  ```
+
+- **`mode="point"`** while the person is to say where: a crosshair, and every
+  tap at once; Escape is `onDismiss`, for the script to go back to browse.
+  **`mode="still"`** for a few boards inside a page that scrolls.
+- **`playing={{ board, src }}`** puts the live page of a board in its place,
+  sealed as an `HtmlView`'s, with `onReady`, `onError` and `onLink`. A tap
+  beside it is `onPress`, and Escape `onDismiss`: the script stops it, with
+  `null`. No `view` is needed with it: a board that starts to play out of view,
+  or too small to read (its page under half its size), is gone to.
+- **`cursor={{ board, x, y, label: 'Mira' }}`**: who works on it, and where.
+- **`labels`** are words at a place, at their own size whatever the zoom: a
+  section's name over its boards, or (`place="below"`, with `hue` and
+  `detail`) a drawing's under them. `minZoom` hides one where names would run
+  into each other.
+- A pin that is `done` is smaller than the others, and as easy to tap.
+- At most 1,000 boards, 200 labels and 500 pins. `selected` takes an array
+  too: one outline around them all, their titles inside.
+
+**`Compare`**: before and after of one picture. `wipe` cuts one over the
+other at a line the person drags, `side` puts them side by side, `hold` shows
+the before while it is pressed.
+
+```tsx
+<Compare
+  label="Payment, before and after round 4"
+  before={{ fn: 'canvas::screen::picture', payload: { id: 'pay', round: 3 }, key: 'r3:pay' }}
+  after={{ fn: 'canvas::screen::picture', payload: { id: 'pay', round: 4 }, key: 'r4:pay' }}
+  beforeLabel="Round 3"
+  afterLabel="Now"
+  aspect={390 / 844}
+  fold
+/>
+```
+
+With `fold`, on a foldable held as a book the hinge is the line: the before
+on one page, the after on the other. `at` (0 to 1) puts the line somewhere
+from the script; no event says where the person left it. `pins` are the notes
+that asked for the change, on either side.
+
+`region={[x, y, w, h]}` shows a part of both, in fractions of a picture: a
+computer's screen says nothing on a phone at a quarter of its size, so begin
+at the place that changed, with a button that sets it to null for all of it.
+The frame takes the part's shape, and the pictures move there; the line stays
+where the person put it. Each picture shows the same fractions of itself, so
+two sizes of one screen show the same place.
+
+**`Blocks`**: one block per thing: done, being done, to come. Its `label`
+says it in words. It draws no more than it has room for, then `+N`.
+
+```tsx
+<Blocks
+  label="2 of 4 screens are drawn"
+  items={[{ state: 'done' }, { state: 'done' }, { state: 'doing' }, { state: 'todo', w: 2 }]}
+/>
+```
+
+`size="tile"` draws them tall, a screen each; `w` (1 to 4) is how wide one is
+beside the others, a computer's screen beside a phone's. `past` is one done
+before this time.
+
+**`Pin`**: a note's number as the Canvas draws it, in the list of the notes.
+
+```tsx
+<ListRow title="Say when the order arrives" leading={<Pin n={2} state="doing" />} onPress={() => goTo(2)} />
+```
+
+**`HtmlView` at a page's width.** `page` lays the page out at a size of its
+own, whatever the box's, and scales it to fit, so that a phone can show a
+computer's screen, and a computer a phone's. With `resize` the person changes
+that width with a handle at each side:
+
+```tsx
+const [page, setPage] = createSignal<PageSize>({ w: 390, h: 844, radius: 24 })
+
+<HtmlView
+  label="Checkout, playing"
+  src={{ fn: 'canvas::screen::page', payload: { id: 'cart' }, key: 'r4:cart' }}
+  page={page()}
+  resize={{
+    min: 320,
+    max: 1440,
+    stops: [
+      { w: 390, h: 844, label: 'Phone' },
+      { w: 820, h: 1180, label: 'Tablet' },
+      { w: 1440, h: 900, label: 'Computer' },
+    ],
+  }}
+  cover={{ fn: 'canvas::screen::picture', payload: { id: 'cart' }, key: 'r4:cart:640' }}
+  onFrame={(w, _h, scale) => setSize(`${w} dp, at ${Math.round(scale * 100)} %`)}
+/>
+```
+
+`onFrame(w, h, scale)` says the size as it is, also while a handle moves (at
+most 10 times a second); `onEnd(w, h)` once, where it was let go. `page` asks
+as `view` does: set the signal again and a page the person made wider goes
+back. `cover` is drawn until the page's first frame. `fold` draws the shadow
+of a foldable's middle.
+
+**A file to the clipboard, to another app, to Downloads.** What the worker
+has goes there without passing through the script:
+
+```tsx
+await iii.clipboard.writeFile({ fn: 'canvas::screen::picture', payload: { id, w: 1280 }, key }, 'image')
+iii.ui.toast('Copied')
+
+await iii.share({ file: { fn: 'canvas::screen::picture', payload: { id, w: 1280 }, key }, filename: 'cart.png' })
+const { path } = await iii.saveFile({ file: { fn: 'canvas::file', payload: { id } }, filename: 'checkout.html' })
+```
+
+`writeFile` takes a picture `as` `'image'` or UTF-8 `as` `'text'` (a page's
+HTML, to paste in an editor), within 60 s of a touch of the person on a page
+of the app, else `forbidden`: long enough to ask the worker to draw the
+picture first. It resolves when the file is there: say "Copied" then. A newer
+copy takes the place of one on its way (`cancelled`). `share` resolves when the
+system's sheet is shown, whatever the person does there: never say "Sent", and
+take `cancelled` as nothing happened. `share` and `saveFile`
+take up to 100 MiB this way, within the same 60 s, and show the person that
+they are on their way past 1 s, with Cancel (`cancelled`); bytes the script has
+already (`data`) and text need no touch. Another page doesn't end the 60 s, as
+it does the 5 s of `iii.mic.start`. An iii app that draws an older catalogue
+can't take a file, so there, and in an app that declares one, all three are
+`unsupported` at once, before anything is sent: offer the person something else
+(`clipboard.writeText` of a link).
+
+**`iii.env.hinge`**: `{ at, size }`, where the screen bends, in dp of the
+page's box: from its start side when `posture` is `book`, from its top when it
+is `tabletop`; `null` when nothing bends there. So a page can put one thing on
+each side:
+
+```tsx
+<Show when={iii.env.posture === 'book' && iii.env.hinge} fallback={<Phone />}>
+  {(hinge) => (
+    <Row>
+      <Box width={hinge().at}><Notes /></Box>
+      <Spacer size={hinge().size} />
+      <Box weight={1}><Surface /></Box>
+    </Row>
+  )}
+</Show>
+```
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -603,6 +1139,17 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 
   `params()` always has every key, filled in from the defaults; values the
   declaration doesn't allow are dropped.
+- **A widget asks nothing.** Home draws no dialog, so `iii.ui.confirm`,
+  `actionMenu` and `prompt`, `iii.openUrl`, `iii.share` and `iii.saveFile`
+  from a widget are `forbidden` at once, in every catalogue: a question that
+  waited would come up later, over the app's page. The request doesn't say
+  what asked, so it is a widget's when no page of the app is open; with one
+  left open behind Home the question waits for it. Open a page that asks
+  (the Widget's `open`, or `iii.nav.push` in an app of catalogue 6), or ask
+  on the button itself: the first press turns its text into the question, the
+  second says yes, and it goes back by itself after a few seconds. Only
+  `iii.mic.start` may lead to a question from a widget: the app's own about
+  the microphone, a dialog over whatever is on screen.
 - **Several of one.** Home can hold the same widget more than once with
   other parameters: each is its own mount, with its own instance.
 - **The declarations** go in `ready.widgets` (absent when there are none),
@@ -698,10 +1245,12 @@ the host checks:
 | `iii.app` | `{ key: 'worker:<ns>', ns }` |
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
-| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
-| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
-| `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
+| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
+| `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
+| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
 
@@ -782,6 +1331,38 @@ for it:
   the window) and `laneWidth`. In columns `onSelect` does not come; keep
   `selected` for the lane you want in view (the card you opened).
 
+- **Give bytes to the app, not to the script.** A screenshot read with
+  `iii.call` and put in `src` passes through the VM as text and is capped at
+  512 KiB; `file` is fetched by the app, up to 8 MiB, and kept for some
+  days when it has a `key`.
+- **The same `region` or `at` again needs its event and its own signal.**
+  Without `onRegion` (`onTime`) the SDK doesn't know that the person moved
+  it, and a plain signal set to what it holds says nothing: use
+  `createSignal(null, { equals: false })` (above).
+- **A finger can let go before `iii.mic.start` answers.** Keep the promise,
+  and stop when it resolves (above); a flag set after `await` misses it.
+- **Start a recording in the handler of the press, never later.** One touch
+  starts one recording, typing is no touch, and the app's Stop, or a change of
+  page, takes the touch back. A `start` in an effect, after a submit, when
+  another recording ends or as a pushed page opens is `forbidden`: push the
+  page first and have the person press there, or start and then push. The
+  harness refuses them as a device does (Test harness, below).
+- **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
+  `actionMenu`, `openUrl`, `share`, `saveFile` (which asks on a computer only)
+  and the microphone's question listen once 500 ms have gone by with no press
+  and no key, and are dimmed until then. This begins with the iii app that
+  draws catalogue 6, for a worker's app of any catalogue; one before it takes
+  the tap. One asked with the app's own Sheet open comes over the Sheet, which
+  is as it was once it is answered: don't close the Sheet to ask. Nothing to
+  do for it in the script; but don't put one question right after another for
+  the same finger, and give no time limit to an answer.
+- **A page keeps its place: don't move it yourself.** Left for another tab or
+  under a page it pushed, it comes back with every `Scroll`, `List` and
+  `DataGrid` where it was, with what the script changed meanwhile. A script
+  that goes to the top when `iii.env.visible` turns true, or keeps scroll
+  positions of its own, works against it. What the script closed while the
+  page stayed (a detail, a Sheet) opens at its start. It is so from the iii
+  app that draws catalogue 6 on, for a worker's app of any catalogue.
 - **Never write a time of day in the script.** `new Date(at).getHours()`
   is the zone of whatever runs the VM (on the iPhone, not the phone), and
   there is no `Intl`. Send the instant (`Timestamp.at`, `ListRow.time`,
@@ -792,6 +1373,13 @@ for it:
   Row inside a sideways one) there is no space left to share: a weight
   there is no weight, and the child keeps its own size. Give the stack a
   height, or let the child be its own size.
+- **A Row with `align="stretch"` needs a height.** With none of its own (a
+  `height`, a `weight` in a Column, a stretching Row around it) it takes all
+  the height there is on a phone, and what comes after it has none left; on a
+  desktop and in the browser preview it is as tall as its tallest child (the
+  preview says so in its log). Give it one, or leave `align` out. A Column
+  does the same with the width, and stretches unless told otherwise: in a Row
+  give it a `width` or a `weight`, or another `align`.
 - **Two texts side by side: weight the one that may give way.** The host
   has no rule of its own for which text is cut.
 - **Pass `Chart.unit` bare** (`s`, `ms`, `%`): the host puts the space
@@ -807,15 +1395,51 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
-`true`), `smoke` (default `true`), `watch` (default `false`), `log` (default
-`console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
-and `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
+`true`), `smoke` (default `true`), `failBytes` (the size the build fails
+above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren`,
+`dropUnusedTypes` and `shareStrings` (default `false`), `watch` (default
+`false`), `log` (default `console`).
+esbuild bundles to one IIFE (ES2020, platform neutral, `browser` and
+`production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
 `@babel/preset-typescript`. `ns` is compiled in, so `iii.call` knows the
 namespace before the host's `init`. Then:
 
 - **size**: a warning above 128 KiB, an error above 256 KiB
-  (`limits.bundleWarnBytes`, `limits.bundleFailBytes`);
+  (`limits.bundleWarnBytes`, `limits.bundleFailBytes`). An app that is
+  really bigger passes its own `failBytes`, at most the 1 MiB the iii app
+  takes (`limits.maxBundleBytes`), and each build says how far over the
+  usual limit it is. A bigger bundle takes longer to evaluate on a phone
+  each time the app opens: first look for what is there twice.
+  `dropTestTags: true` leaves out the `testTag` of what only shows something
+  (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
+  the bundle your tests run on without it. `dropTestTags: ['Small']` also
+  takes it off your own `Small`, which only hands it on to a Text. `shortChildren: true` writes
+  what JSX hands a component in fewer bytes, about 14 for its children and 7
+  for each other prop read by a getter. They are the same getters, defined
+  as the component is made: drawing takes a few percent longer, and
+  `Object.keys(props)` gives the plain ones first. Beside a spread they stay
+  as they are, since the order says which one wins. A choice between two
+  values written out (`wide() ? 16 : 8`) loses the memo Solid puts around its
+  condition, and letters outside ASCII are written as themselves: the bundle
+  is UTF-8 then, and its `size` and `hash` are of its bytes, as always.
+  With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
+  in an app with widgets): the smoke run looks at each widget's icon, and
+  the build fails on a name that isn't there, where the app would only log
+  a warning as it starts. `dropUnusedTypes: true` leaves out the
+  catalogue's tables of the components that aren't in the bundle, 3 KiB in
+  an app with most of them and 11 in one with four: what the app's code can come to is in it (JSX, a map of
+  components, `import * as Ui`), and a component that is made by its name
+  alone (`createElement('Video')`, `<video>`) fails the build with that name,
+  since its page would. `shareStrings: true` writes a string that is there
+  many times (`"center"`) once and reads it by a short name, where that
+  saves 100 bytes or more in all: 15 KiB of an app of 640, which compiles 2
+  to 3 % slower the first time a version is opened, and evaluates and draws
+  as before. Keys, directives, templates and regular expressions stay. The
+  build fails if the bundle doesn't read the same, node by node, with its
+  strings back, and where it has a direct `eval` or a `with`. Code that reads
+  a function's own text (`f.toString()`) finds other text there, and the
+  build can't see that: don't use the option with it;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
@@ -830,7 +1454,7 @@ It resolves with `{ outfile, bytes, sha256, warnings, ready, widgets,
 widgetsFile }`. With
 `watch: true` it resolves with `{ stop() }` instead, rebuilds on every
 change and logs each result; a failed rebuild leaves the last good bundle in
-place. The same module exports `checkBundle(source, { ns, smoke })` (the
+place. The same module exports `checkBundle(source, { ns, smoke, failBytes })` (the
 size and smoke checks on a bundle you already have) and `nativeUiPlugin()`
 (the esbuild plugin, for a build of your own).
 
@@ -855,13 +1479,13 @@ expect(host.tree()).toMatchInlineSnapshot()
 
 Options, with their defaults: `bundle` (required), `ns` (`demo`), `appKey`
 (`worker:<ns>`), `catalog` (the catalogue the host renders, `init.catalog`:
-the SDK's, 5; a bundle whose `ready` needs more fails to load with
+the SDK's, 6; a bundle whose `ready` needs more fails to load with
 `VmFailure` kind `catalog`, as the app shows "Needs a newer iii app"),
 `host` and `engine` (what `init` says: `android 0.1.0`,
 `quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`; `width` and
 `height` only when given, else the app reads 0), `calls`,
 `ui` (the dialogs' answers; without one, `actionMenu` −1, `confirm` false,
-`prompt` null, `openUrl` true), `storage`, `now` (the fake clock's start,
+`prompt` null, `openUrl` true, `chat` true, `mic` true), `storage`, `now` (the fake clock's start,
 0; given, `Date` in the VM tells the fake clock too, so `Date.now()`, a
 `Countdown` and `tick` agree; not given, `Date` is the machine's),
 `rawRequests`, `ids` (seeds the SDK's node, request and subscription
@@ -903,7 +1527,8 @@ the function with that output: resolves with how many of its observers got
 it; their args and filters are recorded, not evaluated), `press`,
 `longPress`, `emit`, `type`,
 `typeWhileBusy`, `submit`, `toggle`, `select`, `link`, `drop`,
-`slide`, `pick`, `edit`, `sort`, `filter`, `open`,
+`slide`, `pick`, `edit`, `sort`, `filter`, `open`, `hold`, `shortcut`,
+`region`, `check`, `checkAll`, `time`, `speak`, `endRecording`, `readFile`,
 `itemPress`, `itemLongPress`, `itemEmit`, `find`, `findAll`, `prop`,
 `items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; for widgets,
 `mountWidget(id, params?, surface?)` (resolves with the instance; the
@@ -914,7 +1539,7 @@ shows at that size with those values, by `sizes` and `when`); and
 the records `messages`, `ops`, `toVm`, `transcript`,
 `requests`, `pending`, `logs`, `errors`, `exceptions`, `violations`,
 `toasts`, `menus`, `dialogs`, `clipboard`, `shared`, `saved`, `opened`,
-`focusRequests`, `subscriptions`, `storage`, `deck`, `droppedWrites`; the
+`focusRequests`, `chats`, `recordings`, `subscriptions`, `storage`, `deck`, `droppedWrites`; the
 state `ready` (the bundle's `ready` info), `roots`, `failed` (a `VmFailure`'s
 kind and message once the VM stopped: `watchdog`, `memory`, `reported`,
 `load`, `protocol`, `catalog`), `envState`, `clock`, `initInfo()`.
@@ -958,6 +1583,104 @@ rows as the host has them, `{ key, cells }`. In `prop()` and `tree()`, the
 values of ValueView and Diff come in a list of one (`[null]` is the JSON
 null, `undefined` is not set), as they travel.
 
+The catalogue 6 ones:
+
+```ts
+await host.press('shot', 0.25, 0.8)                // an Image: press [x, y]; its middle when not said. It needs a picture
+await host.region('shot', [0.25, 0.25, 0.5, 0.5])  // the person enlarged it: region [x, y, w, h]
+await host.select('pictures', 2)                   // a Scroll with snap came to rest at a child
+await host.open('body', 'shots/after.png')         // a picture of a Markdown's images: open [address]
+await host.link('report', 'https://acme.test/482') // a link of an HtmlView's page; it must be in its html
+await host.time('recording', 2.5)                  // a Video got there, playing (false: still)
+await host.check('letters', 'm3', { shift: true }) // a DataGrid's box: shown at once, then check [keys]
+await host.checkAll('letters')                     // the header's; needs env.windowClass 'wide'
+await host.hold('talk', ['start', 'out', 'cancel'])  // a held button, in an order a finger can make
+await host.shortcut('mod+enter')                   // on the Page on screen that has the keys
+const { bytes, mime } = await host.readFile('shot') // its file through calls, each answer checked
+```
+
+In an app of catalogue 6 the harness throws where a host would send nothing:
+a press of a control that is off (`enabled`, `loading`), hidden (`visible`, its
+own or of what holds it) or held, of an Image without a picture, a shortcut under a Sheet, a hold that ends twice. For what
+was on its way when the control went off there is `host.emit(target,
+'press')`. A held button that goes gets its `cancel` from the SDK, which takes
+back the touch of its start as any `cancel` does, and
+`host.env({ visible: false })` cancels a hold as leaving the app does. In a
+List's row `host.itemEmit('jobs', 'j1', 'talk', 'hold', ['start'])` throws at
+the same things, a phase a call.
+
+The catalogue 7 ones:
+
+```ts
+await host.press('canvas', 'cart', 0.25, 0.8)      // a Canvas: a board and where on it (its middle when not said)
+await host.press('canvas', null, 1200, -40)        // beside the boards: a place in the world
+await host.longPress('canvas', 'cart')             // the same three
+await host.select('canvas', 'cart')                // a board's title, or a label
+await host.arrow('canvas', 'right')                // an arrow key: the board it took, or null
+await host.open('canvas', 'n1')                    // a pin
+await host.play('canvas', 'cart')                  // the arrow in a playable board's title: play [board]
+await host.region('canvas', [900, 300, 480, 360, 1.5]) // it came to rest there: region [x, y, w, h, zoom]
+await host.pageSays('canvas', 'ready')             // the page that plays, or an HtmlView's: ready, or error and why
+await host.link('canvas', 'pay.html')              // a link in it
+await host.escape('canvas')                        // dismiss, of a page that plays or of mode point: the script stops it
+await host.resize('page', 820)                     // an HtmlView's handle let go: frame, then end; the size it took
+await host.pageSays('page', 'frame', 390, 844, 0.86) // the size its page is drawn at
+```
+
+They throw where a host would send nothing: at a board that has no place or
+that another one covers there, where a page plays (a tap on it is the
+page's), at a pin of a board that is gone, on a Canvas in a widget or a
+List's row. The harness draws nothing and has no sizes, so it moves no camera
+and says no `region` and no `frame` by itself; what a screen that works with
+the camera needs to know, `@iii-dev/native-ui/surface` works out (`goTo`,
+`regionOf`).
+
+A file that goes out is fetched through `calls`, each answer checked as
+`readFile` does, and the request fails with the code a device gives:
+`too_big`, `unsupported`, `bad_answer`, or the function's own. What got there
+is in `clipboardFiles` (`{ file, as, mime, size, bytes }`; a text is in
+`clipboard` too), `shared` and `saved`. All three need a touch on a page in the
+last 60 s, and catalogue 7 in the host and in the app (`unsupported`). A newer
+copy makes the older one `cancelled`; a page that goes while its `share` waits
+for the file does that too.
+
+`iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
+From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
+touch of the last 5 s; what asks the person something (`confirm`,
+`actionMenu`, `prompt`, `openUrl`, `share`, `saveFile`) always is while no
+page is open, as on Home. The harness knows which pages are open, not which
+are on screen: with a page open, `iii.nav.push` and `iii.chat` pass there
+without a touch, and a device whose page was left behind Home refuses them.
+Test a widget with no page open.
+
+The harness counts touches as the app does (`iii.mic`, above): with
+`iii.mic.start` after a submit, in a page just pushed, twice from one press or
+more than 5 s after it, a test sees the `forbidden` a device gives, and in a
+widget the same goes for `iii.chat` and `iii.nav.push`, which the release of a
+hold lets through as well. `host.press`, `hold`, `toggle` and the like are the
+person's touch, and so are a `ui.confirm` that says yes, a `ui.actionMenu`
+that takes an item and a `ui.toast` that says true. `host.type`, `submit`,
+`edit`, a `select` of `Lanes` or a `Scroll`, a `region`, `escape` and a timer
+aren't; a handle let go (`resize`, its `end`) is.
+`host.endRecording()` is the app's own Stop: no touch before it starts another
+recording.
+
+`iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
+remembers (false: `denied`; throw `new HostError('unsupported', …)` for no
+microphone). As on a device, the question ends a hold with `cancel`: the first
+hold only asks, the second records. A test about something else starts with
+the yes given, `createTestHost({ micAllowed: true })`. The recording runs on
+the fake clock:
+
+```ts
+await host.hold('talk', 'start')                   // the question: the handler gets start, then cancel
+await host.hold('talk', 'start')
+await host.speak(1200)                             // sound for 1.2 s; tick records silence
+await host.hold('talk', 'release')
+host.recordings.at(-1).chunks                      // [{ seq, ms, last, args }], as calls got them
+await host.endRecording('interrupted')             // it ends from outside: a call, the app's own Stop
+```
+
 A toast with an action waits for `ui.toast(args)` (default: `false`, the
 toast went away); `host.toasts` records it with its `action`.
 
@@ -983,7 +1706,7 @@ Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
 says `"catalog":1`, as the design writes it); the later flows run on the
-SDK's (their `init` says its version, 5, and the `timeZone`). `widget` replays a
+SDK's (their `init` says its version, 6, and the `timeZone`). `widget` replays a
 widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
@@ -1021,6 +1744,33 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog5-maps.json` | Catalogue 5: a Treemap selected then opened, a Flow's node selected |
 | `catalog5-variants.json` | Catalogue 5: what it added to Chart, Stat, ListRow, Divider and Meter |
 | `catalog5-feed.json` | Catalogue 5: Diff, ValueView and Countdown in a List template, with bound values |
+| `catalog6-pictures.json` | Catalogue 6: an Image and a RemoteScreen with a region, a pointer and zoom, a Markdown's pictures, an Image in a List template; presses with their place, a file that fails |
+| `catalog6-rows.json` | Catalogue 6: a Diff by words, a DataGrid's marks kept through a filter and refused by a script, a Chart's bar ahead picked |
+| `catalog6-gestures.json` | Catalogue 6: buttons held, a page's shortcuts, a Scroll that stops at a child |
+| `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
+| `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
+| `catalog7-surface.json` | Catalogue 7: a Canvas with everything it takes: a tap on a board and beside it, a label, a pin, where it came to rest, the same step asked twice, a page that plays, sends a link and stops, the arrow in a title, a board whose picture arrives |
+| `catalog7-pieces.json` | Catalogue 7: Compare in its three modes, once with a part of both, Blocks and Pin; the same bound to the rows of a List; a widget with a Compare and a Blocks |
+| `catalog7-page.json` | Catalogue 7: an HtmlView at a width of its own, its handle dragged to a stop, page set and taken away; the hinge of a Fold that opens |
+| `catalog7-out.json` | Catalogue 7: files copied (as a picture, as words, one that isn't there, two at once), shared and saved |
+
+Four more files are vectors, for a host's own tests of rules it writes itself:
+`vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
+the words of a Diff, `media.words`; `spaceBefore`, which a host may ignore,
+says before which segments it draws a space of its own), `vectors/region.json` (`[{ name, box, picture,
+region, scale, x, y, view }]`, where a region puts a picture,
+`media.region`; compare within 1e-6), `vectors/chat.json` (`[{ name, text,
+literal }]`, what goes in the Chat's composer for a stranger's words,
+`chatStart`) and `vectors/surface.json` (the arithmetic of `surface`: a list
+of cases for each of the free area, what is drawn where, `view`, the
+person's moves, the box that changes, a view that holds, taps and what they
+meet first, the arrows, pictures, the bar, an HtmlView's page and handles, and
+a Compare's pictures; compare within 1e-6).
+`scripts/gen-vectors.mjs` writes them from its own implementation of the
+rules, and its first comment says what each key of them means. Surface's is
+[`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
+host's author may read or import (`@iii-dev/native-ui/surface`): it answers
+what a case that isn't in the file would.
 
 ## The wire, as this SDK writes it
 
@@ -1049,13 +1799,15 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, chatStart or surface
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
-pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3 and build:catalog5 too)
+pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5, 6 and 7 too)
 ```
 
-Both generators take `--check` (exit 1 when their output is stale), and a
-test (`test/catalog.test.ts`, `test/conformance.test.ts`) fails when
-`src/generated/` or `conformance/` is stale. The apps of `examples/`
+The generators take `--check` (exit 1 when their output is stale), and a
+test (`test/catalog.test.ts`, `test/conformance.test.ts`,
+`test/vectors.test.ts`) fails when `src/generated/`, `conformance/` or
+`vectors/` is stale. The apps of `examples/`
 are tested by `test/example.test.ts`. A `catalog.json`
 change is orchestrated with the ide copy (`native/catalog/catalog.json`)
 and its generated Kotlin. A new catalogue version also lists what it added

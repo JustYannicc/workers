@@ -1,7 +1,10 @@
 name: CI
 
+# A draft pull request runs only the light checks: `discover` selects none of
+# the heavy jobs, and marking the pull request ready starts a full run.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -116,9 +119,15 @@ jobs:
         id: bucket
         env:
           BASE: ${{ steps.base.outputs.ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/discover_changed_workers.py --base "$BASE"
+          args=(--base "$BASE")
+          if [[ "$DRAFT" == true ]]; then
+            args+=(--draft)
+            echo "::notice title=Draft pull request::only the light checks run; gh pr ready runs the rest"
+          fi
+          python3 .github/scripts/discover_changed_workers.py "${args[@]}"
 
       # A new push repeats only the workers whose content changed since they
       # last passed on a pull request, in the last seven days. The push to
@@ -191,6 +200,14 @@ jobs:
       run:
         working-directory: ${{ matrix.worker }}
     steps:
+      # First in every job that starts an engine on a fixed port: an outgoing
+      # connection may get the same one (docs/architecture/testing-and-ci.md).
+      - name: Reserve the fixed ports
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -402,6 +419,15 @@ jobs:
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
 
+      # canvas: what canvas::check measures in a page is measured in a real
+      # browser (tests/measure.rs), and skipped where there is none. The one
+      # without a window is enough. Node is there for the native-ui bundle.
+      - name: Install Chromium for the canvas tests
+        if: matrix.worker == 'canvas'
+        run: |
+          npx --yes playwright@1.61.1 install --with-deps --only-shell chromium
+          echo "CANVAS_TEST_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
+
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
         run: cargo test --locked --all-features
@@ -523,6 +549,30 @@ jobs:
         with:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The smoke action installed the pinned CLI. Use a fresh engine for
+      # the handoff so only the test's workers can answer its calls.
+      - name: Test Web page reader on a dedicated engine
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: bash tests/run-page-reader-engine.sh
+
+      # Opens the console the smoke just booted, with 129 worker page files, and
+      # fails when a visit asks for more files or bytes than the limits in
+      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      - name: Cold start limits (ade)
+        if: github.event_name == 'pull_request' && matrix.worker == 'ade'
+        working-directory: ade/web
+        env:
+          COLD_START_ADE_BIN: ${{ github.workspace }}/ade/target/debug/ade
+        run: |
+          set -euo pipefail
+          III_ENGINE_BIN="$(command -v iii)"
+          export III_ENGINE_BIN
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:cold-start || {
+            tail -n 100 "$GITHUB_WORKSPACE"/target/console-stress/cold-start-logs/*/*.log
+            exit 1
+          }
 
       # The next push to this pull request skips the worker if nothing it is
       # built or tested from changed (discover). main never skips.
@@ -703,6 +753,12 @@ jobs:
       run:
         working-directory: sandbox-libkrun
     steps:
+      - name: Reserve the fixed ports
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -1217,7 +1273,38 @@ jobs:
       - name: Native apps tests
         # One app at a time: each runs its files side by side already, and five at once
         # on 4 cores took a script past even the scaled deadline.
-        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' test
+        # iii cloud's are in the job below.
+        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
+
+  # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
+  # its own, beside the one above, so that no other app waits for them. Same gate and setup.
+  native-ui-iii-cloud:
+    name: "native-ui: iii cloud's screens"
+    needs: discover
+    if: needs.discover.outputs.native_ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # As in native-ui: the test host's deadlines are wall time, and a shared runner is slower.
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the SDK and the app
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui...' install --frozen-lockfile
+
+      - name: Tests
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust
@@ -1610,7 +1697,9 @@ jobs:
     # (deployment_targets.py, GLIBC_BUILD_IMAGE), so its archive passes the
     # release's glibc ceiling whatever image ubuntu-latest moves to (Ubuntu
     # 26.04 ships glibc 2.43). Every other worker runs on the runner itself.
-    container: ${{ matrix.worker == 'voice' && 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' || '' }}
+    # A container has a network of its own and can't change its sysctls: its
+    # fixed ports are reserved when it is created.
+    container: ${{ matrix.worker == 'voice' && fromJSON('{"image":"ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3","options":"--sysctl net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771"}') || '' }}
     # Voice compiles without the rust job's target/ cache (see below).
     timeout-minutes: ${{ matrix.worker == 'voice' && 45 || 30 }}
     defaults:
@@ -1623,6 +1712,12 @@ jobs:
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.smoke) }}
     steps:
+      - name: Reserve the fixed ports
+        if: matrix.worker != 'voice'
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       # A job container starts bare. Give it what the steps below expect of a
       # runner (git before the checkout, so the checkout is a repository), as
       # the release's "Prepare the build container" step does. Its Python is
@@ -1636,7 +1731,7 @@ jobs:
           set -euo pipefail
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip
+            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip iproute2
           # The container runs as root over a workspace the runner's user owns.
           # actions/checkout trusts it only in a temporary HOME it drops again,
           # so every later git call (the SSH rewrite, the build's rev-parse)
@@ -1796,120 +1891,6 @@ jobs:
           secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
   # ──────────────────────────────────────────────────────────────
-  # Harness E2E (non-required). A pull request from this repository that
-  # changes a worker of the harness release graph runs the E2E `pr` suite with
-  # those workers built from the PR head. It warns and never gates: the job
-  # turns red when the stack did not pass, and no branch rule waits for it.
-  # The verdict is read from the run's summary, not its conclusion. A newer
-  # push cancels this job, which cancels the run it started. Branches under
-  # `eval/` are written by the eval worker's fixer: the run executes the PR
-  # head with provider keys, so it is left to a person to start by hand there.
-  # ──────────────────────────────────────────────────────────────
-  harness-e2e:
-    name: harness e2e (pr suite)
-    needs: discover
-    if: >-
-      github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && !startsWith(github.head_ref, 'eval/')
-      && needs.discover.outputs.changed_workers != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Mint a token that can run iii-hq/harness-e2e
-        id: app
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ secrets.III_CI_APP_ID }}
-          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
-          owner: iii-hq
-          repositories: harness-e2e
-          permission-actions: write
-
-      - name: Run the pr suite on the workers built from this PR
-        id: e2e
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8d40a4ead930cae748b6d1d822312633583ec514
-        with:
-          token: ${{ steps.app.outputs.token }}
-          comment-token: ${{ github.token }}
-          pins: ${{ needs.discover.outputs.changed_workers }}
-          commit: ${{ github.event.pull_request.head.sha }}
-          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
-
-      - name: Turn red when the stack did not pass
-        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
-        env:
-          SUMMARY: ${{ steps.e2e.outputs.summary }}
-        run: |
-          echo "::warning::Harness E2E: ${SUMMARY:-no verdict}"
-          exit 1
-
-  # ──────────────────────────────────────────────────────────────
-  # Memory E2E (non-required). A pull request from this repository that
-  # changes memory or memory-consolidate runs harness-e2e's `memory` and
-  # `memory-learning` suites, with the changed ones of the two built from the
-  # PR head and the rest released: on stacks/memory.yaml when only memory
-  # changed, else on stacks/memory-consolidated.yaml, where each attempt's bank
-  # is consolidated before the session reads it. A PR that changes both is
-  # therefore not comparable with a memory-only run. Neither worker is in the
-  # harness graph, so the pr suite above never builds them. Like that job it
-  # warns and never gates; each suite keeps its own PR comment.
-  # ──────────────────────────────────────────────────────────────
-  memory-e2e:
-    name: memory e2e (${{ matrix.suite }})
-    needs: discover
-    if: >-
-      github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && !startsWith(github.head_ref, 'eval/')
-      && (contains(fromJSON(needs.discover.outputs.changed_workers), 'memory')
-      || contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [memory, memory-learning]
-    steps:
-      - name: Mint a token that can run iii-hq/harness-e2e
-        id: app
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ secrets.III_CI_APP_ID }}
-          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
-          owner: iii-hq
-          repositories: harness-e2e
-          permission-actions: write
-
-      - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
-        id: e2e
-        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml.
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@3d1c3566d116882f4efdb07a9c445d9b662fe9c0
-        with:
-          token: ${{ steps.app.outputs.token }}
-          comment-token: ${{ github.token }}
-          pins: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory') && '["memory","memory-consolidate"]' || '["memory-consolidate"]' }}
-          commit: ${{ github.event.pull_request.head.sha }}
-          suite: ${{ matrix.suite }}
-          stack: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate') && 'memory-consolidated' || 'memory' }}
-          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
-
-      - name: Turn red when the suite did not pass
-        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
-        env:
-          SUITE: ${{ matrix.suite }}
-          SUMMARY: ${{ steps.e2e.outputs.summary }}
-        run: |
-          echo "::warning::Memory E2E (${SUITE}): ${SUMMARY:-no verdict}"
-          exit 1
-
-  # ──────────────────────────────────────────────────────────────
   # Go per-worker formatting, vet, tests, and the release build.
   # ──────────────────────────────────────────────────────────────
   go:
@@ -2009,6 +1990,15 @@ jobs:
         if: hashFiles(format('{0}/tests/**', matrix.worker)) != ''
         working-directory: ${{ matrix.worker }}
         run: npm test
+
+      # What a wiki page holds asks no other site until the person taps: the
+      # real page in a real browser.
+      - name: Browser test (openwiki)
+        if: matrix.worker == 'openwiki'
+        working-directory: openwiki
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
 
   # ──────────────────────────────────────────────────────────────
   # Python per-worker lint (ruff) + test (pytest)
