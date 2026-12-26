@@ -78,8 +78,9 @@ authorized the user token.
   are asked again. After `refused` correct the call first: the error says what is
   wrong. After `limited` wait as long as it says, then make the same call again.
 - `outcome_unknown` means that it may have happened: do what the error says before you
-  make the call again. A scheduled message can't be seen or taken back from here; ask
-  the person to look in Slack.
+  make the call again. For a scheduled message look with `slack::chat::list-scheduled`,
+  with the same `workspace` and `use_user_token`: Slack's own app may not show it. No
+  function of its own takes one back.
 - Give a text file as `content`, not as `content_base64`: then the person can read it.
 - `slack::search::messages` needs a `user_token` (`xoxp-`); bot tokens cannot
   search.

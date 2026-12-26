@@ -13,7 +13,9 @@ use slack::functions::Routed;
 use slack::functions::chat::{
     DELETE_ID, DeleteReq, POST_ID, PostMessageReq, SCHEDULE_ID, ScheduleMessageReq,
 };
-use slack::functions::conversations::{INVITE_ID, InviteReq, SetTopicReq, TOPIC_ID};
+use slack::functions::conversations::{
+    CREATE_ID, CreateReq, INVITE_ID, InviteReq, SetTopicReq, TOPIC_ID,
+};
 use slack::functions::files::{UPLOAD_ID, UploadReq, upload};
 use slack::functions::reactions::{ADD_ID, ReactionReq};
 use slack::said::{Asks, Call, Description, Held, describe, send};
@@ -773,8 +775,17 @@ async fn a_lost_answer_says_where_to_look_for_this_very_call() {
     let later = run::<ScheduleMessageReq>(&deps, SCHEDULE_ID, "chat.scheduleMessage", &call).await;
     let later = later.unwrap_err();
     assert!(later.contains("outcome_unknown"), "{later}");
-    assert!(later.contains("Ask the person to look in Slack"), "{later}");
+    assert!(later.contains("slack::chat::list-scheduled"), "{later}");
+    assert!(later.contains("use_user_token"), "{later}");
     // It isn't there before its time.
     assert!(!later.contains("conversations::history"), "{later}");
     assert!(!later.contains("slack::call"), "{later}");
+    slack.lock().unwrap()["conversations.create"] = json!(502);
+    for (private, types) in [(true, true), (false, false)] {
+        let call = json!({ "name": "launch", "is_private": private });
+        let made = run::<CreateReq>(&deps, CREATE_ID, "conversations.create", &call).await;
+        let made = made.unwrap_err();
+        assert!(made.contains("slack::conversations::list"), "{made}");
+        assert_eq!(made.contains("private_channel"), types, "{made}");
+    }
 }

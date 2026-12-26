@@ -121,10 +121,11 @@ impl Say<'_> {
         }
     }
 
-    /// Whether somebody is a full member here, as far as that is known.
+    /// Whether somebody is known to be a full member here.
     pub fn is_member(&self, id: &str) -> bool {
         let person = self.facts.people.get(id);
-        person.is_some_and(|person| !person.guest && !self.is_outside(person))
+        let is_known = |person: &Person| person.team.is_some() && self.facts.team.is_some();
+        person.is_some_and(|person| is_known(person) && !person.guest && !self.is_outside(person))
     }
 
     /// The message a call is about: its first words, and who wrote it.

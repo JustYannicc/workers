@@ -86,7 +86,14 @@ impl Asks for CreateReq {
     }
 
     fn where_to_look(&self, _: &str) -> &'static str {
-        "Before you call this again, look for the channel with slack::conversations::list."
+        match self.is_private {
+            Some(true) => {
+                "Before you call this again, look for the channel with slack::conversations::list and types \"private_channel\"."
+            }
+            _ => {
+                "Before you call this again, look for the channel with slack::conversations::list."
+            }
+        }
     }
 
     fn wants(&self) -> Wants {
@@ -365,7 +372,12 @@ mod tests {
         outside.people.get_mut("U1").unwrap().team = Some("T9".into());
         let mut unread = facts();
         unread.people.remove("U2");
-        for facts in [guest, outside, unread] {
+        // Where somebody belongs shows only beside where the token does.
+        let mut elsewhere = facts();
+        elsewhere.people.get_mut("U1").unwrap().team = None;
+        let mut nowhere = facts();
+        nowhere.team = None;
+        for facts in [guest, outside, unread, elsewhere, nowhere] {
             let line = line(&facts);
             assert!(line.contains(NOW), "{line}");
         }

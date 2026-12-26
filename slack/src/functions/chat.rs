@@ -92,6 +92,25 @@ pub struct ScheduleMessageReq {
     pub extra: Map<String, Value>,
 }
 
+/// All fields are optional.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ListScheduledReq {
+    /// Only what goes to this conversation, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// Only what goes out at this time or later, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest: Option<String>,
+    /// Only what goes out at this time or earlier, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `response_metadata.next_cursor` of the answer before, for the next page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct GetPermalinkReq {
     pub channel: String,
@@ -104,6 +123,14 @@ slack_method!(
     "chat.getPermalink",
     "Get a permalink URL for a message.",
     GetPermalinkReq
+);
+
+slack_method!(
+    list_scheduled,
+    "slack::chat::list-scheduled",
+    "chat.scheduledMessages.list",
+    "List the scheduled messages that have not gone out yet: the ones scheduled with the same token, not those from Slack's own app.",
+    ListScheduledReq
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
@@ -142,5 +169,6 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "chat.scheduleMessage",
         "Schedule a message to post at a future time.",
     );
+    list_scheduled(iii, deps);
     get_permalink(iii, deps);
 }

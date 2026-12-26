@@ -1,0 +1,76 @@
+{
+  "description": "List scheduled messages.",
+  "function_id": "slack::chat::list-scheduled",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "All fields are optional.",
+    "properties": {
+      "channel": {
+        "description": "Only what goes to this conversation, by its id.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "cursor": {
+        "description": "`response_metadata.next_cursor` of the answer before, for the next page.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "latest": {
+        "description": "Only what goes out at this time or earlier, in seconds since 1970.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "oldest": {
+        "description": "Only what goes out at this time or later, in seconds since 1970.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "use_user_token": {
+        "default": false,
+        "description": "Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)",
+        "type": "boolean"
+      },
+      "workspace": {
+        "default": null,
+        "description": "The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ListScheduledReq",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": true,
+    "properties": {
+      "ok": {
+        "description": "Slack's success flag (always true here; failures surface as errors).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "SlackResponse",
+    "type": "object"
+  }
+}

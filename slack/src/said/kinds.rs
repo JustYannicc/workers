@@ -1,4 +1,4 @@
-//! What a file is by its first bytes, whatever its name says.
+//! What a file is by its bytes, whatever its name says.
 
 /// A kind that a file shows by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +85,7 @@ impl Kind {
             _ if starts(b"\xff\xd8\xff") => Self::Jpeg,
             _ if starts(b"GIF87a") || starts(b"GIF89a") => Self::Gif,
             _ if starts(b"RIFF") && at(8, b"WEBP") => Self::Webp,
-            _ if starts(b"PK\x03\x04") && at(30, b"[Content_Types].xml") => Self::Office,
+            _ if starts(b"PK\x03\x04") && has_content_types(bytes) => Self::Office,
             _ if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") => Self::Zip,
             _ if at(4, b"ftyp") && video.iter().any(|kind| at(8, kind.as_bytes())) => Self::Mp4,
             _ if starts(b"ID3") => Self::Mp3,
@@ -100,17 +100,23 @@ impl Kind {
     }
 }
 
+/// Whether a ZIP archive names the part that every Office file has. Programs put it
+/// first, last or in between, and a name in an archive is never compressed.
+fn has_content_types(bytes: &[u8]) -> bool {
+    let mut after = bytes.split(|byte| *byte == b'[').skip(1);
+    after.any(|rest| rest.starts_with(b"Content_Types].xml"))
+}
+
 /// What a file is, for somebody who can't open it, with `size` in it. In capitals
-/// when it is something else than its name says.
+/// when it is known to be something else than its name says, and only then.
 pub fn what(filename: &str, bytes: &[u8], size: &str) -> String {
     const UNREAD: &str = "contents can't be read here";
     let (is, says) = (Kind::of(bytes), Kind::promised(filename));
     match (is, says) {
         (None, None) => format!("{size}, {UNREAD}"),
-        (None, Some(says)) => {
-            let says = says.name().to_uppercase();
-            format!("NOT {says}, {size}, {UNREAD}")
-        }
+        (None, Some(says)) => format!("not recognised as {}, {size}, {UNREAD}", says.name()),
+        // An Office file is one, and an archive may hold an Office file as it is.
+        (Some(Kind::Office), Some(Kind::Zip)) => format!("{}, {size}", Kind::Zip.name()),
         (Some(is), Some(says)) if is != says => {
             let (is, says) = (is.name().to_uppercase(), says.name().to_uppercase());
             format!("NOT {says}: {is}, {size}")
@@ -128,6 +134,15 @@ mod tests {
     #[test]
     fn a_file_is_what_its_first_bytes_say() {
         let office = [b"PK\x03\x04".as_slice(), &[0; 26], b"[Content_Types].xml"].concat();
+        // As some programs write it: that part comes last.
+        let excel = [
+            b"PK\x03\x04".as_slice(),
+            &[0; 26],
+            b"docProps/app.xml[[\xff\0PK\x03\x04",
+            &[0; 26],
+            b"[Content_Types].xml\x03\0",
+        ]
+        .concat();
         let zip = [b"PK\x03\x04".as_slice(), &[0; 26], b"notes.txt"].concat();
         let cases: &[(&[u8], Option<Kind>)] = &[
             (b"\x89PNG\r\n\x1a\n\0", Some(Kind::Png)),
@@ -137,6 +152,7 @@ mod tests {
             (b"RIFF\x01\0\0\0WAVEfmt ", None),
             (b"%PDF-1.7\n", Some(Kind::Pdf)),
             (&office, Some(Kind::Office)),
+            (&excel, Some(Kind::Office)),
             (&zip, Some(Kind::Zip)),
             (b"\0\0\0\x20ftypisom", Some(Kind::Mp4)),
             (b"\0\0\0\x20ftypheic", None),
@@ -160,6 +176,7 @@ mod tests {
     #[test]
     fn a_name_that_says_something_else_is_told_in_capitals() {
         let pdf = b"%PDF-1.7";
+        let office = [b"PK\x03\x04".as_slice(), &[0; 26], b"[Content_Types].xml"].concat();
         let cases: &[(&str, &[u8], &str)] = &[
             ("plan.pdf", pdf, "a PDF, 1 KB"),
             ("plan.PDF ", pdf, "a PDF, 1 KB"),
@@ -170,8 +187,22 @@ mod tests {
             (
                 "plan.pdf",
                 b"\0\x01",
-                "NOT A PDF, 1 KB, contents can't be read here",
+                "not recognised as a PDF, 1 KB, contents can't be read here",
             ),
+            // "Köln" as Windows writes it, and "a;b" in UTF-16.
+            (
+                "kunden.csv",
+                b"Ort;K\xf6ln\r\n",
+                "not recognised as plain text, 1 KB, contents can't be read here",
+            ),
+            (
+                "kunden.csv",
+                b"\xff\xfea\0;\0b\0",
+                "not recognised as plain text, 1 KB, contents can't be read here",
+            ),
+            ("report.xlsx", &office, "an Office file, 1 KB"),
+            ("reports.zip", &office, "a ZIP archive, 1 KB"),
+            ("report.pdf", &office, "NOT A PDF: AN OFFICE FILE, 1 KB"),
             ("plan.xyz", b"\0\x01", "1 KB, contents can't be read here"),
             (
                 "plan.txt",

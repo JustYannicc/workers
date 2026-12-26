@@ -79,6 +79,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<chat::DeleteReq>("slack::chat::delete", "Delete a message."),
         api::<chat::PostEphemeralReq>("slack::chat::post-ephemeral", "Post an ephemeral message."),
         api::<chat::ScheduleMessageReq>("slack::chat::schedule-message", "Schedule a message."),
+        api::<chat::ListScheduledReq>("slack::chat::list-scheduled", "List scheduled messages."),
         api::<chat::GetPermalinkReq>("slack::chat::get-permalink", "Get a message permalink."),
         // conversations
         api::<conversations::ListReq>("slack::conversations::list", "List conversations."),

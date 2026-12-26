@@ -123,7 +123,7 @@ impl Asks for ScheduleMessageReq {
     }
 
     fn where_to_look(&self, _: &str) -> &'static str {
-        "It may be scheduled, and no function here shows that: it isn't in the conversation before its time. Ask the person to look in Slack before you call this again."
+        "It may be scheduled. Before you call this again, look for it with slack::chat::list-scheduled and the same workspace and use_user_token, or in the conversation once its time has come. Slack's own app may not show it."
     }
 
     fn line(&self, _: &str, say: &Say) -> Line {
@@ -132,7 +132,7 @@ impl Asks for ScheduleMessageReq {
         goes(say, &self.channel, in_thread, &how, &self.extra)
             .own(match say.brief {
                 true => ", no undo here",
-                false => ", which can't be taken back from here",
+                false => ", which has no undo of its own",
             })
             .and(say.acting())
             .and(self.content().line(say))
@@ -316,7 +316,7 @@ mod tests {
             "thread_ts": "1.2" });
         assert_eq!(
             line_of::<ScheduleMessageReq>("", &facts(), call),
-            r#"Slack: answer the message "Shall we meet?" by "Ben" at 2026-12-27 09:00 UTC in the channel "general", which can't be taken back from here, in the workspace "Acme", as "ada": "Morning""#
+            r#"Slack: answer the message "Shall we meet?" by "Ben" at 2026-12-27 09:00 UTC in the channel "general", which has no undo of its own, in the workspace "Acme", as "ada": "Morning""#
         );
     }
 
