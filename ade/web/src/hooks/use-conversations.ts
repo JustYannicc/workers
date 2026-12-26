@@ -1935,8 +1935,8 @@ export interface ConversationsApi {
    * while the chat is still a draft with no dir (an explicit pick or a
    * materialised session wins), and deliberately skips the recent-projects
    * list and the re-scope transcript notice — it is a default, not a choice.
+   * `awaits`: the project that is being cloned to `dir`.
    */
-  /** `awaits`: the project that is being cloned to `dir`. */
   prefillWorkingDir: (id: string, dir: string, awaits?: string) => void
   /**
    * Start a draft with no project: clears its folder and keeps the

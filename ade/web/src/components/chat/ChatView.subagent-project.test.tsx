@@ -257,16 +257,25 @@ it('still sends a sub-agent when the folder check itself is unavailable', async 
   })
 })
 
-it('does not send a new chat elsewhere when the folder picked for it is gone', async () => {
-  await open({ ...conversation(), draft: true, started: false })
-  await act(async () => {
-    await mocks.composerSubmit?.({ text: 'first', attachments: [] })
-  })
-  expect(mocks.stream).not.toHaveBeenCalled()
-  const notice = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
-  expect(notice.content).toContain(WORKTREE)
-  expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'first')
-})
+it.each([
+  ['picked for it is gone', {}],
+  [
+    'its project was to bring is not there',
+    { workingDirPrefilled: true, workingDirAwaits: 'web' },
+  ],
+])(
+  'does not send a new chat elsewhere when the folder %s',
+  async (_what, extra) => {
+    await open({ ...conversation(), draft: true, started: false, ...extra })
+    await act(async () => {
+      await mocks.composerSubmit?.({ text: 'first', attachments: [] })
+    })
+    expect(mocks.stream).not.toHaveBeenCalled()
+    const notice = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
+    expect(notice.content).toContain(WORKTREE)
+    expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'first')
+  },
+)
 
 it.each([
   ['another folder', '/work/api'],
