@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
-use crate::reads::gh::{classify, failure};
+use crate::reads::gh::{Repo as Address, args, classify, failure, push_host};
 use crate::reads::who;
 use crate::repo::Repo;
 use crate::token::{self, Token};
@@ -71,10 +71,19 @@ impl Here {
         Ok(&self.first().await?.0)
     }
 
-    /// Changes something at GitHub, as who the look was made by. It uses up the yes,
-    /// so there is none without one, and one yes gives one request. An error is one
-    /// that says for sure that nothing was done, or [`OUTCOME_UNKNOWN`].
-    pub(crate) async fn change(&self, _yes: Yes<'_>, args: &[String]) -> Result<(), Error> {
+    /// Changes something in the repository, as who the look was made by: `what` is
+    /// the path after its name. It uses up the yes, so there is none without one, and
+    /// one yes gives one request. An error is one that says for sure that nothing was
+    /// done, or [`OUTCOME_UNKNOWN`].
+    pub(crate) async fn change(
+        &self,
+        _yes: Yes<'_>,
+        method: &str,
+        what: &str,
+    ) -> Result<(), Error> {
+        let at = Address::from(&self.repo);
+        let mut args = args(["api", "--method", method, &at.path(what)]);
+        push_host(&mut args, at.host.as_deref());
         let (cfg, first) = self.first().await?;
         if who::account_now(cfg, self.repo.parts().0).await?.key != *first {
             return Err(failure(
@@ -82,7 +91,7 @@ impl Here {
                 "Nothing was changed. gh signed in as somebody else meanwhile; ask again.",
             ));
         }
-        was_done(gh::run(cfg, args, None, None).await)
+        was_done(gh::run(cfg, &args, None, None).await)
     }
 }
 

@@ -895,13 +895,14 @@ still open. It is one of the functions that a person decides one call at a time:
   up then.
 - **The line** says who loses which role where, with the server when it isn't
   github.com. When all access goes, it says so in every form, however short. Of what
-  stays it names each role with what gives it. "Stays the same" is said only when the
+  stays it names each role with what gives it, Admin first. Where there is no room for
+  all of them it says how many more there are. "Stays the same" is said only when the
   same role stays. GitHub doesn't say who else reads an internal repository, so there
   it says that all access may go. It says whether their fork goes. When nobody but the
   signed-in account could write there afterwards it says that too, since
   `github::pr::merge` can merge without a question in such a repository. A call
   without room for that is refused (`too_long`).
-- **Refused whatever a person says,** and no yes is used up: the signed-in account itself
+- **Refused whatever a person says:** the signed-in account itself
   (`own_account`), the owner (`is_the_owner`), access that comes from elsewhere
   alone (`not_from_here`), and what GitHub doesn't say in full (`cannot_tell`): what
   gives them access, a role it doesn't explain by that, or forks it counts and
@@ -909,6 +910,9 @@ still open. It is one of the functions that a person decides one call at a time:
   (`takes_none`), and any while an entry of it says nothing (`rules_unreadable`). By
   its name that costs no yes. Under another name GitHub has to say that it is the
   one, which it is asked after the yes. `ask` changes nothing: it asks anyway.
+  Where the call itself shows one of these, no yes is used up. What only GitHub's
+  answer after the yes shows costs the yes: that it is not in full any more, or that
+  nobody of that name is there.
 - **One sign-in** makes the look and the change. Where gh is signed in as somebody
   else by then, nothing is changed (`account_changed`).
 - **`outcome_unknown`** means that gh ran and GitHub gave no clear answer. Read the
@@ -931,9 +935,10 @@ In an approval gate it belongs on the lists that hold every call. Its describer,
 **Whoever adds such a function** writes an `Asks` of
 [`iii-person-approval`](../crates/person-approval)
 and enters it in `each_that_asks!` (`src/functions/asks.rs`). It changes GitHub with
-`Here::change`, which tells a no from no answer. `tests/asks.rs` fails for a function
-without cases, and for a part of `now` that no case changes behind the person's back.
-`unshown` in a test of its own names what the line leaves out.
+`Here::change`, which names the repository itself and tells a no from no answer.
+`tests/asks.rs` fails for a function without cases, and for a part of `now` that no
+case changes behind the person's back. `unshown` in a test of its own names what the
+line leaves out.
 
 ## A branch and a commit without a checkout
 

@@ -3,10 +3,10 @@
 #
 # Read-only queries (list/view/diff/checks/attention/search) are safe reads and
 # allowed without approval. Mutations (create/edit/merge/comment/reply/review/
-# close/rerun/cancel/workflow run/release create/branch create/commit create)
-# and both escape hatches (github::exec runs arbitrary gh commands; github::api
-# reaches any REST endpoint including writes) deliberately stay at the
-# needs_approval default.
+# close/rerun/cancel/workflow run/release create/branch create/commit create/
+# taking away somebody's access) and both escape hatches (github::exec runs
+# arbitrary gh commands; github::api reaches any REST endpoint including writes)
+# deliberately stay at the needs_approval default.
 # With --repository-rules most of them are two functions, and each `…-any` is the
 # one to ask about. The others are left at the same default here: which of them
 # may run without a question is for the policy of a deployment that has the flag.

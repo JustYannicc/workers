@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{CANNOT_TELL, Person, Place, Source, cannot_tell, is_owner, look_at, rank};
 use crate::functions::asks::{AsksHere, Here};
 use crate::functions::line::{LINE, whole};
-use crate::reads::gh::{self, args, failure, push_host};
+use crate::reads::gh::failure;
 use crate::repo::{Login, Repo, is_name};
 
 pub const REMOVE_ID: &str = "github::collaborator::remove";
@@ -152,15 +152,13 @@ impl Asks for Remove {
     }
 
     async fn act(here: &Here, approved: Approved<'_, Self>) -> Result<Removed, Error> {
-        let (RemoveRequest { repo, login }, now, yes) = approved.into_parts();
-        let at = gh::Repo::from(repo);
-        let path = match now.person.invitation {
-            Some(number) => at.path(&format!("invitations/{number}")),
-            None => at.path(&format!("collaborators/{}", login.as_str())),
+        // `here` is about the repository of the call.
+        let (RemoveRequest { repo: _, login }, now, yes) = approved.into_parts();
+        let what = match now.person.invitation {
+            Some(number) => format!("invitations/{number}"),
+            None => format!("collaborators/{}", login.as_str()),
         };
-        let mut args = args(["api", "--method", "DELETE", &path]);
-        push_host(&mut args, at.host.as_deref());
-        here.change(yes, &args).await?;
+        here.change(yes, "DELETE", &what).await?;
         Ok(Removed {
             host: now.place.host.clone(),
             repo: now.place.name.clone(),
@@ -214,16 +212,31 @@ fn from(source: &Source) -> String {
     }
 }
 
-/// What stays, each role with the source that gives it, the highest first.
+/// What stays, each role with the source that gives it, the weightiest first.
 fn stays(keeps: &[Source]) -> Vec<String> {
     let one = |source: &&Source| format!("{} through {}", role_word(&source.role), from(source));
-    highest_first(keeps).iter().map(one).collect()
+    weightiest_first(keeps).iter().map(one).collect()
 }
 
-fn highest_first(keeps: &[Source]) -> Vec<&Source> {
+/// Admin before all else. Then a role that an organization made, of which nobody
+/// here can tell how much it allows, and the others by how much they do.
+fn weightiest_first(keeps: &[Source]) -> Vec<&Source> {
     let mut keeps: Vec<&Source> = keeps.iter().collect();
-    keeps.sort_by_key(|source| std::cmp::Reverse(rank(&source.role).unwrap_or(usize::MAX)));
+    keeps.sort_by_key(|source| {
+        std::cmp::Reverse((
+            source.role == "admin",
+            rank(&source.role).unwrap_or(usize::MAX),
+        ))
+    });
     keeps
+}
+
+/// How many of the sources a form doesn't name.
+fn and_more(left_out: usize) -> String {
+    match left_out {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    }
 }
 
 /// What each role adds to the one before it, by GitHub's own list of them.
@@ -240,6 +253,9 @@ const ALLOWS: [(usize, &str); 6] = [
 /// same role stays: a higher one doesn't have all of a lower one at GitHub.
 fn lost(now: &RemoveNow, here: &str) -> String {
     let keeps = &now.person.keeps;
+    if keeps.iter().any(|source| source.role == "admin") {
+        return "They can still do everything there".into();
+    }
     if keeps.iter().any(|source| source.role == here) {
         return "What they can do there stays the same".into();
     }
@@ -323,15 +339,15 @@ fn lines(now: &RemoveNow) -> Vec<String> {
     let stays = stays(&person.keeps);
     let [full, middle, short] = match (stays.first(), place.visibility.as_str()) {
         (Some(first), _) => {
-            let best = highest_first(&person.keeps)[0];
-            let best = role_word(&best.role);
+            let best = role_word(&weightiest_first(&person.keeps)[0].role);
+            let more = and_more(stays.len() - 1);
             [
                 format!(
                     "{who} loses the role {role} in {repo}, keeps {}",
                     stays.join(", ")
                 ),
-                format!("{who} loses the role {role} in {repo}, keeps {first}"),
-                format!("{who} loses {role} in {repo}, keeps {best}"),
+                format!("{who} loses the role {role} in {repo}, keeps {first}{more}"),
+                format!("{who} loses {role} in {repo}, keeps {best}{more}"),
             ]
         }
         (None, "private") => [
@@ -462,6 +478,11 @@ mod tests {
             ),
             (
                 "private",
+                json!({ "role": "admin", "keeps": [design("Release crew"), everybody("admin")] }),
+                "@bo-lee loses the role Write in acme/shop, keeps Admin through the organization acme, \"Release crew\" through the team acme/design. They can still do everything there",
+            ),
+            (
+                "private",
                 json!({ "nobody_else_writes": true, "here": "read", "role": "read" }),
                 "@bo-lee loses all access to acme/shop, where they have the role Read. Can no longer: read it. Nobody else can write there then, so agents may merge without asking",
             ),
@@ -473,6 +494,68 @@ mod tests {
         ] {
             let says = format!("GitHub: {says}. As @mira");
             assert_eq!(line(&call(visibility, more)), says);
+        }
+    }
+
+    /// Whichever form fits: what stays is named or counted, and Admin is named.
+    #[test]
+    fn no_form_leaves_out_what_stays() {
+        let roles = [
+            "read",
+            "triage",
+            "moderate",
+            "write",
+            "maintain",
+            "admin",
+            "Release crew",
+        ];
+        let from = [
+            ("organization", "acme"),
+            ("team", "acme/design"),
+            ("team", "acme/ops"),
+        ];
+        // Each source gives nothing or one of the roles.
+        let mut all: Vec<Vec<Value>> = vec![Vec::new()];
+        for (through, name) in from {
+            for given in all.clone() {
+                all.extend(roles.iter().map(|role| {
+                    let mut given = given.clone();
+                    given.push(source(role, through, name));
+                    given
+                }));
+            }
+        }
+        assert_eq!(all.len(), 8 * 8 * 8);
+        for (here, keeps) in roles
+            .iter()
+            .flat_map(|here| all.iter().map(move |keeps| (here, keeps)))
+            .filter(|(_, keeps)| !keeps.is_empty())
+        {
+            let is_admin = keeps.iter().any(|source| source["role"] == "admin");
+            for visibility in ["private", "internal", "public"] {
+                let (_, now) = read(&call(visibility, json!({ "here": here, "keeps": keeps })));
+                let forms = lines(&now);
+                assert_eq!(forms.len(), 3);
+                for line in &forms {
+                    let (_, stays) = line.split_once(", keeps ").expect("what stays");
+                    let stays = stays.split(". ").next().unwrap();
+                    let (named, more): (&str, usize) = match stays.split_once(" and ") {
+                        Some((named, more)) => {
+                            let more = more.split_once(" more").expect("how many");
+                            (named, more.0.parse().unwrap())
+                        }
+                        None => (stays, 0),
+                    };
+                    // The shortest form has the role alone.
+                    let named_ones = named.matches(" through ").count().max(1);
+                    assert_eq!(named_ones + more, keeps.len(), "{keeps:?}: {line}");
+                    assert_eq!(named.starts_with("Admin"), is_admin, "{keeps:?}: {line}");
+                }
+                for line in &forms[..2] {
+                    let says = line.contains("can still do everything there");
+                    assert_eq!(says, is_admin, "{keeps:?}: {line}");
+                }
+            }
         }
     }
 

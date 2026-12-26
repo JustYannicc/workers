@@ -320,11 +320,15 @@ fn person_of(edge: &Value, place: &Place) -> Result<Person, Error> {
 
 /// Whether the roles that were given make up what somebody can do in all: the
 /// highest of them is that. Of one that an organization made GitHub doesn't say
-/// here how high it is, so with such a one it can't be more than not lower.
+/// here how high it is, so with such a one it can't be more than not lower. None of
+/// those is an admin: that has to come from a source of its own.
 fn explains<'a>(role: &str, given: impl Iterator<Item = &'a String>) -> bool {
     let given: Vec<Option<usize>> = given.map(|one| rank(one)).collect();
     let highest = given.iter().flatten().max();
     let all = rank(role);
+    if role == "admin" {
+        return highest == all.as_ref();
+    }
     if given.contains(&None) {
         return all.is_none() || highest <= all.as_ref();
     }
@@ -613,6 +617,22 @@ mod tests {
             ),
         ] {
             let person = person_of(&edge(sources.clone()), &place(true)).unwrap();
+            assert_eq!(person.sources_known, wants, "{sources}");
+        }
+
+        // A role that an organization made is never all of an admin's.
+        let crew = || source("WRITE", json!("Release crew"), repository());
+        let organization = json!({ "__typename": "Organization", "login": "acme" });
+        for (sources, wants) in [
+            (json!([crew()]), false),
+            (
+                json!([crew(), source("ADMIN", json!("admin"), organization)]),
+                true,
+            ),
+        ] {
+            let mut edge = edge(sources.clone());
+            edge["permission"] = json!("ADMIN");
+            let person = person_of(&edge, &place(true)).unwrap();
             assert_eq!(person.sources_known, wants, "{sources}");
         }
 
