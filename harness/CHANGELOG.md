@@ -19,10 +19,17 @@
   turn ends. The entry keeps when its answer was given
   (`answered_at`), so a Stop pressed after it still holds when the delivery is
   late, for an hour and until the harness restarts.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with `keep_working`, and let a given answer arrive: that harness can't close
+  such a card, deleting the chat there doesn't finish, and neither does its start
+  while an answer is under way. Starting this version again puts it right.
 - **An option of a question can carry a preview.** `harness::ask` and
   `harness::ask::open` take `preview` on an option: markdown of up to 4,000
   characters that a client may show under it. The entry carries it while the
   question is open, the result details for good.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with a preview: that harness can't close its card, and deleting the chat there
+  doesn't finish. Starting this version again puts it right.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
