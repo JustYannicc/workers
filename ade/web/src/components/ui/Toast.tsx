@@ -156,7 +156,8 @@ function Toasts() {
     <Toast.Portal>
       <Toast.Viewport
         aria-label="Notifications"
-        className="fixed top-[calc(var(--toast-inset)+--spacing(12))] right-(--toast-inset) z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 font-inter [--toast-inset:--spacing(4)]"
+        // Below the console's bar and the pane's: one that waits for the person must not lie on their buttons.
+        className="fixed top-[calc(var(--toast-inset)+var(--toast-header-offset))] right-(--toast-inset) z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 font-inter [--toast-header-offset:--spacing(28)] [--toast-inset:--spacing(4)] sm:[--toast-header-offset:--spacing(23)]"
         style={
           {
             '--toast-frontmost-height': `${layout.frontmostHeight}px`,
