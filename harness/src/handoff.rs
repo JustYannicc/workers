@@ -26,7 +26,7 @@ pub const SWITCH_ENTRY: &str = "harness_switch";
 pub const KEPT_CUSTOM_TYPES: [&str; 4] =
     ["notice", "error", SWITCH_ENTRY, crate::window::MODEL_NOTICE];
 
-const ASK_FUNCTION: &str = "harness::ask";
+pub(crate) const ASK_FUNCTION: &str = "harness::ask";
 /// The most bytes of a call's compact JSON input, its title or a card
 /// question that are rendered.
 const INPUT_CAP: usize = 1024;
