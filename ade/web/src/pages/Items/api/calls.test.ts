@@ -27,6 +27,12 @@ it('knows a text that somebody else has changed for a refusal', () => {
   const refused = new Error('invocation_failed: changed: Nothing was written.')
   expect(problemOf(refused).code).toBe('changed')
   expect(gotNoAnswer(refused)).toBe(false)
+  const twice = { code: 'changed', message: 'changed: Nothing was written.' }
+  expect(problemOf(twice)).toEqual({
+    code: 'changed',
+    message: 'Nothing was written.',
+  })
+  expect(gotNoAnswer(twice)).toBe(false)
   // The same word in a sentence is no code.
   const said = 'The connection has changed: try again.'
   expect(problemOf(new Error(said)).message).toBe(said)

@@ -13,11 +13,12 @@ export function movedTo(
   return before.base === now.base ? null : 'base'
 }
 
+/** An `edit` is about no commit, also when the text it carries names one. */
 const names = (action: ItemAction, sha: string) =>
-  JSON.stringify(action.input).includes(sha)
+  action.action !== 'edit' && JSON.stringify(action.input).includes(sha)
 
 /** The same action in another reading, whatever commit it is for. */
-export function actionKey(action: ItemAction, headSha?: string): string {
+function actionKey(action: ItemAction, headSha?: string): string {
   const input = JSON.stringify(action.input)
   return `${action.action} ${headSha ? input.replaceAll(headSha, '') : input}`
 }

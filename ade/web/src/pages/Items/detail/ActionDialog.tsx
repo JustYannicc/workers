@@ -78,8 +78,12 @@ export function ActionDialog({
   const ready = needs.every(
     ({ field, required }) => !required || !isEmpty(values[field]),
   )
-  // Refused for good, since it was about another commit; or done already.
-  const over = !!settled || outcome?.became === 'moved'
+  // Refused for good, since it was about another commit or text; or done
+  // already.
+  const over =
+    !!settled ||
+    outcome?.became === 'moved' ||
+    outcome?.problem?.code === 'changed'
 
   /** What was written here isn't there: it goes back into its box. */
   const leave = (words: Extra) => {

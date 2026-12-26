@@ -180,40 +180,58 @@ it('keeps the commit on the screen until the newer one is loaded', async () => {
   expect(dialog()).toContain(NEWER.slice(0, 7))
 })
 
-it('keeps what was typed when somebody else changed the description', async () => {
-  const says = (value: string) =>
-    answerWith({
-      body: { markup: 'markdown', value },
+const says = (
+  value: string,
+  more: Partial<ItemAnswer['body']> = {},
+  item: Partial<ItemAnswer['item']> = {},
+) =>
+  answerWith(
+    {
+      body: { markup: 'markdown', value, ...more },
       can: [
         act('edit', {
           input: { number: 12, was: value },
-          needs: [{ field: 'body', name: 'Description', required: false }],
+          needs: [
+            { field: 'title', name: 'Title', required: false },
+            ...(more.cut
+              ? []
+              : [{ field: 'body', name: 'Description', required: false }]),
+          ],
         }),
       ],
-    })
-  await open(says('It reads the plan.'))
-  await press('Edit the description')
-  const field = () => document.querySelector('textarea') as HTMLTextAreaElement
-  await settle(async () => {
+    },
+    item,
+  )
+const field = () =>
+  document.querySelector<HTMLTextAreaElement>('textarea:not([readonly])')
+const theirs = () =>
+  document.querySelector<HTMLTextAreaElement>('textarea[readonly]')?.value
+const type = (value: string) =>
+  settle(async () => {
     Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
       'value',
-    )?.set?.call(field(), 'It reads the plan twice.')
-    field().dispatchEvent(new Event('input', { bubbles: true }))
+    )?.set?.call(field(), value)
+    field()?.dispatchEvent(new Event('input', { bubbles: true }))
   })
+const changed = () =>
   calls.runAction.mockRejectedValueOnce(
     new Error('invocation_failed: changed: It is not what `was` says.'),
   )
+
+it('keeps what was typed when somebody else changed the description', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('It reads the plan twice.')
+  changed()
   answer = says('It reads the plan aloud.')
   await press('Save')
   await wait()
   expect(text()).toContain('yours was not saved')
   expect(text()).not.toContain('may have been done')
   expect(text()).not.toContain('`was`')
-  expect(field().value).toBe('It reads the plan twice.')
-  expect(document.querySelector('details')?.textContent).toContain(
-    'It reads the plan aloud.',
-  )
+  expect(field()?.value).toBe('It reads the plan twice.')
+  expect(theirs()).toBe('It reads the plan aloud.')
 
   // Saved again it is over theirs, which was seen.
   answer = says('It reads the plan twice.')
@@ -222,7 +240,93 @@ it('keeps what was typed when somebody else changed the description', async () =
   expect(calls.runAction.mock.lastCall?.[0].input.was).toBe(
     'It reads the plan aloud.',
   )
-  expect(document.querySelector('textarea')).toBeNull()
+  expect(field()).toBeNull()
+})
+
+it('keeps what was typed when new commits came with the other text', async () => {
+  await open(says(`Reviewed at ${HEAD}.`))
+  await press('Edit the description')
+  await type('Mine.')
+  const branch = { head: 'winter', base: 'main', head_sha: NEWER }
+  answer = says(`Reviewed at ${NEWER}, all good.`, {}, { branch })
+  await readAgain()
+  expect(text()).toContain('New commits were pushed')
+  expect(field()?.value).toBe('Mine.')
+  await press('Save')
+  expect(calls.runAction.mock.lastCall?.[0].input.was).toContain(NEWER)
+})
+
+it('keeps what was typed when their text is too long to be saved over', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('Mine.')
+  answer = says('A very long', { cut: true })
+  await readAgain()
+  expect(field()?.value).toBe('Mine.')
+  expect(theirs()).toBe('A very long')
+  expect(text()).toContain('too long to be read whole')
+  expect((button('Save') as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('takes the own text for no other person’s when its answer got lost', async () => {
+  await open(says('It reads the plan.'))
+  await press('Edit the description')
+  await type('Mine.')
+  calls.runAction.mockRejectedValueOnce({ code: 'timeout', message: 'Slow.' })
+  await press('Save')
+  await wait()
+  await type('Mine, and more.')
+  answer = says('Mine.\r\n')
+  await readAgain()
+  expect(field()?.value).toBe('Mine, and more.')
+  expect(text()).not.toContain('Somebody has changed')
+})
+
+it('keeps a comment that somebody else changed, and deletes none', async () => {
+  const comment = (value: string) =>
+    answerWith({
+      talk: [
+        said('one', {
+          body: { markup: 'markdown', value },
+          can: [
+            act('edit', {
+              input: { comment_id: 'one', was: value },
+              needs: [{ field: 'body', name: 'Comment', required: true }],
+            }),
+            act('delete', {
+              input: { comment_id: 'one', was: value },
+              asks: true,
+            }),
+          ],
+        }),
+      ],
+    })
+  await open(comment('First.'))
+  await press('Edit the comment')
+  await type('Mine.')
+  // As GitHub's part sends it: the code beside the words.
+  const refused = { code: 'changed', message: 'It is not what `was` says.' }
+  calls.runAction.mockRejectedValueOnce(refused)
+  answer = comment('Second.')
+  await press('Save')
+  await wait()
+  expect(field()?.value).toBe('Mine.')
+  expect(theirs()).toBe('Second.')
+  await press('Cancel')
+
+  await press('Delete the comment')
+  calls.runAction.mockRejectedValueOnce(refused)
+  answer = comment('Third.')
+  const confirm = () =>
+    [
+      ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ].find((node) => node.textContent === 'Delete')
+  await settle(async () => confirm()?.click())
+  await wait()
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+    'nothing was done',
+  )
+  expect(confirm()?.disabled).toBe(true)
 })
 
 it('keeps what is there when a refresh fails, and says so', async () => {
