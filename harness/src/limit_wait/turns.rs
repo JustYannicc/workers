@@ -59,6 +59,8 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
 pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
     let stopped =
         record.abort || record.stopped_at.is_some() || deps.cancels.is_fired(&record.turn_id);
+    let how = how(record.status, stopped, record.failure.as_ref(), false);
+    let concerns = matches!(how, How::Limit(_)) || deps.limit_waits.has(&record.session_id);
     settle(
         deps,
         Ended {
@@ -68,9 +70,9 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             provider: record.options.provider.clone(),
             model: Some(record.options.model.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
-            can_carry_on: true,
+            can_carry_on: concerns && !consults(deps, &record.session_id).await,
             worked: false,
-            how: how(record.status, stopped, record.failure.as_ref(), false),
+            how,
         },
         record.created_at,
         record.updated_at,
@@ -85,6 +87,16 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
     }
 }
 
+/// A side chat that consults another harness's conversation goes by what that
+/// conversation holds and allows at the moment, so a person starts it, never
+/// the harness. Unreadable, it counts as one.
+async fn consults(deps: &Deps, session_id: &str) -> bool {
+    !matches!(
+        crate::side_chat::consult::record(deps, session_id).await,
+        Ok(None)
+    )
+}
+
 /// [`turn_ended`] for a turn another harness ran. `notice`: the code of the
 /// error the harness ended it with, when its worker did not.
 pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, notice: Option<&str>) {
@@ -95,8 +107,8 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
     // Once its worker took the turn, a failure is only what the agent made of
     // it, and may call an expired sign-in passing too.
     let taken = notice.is_none() && record.undelivered_entry_id.is_none();
-    if how == How::Unreached && taken {
-        how = How::Unclear;
+    if matches!(how, How::Unreached | How::Unclear) {
+        how = if taken { How::Unclear } else { How::Unreached };
     }
     let known = deps.limit_waits.has(session_id);
     if !known && !matches!(how, How::Limit(_)) {
@@ -147,13 +159,19 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
                     .and_then(|at| i64::try_from(at).ok()),
             })
         }
-        // The router is gone: the engine's own answer, which nobody marks as
-        // passing.
+        // The router is gone (the engine's own answer, which nobody marks as
+        // passing), or the queue, or the worker that holds the accounts:
+        // nothing was sent.
         Some(failure)
-            if failure.retryable || failure.code.eq_ignore_ascii_case("function_not_found") =>
+            if failure.code.eq_ignore_ascii_case("function_not_found")
+                || failure.code == crate::turn_loop::ENQUEUE_FAILED_CODE
+                || failure.code == crate::accounts::ACCOUNTS_UNAVAILABLE_CODE =>
         {
             How::Unreached
         }
+        // A provider that is busy or answered too late may have been asked,
+        // and paid.
+        Some(failure) if failure.retryable => How::Unclear,
         None if not_started => How::Unreached,
         _ => How::Over,
     }

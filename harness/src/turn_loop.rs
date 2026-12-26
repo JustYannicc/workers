@@ -5223,8 +5223,11 @@ pub(crate) async fn end_stopped_exchange(
     Ok(true)
 }
 
+/// The step of a turn could not be queued: nobody ran it.
+pub(crate) const ENQUEUE_FAILED_CODE: &str = "harness.enqueue_failed";
+
 const ENQUEUE_FAILURE: FailureInfo<'static> = FailureInfo {
-    code: "harness.enqueue_failed",
+    code: ENQUEUE_FAILED_CODE,
     phase: "scheduling",
     retryable: true,
     kind: None,

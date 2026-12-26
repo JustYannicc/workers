@@ -2050,8 +2050,9 @@ can_carry_on }`; `harness::limits::on-changed` carries it on every change.
   (`carry-on`), whose waits outlast the setting being switched off.
 - **`off`**: it starts only when a person starts it. So does every chat while
   the setting is off, one the person told not to wait (`dont-wait`, or
-  `harness::stop`), and one whose harness declares no `retry`
-  (`can_carry_on: false`).
+  `harness::stop`), one whose harness declares no `retry`, and a side chat that
+  consults another harness's conversation, which goes by what that conversation
+  holds and allows at the moment (`can_carry_on: false` for both).
 - **`gave_up`**: the limit held at the last of its tries.
 - **`late`**: it could not start within 24 hours of its time.
 
@@ -2061,20 +2062,22 @@ none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
 refusals in a row. A turn that wrote something and ran 15 minutes or more
 before it met the limit is no refusal: that limit is a new one, and the setting
 decides again whether the chat waits for it, unless the person asked for that
-while the turn ran (`carry-on`). Their `dont-wait` or `harness::stop` holds until
-an answer gets through or they ask again. A person's own try
-(`harness::retry`, a message) starts at once and uses up none of these:
-refused, a waiting chat waits on, and one that did not wait does not start to.
-A turn the harness started that wrote nothing and failed for a passing reason
-(no connection, a worker that is away) is no try: it looks again every minute.
-One that wrote something and then failed is a failure of its own, and ends the
-wait. When another harness's agent took the turn, wrote nothing and calls the
-failure passing, nobody can say whether it got through (an expired sign-in
-looks the same): that uses up a `step`, and after the last one the failure
-stands. It also looks again, and does not start, while the chat is archived or
-a question, a permission or a held call is open. It stops waiting when the chat
-would go on with another account by then, picked for the chat, its project or
-as the default.
+while a turn they had started themselves before the reset ran (`carry-on`; with
+no reset ahead it answers `limit_is_back`). Their `dont-wait` or `harness::stop`
+holds until the wait is gone or they ask again. A person's own try
+(`harness::retry`, a message) starts at once and uses up no `step`: refused, a
+waiting chat waits on, and one that did not wait does not start to.
+A turn the harness started that never left the machine (the router, the queue,
+the worker that holds the accounts or the one of another harness is away) is no
+try: it looks again every minute. One that wrote something and then failed is a
+failure of its own, and ends the wait. One that wrote nothing and failed for a
+passing reason (no connection, a busy provider, another harness's agent that
+says so) may have reached the provider, and an expired sign-in can look the
+same: that uses up a `step`, and after the last one the failure stands. The
+harness also looks again every minute, and starts nothing, while the chat is
+archived or a question, a permission or a held call is open. A chat stops
+waiting when it would go on with another account by then, picked for the chat,
+its project or as the default.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due

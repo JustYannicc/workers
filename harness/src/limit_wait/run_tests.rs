@@ -466,6 +466,67 @@ async fn a_chat_in_iiis_own_loop_carries_on_too() {
     assert_eq!(state(&stack).await, None);
 }
 
+// Prevents: a provider that is down asked every minute for a day, which it may
+// charge for, and a chat that gives up because a worker was away for a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_may_have_reached_the_provider_uses_up_a_step() {
+    for (code, step) in [
+        ("router/provider_transient", Some(0)),
+        ("function_not_found", None),
+        (crate::turn_loop::ENQUEUE_FAILED_CODE, None),
+        (crate::accounts::ACCOUNTS_UNAVAILABLE_CODE, None),
+    ] {
+        let stack = Stack::new().await;
+        set_carry_on(&stack.deps, true).await;
+        let failed = failed_at_limit("s1", "t1");
+        put_turn(&stack, &failed).await;
+        turn_ended(&stack.deps, &failed).await;
+        came(&stack, "s1", 0).await;
+        round(&stack).await;
+        let mut tried = crate::state::get_turn(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(tried.turn_id, "t1");
+        tried.status = TurnStatus::Failed;
+        tried.failure = Some(crate::types::turn::TurnFailure {
+            code: code.into(),
+            retryable: true,
+            details: None,
+        });
+        turn_ended(&stack.deps, &tried).await;
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        assert_eq!(
+            (wait.state, wait.step),
+            (WaitState::Waiting, step),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_of_another_harness_waits_for_a_person() {
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    let consults = json!({ "session_id": "s1", "conversation_id": "c1", "harness": "agent",
+        "name": "Agent", "created_at_ms": 1 });
+    let key = (crate::side_chat::consult::SCOPE.into(), "s1".into());
+    stack.data.lock().unwrap().state.insert(key, consults);
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&stack, &failed).await;
+    turn_ended(&stack.deps, &failed).await;
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!((wait.state, wait.can_carry_on), (WaitState::Off, false));
+    assert!(wait.resets_at_ms.is_some(), "but it says when");
+    let asked = CarryOnRequest {
+        session_id: "s1".into(),
+        turn_id: "t1".into(),
+    };
+    let refused = carry_on(&stack.deps, asked).await.unwrap_err();
+    let code = refused.rejected_code();
+    assert_eq!(code.as_deref(), Some("unsupported_by_harness"));
+}
+
 // Prevents: a loop that looks at the clock, or at the store, with no chat waiting.
 #[tokio::test(start_paused = true)]
 async fn with_nothing_to_wait_for_it_sleeps_until_a_record_changes() {

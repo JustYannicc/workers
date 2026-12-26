@@ -137,8 +137,9 @@ fn unreached(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
 }
 
 /// A failure that may pass, or may not: a sign-in that has expired looks like
-/// a lost connection from here. As often as a limit without a time, then it is
-/// the failure it says it is.
+/// a lost connection from here, and a provider that was busy may have been
+/// asked. As often as a limit without a time, then it is the failure it says
+/// it is.
 fn unclear(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
     let mut wait = tried_in_vain(wait, ended, now)?;
     let step = wait.shown.step.map_or(0, |step| usize::from(step) + 1);

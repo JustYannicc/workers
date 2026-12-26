@@ -14,8 +14,9 @@
   card is open, and `harness::stop` ends the wait. `harness::limits::list`,
   `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
   `harness::limits::on-changed` says every change. `harness::status` carries
-  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent hears
-  of the failure only when the sub-agent no longer waits.
+  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
+  hears of the failure only when the sub-agent no longer waits. A side chat that
+  consults another harness's conversation only says when the limit is back.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

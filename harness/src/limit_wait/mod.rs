@@ -45,7 +45,7 @@ pub const CARRY_ON_DESC: &str = "Internal control-plane: a chat that stands at a
      when the limit is back (`resets_at_ms`), whatever the setting says. `turn_id` is the failed turn \
      the person saw. Refused with `limit_changed` when the chat no longer stands there, `limit_is_back` \
      when the time has passed or is unknown (use harness::retry), and `unsupported_by_harness` when the \
-     chat's harness cannot run a failed answer again. Returns the wait.";
+     chat cannot carry on by itself (`can_carry_on: false`). Returns the wait.";
 pub const DONT_WAIT_ID: &str = "harness::limits::dont-wait";
 pub const DONT_WAIT_DESC: &str = "Internal control-plane: a chat stops waiting for its usage limit and does not \
      start by itself; harness::stop on a waiting chat does the same. Safe to repeat. Returns the wait, or \
@@ -118,8 +118,8 @@ pub struct LimitWait {
     pub state: WaitState,
     pub by: AskedBy,
     /// When it carries on (epoch ms), only while `waiting`. In the past,
-    /// something else holds it (it is archived, a card is open, there is no
-    /// connection) and it looks again every minute.
+    /// something else holds it (it is archived, a card is open, a worker it
+    /// needs is away) and it looks again every minute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at_ms: Option<i64>,
     /// Which of its tries without a time from the provider comes next (0, 1,
@@ -132,8 +132,9 @@ pub struct LimitWait {
     /// When the limit was last tried again (epoch ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_tried_at_ms: Option<i64>,
-    /// The chat's harness can run a failed answer again. False: the chat never
-    /// carries on by itself, and `harness::retry` refuses it.
+    /// The chat can carry on by itself. False: its harness can't run a failed
+    /// answer again (`harness::retry` refuses it then), or it is a side chat
+    /// that consults another harness's conversation.
     pub can_carry_on: bool,
 }
 
