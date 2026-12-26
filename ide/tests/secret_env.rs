@@ -345,7 +345,7 @@ async fn a_job_stopped_while_its_secret_is_read_does_not_start() {
             secrets.asked.notified().await;
             assert!(stop(&["made-up-other"]).await.killed.is_empty());
             if by_session {
-                assert_eq!(stop(&[session.as_str()]).await.killed, [id.clone()]);
+                assert_eq!(stop(&[session.as_str()]).await.killed, [id.as_str()]);
             } else {
                 let job_id = id.clone();
                 let stopped = kill::handle(KillRequest { job_id }).await.unwrap();
@@ -571,7 +571,9 @@ const UNTIL_GO: &str = "echo up; while [ ! -e \"$1/go\" ]; do sleep 0.05; done";
 #[tokio::test]
 async fn an_open_value_goes_only_from_the_commands_own_output() {
     const HIDDEN: &str = "hv_6Lp3-Rk28+wZs";
-    const USER: &str = "jane.made-up";
+    // No form of it begins with a `p`: `p` and a line break would be held back,
+    // and the test waits for them.
+    const USER: &str = "kim.made-up";
     let dir = tempfile::tempdir().unwrap();
     let secrets = Secrets::new(&[(OPEN, Ok(USER)), (ONCE, Ok(HIDDEN))]);
     let script = format!("echo \"$DB_USER $DB_PASSWORD\"; {UNTIL_GO}");
