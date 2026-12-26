@@ -184,7 +184,8 @@ pub struct PendingApprovalRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implicit_namespace: Option<String>,
     /// Redacted — safe to forward to notification channels (`needs_human`
-    /// is the agent's own text and is not redacted).
+    /// is the agent's own text: the harness masks secrets of a known shape in
+    /// it, the gate redacts nothing).
     #[serde(default)]
     pub arguments_excerpt: Value,
     /// Why the agent asked for a person to allow this one call, in its own

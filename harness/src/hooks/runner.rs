@@ -159,19 +159,18 @@ pub struct CallNotes<'a> {
     /// The display-only description, sent as `call.description`.
     pub description: Option<&'a str>,
     /// Why the agent wants a person to allow the call first, sent as
-    /// `call.needs_human`.
+    /// `call.needs_human`, without the secrets that show: hooks pass it on.
     pub needs_human: Option<&'a str>,
 }
 
 /// The `call` of a `pre_call` input: each note only when the model gave it.
 fn with_notes(mut call: Value, notes: CallNotes<'_>) -> Value {
-    for (field, note) in [
-        ("description", notes.description),
-        ("needs_human", notes.needs_human),
-    ] {
-        if let Some(note) = note {
-            call[field] = Value::String(note.to_string());
-        }
+    if let Some(description) = notes.description {
+        call["description"] = Value::String(description.to_string());
+    }
+    if let Some(reason) = notes.needs_human {
+        let reason = crate::side_chat::consult::mask::masked(reason);
+        call["needs_human"] = Value::String(reason.into_owned());
     }
     call
 }
@@ -2125,6 +2124,25 @@ mod tests {
             })
         );
         assert_eq!(with_notes(call.clone(), CallNotes::default()), call);
+    }
+
+    /// Hooks pass the agent's reason on, to a phone for example.
+    #[test]
+    fn a_secret_in_the_agents_reason_is_masked() {
+        let reason = |text: &str| {
+            let notes = CallNotes {
+                needs_human: Some(text),
+                ..CallNotes::default()
+            };
+            with_notes(json!({}), notes)["needs_human"].clone()
+        };
+        assert_eq!(
+            reason("Log in with password hunter2-made-up?"),
+            "Log in with password [masked]"
+        );
+        for plain in ["It resets the password of a customer", ""] {
+            assert_eq!(reason(plain), plain);
+        }
     }
 
     /// A released hold resumes after the holder, and the resume marker never

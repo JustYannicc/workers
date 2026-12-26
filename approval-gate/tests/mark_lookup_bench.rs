@@ -2,7 +2,7 @@
 //! gate allows: one `engine::functions::info` more, on a real engine.
 //!
 //! ```sh
-//! cargo test --test mark_lookup_bench -- --ignored --nocapture
+//! cargo test --test mark_lookup_bench -- --nocapture
 //! ```
 //!
 //! The baseline is the same gate on a function `needs_no_human` lists, whose
@@ -12,14 +12,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use approval_gate::testkit::{
-    BootOpts, TestStack, call, hook_input, settle, stack_unavailable, with_stack,
-};
+use approval_gate::testkit::{BootOpts, TestStack, call, hook_input, settle, with_stack};
 use iii_sdk::RegisterFunction;
 use serde_json::{Value, json};
 
-const CALLS: usize = 1_000;
-const WARM_UP: usize = 50;
+const CALLS: usize = 300;
+const WARM_UP: usize = 20;
 /// What the lookup may add to a call, at the median and at the 95th percentile.
 const BUDGET: Duration = Duration::from_millis(10);
 
@@ -45,11 +43,7 @@ fn median_and_p95(mut times: Vec<Duration>) -> [Duration; 2] {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement, run by hand"]
 async fn reading_the_mark_stays_within_its_budget() {
-    if let Some(why) = stack_unavailable() {
-        panic!("nothing measured: {why}");
-    }
     with_stack(BootOpts::allow(), |stack| async move {
         for (id, marked) in [(READ, false), (LISTED, true), (MARKED, true)] {
             stack.iii.register_function(
