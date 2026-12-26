@@ -241,6 +241,49 @@ describe('NewChatDialog', () => {
     expect(onOpenFull.mock.calls[0]?.[0].attachments).toHaveLength(1)
   })
 
+  it('says which file it could not read, and sends without it only when told', async () => {
+    const slow = slowFile()
+    const read = vi.mocked(FileReader.prototype.readAsDataURL)
+    const hold = read.getMockImplementation()
+    read.mockImplementation(function (this: FileReader, file: Blob) {
+      if ((file as File).name === 'gone.txt') throw new Error('it is gone')
+      hold?.call(this, file)
+    })
+    const { onCreate } = await mount({
+      workingDir: null,
+      noProject: false,
+      text: 'look at these',
+      files: [
+        new File(['x'], 'gone.txt', { type: 'text/plain' }),
+        slow.file,
+        new File(['x'], 'blob.bin'),
+      ],
+    })
+    const create = () =>
+      [...document.body.querySelectorAll('button')].find((b) =>
+        b.textContent?.startsWith('Create'),
+      )
+    await act(async () => create()?.click())
+    slow.arrive()
+    const alert = () => document.body.querySelector('[role="alert"]')
+    await vi.waitFor(async () => {
+      await act(async () => new Promise((done) => setTimeout(done, 5)))
+      expect(alert()?.textContent).toBe(
+        "Couldn't read gone.txt, so it isn't attached. Attach it again, or go on without.",
+      )
+    })
+    // The press from before the bad news is not a yes to it.
+    expect(onCreate).not.toHaveBeenCalled()
+    expect(create()?.disabled).toBe(false)
+    await act(async () => create()?.click())
+    expect(onCreate).toHaveBeenCalledOnce()
+    expect(
+      onCreate.mock.calls[0]?.[0].attachments.map(
+        (attachment: { name: string }) => attachment.name,
+      ),
+    ).toEqual(['notes.txt', 'blob.bin'])
+  })
+
   it('keeps what is written when the model list is read again', async () => {
     await mount()
     await type('half a thought')
