@@ -102,6 +102,29 @@ describe('translateTurnSource — approvals', () => {
     }
   })
 
+  it('carries where the call is answered, if that is a named https address', () => {
+    const answered = (decide_at: PendingApprovalRecord['decide_at']) =>
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({ decide_at }),
+      })[0]
+    const place = { name: 'Desk', href: 'https://desk.example.com/decide/1' }
+    expect(answered(place)).toHaveProperty('answerAt', place)
+    for (const none of [
+      undefined,
+      null,
+      { ...place, name: '' },
+      { ...place, name: '  ' },
+      { ...place, name: {} as string },
+      { ...place, href: '' },
+      { ...place, href: '/decide/1' },
+      { ...place, href: 'http://desk.example.com/' },
+      { ...place, href: 'javascript:alert(1)' },
+    ]) {
+      expect(answered(none)).not.toHaveProperty('answerAt')
+    }
+  })
+
   it('maps a filesystem_access record to fcall-start carrying filesystemAccess', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

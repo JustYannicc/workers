@@ -7,10 +7,13 @@ export const actionRequiredText = (
   functionId: string,
   namespace?: string,
   requestedRoot?: string,
+  answerIn?: string,
 ) =>
-  requestedRoot
-    ? `Action required: ${inNamespace(functionId, namespace)} needs approval to access ${requestedRoot}.`
-    : `Action required: approve or deny ${inNamespace(functionId, namespace)}.`
+  answerIn
+    ? `Action required: answer ${inNamespace(functionId, namespace)} in ${answerIn}.`
+    : requestedRoot
+      ? `Action required: ${inNamespace(functionId, namespace)} needs approval to access ${requestedRoot}.`
+      : `Action required: approve or deny ${inNamespace(functionId, namespace)}.`
 
 export const approvedAlwaysText = (functionId: string, namespace?: string) =>
   `approved always this session: ${inNamespace(functionId, namespace)}`

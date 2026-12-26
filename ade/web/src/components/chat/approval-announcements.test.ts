@@ -21,6 +21,15 @@ describe('approval announcements', () => {
     ).toBe('allowed /data for this session; the call is in namespace laptop')
   })
 
+  it('say where a call is answered when that is not the chat', () => {
+    expect(actionRequiredText('mail::send', undefined, undefined, 'Desk')).toBe(
+      'Action required: answer mail::send in Desk.',
+    )
+    expect(actionRequiredText('mail::send', 'laptop', '/data', 'Desk')).toBe(
+      'Action required: answer mail::send in namespace laptop in Desk.',
+    )
+  })
+
   it('stay unchanged without a namespace', () => {
     expect(actionRequiredText('state::list')).toBe(
       'Action required: approve or deny state::list.',

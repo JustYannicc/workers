@@ -267,6 +267,12 @@ export interface CallDescription {
   account?: string
 }
 
+/** The place a held call is answered in, when that is not the chat. */
+export interface AnswerPlace {
+  name: string
+  href: string
+}
+
 export interface FunctionCallMessage extends BaseMessage {
   role: 'function-call'
   functionId: string
@@ -305,6 +311,8 @@ export interface FunctionCallMessage extends BaseMessage {
   needsHuman?: string
   /** What the function's worker says this held call does — shown in the prompt. */
   described?: CallDescription
+  /** Where this held call is answered — shown in place of the buttons. */
+  answerAt?: AnswerPlace
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -582,6 +590,7 @@ export interface MessagePatch {
   namespace?: string
   needsHuman?: string
   described?: CallDescription
+  answerAt?: AnswerPlace
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

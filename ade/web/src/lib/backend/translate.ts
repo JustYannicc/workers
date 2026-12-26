@@ -18,12 +18,14 @@
  * events, so no list-diffing is needed.
  */
 
+import type { AnswerPlace } from '@/types/chat'
 import type {
   PendingApprovalRecord,
   PendingResolvedEvent,
   TurnCompletedEvent,
   TurnStartedEvent,
 } from '@/types/iii-agent-event'
+import { webLink } from './acp-sign-in'
 import type { HarnessSendResponse } from './harness-send'
 import type { StreamEvent } from './types'
 
@@ -44,6 +46,17 @@ export function isTerminalSource(event: TurnSourceEvent): boolean {
   return event.kind === 'turn-completed' && event.event.terminal !== false
 }
 
+/** A place without a name or an `https:` address is none: the buttons stay. */
+function answerPlace(
+  place: PendingApprovalRecord['decide_at'],
+): AnswerPlace | undefined {
+  const name = typeof place?.name === 'string' ? place.name.trim() : ''
+  const link = webLink(place?.href)
+  return name && link?.protocol === 'https:'
+    ? { name, href: link.href }
+    : undefined
+}
+
 export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
   switch (event.kind) {
     case 'approval-created': {
@@ -53,6 +66,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
         record.access_request?.requested_root
           ? record.access_request
           : undefined
+      const answerAt = answerPlace(record.decide_at)
       return [
         {
           kind: 'fcall-start',
@@ -73,6 +87,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
                 },
               }
             : {}),
+          ...(answerAt ? { answerAt } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {

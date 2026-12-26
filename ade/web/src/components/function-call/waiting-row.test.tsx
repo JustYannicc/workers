@@ -130,6 +130,25 @@ describe('a call that waits for approval', () => {
     expect(held()).toContain('someone')
   })
 
+  it.each([
+    ['a call', {}],
+    ['a folder', { filesystemAccess: { requestedRoot: '/work' } }],
+  ])(
+    'links to where %s is answered, in place of the buttons',
+    (_what, over) => {
+      const answerAt = {
+        name: 'the <b>desk</b>',
+        href: 'https://desk.example.com/decide/1',
+      }
+      const html = held(undefined, { ...over, answerAt })
+      expect(html).toContain('href="https://desk.example.com/decide/1"')
+      expect(html).toContain('the &lt;b&gt;desk&lt;/b&gt;')
+      expect(html).toContain('>desk.example.com<')
+      expect(held(undefined, over)).toContain('data-approval-actions')
+      expect(html).not.toContain('data-approval-actions')
+    },
+  )
+
   it('leaves a question about a folder and a decided call as they are', () => {
     const described = { summary: 'send to all' }
     const folder = { requestedRoot: '/work' }

@@ -131,6 +131,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { WAITING_CALL } from './waiting-call'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -1501,7 +1502,7 @@ export function MessageList({
     scrollRowToCenter(container, approval)
 
     const action = approval.querySelector<HTMLElement>(
-      '[data-approval-actions] button:not([disabled])',
+      '[data-approval-actions] button:not([disabled]), [data-answer-at] a',
     )
     const focusTarget = action ?? approval
     focusTarget.focus({ preventScroll: true })
@@ -2492,7 +2493,7 @@ function FunctionCallGroup({
         const target = event.target as Element
         if (
           target.closest('.chat-activity-item') &&
-          !target.closest('[data-approval-actions]')
+          !target.closest(WAITING_CALL)
         ) {
           expandedGroups.set(groupKey, expanded)
         }

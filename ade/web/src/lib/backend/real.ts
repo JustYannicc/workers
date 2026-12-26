@@ -402,7 +402,14 @@ function realWatchApprovals(
         },
       })
       void listPendingApprovals(client, subscriptionSessionId)
-        .then((records) => records.forEach(emitPending))
+        .then((records) => {
+          for (const record of records) {
+            // What an event brought meanwhile is newer than this read.
+            if (!seenPending.has(pendingApprovalKey(record))) {
+              emitPending(record)
+            }
+          }
+        })
         .catch((err) => {
           if (import.meta.env.DEV) {
             console.warn('[real-backend] approval::list-pending recovery', err)

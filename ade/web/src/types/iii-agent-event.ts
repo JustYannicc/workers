@@ -106,6 +106,8 @@ export interface PendingApprovalRecord {
    * account it names. Absent from a gate that sends none. */
   summary?: string | null
   account?: string | null
+  /** Where this call is answered, when that is not here. */
+  decide_at?: { name: string; href: string } | null
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

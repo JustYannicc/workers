@@ -1,7 +1,9 @@
 import { useState } from 'react'
+import { AnswerLink } from '@/components/function-call/AnswerLink'
 import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Pressable } from '@/components/ui/Pressable'
+import type { AnswerPlace } from '@/types/chat'
 
 export type FilesystemAccessAction = 'once' | 'session' | 'always' | 'deny'
 
@@ -14,6 +16,8 @@ interface FilesystemAccessPromptProps {
   namespace?: string
   /** The gate gives this call one call whatever is chosen: no session/always. */
   onceOnly?: boolean
+  /** Where the request is answered, when that is not here. */
+  answerAt?: AnswerPlace
   onResolve: (action: FilesystemAccessAction) => void | Promise<void>
   /** Footer link to the grants management dialog (§5). */
   onManage?: () => void
@@ -34,6 +38,7 @@ export function FilesystemAccessPrompt({
   workingDir,
   namespace,
   onceOnly,
+  answerAt,
   onResolve,
   onManage,
   disabled,
@@ -43,6 +48,8 @@ export function FilesystemAccessPrompt({
   )
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // Asked before the request was to be answered elsewhere.
+  if (answerAt && confirmOpen) setConfirmOpen(false)
 
   const run = async (action: FilesystemAccessAction) => {
     if (submitting) return
@@ -80,11 +87,13 @@ export function FilesystemAccessPrompt({
             ? `the approved function reached this folder in namespace ${namespace} and paused before accessing it.`
             : 'the approved function reached this folder and paused before accessing it.'}
         </p>
-        <p className="font-mono text-meta text-ink-ghost">
-          {onceOnly
-            ? 'folder access for a call in another namespace lasts one call; the function resumes automatically.'
-            : 'choose how long to allow access; the function resumes automatically.'}
-        </p>
+        {answerAt ? null : (
+          <p className="font-mono text-meta text-ink-ghost">
+            {onceOnly
+              ? 'folder access for a call in another namespace lasts one call; the function resumes automatically.'
+              : 'choose how long to allow access; the function resumes automatically.'}
+          </p>
+        )}
         {workingDir ? (
           <p className="font-mono text-meta text-ink-ghost">
             workspace: {workingDir} is always allowed.
@@ -92,47 +101,51 @@ export function FilesystemAccessPrompt({
         ) : null}
       </div>
 
-      <div
-        className="flex items-center gap-2 flex-wrap"
-        data-approval-actions=""
-      >
-        <Button
-          onClick={() => void run('once')}
-          disabled={disabled || !!submitting}
+      {answerAt ? (
+        <AnswerLink place={answerAt} />
+      ) : (
+        <div
+          className="flex items-center gap-2 flex-wrap"
+          data-approval-actions=""
         >
-          {submitting === 'once' ? 'allowing…' : 'allow once'}
-        </Button>
-        {onceOnly ? null : (
-          <>
-            <Button
-              variant="secondary"
-              onClick={() => void run('session')}
-              disabled={disabled || !!submitting}
-            >
-              {submitting === 'session' ? 'allowing…' : 'allow this session'}
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setConfirmOpen(true)}
-              disabled={disabled || !!submitting}
-            >
-              {submitting === 'always' ? 'allowing…' : 'always allow…'}
-            </Button>
-          </>
-        )}
-        <Button
-          variant="secondary"
-          onClick={() => void run('deny')}
-          disabled={disabled || !!submitting}
-        >
-          {submitting === 'deny' ? 'denying…' : 'deny'}
-        </Button>
-        {submitting ? (
-          <span className="font-mono text-xs text-ink-faint">
-            access saved; resuming the function…
-          </span>
-        ) : null}
-      </div>
+          <Button
+            onClick={() => void run('once')}
+            disabled={disabled || !!submitting}
+          >
+            {submitting === 'once' ? 'allowing…' : 'allow once'}
+          </Button>
+          {onceOnly ? null : (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => void run('session')}
+                disabled={disabled || !!submitting}
+              >
+                {submitting === 'session' ? 'allowing…' : 'allow this session'}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => setConfirmOpen(true)}
+                disabled={disabled || !!submitting}
+              >
+                {submitting === 'always' ? 'allowing…' : 'always allow…'}
+              </Button>
+            </>
+          )}
+          <Button
+            variant="secondary"
+            onClick={() => void run('deny')}
+            disabled={disabled || !!submitting}
+          >
+            {submitting === 'deny' ? 'denying…' : 'deny'}
+          </Button>
+          {submitting ? (
+            <span className="font-mono text-xs text-ink-faint">
+              access saved; resuming the function…
+            </span>
+          ) : null}
+        </div>
+      )}
 
       {submitError ? (
         <div className="font-mono text-xs text-warn">{submitError}</div>

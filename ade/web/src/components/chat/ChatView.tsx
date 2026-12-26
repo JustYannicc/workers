@@ -338,6 +338,7 @@ import {
 } from './use-queued-edits'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
+import { waitingCallFor } from './waiting-call'
 
 /**
  * Order the header's injected chips deterministically. The registry appends
@@ -2204,7 +2205,8 @@ export function ChatView({
    * users hear them via the polite/assertive ARIA live regions
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
-  const announcedApprovalIdsRef = useRef(new Set<string>())
+  // The calls announced, each with the place it is answered in, if not here.
+  const announcedApprovalsRef = useRef(new Map<string, string | undefined>())
 
   /* Wrap the backend's resolver in a stable callback so MessageList
    * row-level memoization isn't broken by a fresh lambda identity on
@@ -2244,18 +2246,20 @@ export function ChatView({
             )
           : undefined
         const announcementId = event.functionCallId ?? existing?.id
+        const announced = announcedApprovalsRef.current
+        const place = event.answerAt?.name
         if (
           !announcementId ||
-          !announcedApprovalIdsRef.current.has(announcementId)
+          !announced.has(announcementId) ||
+          announced.get(announcementId) !== place
         ) {
-          if (announcementId) {
-            announcedApprovalIdsRef.current.add(announcementId)
-          }
+          if (announcementId) announced.set(announcementId, place)
           announcer.announceAssertive(
             actionRequiredText(
               event.functionId,
               event.namespace,
               event.filesystemAccess?.requestedRoot,
+              place,
             ),
           )
         }
@@ -2271,6 +2275,7 @@ export function ChatView({
             namespace: event.namespace,
             needsHuman: event.needsHuman,
             described: event.described,
+            answerAt: event.answerAt,
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -2287,6 +2292,7 @@ export function ChatView({
           namespace: event.namespace,
           needsHuman: event.needsHuman,
           described: event.described,
+          answerAt: event.answerAt,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -2299,7 +2305,7 @@ export function ChatView({
           message.role === 'function-call' &&
           message.functionCallId === event.functionCallId,
       )
-      announcedApprovalIdsRef.current.delete(event.functionCallId)
+      announcedApprovalsRef.current.delete(event.functionCallId)
       if (existing) {
         onPatchMessage(conversation.id, existing.id, {
           pendingApproval: false,
@@ -3372,6 +3378,7 @@ export function ChatView({
                     namespace: event.namespace,
                     needsHuman: event.needsHuman,
                     described: event.described,
+                    answerAt: event.answerAt,
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
@@ -3397,6 +3404,7 @@ export function ChatView({
                 namespace: event.namespace,
                 needsHuman: event.needsHuman,
                 described: event.described,
+                answerAt: event.answerAt,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }
@@ -4362,25 +4370,12 @@ export function ChatView({
       )
       if (button && !button.disabled) button.click()
     }
-    const pendingApproval = () => {
-      const view = viewRef.current
-      return (
-        view !== null && view.querySelector('[data-approval-actions]') !== null
-      )
-    }
+    const pendingApproval = () =>
+      Boolean(viewRef.current?.querySelector('[data-approval-actions]'))
     const answerApproval = (action: 'approve' | 'deny' | 'always-allow') => {
-      const row = focusedRow()
-      const waiting = Array.from(
-        viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
-      )
-      // The focused row if it is waiting; else the only waiting call. Two
-      // waiting calls and no focus is a choice the keyboard must not make.
-      const scope = row?.querySelector('[data-approval-actions]')
-        ? row
-        : waiting.length === 1
-          ? waiting[0]
-          : null
-      scope
+      const view = viewRef.current
+      if (!view) return
+      waitingCallFor(view, document.activeElement)
         ?.querySelector<HTMLButtonElement>(`[data-message-action="${action}"]`)
         ?.click()
     }

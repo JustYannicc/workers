@@ -190,6 +190,19 @@ describe('pending approval revisions', () => {
     expect(acceptPendingApprovalRevision(seen, followUp)).toBe(true)
     expect(acceptPendingApprovalRevision(seen, { ...followUp })).toBe(false)
   })
+
+  it('takes a record again when it says anew where the call is answered', () => {
+    const seen = new Map<string, string>()
+    const accepts = (decide_at?: PendingApprovalRecord['decide_at']) =>
+      acceptPendingApprovalRevision(seen, { ...record, decide_at })
+    const place = { name: 'Desk', href: 'https://desk.example.com/' }
+    expect([accepts(), accepts(place), accepts({ ...place })]).toEqual([
+      true,
+      true,
+      false,
+    ])
+    expect(accepts(null)).toBe(true)
+  })
 })
 
 describe('approvalBelongsToConversationTree', () => {

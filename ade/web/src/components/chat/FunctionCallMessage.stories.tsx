@@ -51,6 +51,12 @@ const fcallPendingDescribed: FCallType = {
   createdAt: Date.now(),
 }
 
+const fcallPendingElsewhere: FCallType = {
+  ...fcallPendingDescribed,
+  id: 'f0d',
+  answerAt: { name: 'the desk app', href: 'https://desk.example.com/decide/1' },
+}
+
 const fcallPendingMulti: FCallType = {
   id: 'f0b',
   role: 'function-call',
@@ -275,6 +281,11 @@ export const PendingMultiArg: Story = {
 export const PendingDescribed: Story = {
   name: "awaiting permission (with the worker's line)",
   args: { message: fcallPendingDescribed },
+}
+
+export const PendingElsewhere: Story = {
+  name: 'awaiting permission (answered elsewhere)',
+  args: { message: fcallPendingElsewhere },
 }
 
 export const Running: Story = {

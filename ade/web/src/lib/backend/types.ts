@@ -1,7 +1,12 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { CallDescription, ModelId, ObserverWaiting } from '@/types/chat'
+import type {
+  AnswerPlace,
+  CallDescription,
+  ModelId,
+  ObserverWaiting,
+} from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -37,6 +42,8 @@ export type StreamEvent =
       needsHuman?: string
       /** What the function's worker says the call does. */
       described?: CallDescription
+      /** Where the call is answered, when that is not here. */
+      answerAt?: AnswerPlace
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a

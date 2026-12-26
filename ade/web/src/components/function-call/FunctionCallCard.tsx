@@ -20,6 +20,7 @@ import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
+import { AnswerLink } from '@/components/function-call/AnswerLink'
 import {
   firstNonNull,
   firstRendered,
@@ -1099,6 +1100,7 @@ export function FunctionCallCard({
           workingDir={workingDir}
           namespace={message.namespace}
           onceOnly={filesystemAccess.onceOnly}
+          answerAt={message.answerAt}
           onResolve={(action) => onResolveFilesystemAccess?.(action)}
           onManage={onManageFilesystemAccess}
           disabled={!onResolveFilesystemAccess}
@@ -1125,37 +1127,41 @@ export function FunctionCallCard({
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
           </p>
-          <div className="flex items-center gap-2" data-approval-actions="">
-            <Button
-              data-message-action="approve"
-              onClick={() => void runResolve('approve')}
-              disabled={!onApprove || !!submitting}
-            >
-              {submitting === 'approve' ? 'approving…' : 'approve'}
-            </Button>
-            <Button
-              variant="secondary"
-              data-message-action="deny"
-              onClick={() => void runResolve('deny')}
-              disabled={!onDeny || !!submitting}
-            >
-              {submitting === 'deny' ? 'denying…' : 'deny'}
-            </Button>
-            {onAlwaysAllow ? (
-              <AlwaysAllowButton
-                functionId={message.functionId}
-                namespace={message.namespace}
-                onConfirm={() => void runResolve('always_allow')}
-                disabled={!!submitting}
-                submitting={submitting === 'always_allow'}
-              />
-            ) : null}
-            {submitting ? (
-              <span className="font-inter text-body text-ink-faint">
-                waiting for the agent to resume…
-              </span>
-            ) : null}
-          </div>
+          {message.answerAt ? (
+            <AnswerLink place={message.answerAt} />
+          ) : (
+            <div className="flex items-center gap-2" data-approval-actions="">
+              <Button
+                data-message-action="approve"
+                onClick={() => void runResolve('approve')}
+                disabled={!onApprove || !!submitting}
+              >
+                {submitting === 'approve' ? 'approving…' : 'approve'}
+              </Button>
+              <Button
+                variant="secondary"
+                data-message-action="deny"
+                onClick={() => void runResolve('deny')}
+                disabled={!onDeny || !!submitting}
+              >
+                {submitting === 'deny' ? 'denying…' : 'deny'}
+              </Button>
+              {onAlwaysAllow ? (
+                <AlwaysAllowButton
+                  functionId={message.functionId}
+                  namespace={message.namespace}
+                  onConfirm={() => void runResolve('always_allow')}
+                  disabled={!!submitting}
+                  submitting={submitting === 'always_allow'}
+                />
+              ) : null}
+              {submitting ? (
+                <span className="font-inter text-body text-ink-faint">
+                  waiting for the agent to resume…
+                </span>
+              ) : null}
+            </div>
+          )}
           {submitError ? (
             <div className="font-inter text-body text-warn">{submitError}</div>
           ) : null}

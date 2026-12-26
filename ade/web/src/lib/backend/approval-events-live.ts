@@ -53,6 +53,9 @@ export function pendingApprovalRevision(record: PendingApprovalRecord): string {
     record.access_request?.requested_root ?? null,
     record.access_request?.attempted_path ?? null,
     record.access_request?.error_code ?? null,
+    // A gate can say later where the call is answered.
+    record.decide_at?.name ?? null,
+    record.decide_at?.href ?? null,
   ])
 }
 
