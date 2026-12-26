@@ -13,6 +13,25 @@
   and take `dictionary` out of any seed file.** Older versions do not start while
   the key is in the saved settings, also when the dictionary worker is gone, and
   ignore the whole of a seed file that has it.
+- **The country of the voice that reads.** `voice::choices::set` takes `accents`
+  (`["pt-BR"]`), one for each language, with a choice of who reads or alone. A
+  model that takes directions is told, so that a voice of no country has the
+  accent too; Piper and the computer read with a voice from there.
+  `voice::choices::list` says where a country can be chosen, and which.
+  `voice::voices::list` with a region has the voices from there first, with `from`.
+  Without a choice nothing changes: a region that comes with a call still asks
+  for no accent.
+- **`voice::speech::summarize`: a message as a person would tell it**, by a chat
+  model that the person chooses in `summary` of `voice::choices::set`, with their
+  own prompt if they want. Off by default. The message comes back as it was, with
+  `why`, whenever there is no summary; no other model takes the place of the one
+  that was chosen. A model outside the engine gets it only with a yes in `agreed`.
+- **Going back to 0.3.16 or older with a country or a summary set needs both
+  cleared first** (`accents: []`, `summary: { "on": false, "model": "",
+  "instructions": "" }`): a Voice from before refuses the settings it does not
+  know and does not start.
+- **`about` on the models of ElevenLabs** in `voice::choices::list`, a few words on
+  what each is for.
 - **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
   person who takes back their yes to who listens. What they were saying goes to
   nobody and is not in `turns`. Without it the last words are written as before,
@@ -72,6 +91,9 @@
 - **The error of a speech service names only codes and fields that Voice knows**,
   in the log too and also without a dictionary. Any other could repeat the text or
   the words of the dictionary.
+- **Links and paths are read by their names.** `https://github.com/acme/shop/pull/7`
+  is "github.com" and `src/sync/retry.ts` is "retry.ts", wherever Markdown is made
+  ready to be read. `text_format: "plain"` reads what it gets, as before.
 - **A dictation with a step of a pipe in it says why its text stays as it was
   said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
   when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
@@ -110,6 +132,17 @@
 
 ### Fixed
 
+- **The clean-up works with a model that must think.** Some refuse a question
+  without thinking, though their provider lists them as able to: they are asked
+  once more, with little, and at once from then on.
+- **A model that will not answer leaves the dictation as it was said.** The router
+  tells a refusal as an end like any other, and its apology, or a piece cut by a
+  filter, could be taken for the clean-up.
+- **A question that nobody waits for is taken back.** Past the time of the clean-up
+  llm-router went on with it, and its provider charged for an answer that nobody
+  read.
+- `voice::choices::set` refuses `${` in `model` and `voice`: it stood for a variable
+  of the engine.
 - **A call that takes the place of another doesn't have its last sentence written
   by a service that the new one has no yes to.** With `agreed` in the new `start`,
   that sentence is dropped.
