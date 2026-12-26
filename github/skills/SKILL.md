@@ -179,6 +179,13 @@ an address: another host is refused unless a person listed it in
   `login`, find the entry whose `invitation` is the number in the error, and ask for
   `github::collaborator::remove` with it. The error says when it is in another
   repository: then your person takes it back on GitHub's page.
+- `github::actions-secret::list` — names and dates of the secrets that its workflows, or
+  those of one `environment`, run with. Never a value.
+- `github::actions-secret::set` — stores one from `value_from: "secret://NAME"`. Your
+  person decides each call. Read the list first with the same `environment`, `name` and
+  `value_from`, and copy its `now` as it is. Never ask for a value or put one into a call:
+  a person stores it with `secrets::set` for this worker alone. On `not_meant_for_it` tell
+  them that; on `outcome_unknown` read the list for a new date before you ask again.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.

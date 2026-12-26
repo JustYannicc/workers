@@ -5,9 +5,12 @@
 #![cfg(unix)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use crypto_box::SecretKey;
 use github::config::Config;
 use github::configuration;
 use github::events::register_on_called;
@@ -23,6 +26,15 @@ use loopback::{Engine, Worker, worker};
 const LIST: &str = "github::collaborator::list";
 const REMOVE: &str = "github::collaborator::remove";
 const INVITE: &str = "github::collaborator::invite";
+const NAMES: &str = "github::actions-secret::list";
+const SET: &str = "github::actions-secret::set";
+
+/// What is to be stored, with line breaks that belong to it.
+const VALUE: &str = "line one\nA-VALUE-OF-7\n\n";
+const HINT: &str = "line\u{2026}F-7";
+
+/// When what is stored at first was stored.
+const SINCE: &str = "2026-03-03T10:00:00Z";
 
 struct Day {
     engine: Arc<Engine>,
@@ -83,15 +95,39 @@ impl Day {
             "forks": ["bo-lee/shop", "eve/shop"],
             "users": { "eli": { "databaseId": 11, "login": "eli", "name": "Eli Noor" } },
             "members": [],
+            "stored": {
+                "actions/secrets": [{ "name": "OLD_TOKEN", "updated_at": SINCE }],
+                "actions/organization-secrets": [],
+                "environments/registry/secrets": [{ "name": "NPM_TOKEN", "updated_at": SINCE }],
+            },
+            "environments": {
+                "environments/registry": {
+                    "name": "registry", "can_admins_bypass": false,
+                    "protection_rules": [
+                        { "type": "required_reviewers", "reviewers": [{ "type": "User" }] }
+                    ]
+                }
+            },
+            "public_key": STANDARD.encode(github_key().public_key().as_bytes()),
+            "vault": {
+                "status": { "manager": { "token_source": "file" } },
+                "one": {
+                    "name": "NPM_PUBLISH", "ref": "secret://NPM_PUBLISH", "store": "vault",
+                    "consumers": ["github"], "hint": HINT, "fingerprint": "00ff00ff00ff00ff"
+                },
+                "value": VALUE,
+                "deletes": { "deleted": true },
+                "deleted": []
+            },
             "calls": []
         });
         std::fs::write(at("state.json"), state.to_string()).unwrap();
         Gate::write_key(&at("gate.pub")).unwrap();
         let gate = Arc::new(Mutex::new(Gate::default()));
-        let answers = gate.clone();
-        *engine.others.lock().unwrap() = Some(Box::new(move |function, asked| {
-            let is_it = function == CONSUME;
-            is_it.then(|| answers.lock().unwrap().answer(asked))
+        let (answers, state) = (gate.clone(), at("state.json"));
+        *engine.others.lock().unwrap() = Some(Box::new(move |function, asked| match function {
+            CONSUME => Some(answers.lock().unwrap().answer(asked)),
+            _ => secrets_answer(&state, function, asked),
         }));
         let mut config = json!({
             "gh_executable": concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/asks-gh.py"),
@@ -194,6 +230,20 @@ impl Day {
             "repo": "acme/shop", "login": login, "role": role,
             "now": { "place": list["place"], "person": list["outside"] }
         })
+    }
+
+    /// The same to store a secret. The `now` is the list's own.
+    async fn secret_for(&self, environment: Option<&str>) -> Value {
+        let name = self.read()["vault"]["one"]["name"].clone();
+        let from = format!("secret://{}", name.as_str().unwrap());
+        let mut call = json!({
+            "repo": "acme/shop", "environment": environment, "name": "NPM_TOKEN",
+            "value_from": from
+        });
+        let list = self.engine.call(NAMES, call.clone()).await;
+        self.runs();
+        call["now"] = list["now"].clone();
+        call
     }
 
     fn allows(&self, how: How, call: &Value) {
@@ -489,6 +539,55 @@ fn cases_of_the_place() -> Vec<Case> {
 /// The call that a function is tried with, and what GitHub changes behind it.
 type Tried = (&'static str, Vec<Case>);
 
+/// The key that this GitHub opens what it is sent with.
+fn github_key() -> SecretKey {
+    SecretKey::from([7; 32])
+}
+
+/// The secrets worker: what it keeps is in the state, as `vault`.
+fn secrets_answer(state: &Path, function: &str, asked: &Value) -> Option<Value> {
+    if !function.starts_with("secrets::") {
+        return None;
+    }
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(state).unwrap()).unwrap();
+    let vault = &mut all["vault"];
+    match function {
+        "secrets::status" => Some(vault["status"].clone()),
+        "secrets::get" => {
+            let mut one = vault["one"].clone();
+            if !one.is_null() {
+                assert_eq!(asked["name"], one["name"]);
+                one["ref"] = json!(format!("secret://{}", asked["name"].as_str().unwrap()));
+            }
+            Some(one)
+        }
+        // Without `deletes` there is no such function.
+        "secrets::delete" => {
+            let answer = vault["deletes"].clone();
+            let deleted = vault["deleted"].as_array_mut().unwrap();
+            deleted.push(asked["name"].clone());
+            std::fs::write(state, all.to_string()).unwrap();
+            (!answer.is_null()).then_some(answer)
+        }
+        "secrets::resolve" => {
+            let name = vault["one"]["name"].clone();
+            let answer = json!({ "name": name, "value": vault["value"] });
+            // Somebody stores another one right then.
+            if vault["swapped"] == true {
+                vault["one"]["fingerprint"] = json!("11ff11ff11ff11ff");
+                std::fs::write(state, all.to_string()).unwrap();
+            }
+            Some(answer)
+        }
+        _ => None,
+    }
+}
+
+/// The names that are stored at a path.
+fn stored<'a>(state: &'a mut Value, path: &str) -> &'a mut Vec<Value> {
+    state["stored"][path].as_array_mut().unwrap()
+}
+
 /// The cases of a function. Whoever adds one adds them here: without them the
 /// test fails.
 fn tried(function: &str) -> Option<Tried> {
@@ -563,6 +662,37 @@ fn tried(function: &str) -> Option<Tried> {
             ]);
             Some(("eli", all))
         }
+        SET => {
+            const REGISTRY: &str = "environments/registry";
+            const IN_IT: &str = "environments/registry/secrets";
+            all.extend([
+                case("now.whose", |s| s["sees_members"] = json!(false)),
+                case("now.environment.name", |s| {
+                    s["environments"][REGISTRY]["name"] = json!("Registry");
+                }),
+                case("now.environment.reviewed", |s| {
+                    s["environments"][REGISTRY]["protection_rules"] = json!([]);
+                }),
+                case("now.environment.admins_can_skip", |s| {
+                    s["environments"][REGISTRY]["can_admins_bypass"] = json!(true);
+                }),
+                case("now.last_set", |s| {
+                    stored(s, IN_IT)[0]["updated_at"] = json!("2026-04-04T00:00:00Z");
+                }),
+                Case {
+                    part: "now.instead_of",
+                    before: |s| stored(s, IN_IT).clear(),
+                    change: |s| {
+                        let one = json!({ "name": "NPM_TOKEN", "updated_at": SINCE });
+                        stored(s, "actions/organization-secrets").push(one);
+                    },
+                },
+                case("now.value_mark", |s| {
+                    s["vault"]["one"]["fingerprint"] = json!("22ff22ff22ff22ff");
+                }),
+            ]);
+            Some(("", all))
+        }
         _ => None,
     }
 }
@@ -594,6 +724,7 @@ async fn what_is_otherwise_by_then_stops_it() {
             day.change(before);
             let call = match function {
                 INVITE => day.invite_for(login, "write").await,
+                SET => day.secret_for(Some("registry")).await,
                 _ => day.call_for(login).await,
             };
             day.change(change);
@@ -706,6 +837,268 @@ async fn somebody_is_let_in_once_and_with_the_role_that_was_allowed() {
     let error = day.run(INVITE, &call).await.unwrap_err();
     assert_eq!(error["code"], "not_there");
     assert!(day.changes().is_empty());
+}
+
+/// The value goes to GitHub as it is stored, locked with GitHub's key, and nobody else
+/// sees any of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_secret_is_stored_once_and_nobody_sees_its_value() {
+    let mut day = Day::new(true).await;
+    let opened = |sent: &str| {
+        let sent: Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(sent["key_id"], "k_1");
+        assert_eq!(sent.as_object().unwrap().len(), 2, "{sent}");
+        let locked = STANDARD.decode(sent["encrypted_value"].as_str().unwrap());
+        String::from_utf8(github_key().unseal(&locked.unwrap()).unwrap()).unwrap()
+    };
+    for (environment, path, replaced) in [
+        (None, "repos/acme/shop/actions/secrets/NPM_TOKEN", false),
+        (
+            Some("registry"),
+            "repos/acme/shop/environments/registry/secrets/NPM_TOKEN",
+            true,
+        ),
+    ] {
+        let call = day.secret_for(environment).await;
+        assert_eq!(call["now"]["whose"], "your_organization");
+        assert_eq!(call["now"]["last_set"].is_string(), replaced);
+        day.allows(How::Signs, &call);
+        let done = day.run(SET, &call).await.unwrap();
+        assert_eq!(
+            done,
+            json!({
+                "host": null, "repo": "acme/shop", "environment": environment,
+                "name": "NPM_TOKEN", "replaced": replaced, "last_set": "2026-05-06T07:08:09Z",
+                "value_deleted": null
+            })
+        );
+        let changes = day.changes();
+        assert_eq!(changes.len(), 1);
+        assert_eq!((&*changes[0].0, &*changes[0].1), ("PUT", path));
+        assert_eq!(opened(&changes[0].2), VALUE);
+        // The yes was for one.
+        let error = day.run(SET, &call).await.unwrap_err();
+        assert_eq!(error["code"], NEEDS_APPROVAL);
+        assert!(day.changes().is_empty());
+    }
+
+    // What a person reads says which one it is and never what it is.
+    let call = day.secret_for(Some("registry")).await;
+    let held = json!({ "arguments": call });
+    let line = day.engine.call(&format!("{SET}::describe"), held).await;
+    assert_eq!(
+        line["summary"],
+        "GitHub: secret://NPM_PUBLISH: everyone with Write in acme/shop (private, your organization's) can get at it through a workflow, as NPM_TOKEN of the environment registry, once a reviewer says yes. The value there since 6 May 2026 is lost for good. As @mira"
+    );
+
+    day.worker.stop().await;
+    let wire = std::mem::take(&mut *day.engine.wire.lock().unwrap());
+    let holds = |bytes: &[u8], words: &str| {
+        bytes
+            .windows(words.len())
+            .any(|part| part == words.as_bytes())
+    };
+    assert!(wire.iter().any(|(path, _)| path == "/otel"));
+    for (path, bytes) in &wire {
+        for words in ["A-VALUE-OF-7", "F-7", "encrypted_value"] {
+            assert!(
+                !holds(bytes, words),
+                "{path}: {}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+    }
+}
+
+/// What the secrets worker says of a value decides whether a repository can have it,
+/// and what GitHub says of a change whether it was made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_value_that_is_not_for_a_repository_goes_to_none() {
+    let day = Day::new(true).await;
+    let at_first = day.read();
+    let own_token = day.state().to_str().unwrap().to_string();
+    let call = day.secret_for(None).await;
+    let of = |code: &'static str, change: Box<dyn FnOnce(&mut Value)>| (code, change);
+    for (wants, change) in [
+        of(
+            "not_meant_for_it",
+            Box::new(|s| s["vault"]["one"]["consumers"] = json!(["connect"])),
+        ),
+        of(
+            "not_meant_for_it",
+            Box::new(|s| s["vault"]["one"]["created_by"] = json!("github")),
+        ),
+        of(
+            "no_such_value",
+            Box::new(|s| s["vault"]["one"] = json!(null)),
+        ),
+        of(
+            "no_such_value",
+            Box::new(|s| s["vault"]["value"] = json!("")),
+        ),
+        of(
+            "secrets_too_old",
+            Box::new(|s| s["vault"]["status"] = json!({})),
+        ),
+        of(
+            "value_changed",
+            Box::new(|s| s["vault"]["swapped"] = json!(true)),
+        ),
+        of(
+            "too_big",
+            Box::new(|s| s["vault"]["value"] = json!("7".repeat(48 * 1024 + 1))),
+        ),
+        of(
+            "own_sign_in",
+            Box::new(move |s| s["vault"]["value"] = json!(format!("{own_token}\n"))),
+        ),
+        of("cannot_tell", Box::new(|s| s["public_key"] = json!("AAAA"))),
+        of("cannot_tell", Box::new(|s| s["hidden_names"] = json!(1))),
+    ] {
+        std::fs::write(day.state(), at_first.to_string()).unwrap();
+        day.change(change);
+        day.allows(How::Signs, &call);
+        let error = day.run(SET, &call).await.expect_err("it was done");
+        assert_eq!(error["code"], wants, "{error}");
+        assert!(!error.to_string().contains("A-VALUE"), "{error}");
+        let words = error["message"].as_str().unwrap();
+        assert_eq!(words.matches("Nothing was changed.").count(), 1, "{words}");
+        assert!(day.changes().is_empty(), "{wants}: it was done");
+    }
+    for (flag, value, wants) in [
+        ("forbids", json!(true), "forbidden"),
+        ("goes_away", json!(true), "outcome_unknown"),
+        ("says", json!("202 Accepted"), "outcome_unknown"),
+    ] {
+        std::fs::write(day.state(), at_first.to_string()).unwrap();
+        day.change(|state| state[flag] = value);
+        day.allows(How::Signs, &call);
+        let error = day.run(SET, &call).await.expect_err("it was done");
+        assert_eq!(error["code"], wants, "{error}");
+        assert_eq!(day.changes().len(), 1);
+    }
+
+    // The list says it before anybody is asked, and names alone need no secrets worker.
+    std::fs::write(day.state(), at_first.to_string()).unwrap();
+    let mut request = json!({
+        "repo": "acme/shop", "name": "NPM_TOKEN", "value_from": "secret://NPM_PUBLISH"
+    });
+    day.change(|state| state["vault"]["one"]["consumers"] = json!(["github", "connect"]));
+    let error = day.engine.ask(NAMES, request.clone()).await.unwrap_err();
+    assert_eq!(error["code"], "not_meant_for_it");
+    *day.engine.others.lock().unwrap() = None;
+    let error = day.engine.ask(NAMES, request.clone()).await.unwrap_err();
+    assert_eq!(error["code"], "secrets_unavailable");
+    request.as_object_mut().unwrap().remove("value_from");
+    let list = day.engine.call(NAMES, request.clone()).await;
+    assert_eq!(list["now"], Value::Null);
+    let old = json!([{ "name": "OLD_TOKEN", "last_set": SINCE }]);
+    assert_eq!(
+        (&list["stored"], &list["of_the_repository"]),
+        (&old, &json!([]))
+    );
+    request["environment"] = json!("registry");
+    let list = day.engine.call(NAMES, request.clone()).await;
+    assert_eq!(list["of_the_repository"], old);
+    request["environment"] = json!("nowhere");
+    let error = day.engine.ask(NAMES, request).await.unwrap_err();
+    assert_eq!(error["code"], "no_such_environment");
+}
+
+/// One whose name begins with `copy.` goes when GitHub has it for sure, and only then. That it
+/// can't be deleted doesn't make a change look undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_is_deleted_once_github_has_it() {
+    let day = Day::new(true).await;
+    let at_first = day.read();
+    let name = "copy.npm";
+    let nothing = json!(null);
+    for (says, name, deletes, wants) in [
+        (
+            "201 Created",
+            name,
+            json!({ "deleted": true }),
+            Some(json!(true)),
+        ),
+        (
+            "204 No Content",
+            name,
+            json!({ "deleted": true }),
+            Some(json!(true)),
+        ),
+        (
+            "201 Created",
+            name,
+            json!({ "deleted": false }),
+            Some(json!(false)),
+        ),
+        // The secrets worker says no, or is gone by then.
+        ("201 Created", name, nothing.clone(), Some(json!(false))),
+        // Another one stays.
+        (
+            "201 Created",
+            "NPM_PUBLISH",
+            json!({ "deleted": true }),
+            Some(json!(null)),
+        ),
+        (
+            "201 Created",
+            "Copy.npm",
+            json!({ "deleted": true }),
+            Some(json!(null)),
+        ),
+        (
+            "201 Created",
+            "npm.copy.x",
+            json!({ "deleted": true }),
+            Some(json!(null)),
+        ),
+        // Nobody knows whether GitHub has it.
+        ("202 Accepted", name, json!({ "deleted": true }), None),
+        ("goes_away", name, json!({ "deleted": true }), None),
+        // GitHub says no.
+        ("forbids", name, json!({ "deleted": true }), None),
+    ] {
+        std::fs::write(day.state(), at_first.to_string()).unwrap();
+        day.change(|state| {
+            state["vault"]["one"]["name"] = json!(name);
+            state["vault"]["deletes"] = deletes;
+            match says.contains(' ') {
+                true => state["says"] = json!(says),
+                false => state[says] = json!(true),
+            }
+        });
+        let call = day.secret_for(None).await;
+        day.allows(How::Signs, &call);
+        let done = day.run(SET, &call).await;
+        let deleted = day.read()["vault"]["deleted"].clone();
+        assert_eq!(day.changes().len(), 1, "{says}, {name}");
+        let Some(wants) = wants else {
+            assert!(done.is_err(), "{says}, {name}");
+            assert_eq!(deleted, json!([]), "{says}: it was deleted");
+            continue;
+        };
+        let done = done.unwrap();
+        assert_eq!(done["last_set"], "2026-05-06T07:08:09Z");
+        assert_eq!(done["value_deleted"], wants, "{says}, {name}");
+        let was_asked = !wants.is_null();
+        let all = if was_asked { json!([name]) } else { json!([]) };
+        assert_eq!(deleted, all, "{says}, {name}");
+    }
+}
+
+/// What this worker signs in with is refused by its name already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_it_signs_in_with_goes_to_no_repository() {
+    let config = json!({ "token": "secret://NPM_PUBLISH" });
+    let day = Day::with(true, config).await;
+    let request = json!({
+        "repo": "acme/shop", "name": "NPM_TOKEN", "value_from": "secret://NPM_PUBLISH"
+    });
+    let error = day.engine.ask(NAMES, request).await.unwrap_err();
+    assert_eq!(error["code"], "own_sign_in", "{error}");
+    assert!(!error.to_string().contains("A-VALUE"), "{error}");
+    assert!(day.runs().is_empty());
 }
 
 /// Another account that gh is signed in to by then changes nothing.

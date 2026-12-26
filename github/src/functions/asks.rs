@@ -35,21 +35,42 @@ const WITHIN: Duration = Duration::from_millis(300);
 pub(crate) struct Here {
     cfg: Config,
     repo: Repo,
-    /// Who knows the lists, when they are in force.
-    lists: Option<IIIClient>,
+    iii: IIIClient,
+    /// Whether the lists are in force.
+    has_lists: bool,
     /// Where the token is known, with that token; and what tells the account.
     one: OnceCell<(Config, String)>,
 }
 
 impl Here {
-    fn new(cfg: Config, repo: Repo, lists: Option<IIIClient>) -> Self {
+    fn new(cfg: Config, repo: Repo, iii: IIIClient, has_lists: bool) -> Self {
         let one = OnceCell::new();
         Self {
             cfg,
             repo,
-            lists,
+            iii,
+            has_lists,
             one,
         }
+    }
+
+    /// To ask another worker.
+    pub(crate) fn client(&self) -> &IIIClient {
+        &self.iii
+    }
+
+    /// `token` as it is configured: a reference where it is one.
+    pub(crate) fn signs_in_with(&self) -> &str {
+        &self.cfg.token
+    }
+
+    /// Whether the token that gh signs in with is in `text`.
+    pub(crate) async fn has_own_token(&self, text: &str) -> Result<bool, Error> {
+        let (cfg, _) = self.first().await?;
+        let account = who::account_now(cfg, self.repo.parts().0).await?;
+        let own = [Some(cfg.token.clone()), account.token];
+        let mut own = own.iter().flatten().map(|own| own.trim());
+        Ok(own.any(|own| !own.is_empty() && text.contains(own)))
     }
 
     async fn first(&self) -> Result<&(Config, String), Error> {
@@ -59,8 +80,8 @@ impl Here {
                 cfg.token = value;
             }
             let account = who::account_now(&cfg, self.repo.parts().0).await?;
-            if let Some(iii) = &self.lists {
-                rules::refuse_saying(iii, &cfg, &self.repo, NOTHING).await?;
+            if self.has_lists {
+                rules::refuse_saying(&self.iii, &cfg, &self.repo, NOTHING).await?;
             }
             Ok::<_, Error>((cfg, account.key))
         };
@@ -192,7 +213,7 @@ async fn answered_by<F: AsksHere>(
     if has_lists && let Some((code, why)) = rules::refusal_by_name(client, &repo).await {
         return Err(failure(code, format!("{NOTHING} {why}")));
     }
-    let here = Here::new(cfg, repo, has_lists.then(|| client.clone()));
+    let here = Here::new(cfg, repo, client.clone(), has_lists);
     answer::<F>(client, &here, whole).await
 }
 
@@ -255,6 +276,7 @@ macro_rules! each_that_asks {
     ($run:ident($($arg:expr),*)) => {
         $run::<crate::functions::collaborators::Remove>($($arg),*);
         $run::<crate::functions::collaborators::Invite>($($arg),*);
+        $run::<crate::functions::actions_secrets::Set>($($arg),*);
     };
 }
 

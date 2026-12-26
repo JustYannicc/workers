@@ -3,7 +3,8 @@
 
 GH_TOKEN is not a token here: it is the file with the state. `calls` in it has
 what this was run with, a line each. A query is answered with what the state has
-for it, in one page, and a DELETE does what GitHub does.
+for it, in one page, and a DELETE does what GitHub does. `stored` has the names of
+secrets by the path they are at.
 """
 import json
 import os
@@ -53,7 +54,7 @@ if args[:2] == ['api', 'graphql']:
             answer['errors'] = [{'type': 'NOT_FOUND', 'path': ['r1'], 'message': words}]
         end(json.dumps(answer), 1 if who is None else 0)
     owner = state['repository']['nameWithOwner'].split('/')[0]
-    repository = dict(state['repository'], url=f"https://{state['host']}/{state['repository']['nameWithOwner']}", owner={'login': owner, 'id': 'O_' + owner, '__typename': state['owner_is']}, id='R_1')
+    repository = dict(state['repository'], url=f"https://{state['host']}/{state['repository']['nameWithOwner']}", owner={'login': owner, 'id': 'O_' + owner, '__typename': state['owner_is'], 'viewerIsAMember': state.get('sees_members', True)}, id='R_1')
     if 'n0' in given:
         # Which repositories the names of a list are: `known` has those of others.
         found = {'r0': repository}
@@ -80,6 +81,16 @@ if args[1].startswith('orgs/'):
     end(json.dumps({'message': 'Not Found'}), 1, 'gh: Not Found (HTTP 404)')
 
 path = next(arg for arg in args if arg.startswith('repos/'))
+what = '/'.join(path.split('?')[0].split('/')[3:])
+if '--method' not in args and re.match('(actions|environments)/', what):
+    if what.endswith('/public-key'):
+        end(json.dumps({'key_id': 'k_1', 'key': state['public_key']}))
+    if what in state['stored']:
+        rows = state['stored'][what]
+        end(json.dumps({'total_count': len(rows) + state.get('hidden_names', 0), 'secrets': rows}))
+    if what in state['environments']:
+        end(json.dumps(state['environments'][what]))
+    end(json.dumps({'message': 'Not Found'}), 1, 'gh: Not Found (HTTP 404)')
 if '--method' not in args:
     end(json.dumps(state['invitations'] if '/invitations' in path else {}))
 
@@ -87,6 +98,14 @@ if state.get('goes_away'):
     end(code=1, stderr='gh: HTTP 502')
 if state.get('forbids'):
     end(json.dumps({'message': 'SECRET-WORDS'}), 1, 'gh: SECRET-WORDS (HTTP 403)')
+if '/secrets/' in what:
+    where_to, name = what.rsplit('/', 1)
+    rows = state['stored'][where_to]
+    is_there = any(one['name'] == name for one in rows)
+    one = {'name': name, 'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-05-06T07:08:09Z'}
+    state['stored'][where_to] = [other for other in rows if other['name'] != name] + [one]
+    says = '204 No Content' if is_there else '201 Created'
+    end(f"HTTP/2.0 {state.get('says', says)}\r\nDate: today\r\n\r\n" + ('' if is_there else '{}'))
 what, who = re.fullmatch(r'repos/[^/]+/[^/]+/(collaborators|invitations)/([^/]+)', path).groups()
 # With --include gh prints the status and the headers first.
 if '--include' not in args:

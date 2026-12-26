@@ -28,8 +28,9 @@ async fn every_public_function_has_a_title() {
     assert_eq!(iii_function_titles::problems(&registered), [""; 0]);
 }
 
-const READS: [&str; 35] = [
+const READS: [&str; 36] = [
     "github::collaborator::list",
+    "github::actions-secret::list",
     "github::pending",
     "github::item",
     "github::info",

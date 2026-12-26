@@ -43,6 +43,8 @@ hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
+# GitHub takes a secret only in a sealed box of libsodium (src/functions/actions_secrets).
+crypto_box = { version = "0.9.1", features = ["seal"] }
 # Pictures and videos of a pull request, for github::pr::artifact-media: gh
 # follows redirects by itself, and every one has to be checked here.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

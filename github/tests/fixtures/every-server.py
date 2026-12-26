@@ -169,6 +169,8 @@ def rest(host, method, path):
         return {"artifact": one, "versions": []}
     if last in ("jobs", "workflows"):
         return {"total_count": 1, last: [one]}
+    if last in ("secrets", "organization-secrets"):
+        return {"total_count": 1, "secrets": [one]}
     if last == "runs":
         return {"total_count": 1, "workflow_runs": [one]}
     if path.startswith("/search/"):

@@ -3,6 +3,7 @@
 //! golden-tested in `tests/schemas.rs`.
 
 pub mod actions;
+pub mod actions_secrets;
 pub mod asks;
 pub mod attention;
 pub mod collaborators;
@@ -874,6 +875,7 @@ pub fn register_all(
     );
     register_viewed(iii, cell, emitter);
     collaborators::register(iii, cell);
+    actions_secrets::register(iii, cell);
     asks::register(iii, cell, emitter, repository_rules);
 }
 
@@ -1049,6 +1051,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         collaborators::ListRequest,
         collaborators::ListResponse,
     >(collaborators::LIST_ID, collaborators::LIST_DESC));
+    all.push(spec::<
+        actions_secrets::ListRequest,
+        actions_secrets::ListResponse,
+    >(actions_secrets::LIST_ID, actions_secrets::LIST_DESC));
     all.extend(asks::catalog());
     all.extend(crate::reads::catalog());
     all

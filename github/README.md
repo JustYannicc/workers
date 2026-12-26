@@ -567,7 +567,8 @@ fork, or when GitHub does not say where they go. On `refuse` `github::issue::cre
 nothing either while an entry of it says nothing (`rules_unreadable`). For the other
 functions `refuse` counts like `ask`: a person can still have one answer a question
 there. `github::collaborator::invite` and `remove` ask in every repository, and on
-`refuse` they give nobody access and take it from nobody.
+`refuse` they give nobody access and take it from nobody. `github::actions-secret::set`
+asks everywhere too, and stores nothing there.
 
 | Function | Runs without a question |
 |---|---|
@@ -855,6 +856,8 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::collaborator::list` | `repo` and `read:org` | Administration: read |
 | `github::collaborator::remove`, `invite` | `repo`, and `read:org` for a repository of an organization | Administration: write |
 | `github::collaborator::invite`, and `list` with a `login`, in a repository of an organization | the same | Members: read, of the organization, beside it |
+| `github::actions-secret::list` | `repo`, and `read:org` for a repository of an organization | Secrets: read; for an environment Environments and Actions: read beside it |
+| `github::actions-secret::set` | the same | Secrets: write; for an environment Environments: write, and Actions: read |
 
 A login that lacks one gets a clear answer instead of an empty one:
 `missing_scope` with GitHub's own words (which name the scope), `saml` when an
@@ -963,6 +966,60 @@ GitHub's roles, under the same rules. `now` comes from
 In an approval gate both belong on the lists that hold every call. Their describers,
 `github::collaborator::remove::describe` and `github::collaborator::invite::describe`,
 have to stay open.
+
+## The secrets of its workflows
+
+`github::actions-secret::list { repo, environment? }` reads which secrets the workflows
+of a repository run with, or those of one of its environments: names and dates. GitHub
+gives nobody a value back. Beside them it has the names that come from the organization,
+and for an environment those of the repository.
+
+`github::actions-secret::set { repo, name, value_from, environment?, now }` stores one,
+in place of what is there under that name. A person decides each call, under the same
+rules as for [who has access](#who-has-access).
+
+1. A person stores the value for this worker alone:
+
+   ```sh
+   iii call secrets::set --json '{"name": "NPM_PUBLISH", "value": "…", "consumers": ["github"]}' \
+     manager_token="$(cat ~/.config/iii/secrets/manager.token)"
+   ```
+
+2. `github::actions-secret::list` with `name` and `value_from: "secret://NPM_PUBLISH"`
+   answers `now`.
+3. `github::actions-secret::set` takes it as it is.
+
+- **The line** begins with the name of the value, whole. It says that everyone with
+  Write can get at it through a workflow, since that is so whatever the secret is for;
+  whose the repository is, with `PUBLIC` and `NOT YOURS` in capitals; which environment,
+  and whether a reviewer has to say yes before a workflow gets it; and that what was
+  stored under that name is lost, or that one of the organization or of the repository
+  is not used any more. A call without room for that is refused (`too_long`).
+- **Which values go to a repository** nobody can tell by their names, so none of it goes
+  by them. This worker has to be the only one that may read it, and it can't be one that
+  a worker made for itself (`not_meant_for_it`). What this worker signs in with is refused by its name, and
+  by its value once that was read (`own_sign_in`). `env://…` is not taken. The
+  [`secrets`](../secrets) worker has to be one that lets no other worker put itself among
+  the readers of a value (`secrets_too_old`).
+- **A key that a person once stored for this worker alone,** for something else, looks
+  the same. Its name is in the line for that reason.
+- **`value_mark` in `now`** is what the secrets worker says to tell a value from another
+  one. It is compared again after the value was read, so one that was swapped after the
+  yes goes nowhere (`value_changed`, or `not_what_was_approved`).
+- **The value** is locked with the repository's own key, as GitHub asks for it, before it
+  leaves the worker: line breaks at its end stay. This worker puts it into no answer,
+  error, event or trace. Over 48 KB it is refused (`too_big`). That, and what the value itself shows, is
+  seen only after the yes.
+- **It answers** `replaced`, and in `last_set` when GitHub says that it was stored. On
+  `outcome_unknown` read the list: a new date says that it is there.
+- **A value whose name begins with `copy.` is deleted once GitHub has it,** and
+  `value_deleted` says whether that went well. On any other answer than a clear yes of
+  GitHub's it stays, and so does every other value.
+- **What it can't take back:** a value that a workflow has read. Whoever takes it away
+  later has to make a new one where it came from.
+
+`github::actions-secret::set::describe` has to stay open in an approval gate, and `set`
+belongs on the lists that hold every call.
 
 **Whoever adds such a function** writes an `Asks` of
 [`iii-person-approval`](../crates/person-approval)

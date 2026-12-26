@@ -29,7 +29,7 @@ pub const LIST_ID: &str = "github::collaborator::list";
 pub const LIST_DESC: &str = "Read-only. Who has access to a repository, and who is invited: the role of each, what gives it to them, and what stays when github::collaborator::remove takes the repository's own part away. Only for an admin of the repository. `place` and an entry of `people`, as they are, make the `now` of that function. With the `login` of somebody who has no access, `place` and `outside` make the `now` of github::collaborator::invite.";
 
 /// The code when GitHub's answer is not whole. Never taken for "nobody".
-const CANNOT_TELL: &str = "cannot_tell";
+pub(super) const CANNOT_TELL: &str = "cannot_tell";
 const EACH: usize = 100;
 /// More pages than this are not read.
 const PAGES: usize = 10;
@@ -132,20 +132,20 @@ pub struct Source {
 
 impl Place {
     /// The name with the server before it, when that is not github.com.
-    fn full(&self) -> String {
+    pub(super) fn full(&self) -> String {
         match &self.host {
             Some(host) => format!("{host}/{}", self.name),
             None => self.name.clone(),
         }
     }
 
-    fn owner(&self) -> &str {
+    pub(super) fn owner(&self) -> &str {
         self.name.split('/').next().unwrap_or_default()
     }
 }
 
 /// Why `place` is not where the repository of a call is.
-fn wrong_place(repo: &Repo, place: &Place) -> Option<Wrong> {
+pub(super) fn wrong_place(repo: &Repo, place: &Place) -> Option<Wrong> {
     let (host, owner, name) = repo.parts();
     if !place.name.eq_ignore_ascii_case(&format!("{owner}/{name}")) {
         let why = "`now` is about another repository, or this one has another name by now: name it as GitHub does.";
@@ -163,7 +163,7 @@ fn wrong_place(repo: &Repo, place: &Place) -> Option<Wrong> {
 
 /// Whether what a line says of the place is what the read answers, so that nothing
 /// in it passes for something else.
-fn is_as_read(place: &Place) -> bool {
+pub(super) fn is_as_read(place: &Place) -> bool {
     let is_host = |text: &str| text != "github.com" && text.split(':').all(is_name);
     is_name(&place.signed_in_as)
         && place.host.as_deref().is_none_or(is_host)
@@ -235,7 +235,7 @@ pub(crate) const PERSON_QUERY: &str = "query($owner: String!, $login: String!) {
   r2: repositoryOwner(login: $owner) { ... on Organization { viewerIsAMember } }
 }";
 
-fn cannot_tell(why: &str) -> Error {
+pub(super) fn cannot_tell(why: &str) -> Error {
     failure(CANNOT_TELL, format!("GitHub's answer is not whole: {why}"))
 }
 
@@ -274,8 +274,13 @@ fn may_write(role: &str) -> bool {
     rank(role).is_none_or(|rank| rank >= 3)
 }
 
-/// The answer to one of the two queries, when all of it came.
-async fn ask(cfg: &Config, repo: &gh::Repo, query: &str, more: Value) -> Result<Value, Error> {
+/// The answer to a query about a repository, when all of it came.
+pub(super) async fn ask(
+    cfg: &Config,
+    repo: &gh::Repo,
+    query: &str,
+    more: Value,
+) -> Result<Value, Error> {
     let mut variables = json!({ "owner": repo.owner, "name": repo.name });
     if let (Some(all), Value::Object(more)) = (variables.as_object_mut(), more) {
         all.extend(more);
@@ -311,7 +316,8 @@ fn host_of(url: &str) -> Option<Option<String>> {
     is_plain.then(|| (host != "github.com").then_some(host))
 }
 
-fn place_of(data: &Value) -> Result<Place, Error> {
+/// Which repository an answer is about, whatever the account may there.
+pub(super) fn place_in(data: &Value) -> Result<Place, Error> {
     let there = &data["r0"];
     let text = |value: &Value| value.as_str().map(str::to_string);
     let place = || {
@@ -328,8 +334,12 @@ fn place_of(data: &Value) -> Result<Place, Error> {
             signed_in_as: text(&data["viewer"]["login"])?,
         })
     };
-    let place = place().ok_or_else(|| cannot_tell("which repository that is"))?;
-    if there["viewerPermission"] != "ADMIN" {
+    place().ok_or_else(|| cannot_tell("which repository that is"))
+}
+
+fn place_of(data: &Value) -> Result<Place, Error> {
+    let place = place_in(data)?;
+    if data["r0"]["viewerPermission"] != "ADMIN" {
         return Err(failure(
             "not_an_admin",
             format!(

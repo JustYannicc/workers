@@ -28,13 +28,14 @@ use tokio::sync::{Mutex, MutexGuard, RwLock};
 const LOOT: &str = "U0VDUkVU";
 
 /// These answer before they run gh while webhooks are off, whatever the
-/// repository; `webhooks::types` tests what they make of it. The last two do
+/// repository; `webhooks::types` tests what they make of it. The last three do
 /// until a person allowed the call: `asks.rs` has what they do then.
-const NO_GH: [&str; 4] = [
+const NO_GH: [&str; 5] = [
     "github::pr::watch",
     "github::pr::recover",
     "github::collaborator::remove",
     "github::collaborator::invite",
+    "github::actions-secret::set",
 ];
 
 /// These run no gh at all while webhooks are off, whatever they are asked.
@@ -45,6 +46,7 @@ fn needs_no_gh(id: &str) -> bool {
             "github::info"
                 | "github::collaborator::remove::describe"
                 | "github::collaborator::invite::describe"
+                | "github::actions-secret::set::describe"
                 | "github::pr::unwatch"
                 | "github::pr::watch-status"
                 | "github::pr::event-detail"
@@ -589,6 +591,11 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             // A path is written or deleted, not both.
             "github::commit::create" => full["delete"] = json!(["y"]),
             "github::issue::reopen" => full["number"] = json!(CLOSED),
+            // Where a value is, a worker says that isn't there.
+            "github::actions-secret::list" => {
+                full["name"] = json!("NPM_TOKEN");
+                full.as_object_mut().unwrap().remove("value_from");
+            }
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
         }

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 89] = [
+const TITLES: [(&str, &str); 91] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::info", "See which version runs here"),
@@ -148,6 +148,11 @@ const TITLES: [(&str, &str); 89] = [
     (
         "github::collaborator::remove",
         "Take somebody's access away",
+    ),
+    ("github::actions-secret::list", "See its secrets' names"),
+    (
+        "github::actions-secret::set",
+        "Store a secret for its workflows",
     ),
     ("github::on-called", "A GitHub function ran"),
     (

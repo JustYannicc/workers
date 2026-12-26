@@ -134,6 +134,80 @@ checked! {
     "a branch must be the name of one, like \"fix/cart\""
 }
 
+checked! {
+    /// A name that a workflow finds a secret under. GitHub keeps them in capitals.
+    SecretName,
+    is_secret_name,
+    "the name of a secret has capitals, digits and \"_\" alone, like \"NPM_TOKEN\", and begins \
+     with neither a digit nor \"GITHUB_\""
+}
+
+checked! {
+    /// An environment of a repository.
+    Environment,
+    is_environment,
+    "an environment must be the name of one, like \"production\""
+}
+
+checked! {
+    /// Where a value is: `secret://NAME`. What is refused is not repeated, since
+    /// somebody may have put the value itself there.
+    ValueFrom,
+    |text| text.strip_prefix(IN_THE_VAULT).is_some_and(is_vault_name),
+    "value_from must be \"secret://NAME\", with the name of what a person stored in the secrets \
+     worker: never the value itself, and nothing of \"env://\""
+}
+
+const IN_THE_VAULT: &str = "secret://";
+
+fn is_secret_name(text: &str) -> bool {
+    let is_sign = |sign: u8| sign.is_ascii_uppercase() || sign.is_ascii_digit() || sign == b'_';
+    text.bytes().all(is_sign)
+        && text
+            .bytes()
+            .next()
+            .is_some_and(|first| !first.is_ascii_digit())
+        && !text.starts_with("GITHUB_")
+}
+
+/// `.` and `..` would be another place in a path.
+fn is_environment(text: &str) -> bool {
+    (1..=255).contains(&text.chars().count())
+        && ![".", ".."].contains(&text)
+        && text.trim() == text
+        && !text.chars().any(char::is_control)
+}
+
+/// As the secrets worker takes them.
+fn is_vault_name(text: &str) -> bool {
+    let first = text.bytes().next();
+    text.len() <= 128
+        && first.is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && text
+            .bytes()
+            .all(|sign| sign.is_ascii_alphanumeric() || b"_.-".contains(&sign))
+}
+
+impl Environment {
+    /// Whole as one part of a path, whatever is in it.
+    pub fn in_a_path(&self) -> String {
+        let one = |sign: u8| match sign {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(sign).to_string()
+            }
+            _ => format!("%{sign:02X}"),
+        };
+        self.0.bytes().map(one).collect()
+    }
+}
+
+impl ValueFrom {
+    /// The name in the secrets worker.
+    pub fn name(&self) -> &str {
+        self.0.strip_prefix(IN_THE_VAULT).unwrap_or_default()
+    }
+}
+
 impl Repo {
     /// Host (only when the call named one), owner and name.
     pub fn parts(&self) -> (Option<&str>, &str, &str) {

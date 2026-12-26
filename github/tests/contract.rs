@@ -102,7 +102,7 @@ fn gh_bin_prefers_the_configured_path() {
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 61);
+    assert_eq!(catalog().len(), 63);
 }
 
 /// A worker that lost its configuration runs with one of these: with

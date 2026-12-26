@@ -1,0 +1,7 @@
+query($owner: String!, $name: String!) {
+  viewer { login }
+  r0: repository(owner: $owner, name: $name) {
+    databaseId nameWithOwner url visibility viewerPermission
+    owner { __typename login ... on Organization { viewerIsAMember } }
+  }
+}
