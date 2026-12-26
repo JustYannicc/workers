@@ -54,7 +54,7 @@ impl Role {
             Self::Moderate => "read it, manage issues and comments",
             Self::Write => "read it, change its code, use its secrets",
             Self::Maintain => {
-                "change its code, also on protected branches, set up Pages and merging, use its secrets"
+                "push even to protected branches, set up Pages and merging, use its secrets"
             }
             Self::Admin => "everything there, deleting it too",
         }
@@ -411,7 +411,7 @@ mod tests {
             ),
             (
                 call("maintain", nothing(), json!({ "member": true })),
-                "@bo-lee (\"Bo Lee\") gets Maintain in the private acme/shop at once: change its code, also on protected branches, set up Pages and merging, use its secrets. As @mira",
+                "@bo-lee (\"Bo Lee\") gets Maintain in the private acme/shop at once: push even to protected branches, set up Pages and merging, use its secrets. As @mira",
             ),
             // Ordinary names that are longer: nothing of it falls away.
             (

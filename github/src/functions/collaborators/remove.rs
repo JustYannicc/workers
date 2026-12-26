@@ -10,7 +10,7 @@ use super::{
     ALLOWS, CANNOT_TELL, Person, Place, Source, cannot_tell, is_as_read, is_owner, look_at, rank,
     role_word, wrong_place,
 };
-use crate::functions::asks::{AsksHere, Here};
+use crate::functions::asks::{AsksHere, Here, unknown};
 use crate::functions::line::LINE;
 use crate::reads::gh::failure;
 use crate::repo::{Login, Repo, is_name};
@@ -147,7 +147,11 @@ impl Asks for Remove {
             Some(number) => format!("invitations/{number}"),
             None => format!("collaborators/{}", login.as_str()),
         };
-        here.change(yes, "DELETE", &what, None).await?;
+        let answered = here.change(yes, "DELETE", &what, None).await?;
+        // What GitHub answers when it took it away. Nothing else says that it did.
+        if answered.status != Some(204) {
+            return Err(unknown());
+        }
         Ok(Removed {
             host: now.place.host.clone(),
             repo: now.place.name.clone(),
@@ -234,6 +238,25 @@ fn lost(now: &RemoveNow, here: &str) -> String {
         (false, _) => format!("Can no longer: {}", gone.join(", ")),
         (true, Some(_)) => "They can do there what the role that stays allows".into(),
         (true, None) => String::new(),
+    }
+}
+
+/// The same where there is no room for all of it: what weighs most of what they lose.
+/// None where something stays, which says more.
+fn lost_in_short(now: &RemoveNow, here: &str) -> Option<&'static str> {
+    if !now.person.keeps.is_empty() {
+        return None;
+    }
+    match here {
+        "triage" => Some("Can no longer: manage its issues"),
+        "moderate" => Some("Can no longer: manage issues and comments"),
+        "write" => Some("Can no longer: change its code, use its secrets"),
+        "maintain" => Some(
+            "Can no longer: push even to protected branches, set up Pages and merging, use its secrets",
+        ),
+        "admin" => Some("They could do everything there"),
+        "read" if now.place.visibility == "private" => Some("Can no longer: read it"),
+        _ => None,
     }
 }
 
@@ -324,16 +347,18 @@ fn lines(now: &RemoveNow) -> Vec<String> {
             format!("{who} loses {role} in {repo} and maybe all access"),
         ],
     };
-    let middle = if lost.is_empty() {
-        said(&[&format!("{middle}{fork_too}{merges_too}")])
-    } else {
-        said(&[&middle, &format!("{lost}{fork_too}{merges_too}")])
+    let with = |lost: &str| {
+        let end = format!("{fork_too}{merges_too}");
+        match lost {
+            "" => said(&[&format!("{middle}{end}")]),
+            _ => said(&[&middle, &format!("{lost}{end}")]),
+        }
     };
-    vec![
-        said(&[&full, &lost, &fork, merges, &me]),
-        middle,
-        said(&[&format!("{short}{fork_too}{merges_too}")]),
-    ]
+    let mut forms = vec![said(&[&full, &lost, &fork, merges, &me]), with(&lost)];
+    forms.extend(lost_in_short(now, here).map(with));
+    forms.push(with(""));
+    forms.push(said(&[&format!("{short}{fork_too}{merges_too}")]));
+    forms
 }
 
 #[cfg(test)]
@@ -453,6 +478,51 @@ mod tests {
         }
     }
 
+    /// Names that are only long: the role stays in the line, and what weighs most of
+    /// what goes with it.
+    #[test]
+    fn ordinary_names_leave_room_for_the_role() {
+        for (role, says) in [
+            (
+                "read",
+                "loses all access to northwind-labs/customer-portal-api, where they have the role Read. Can no longer: read it. As @alexandra-dev",
+            ),
+            (
+                "moderate",
+                "loses all access to northwind-labs/customer-portal-api, where they have the role Moderate. Can no longer: read it, manage its issues, edit others' issues and comments. As @alexandra-dev",
+            ),
+            (
+                "write",
+                "loses all access to northwind-labs/customer-portal-api, where they have the role Write. Can no longer: read it, manage its issues, edit others' issues and comments, change its code or use its secrets. As @alexandra-dev",
+            ),
+            (
+                "maintain",
+                "loses all access to northwind-labs/customer-portal-api (was Maintain). Can no longer: push even to protected branches, set up Pages and merging, use its secrets",
+            ),
+            (
+                "admin",
+                "loses all access to northwind-labs/customer-portal-api (was Admin). They could do everything there",
+            ),
+        ] {
+            let mut call = call("private", json!({ "here": role, "role": role }));
+            let name = json!("northwind-labs/customer-portal-api");
+            (call["repo"], call["now"]["place"]["name"]) = (name.clone(), name);
+            call["now"]["place"]["signed_in_as"] = json!("alexandra-dev");
+            let login = json!("christopher-j");
+            (call["login"], call["now"]["person"]["login"]) = (login.clone(), login);
+            assert_eq!(line(&call), format!("GitHub: @christopher-j {says}"));
+        }
+        // In a public one everybody can still read it, whatever goes.
+        for role in ["triage", "moderate", "write", "maintain", "admin"] {
+            let more = json!({ "here": role, "role": role });
+            let (_, now) = read(&call("public", more));
+            for form in lines(&now) {
+                assert!(form.contains(&role_word(role)), "{form}");
+                assert!(!form.contains(": read it"), "{form}");
+            }
+        }
+    }
+
     /// Whichever form fits: what stays is named or counted, the highest of GitHub's own
     /// roles first, and a fork is never among it.
     #[test]
@@ -503,7 +573,7 @@ mod tests {
                 let more = json!({ "here": here, "keeps": keeps, "fork": fork });
                 let (_, now) = read(&call(visibility, more));
                 let forms = lines(&now);
-                assert_eq!(forms.len(), 3);
+                assert_eq!(forms.len(), 4);
                 for line in &forms {
                     let (_, stays) = line.split_once(", keeps ").expect("what stays");
                     let stays = stays.split(". ").next().unwrap();

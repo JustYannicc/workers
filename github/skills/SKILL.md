@@ -174,7 +174,11 @@ an address: another host is refused unless a person listed it in
   `github::exec` for it instead.
 - `github::collaborator::invite` — gives somebody a role, in the same way: read the
   list with their `login` first and copy `place` and `outside` into
-  `now: { place, person }`.
+  `now: { place, person }`. On `not_as_allowed` GitHub made another invitation than
+  your person allowed, and it is there: tell them at once, read the list without a
+  `login`, find the entry whose `invitation` is the number in the error, and ask for
+  `github::collaborator::remove` with it. The error says when it is in another
+  repository: then your person takes it back on GitHub's page.
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.

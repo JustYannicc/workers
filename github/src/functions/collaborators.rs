@@ -189,10 +189,7 @@ const ALLOWS: [(usize, &str); 6] = [
     (1, "manage its issues"),
     (2, "edit others' issues and comments"),
     (3, "change its code or use its secrets"),
-    (
-        4,
-        "push to its protected branches, set up Pages and merging",
-    ),
+    (4, "push to protected branches, set up Pages and merging"),
     (5, "let others in, change its settings or delete it"),
 ];
 

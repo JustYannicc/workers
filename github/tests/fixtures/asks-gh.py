@@ -106,4 +106,4 @@ if what == 'collaborators':
     state['people'] = [edge for edge in state['people'] if edge['node']['login'] != who]
 else:
     state['invitations'] = [one for one in state['invitations'] if one['id'] != int(who)]
-end('HTTP/2.0 204 No Content\r\nDate: today\r\n\r')
+end(f"HTTP/2.0 {state.get('says', '204 No Content')}\r\nDate: today\r\n\r")

@@ -851,6 +851,18 @@ async fn githubs_no_and_its_silence_are_told_apart() {
         assert_eq!(day.deleted().len(), 1);
         day.change(|state| state[flag] = json!(false));
     }
+    // Only what it answers when it did it counts as done.
+    for says in ["202 Accepted", "200 OK"] {
+        day.change(|state| state["says"] = json!(says));
+        let call = day.call_for("dana").await;
+        day.allows(How::Signs, &call);
+        let (code, _) = day.refused(&call).await;
+        assert_eq!(code, "outcome_unknown", "{says}");
+        assert_eq!(day.deleted().len(), 1);
+        let dana =
+            json!({ "id": 5, "invitee": { "login": "dana", "id": 9 }, "permissions": "admin" });
+        day.change(|state| state["invitations"] = json!([dana]));
+    }
 }
 
 /// Every function that a person decides one call at a time says so to a gate and
