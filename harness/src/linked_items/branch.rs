@@ -2,7 +2,8 @@
 //! ([`crate::chat_git`]), asked of every worker that offers
 //! `<provider>::linked-items::find { host, scope, branch }`. It answers
 //! `{ items: [{ url, title, state, head, checks?, stack? }] }`, and nothing for
-//! a host that isn't its service's or for a default branch.
+//! a host that isn't its service's or for a default branch. The cases in
+//! `tests/golden/linked-items-find.json` are what both sides agree on.
 //!
 //! A name alone proves nothing: another fork can have the same, and an older
 //! pull request had it before. So only an open one whose newest commit is the

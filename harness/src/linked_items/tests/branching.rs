@@ -94,6 +94,56 @@ impl Fixture {
     }
 }
 
+/// The requests and answers that a worker's own tests can run too.
+#[tokio::test]
+async fn a_worker_is_asked_and_answers_as_the_shared_cases_say() {
+    let file: Value =
+        serde_json::from_str(include_str!("../../../tests/golden/linked-items-find.json")).unwrap();
+    let head = file["head"].as_str().unwrap();
+    let at_head = |branch: &str| {
+        let of_branch = format!("{branch}\n{head}\n\npush\t\ntracks\t\n");
+        [(BRANCH, printed(&of_branch))]
+    };
+    for case in file["asked"].as_array().unwrap() {
+        let name = &case["name"];
+        let branch = case["branch"].as_str().unwrap();
+        let fixture = chat(Vec::new()).await;
+        fixture.says(on(branch));
+        let remote = case["remote"].as_str();
+        let remotes = remote.map_or(String::new(), |at| format!("origin\t{at}\t\n"));
+        fixture.says([(REMOTES, printed(&remotes))]);
+        fixture.turn_ends("s").await;
+        let asked = fixture.calls_of(GITHUB);
+        assert_eq!(
+            asked.first().unwrap_or(&Value::Null),
+            &case["request"],
+            "{name}"
+        );
+    }
+    let branch = file["asked"][0]["branch"].as_str().unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let name = &case["name"];
+        let fixture = chat(Vec::new()).await;
+        fixture.says(at_head(branch));
+        let answer = case.get("response").cloned();
+        fixture.says([(GITHUB, answer.map_or(Reply::Fails, Reply::Answer))]);
+        fixture.turn_ends("s").await;
+        let request = &file["asked"][0]["request"];
+        assert_eq!(&fixture.calls_of(GITHUB)[0], request, "{name}");
+        let metadata = fixture.metadata("s");
+        let linked = metadata.get(LINKED_ITEMS_KEY).and_then(Value::as_array);
+        let linked = linked.cloned().unwrap_or_default();
+        let wanted = case["linked"].as_array().unwrap();
+        assert_eq!(linked.len(), wanted.len(), "{name}: {linked:?}");
+        for (item, wanted) in linked.iter().zip(wanted) {
+            for (field, wanted) in wanted.as_object().unwrap() {
+                let is = item.get(field).unwrap_or(&Value::Null);
+                assert_eq!(is, wanted, "{name}: {field}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_pull_requests_of_the_branch_are_linked_to_the_chat() {
     let mut open = found(1, "open", "C0FFEE");
