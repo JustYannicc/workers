@@ -5,6 +5,8 @@
  * apps/web/src/components/CommandPalette.tsx at 5a09406d4c,
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: the IDE worker lists the folders, and without it a path can still be typed.
  */
 import { getCloneDirectoryName } from './clone-url'
 import {

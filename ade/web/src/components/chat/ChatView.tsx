@@ -1077,15 +1077,12 @@ export function ChatView({
   // Until they are read, nobody knows whether the chat's is being cloned.
   const projectsPending = chatProjects.available && !chatProjects.loaded
   const executionBlocked =
-    readOnly ||
-    harnessBlocked ||
-    sessionHydrating ||
-    workingDirResolving ||
-    awaitsClone
-  const submitBlocked =
-    executionBlocked || checkingImportedTurn || importNeedsSetup
-  const submitBlockedRef = useRef(executionBlocked)
-  submitBlockedRef.current = executionBlocked
+    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+  // Only sending waits for the clone: the model and the rest can be chosen.
+  const sendBlocked = executionBlocked || awaitsClone
+  const submitBlocked = sendBlocked || checkingImportedTurn || importNeedsSetup
+  const submitBlockedRef = useRef(sendBlocked)
+  submitBlockedRef.current = sendBlocked
   // biome-ignore lint/correctness/useExhaustiveDependencies: session status changes announce newly established turns; importCheck re-runs the check on Retry.
   useEffect(() => {
     if (
@@ -1954,9 +1951,9 @@ export function ChatView({
   })
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
-  // only (see `executionBlocked`), plus a model or harness switch in flight.
+  // only (see `sendBlocked`), plus a model or harness switch in flight.
   submitBlockedRef.current =
-    executionBlocked || modelSwitch.pending || harnessSwitch.pending
+    sendBlocked || modelSwitch.pending || harnessSwitch.pending
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)

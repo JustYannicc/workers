@@ -5,6 +5,9 @@
  * packages/client-runtime/src/state/projects.ts at 5a09406d4c,
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: a project has several folders, and only the paths of the engine's own
+ * computer are read.
  */
 
 export function isWindowsDrivePath(value: string): boolean {

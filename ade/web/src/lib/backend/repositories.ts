@@ -61,7 +61,8 @@ function parseRepository(raw: unknown): RepositoryInfo | null {
     'path_with_namespace',
   ])
   const url = text(record, ['url', 'web_url', 'html_url'])
-  if (!nameWithOwner || !url || !/^https:\/\//i.test(url)) return null
+  if (!nameWithOwner || !url || !/^https:\/\//i.test(url) || !URL.canParse(url))
+    return null
   const changed = Date.parse(
     text(record, [
       'pushedAt',

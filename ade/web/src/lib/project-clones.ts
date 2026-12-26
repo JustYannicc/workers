@@ -5,6 +5,9 @@
  * The rules for the corner are T3 Code's (apps/web/src/state/projectClones.ts
  * at 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: whether a chat shows a clone is told by its banner, and silence is counted
+ * here instead of by the server.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ProjectClone } from '@/lib/backend/project-clone-status'
@@ -27,14 +30,16 @@ export function projectOfChat(
 /* ── since when nothing was heard ── */
 
 /** By this window's clock: the engine's can be another one. */
-const heard = new Map<string, { revision: number; at: number }>()
+const heard = new Map<string, { mark: string; at: number }>()
 
 /** Since it began to run, or since this window last heard something new. */
 export function cloneQuietMs(clone: ProjectClone): number {
   if (clone.state !== 'running') return 0
+  // Another attempt can come to a revision an earlier one had.
+  const mark = `${clone.started_at}:${clone.revision}`
   const held = heard.get(clone.id)
-  if (held?.revision === clone.revision) return Date.now() - held.at
-  heard.set(clone.id, { revision: clone.revision, at: Date.now() })
+  if (held?.mark === mark) return Date.now() - held.at
+  heard.set(clone.id, { mark, at: Date.now() })
   return 0
 }
 
@@ -125,4 +130,10 @@ export function useProjectCloneToastRules(): number {
     () => version,
     () => version,
   )
+}
+
+/** Tests: forget the clones of the test before. */
+export function resetProjectClonesForTests(): void {
+  heard.clear()
+  silencedCloneToasts.clear()
 }

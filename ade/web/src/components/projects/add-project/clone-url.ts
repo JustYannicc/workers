@@ -75,15 +75,25 @@ function isGitHubHost(hostname: string): boolean {
   )
 }
 
+/** These have a repository at `<owner>/<name>`, and its pages below that. */
+const OWNER_AND_NAME = ['github.com', 'bitbucket.org', 'codeberg.org']
+
 /** The repository of one of its pages: a file, a branch, a pull request. */
 function repositoryUrlFromPage(value: string): string | null {
-  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return null
-  const url = new URL(value)
-  const repository = (
-    isGitHubHost(url.hostname)
-      ? GITHUB_REPOSITORY_PAGE_PATH
-      : GITLAB_REPOSITORY_PAGE_PATH
-  ).exec(url.pathname)?.[1]
+  // Copied without its `https://`: `github.com/acme/web`.
+  const address = /^[a-z0-9][^/\s:@]*\.[^/\s:@]+\/[^/\s:@]+\/[^\s:@]+$/i.test(
+    value,
+  )
+    ? `https://${value}`
+    : value
+  if (!/^https?:\/\//i.test(address) || !URL.canParse(address)) return null
+  const url = new URL(address)
+  const repository = OWNER_AND_NAME.includes(url.hostname.replace(/^www\./, ''))
+    ? /^\/+([^/]+\/+[^/]+)/.exec(url.pathname)?.[1]?.replace(/\/+/, '/')
+    : (isGitHubHost(url.hostname)
+        ? GITHUB_REPOSITORY_PAGE_PATH
+        : GITLAB_REPOSITORY_PAGE_PATH
+      ).exec(url.pathname)?.[1]
   if (!repository) return null
   url.pathname = `/${repository}`
   url.search = ''
@@ -130,12 +140,41 @@ export function withoutPastedLogin(
   return hasLoginLeft(url) ? null : { url, loginRemoved }
 }
 
+/** Whose repositories are at the hosts everybody uses. */
+const PUBLIC_HOSTS: Record<string, readonly string[]> = {
+  'github.com': ['github'],
+  'gitlab.com': ['gitlab'],
+  'bitbucket.org': ['bitbucket'],
+  'codeberg.org': ['codeberg', 'forgejo', 'gitea'],
+}
+
+/**
+ * Whether `source` has repositories at `host`. Many services run at a host of
+ * the person's own, so without knowing it only another service's is refused.
+ */
+function isHostOf(
+  source: string,
+  host: string,
+  hosts: readonly string[],
+  /** Over SSH a service can have another name than on the web. */
+  onTheWeb: boolean,
+): boolean {
+  if (hosts.includes(host)) return true
+  if (Object.hasOwn(PUBLIC_HOSTS, host))
+    return hosts.length === 0 && PUBLIC_HOSTS[host].includes(source)
+  return hosts.length === 0 ? source !== 'github' : !onTheWeb
+}
+
 /**
  * iii: `acme/web` of an address, for a service that is asked by that name.
  * What isn't an address is taken as it is; `null` for one that is no
- * repository of this service.
+ * repository of this service. `hosts`: where its repositories are, if known.
  */
-export function repositoryNameIn(source: string, input: string): string | null {
+export function repositoryNameIn(
+  source: string,
+  input: string,
+  hosts: readonly string[] = [],
+): string | null {
   const cleaned = withoutPastedLogin(input)
   if (cleaned === null) return null
   const { url } = cleaned
@@ -145,10 +184,13 @@ export function repositoryNameIn(source: string, input: string): string | null {
     /^([^/\s]+\.[^/\s]+)\/([^/\s]+\/.+)$/.exec(url) ??
     []
   if (!host) return /[:@]/.test(url) ? null : url
-  if (source === 'github' && !/^(?:www\.|ssh\.)?github\.com$/i.test(host))
-    return null
-  const parts = path.split(/[?#]/, 1)[0].split('/').filter(Boolean)
-  const name = (source === 'github' ? parts.slice(0, 2) : parts)
+  const plainHost = host.toLowerCase().replace(/^(?:www|(?:alt)?ssh)\./, '')
+  const onTheWeb = !/^ssh:|^[^/]+@|^[^/]+:(?!\/\/)/i.test(url)
+  if (!isHostOf(source, plainHost, hosts, onTheWeb)) return null
+  const name = path
+    .split(/[?#]/, 1)[0]
+    .split('/')
+    .filter(Boolean)
     .join('/')
     .replace(/\.git$/i, '')
   return name.includes('/') ? name : null
@@ -161,11 +203,12 @@ export function repositoryNameIn(source: string, input: string): string | null {
 export function repositorySearchText(
   source: string,
   input: string,
+  hosts: readonly string[] = [],
 ): string | null {
   // Half an address is still being typed.
   if (/[:@]/.test(input) && !/^\s*(?:https?:\/\/|ssh:\/\/|git@)/i.test(input))
     return null
-  const name = repositoryNameIn(source, input)
+  const name = repositoryNameIn(source, input, hosts)
   return name !== null && /^[\p{L}\p{N}_.][\p{L}\p{N}\s_./-]*$/u.test(name)
     ? name
     : null

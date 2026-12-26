@@ -307,7 +307,24 @@ describe('a pick that goes wrong', () => {
     await pickWeb()
     await deleteWeb()
     expect(notice()).toContain('The project “web” was deleted.')
+    expect(notice()).toContain('This chat keeps the folder /w/web')
     expect(chatNow()?.workingDir).toBe('/w/web')
+  })
+
+  it('promises no folder that a clone never made', async () => {
+    const clone = {
+      id: 'c1',
+      url: '',
+      path: '/w/web',
+      state: 'failed',
+      revision: 1,
+      heard_at: 1,
+      started_at: 1,
+    }
+    await pickWeb([{ ...web, clone }, api])
+    await deleteWeb()
+    expect(notice()).toContain('Its folder was never made')
+    expect(notice()).not.toContain('keeps the folder')
   })
 
   it('says it only on that chat, and not once its folder was changed by hand', async () => {

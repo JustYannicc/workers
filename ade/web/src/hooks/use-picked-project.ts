@@ -61,6 +61,11 @@ export function usePickedProject({
     }
   }, [])
 
+  // Whether its folder had been made, as last seen: a deleted project can't say.
+  const cloning = useRef(false)
+  const project = projects.find(({ id }) => id === picked?.place.projectId)
+  if (project) cloning.current = project.clone !== undefined
+
   const chat = picked ? unsentChat(chats, picked.chatId) : undefined
   const left = picked !== null && chat?.workingDir !== picked.dir
   const projectId = picked?.place.projectId
@@ -81,7 +86,9 @@ export function usePickedProject({
       chatId: picked.chatId,
       dir: picked.dir,
       headline: `The project “${picked.place.name}” was deleted.`,
-      detail: `This chat keeps the folder ${tildePath(picked.dir)} and what you wrote.`,
+      detail: cloning.current
+        ? 'What you wrote is still here. Its folder was never made, so choose another project or folder.'
+        : `This chat keeps the folder ${tildePath(picked.dir)} and what you wrote.`,
     })
   }, [picked, left, deleted, chat, projectId, projects, onMoveToProject])
 

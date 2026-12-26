@@ -5,6 +5,9 @@
  * Taken from T3 Code (apps/web/src/components/chat/useProjectCloneBanner.tsx
  * at 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: the console's own status card, and the project can also be removed while
+ * nobody knows how far its clone is.
  */
 import { Download } from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
@@ -45,6 +48,15 @@ export function useProjectCloneBanner(project: ChatProject | null): {
     return { projectCloneBanner: null, projectCloneSendBlockReason: null }
 
   const { id, name } = project
+  const removeProject = (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => void removeClonedProject(id)}
+    >
+      Remove project
+    </Button>
+  )
   if (phase === 'running') {
     return {
       projectCloneSendBlockReason: 'Cloning repository',
@@ -55,17 +67,21 @@ export function useProjectCloneBanner(project: ChatProject | null): {
           headline={`Cloning ${name}`}
           detail={projectCloneProgressSummary(clone, cloneQuietMs(clone))}
           action={
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                void runCloneAction('Failed to cancel clone', () =>
-                  stopProjectClone(id),
-                )
-              }
-            >
-              Cancel
-            </Button>
+            <>
+              {/* Nobody can stop it then, but the project can go. */}
+              {clone.state === 'unknown' ? removeProject : null}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  void runCloneAction('Failed to cancel clone', () =>
+                    stopProjectClone(id),
+                  )
+                }
+              >
+                Cancel
+              </Button>
+            </>
           }
         />
       ),
@@ -90,13 +106,7 @@ export function useProjectCloneBanner(project: ChatProject | null): {
         }
         action={
           <>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => void removeClonedProject(id)}
-            >
-              Remove project
-            </Button>
+            {removeProject}
             <Button
               size="sm"
               variant="ghost"

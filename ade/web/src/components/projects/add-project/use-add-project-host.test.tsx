@@ -107,6 +107,34 @@ describe('a late answer', () => {
     expect(isCurrent()).toBe(false)
   })
 
+  it.each([
+    ['on screen', undefined],
+    ['behind another chat', 'other'],
+  ])(
+    'leaves the unsent chat %s alone, which a new one would be',
+    async (_where, shown) => {
+      chatId = undefined
+      const active = shown ? chat(shown) : undefined
+      const all = (first: Conversation) => (active ? [active, first] : [first])
+      await show(all(draft()), active)
+      const isCurrent = given.host.captureProjectOpen()
+      expect(isCurrent()).toBe(true)
+      await show(all(draft({ workingDir: '/w/api' })), active)
+      expect(isCurrent()).toBe(false)
+    },
+  )
+
+  it('counts the same chat for every way in', async () => {
+    chatId = undefined
+    await show([draft()])
+    const fromShortcut = given.host.captureProjectOpen()
+    chatId = 'draft'
+    await show([draft()])
+    const fromList = given.host.captureProjectOpen()
+    expect(fromShortcut()).toBe(false)
+    expect(fromList()).toBe(true)
+  })
+
   it('doesn’t move one another project was asked for later', async () => {
     await show([draft()])
     const first = given.host.captureProjectOpen()
