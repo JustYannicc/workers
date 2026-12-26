@@ -238,6 +238,7 @@ impl ExtTurnRecord {
             effort: false,
             permissions: false,
             delegation: false,
+            side_chats: false,
         }
     }
 }
