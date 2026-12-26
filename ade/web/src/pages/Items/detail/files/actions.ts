@@ -19,6 +19,19 @@ export const descriptionField = ({ needs }: ItemAction): string | undefined =>
       field !== 'title' && !values && (of ?? 'text') === 'text',
   )?.field
 
+/** A service can have one `edit` for the title and another for the text. */
+export const editOf = (
+  can: readonly ItemAction[] | null | undefined,
+  what: 'title' | 'text',
+): ItemAction | undefined =>
+  can?.find(
+    (one) =>
+      one.action === 'edit' &&
+      (what === 'text'
+        ? !!descriptionField(one)
+        : one.needs?.some(({ field }) => field === 'title')),
+  )
+
 /** How comments on lines reach the service. */
 export type Way =
   | { together: true; action: ItemAction; field: string }

@@ -1,8 +1,7 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { findAction } from './allowed-actions'
 import { EditButton } from './EditButton'
 import { DESCRIPTION, useEdit } from './edits'
-import { descriptionField } from './files/actions'
+import { descriptionField, editOf } from './files/actions'
 import { useItemActions } from './item-actions'
 import { SaidText } from './SaidText'
 import { Section } from './Section'
@@ -13,7 +12,7 @@ export function Description() {
   const { answer, drafts, run } = useItemActions()
   const { body, can } = answer
   const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
-  const edit = findAction(can, 'edit')
+  const edit = editOf(can, 'text')
   const field = edit && descriptionField(edit)
   const offered = field && body.markup === 'markdown' && !body.cut
   return (

@@ -679,6 +679,83 @@ describe('a review', () => {
     ).toEqual([review, approve])
   })
 
+  describe('that can approve by itself', () => {
+    const text = { field: 'body', name: 'Review', required: false }
+    const able = act('review', {
+      choices: [
+        { id: 'comment', name: 'Comment', needs: [text] },
+        {
+          id: 'approve',
+          name: 'Approve',
+          input: { approve: true, sha: HEAD },
+          needs: [text],
+        },
+      ],
+      needs: [lines],
+    })
+
+    it('approves together with the words and the comments on lines', () => {
+      const can = [able, approve]
+      const verdicts = verdictsOf(can)
+      // One of the two ways to approve.
+      expect(verdicts.map(({ id }) => id)).toEqual(['comment', 'approve'])
+      const [plain, approval] = verdicts
+      expect(plain.action).toMatchObject({
+        action: 'review',
+        input: { number: 12 },
+      })
+      expect(plain.action.input).not.toHaveProperty('approve')
+
+      const steps = reviewSteps(can, approval, 'Good', [comment])
+      expect(steps).toHaveLength(1)
+      expect(steps[0].extra).toEqual({
+        body: 'Good',
+        comments: [{ on: comment.on, body: 'Why?' }],
+      })
+      // In the input itself, so that a question on the way can't lose it.
+      expect(steps[0].action).toMatchObject({
+        action: 'approve',
+        function_id: 'made-up::review',
+        input: { number: 12, approve: true, sha: HEAD },
+      })
+      expect(reviewSteps(can, approval, '', [])).toMatchObject([
+        { action: { input: { approve: true } }, extra: {} },
+      ])
+    })
+
+    it('leaves the plain approval while reviews are blocked', () => {
+      const blocked = { ...able, blocked: { why: 'It is locked.' } }
+      const verdicts = verdictsOf([blocked, approve])
+      expect(verdicts.map(({ action }) => action.function_id)).toEqual([
+        'made-up::review',
+        'made-up::approve',
+      ])
+      expect(verdictsOf([blocked]).map(({ id }) => id)).toEqual([
+        'comment',
+        'approve',
+      ])
+    })
+
+    it('is done only once the approval shows', () => {
+      const [, { action }] = verdictsOf([able])
+      const words = said('new', {
+        who: { id: 'mira', name: 'Mira Holt' },
+        body: { markup: 'markdown', value: 'Good' },
+      })
+      const became = (can: ItemAnswer['can']) =>
+        outcomeOf({
+          action,
+          extra: { body: 'Good' },
+          before: beforeOf(answerWith()),
+          after: answerWith({ talk: [words], can }),
+          failure: { code: 'timeout', message: 'No answer in 30 seconds.' },
+          me: 'mira',
+        }).became
+      expect(became([act('unapprove')])).toBe('done')
+      expect(became([able])).toBe('unsure')
+    })
+  })
+
   it('goes line by line elsewhere, the verdict last', () => {
     const on = {
       field: 'on',
