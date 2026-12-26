@@ -20,7 +20,7 @@ pub mod testing;
 
 pub use asks::{
     Approved, Asks, LINE, Mark, NOT_AS_APPROVED, TOO_LONG, UNREADABLE, Wrong, answer, describe,
-    loose_parts, mark,
+    loose_parts, mark, mark_as,
 };
 pub use call::{Call, CallOf, Whole};
 pub use key::KEY_ENV;

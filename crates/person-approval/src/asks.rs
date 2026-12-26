@@ -215,9 +215,16 @@ pub fn describe<F: Asks>(arguments: Value) -> Value {
 
 /// Puts into the metadata of `F` what a gate and a guard go by.
 pub fn mark<F: Asks>(metadata: &mut Value) {
-    metadata["on_behalf"] = json!(F::MARK.name());
+    mark_as(metadata, F::MARK, F::DESCRIBE);
+}
+
+/// The same for a function that calls [`take_yes`] itself: what it does in a
+/// person's name, and its describer. It says that a yes is taken for each call,
+/// so only for one that does.
+pub fn mark_as(metadata: &mut Value, mark: Mark, describer: &str) {
+    metadata["on_behalf"] = json!(mark.name());
     metadata["asks_each_time"] = json!(true);
-    metadata["approval_describe"] = json!(F::DESCRIBE);
+    metadata["approval_describe"] = json!(describer);
     receipt_key().say(metadata);
 }
 
@@ -464,5 +471,11 @@ mod tests {
         assert_eq!(metadata["asks_each_time"], true);
         assert_eq!(metadata["approval_describe"], "shop::order::describe");
         assert_eq!(metadata["receipt_key"], "none");
+        let mut same = json!({ "title": "Order" });
+        mark_as(&mut same, Order::MARK, Order::DESCRIBE);
+        assert_eq!(same, metadata);
+        mark_as(&mut same, Mark::DeletesForGood, "shop::close::describe");
+        assert_eq!(same["on_behalf"], "deletes_for_good");
+        assert_eq!(same["approval_describe"], "shop::close::describe");
     }
 }

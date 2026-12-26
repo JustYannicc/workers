@@ -50,6 +50,8 @@ let handler = move |whole: Whole<Request>| async move {
   the message: `not_through_harness`, `caller_unnamed`, `not_allowed`, `allow_used`,
   `arguments_changed`, `not_shown_in_full`, `receipt_unsigned`, `other_function`,
   `no_receipts`, `gate_unavailable`.
+- **`mark_as`** puts into the metadata of such a function what a gate and a guard go
+  by: `on_behalf`, `asks_each_time`, `approval_describe` and `receipt_key`.
 
 The worker needs the gate's public key, an Ed25519 key in SPKI PEM: in the file that
 `APPROVAL_RECEIPT_KEY_FILE` names, or in `approval-receipt.pub` where it runs. It is
