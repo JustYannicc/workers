@@ -68,6 +68,20 @@ async fn call(client: &IIIClient, function: &str, payload: Value) -> Result<Valu
         .map_err(|error| error.to_string())
 }
 
+/// [`call`], once `function` is there: a worker that is connected need not have
+/// all its functions at the engine yet.
+async fn first_call(client: &IIIClient, function: &str, payload: Value) -> Result<Value, String> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let answer = call(client, function, payload.clone()).await;
+        let missing = |error: &String| error.contains("function_not_found");
+        if !answer.as_ref().is_err_and(missing) || tokio::time::Instant::now() > until {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 // Prevents: a yes in the person's name from a program or the command line,
 // should the engine name its callers in another way than the harness expects.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -117,12 +131,14 @@ async fn the_engine_tells_a_page_from_a_program_and_the_command_line() {
     let page = connected(&engine.url, "browser:0a1b2c3d").await;
     let new = json!({ "name": "shop", "color": "teal", "folders": ["/w/shop"],
         "scripts": [{ "id": "setup", "name": "Setup", "command": "make" }] });
-    let made = call(&page, "harness::projects::create", new).await.unwrap();
+    let made = first_call(&page, "harness::projects::create", new).await;
+    let made = made.unwrap();
     let yes = json!({ "project_id": made["project"]["id"],
         "scripts": [{ "id": "setup", "command": "make" }] });
 
     let program = connected(&engine.url, "some-worker").await;
-    let refused = call(&program, CONFIRM, yes.clone()).await.unwrap_err();
+    let refused = first_call(&program, CONFIRM, yes.clone()).await;
+    let refused = refused.unwrap_err();
     assert!(refused.contains("person_only"), "{refused}");
 
     let binary = std::env::var_os("III_ENGINE_BIN").unwrap_or_else(|| "iii".into());
