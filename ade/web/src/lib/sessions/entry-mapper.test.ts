@@ -2754,10 +2754,21 @@ describe('elided placeholders', () => {
         inBrief(800, 1),
       )
       expect(row).toMatchObject({ resultRevision: 2 })
-      // But a row that waits for its output shows what it gets.
-      expect(applyEntryUpsert([row], whole(800, 1))[0]).toMatchObject({
-        unloaded: false,
-        resultRevision: 1,
+      expect(applyEntryUpsert([row], whole(800, 1))).toEqual([row])
+    })
+
+    it('is no longer red when a failed result turned out well', () => {
+      const held = transcriptToMessages([
+        call,
+        {
+          ...elidedResult('e_r1', 'fc_1', 'coder::read-file', true),
+          revision: 0,
+        },
+      ])
+      expect(held[0]).toMatchObject({ unloaded: true, failed: true })
+      expect(applyEntryUpsert(held, inBrief(900, 1))[0]).toMatchObject({
+        unloaded: true,
+        failed: false,
       })
     })
   })
