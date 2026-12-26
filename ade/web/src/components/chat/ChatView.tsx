@@ -778,10 +778,13 @@ export function ChatView({
   // Side chats from the engine (`harness::side-chat::*`), several per
   // conversation; without them the pane keeps its own one-fork side chat.
   const engineSideChats = asideEnabled && chatCaps.sideChats
-  // A side chat and a fork are copies: none where the harness can't go on
-  // from an earlier message. An engine without its own keeps the ADE's.
+  // A fork is a copy: none where the harness can't go on from an earlier
+  // message. A side chat is one too, or consults the conversation. An engine
+  // without side chats of its own keeps the ADE's.
   const copiesGoOn = harnessForks(harnessId, harnessControls)
-  const sideChatsWork = asideEnabled && (!engineSideChats || copiesGoOn)
+  const sideChatsWork =
+    asideEnabled &&
+    (!engineSideChats || copiesGoOn || harnessControls.side_chats)
   const conversationMetadata = conversation.sessionMetadata
   const dismissedPrKeys = useMemo(
     () =>

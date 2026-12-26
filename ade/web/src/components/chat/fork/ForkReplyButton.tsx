@@ -8,6 +8,9 @@ import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import type { AssistantMessage } from '@/types/chat'
 import { ForkContext, isUnfinished } from './fork-links'
 
+// viewport: phone chrome — the button is in the menu on phones, as "Side chat"
+// beside it is (Message.tsx).
+
 /** The fork of `reply`, or `null` where or while there can't be one. */
 function useForkHere(reply: AssistantMessage) {
   const links = useContext(ForkContext)

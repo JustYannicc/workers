@@ -6,6 +6,9 @@ import { requestChatMessageFocus } from '@/lib/trace-links'
 import { WorkerMentionPill } from '../mentions/WorkerMentionPill'
 import { ForkContext, type Original } from './fork-links'
 
+// viewport: phone chrome — the sm utilities here are the 48px phone touch
+// targets.
+
 /** More copies than this at one reply fold into their number. */
 const SHOWN = 3
 

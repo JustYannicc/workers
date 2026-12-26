@@ -101,12 +101,12 @@ beforeEach(() => {
     sideChats: true,
     fork: true,
   })
-  const row = (id: string, fork: boolean) => ({
+  const row = (id: string, fork: boolean, side_chats = false) => ({
     ...BUILT_IN_HARNESS,
     id,
     name: id,
     worker: id,
-    capabilities: { ...ALL_HARNESS_CAPABILITIES, fork },
+    capabilities: { ...ALL_HARNESS_CAPABILITIES, fork, side_chats },
   })
   setHarnessCatalogForTests({
     default: 'iii',
@@ -114,7 +114,8 @@ beforeEach(() => {
       // An older harness names no `fork` for its own loop either.
       BUILT_IN_HARNESS,
       row('acp-codex', true),
-      row('claude-code', false),
+      row('claude-code', false, true),
+      row('pi', false),
     ],
   })
 })
@@ -133,17 +134,19 @@ const SIDE_CHAT = 'data-message-action="side-chat"'
 
 describe('Fork and Side chat', () => {
   // Prevents: a button that can only answer with an error.
-  it('are there exactly where a copy can go on', () => {
-    for (const [harness, there] of [
-      ['iii', true],
-      ['acp-codex', true],
-      ['claude-code', false],
+  it('are there exactly where the harness has them', () => {
+    for (const [harness, forks, sideChats] of [
+      ['iii', true, true],
+      ['acp-codex', true, true],
+      // Its side chats consult the conversation: no copy goes on there.
+      ['claude-code', false, true],
+      ['pi', false, false],
     ] as const) {
       const html = render(chat({ harness }))
-      expect(html.includes(FORK), harness).toBe(there)
-      expect(html.includes(SIDE_CHAT), harness).toBe(there)
-      expect(html.includes('data-ask-in-side-chat'), harness).toBe(there)
-      expect(composer.props?.canFork, harness).toBe(there)
+      expect(html.includes(FORK), harness).toBe(forks)
+      expect(composer.props?.canFork, harness).toBe(forks)
+      expect(html.includes(SIDE_CHAT), harness).toBe(sideChats)
+      expect(html.includes('data-ask-in-side-chat'), harness).toBe(sideChats)
     }
   })
 
