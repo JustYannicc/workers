@@ -54,7 +54,11 @@ caller's own, so a surface can show where the call runs), denormalized
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
 and, for a `filesystem_access` hold, `access_request`. `needs_human` is there
 when the agent asked for a person: its reason in its own words, on one line and
-clipped, not redacted. The optional
+clipped, not redacted. For a function marked `needs_human: "each_time"`,
+`each_time` is `true` and `summary` is the first paragraph of the function's own
+description. Both are missing on a `filesystem_access` hold, when
+`needs_no_human` lists the function and when the mark could not be read in time;
+`summary` also when the function has no description. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
@@ -181,7 +185,7 @@ the gate hold/deny.
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
   configuration (a `null` entry included), and the schema refuses the common mistakes at the form.
-  While either list is non-empty, the gate denies `configuration::set`,
+  While either list or `needs_no_human` is non-empty, the gate denies `configuration::set`,
   `ensure`, `register` and `migrate` to agents in every mode, so no agent
   rewrites the entry that holds the floor through them. Anything else that
   can change the stored entry (its files, through a shell) is the
@@ -202,8 +206,8 @@ the gate hold/deny.
   self-escalates to `full`; with `configuration::set` it rewrites the gate's
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
-  `configuration::*` writes only while `never` or `always_ask` lists
-  anything. Keep both off agent allow-lists.
+  `configuration::*` writes only while `never`, `always_ask` or
+  `needs_no_human` lists anything. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
   redacted, but they enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).

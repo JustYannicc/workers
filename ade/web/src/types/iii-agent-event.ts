@@ -108,6 +108,8 @@ export interface PendingApprovalRecord {
   account?: string | null
   /** Where this call is answered, when that is not here. */
   decide_at?: { name: string; href: string } | null
+  /** A person allows each call of this function anew: no "always" covers it. */
+  each_time?: boolean
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

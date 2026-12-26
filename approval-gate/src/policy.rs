@@ -54,8 +54,52 @@ pub type ContractCall =
 /// half of it); the policy call gets what is left.
 pub const CONTRACT_LOOKUP_BUDGET_MS: u64 = 500;
 
-/// How the gate reaches the policy function. The engine client in
-/// production; a fake in the unit tests of the decision ladder.
+/// One mark lookup: whether the function's worker says a person must allow
+/// each of its calls.
+pub type MarkCall = std::pin::Pin<Box<dyn Future<Output = Result<Mark, String>> + Send>>;
+
+/// The metadata key a worker marks a function with: `true` when a person must
+/// allow each call.
+pub const NEEDS_HUMAN: &str = "needs_human";
+
+/// The [`NEEDS_HUMAN`] value that no `approved_always` grant lifts.
+pub const EACH_TIME: &str = "each_time";
+
+/// What a function's own worker says about a person allowing its calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    /// A person allows each call, unless they allowed it always.
+    NeedsHuman,
+    /// A person allows each call. `description`: the function's own, for them
+    /// to read.
+    EachTime {
+        description: Option<String>,
+    },
+}
+
+/// Nothing, `null` and `false` leave the decision to the deployment, so a
+/// worker cannot free its own functions; any other value but [`EACH_TIME`]
+/// counts as `true`.
+fn mark_of(info: &Value) -> Mark {
+    match info
+        .get("metadata")
+        .and_then(|metadata| metadata.get(NEEDS_HUMAN))
+    {
+        None | Some(Value::Null | Value::Bool(false)) => Mark::None,
+        Some(value) if value == EACH_TIME => Mark::EachTime {
+            description: info
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        },
+        Some(_) => Mark::NeedsHuman,
+    }
+}
+
+/// How the gate reaches the policy function and the engine's registry. The
+/// engine client in production; a fake in the unit tests of the decision
+/// ladder.
 pub trait PolicyClient: Send + Sync {
     /// The call of `function_id` with `payload`, ending after `timeout_ms`.
     /// An error is a failure's kind, never a remote message.
@@ -71,6 +115,33 @@ pub trait PolicyClient: Send + Sync {
         namespace: Option<&str>,
         timeout_ms: u64,
     ) -> ContractCall;
+
+    /// How `function_id` in `namespace` is marked ([`NEEDS_HUMAN`]), ending
+    /// after `timeout_ms`. A function the engine does not know in `namespace`
+    /// has no mark: its call fails by itself. An error is a failure's kind, and
+    /// makes the call ask a person; so does a client that cannot read marks.
+    fn needs_human(
+        &self,
+        _function_id: &str,
+        _namespace: Option<&str>,
+        _timeout_ms: u64,
+    ) -> MarkCall {
+        Box::pin(async { Err("no registry to read marks from".to_string()) })
+    }
+}
+
+/// The engine's answer about one function (`engine::functions::info`).
+fn info_request(function_id: &str, namespace: Option<&str>, timeout_ms: u64) -> CallRequest {
+    let mut payload = json!({ "function_id": function_id });
+    if let Some(namespace) = namespace {
+        payload["namespace"] = json!(namespace);
+    }
+    CallRequest {
+        function_id: "engine::functions::info".to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(timeout_ms),
+    }
 }
 
 impl PolicyClient for IIIClient {
@@ -92,16 +163,7 @@ impl PolicyClient for IIIClient {
         timeout_ms: u64,
     ) -> ContractCall {
         let client = self.clone();
-        let mut payload = json!({ "function_id": function_id });
-        if let Some(namespace) = namespace {
-            payload["namespace"] = json!(namespace);
-        }
-        let request = CallRequest {
-            function_id: "engine::functions::info".to_string(),
-            payload,
-            action: None,
-            timeout_ms: Some(timeout_ms),
-        };
+        let request = info_request(function_id, namespace, timeout_ms);
         Box::pin(async move {
             let info = client.call(request).await.map_err(|e| error_kind(&e))?;
             // Anything but the engine's object for the function is unread.
@@ -114,6 +176,23 @@ impl PolicyClient for IIIClient {
                 .iter()
                 .find_map(|key| info.get(*key).filter(|f| !f.is_null()))
                 .cloned())
+        })
+    }
+
+    fn needs_human(&self, function_id: &str, namespace: Option<&str>, timeout_ms: u64) -> MarkCall {
+        let client = self.clone();
+        let request = info_request(function_id, namespace, timeout_ms);
+        Box::pin(async move {
+            match client.call(request).await {
+                Ok(info) if info.is_object() => Ok(mark_of(&info)),
+                Ok(other) => Err(format!("unexpected reply ({})", json_type(&other))),
+                Err(iii_sdk::errors::Error::Remote { code, .. })
+                    if code.eq_ignore_ascii_case("not_found") =>
+                {
+                    Ok(Mark::None)
+                }
+                Err(error) => Err(error_kind(&error)),
+            }
         })
     }
 }
@@ -498,6 +577,32 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A mark that is not a plain yes or no counts as a yes.
+    #[test]
+    fn only_a_missing_or_false_mark_needs_no_person() {
+        for (mark, needs) in [
+            (json!(true), Mark::NeedsHuman),
+            (json!("maybe"), Mark::NeedsHuman),
+            (json!(0), Mark::NeedsHuman),
+            (json!("each_time"), Mark::EachTime { description: None }),
+            (json!(false), Mark::None),
+            (Value::Null, Mark::None),
+        ] {
+            let info = json!({ "metadata": { "needs_human": mark } });
+            assert_eq!(mark_of(&info), needs, "{info}");
+        }
+        for info in [
+            json!({ "metadata": { "read_only": true } }),
+            json!({ "function_id": "mail::send" }),
+        ] {
+            assert_eq!(mark_of(&info), Mark::None);
+        }
+        let info =
+            json!({ "metadata": { "needs_human": "each_time" }, "description": "Empties it." });
+        let description = Some("Empties it.".to_string());
+        assert_eq!(mark_of(&info), Mark::EachTime { description });
+    }
 
     /// A slow start, then no answer: the gate stops waiting at its budget and
     /// no later, and the call it stopped waiting for still runs on to its own

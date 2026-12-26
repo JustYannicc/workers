@@ -88,6 +88,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
               }
             : {}),
           ...(answerAt ? { answerAt } : {}),
+          ...(record.each_time ? { eachTime: true } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {

@@ -44,6 +44,8 @@ export type StreamEvent =
       described?: CallDescription
       /** Where the call is answered, when that is not here. */
       answerAt?: AnswerPlace
+      /** No "always" covers this function. */
+      eachTime?: boolean
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a

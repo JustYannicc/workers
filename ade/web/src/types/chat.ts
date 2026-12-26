@@ -313,6 +313,8 @@ export interface FunctionCallMessage extends BaseMessage {
   described?: CallDescription
   /** Where this held call is answered — shown in place of the buttons. */
   answerAt?: AnswerPlace
+  /** No "always" covers this held call's function, so none is offered. */
+  eachTime?: boolean
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -591,6 +593,8 @@ export interface MessagePatch {
   needsHuman?: string
   described?: CallDescription
   answerAt?: AnswerPlace
+  /** No "always" covers this held call's function, so none is offered. */
+  eachTime?: boolean
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

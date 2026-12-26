@@ -2124,6 +2124,7 @@ describe('applyEntryUpsert', () => {
       needsHuman: 'It goes to a customer',
       described: { summary: 'send to a customer' },
       answerAt: { name: 'Desk', href: 'https://desk.example.com/' },
+      eachTime: true,
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2143,6 +2144,7 @@ describe('applyEntryUpsert', () => {
       needsHuman: 'It goes to a customer',
       described: { summary: 'send to a customer' },
       answerAt: { name: 'Desk', href: 'https://desk.example.com/' },
+      eachTime: true,
     })
   })
 

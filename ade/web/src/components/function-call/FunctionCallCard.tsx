@@ -1146,7 +1146,7 @@ export function FunctionCallCard({
               >
                 {submitting === 'deny' ? 'denying…' : 'deny'}
               </Button>
-              {onAlwaysAllow ? (
+              {onAlwaysAllow && !message.eachTime ? (
                 <AlwaysAllowButton
                   functionId={message.functionId}
                   namespace={message.namespace}

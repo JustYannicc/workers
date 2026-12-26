@@ -1474,6 +1474,7 @@ export function applyEntryUpsert(
       needsHuman: existing.needsHuman,
       described: existing.described,
       answerAt: existing.answerAt,
+      eachTime: existing.eachTime,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
