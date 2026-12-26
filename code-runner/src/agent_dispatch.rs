@@ -98,7 +98,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
-        // Sends what waits in the person's queue, held by a restart.
+        // Hold the person's queue, and send what is held there.
+        || function_id == "harness::stop_and_hold"
         || function_id == "harness::resume_queued"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
