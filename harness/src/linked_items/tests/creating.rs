@@ -304,15 +304,29 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
             command_of("shell::exec", &json!({ "command": command })).as_deref(),
         )
     };
-    // With a command after it that only runs when it ended well, and nothing
-    // before that prints an address, the printed one is its own.
+    // Had it failed, nothing else would have printed an address: what is before
+    // it prints none, and neither does what then still runs after it.
     let own = [
+        "set -e\ngit push\ngh pr create --fill\ngh pr checks",
+        "set -e\ngh pr create --fill\ncat notes.md",
+        "bash -ec 'git push; gh pr create --fill; make'",
+        "gh pr create --fill\ngh pr checks --watch",
+        "gh pr create --fill && make\nsleep 5; gh pr checks",
+        "git fetch; git pull --rebase; git rebase main; git status; git stash\n\
+         git stash pop; echo \"it's up; wait\"; sleep 5\ngh pr create --fill && make",
+        "git push 2>&1 | tail -2 || git push -f\ngh pr create --fill && make",
+        "gh pr create --fill && docker exec web ls && kubectl wait pod/web",
         "gh pr create --fill && gh pr checks --watch",
         "cd shop\ngit add -A && git commit -m x && git push -u origin x && \\\n  \
          gh pr create --fill && gh pr checks --watch",
     ];
     // The script went on, so the error is a later command's.
-    let went_on = ["cat body.md; gh pr create -F body.md; gh pr checks"];
+    let went_on = [
+        "cat body.md; gh pr create -F body.md; gh pr checks",
+        "cat body.md; gh pr create -F body.md; pnpm exec vitest",
+        "gh pr create --fill\ngh pr checks --watch\ncat notes.md",
+        "gh pr create -H a; gh pr create -H b; make",
+    ];
     let its_error = [
         // The last command, whose status is the script's.
         "gh pr create --fill",
@@ -339,11 +353,31 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
         "cat body.md; gh pr create -F body.md; test $? = 0",
         "cat body.md; gh pr create -F body.md; [ \"$?\" = 0 ]",
         "cat body.md; gh pr create -F body.md &\nwait $!",
+        // It fails and the script goes on all the same.
+        "set -e; gh pr create --fill && make; cat notes.md",
+        "set -e; gh pr create --fill || true; cat notes.md",
+        "set -e; set +e; gh pr create --fill; cat notes.md",
+        "gh pr create --fill; set -e; cat notes.md",
+        // What is before it may have printed one.
+        "git log -1; gh pr create --fill && make",
+        "git stash show -p; gh pr create --fill && make",
+        "git fetch || cat notes.md; gh pr create --fill && make",
+        "git push & cat notes.md\ngh pr create --fill && make",
+        "tail -2 notes.md; gh pr create --fill && make",
+        "echo $NOTES; gh pr create --fill && make",
+        "echo 'a;' \"b $(cat notes.md)\"; gh pr create --fill && make",
         // Which command was the last can't be read from their order.
         "cat body.md; if true; then gh pr create -F body.md; fi",
         "cat body.md; (cd shop; gh pr create -F body.md)",
         "cat body.md; { gh pr create -F body.md; }",
     ];
+    // An address the script names is never a new one's, printed or not.
+    let echoed = "echo https://github.com/acme/shop/pull/482; gh pr create --fill && make";
+    assert!(
+        [0, 1]
+            .iter()
+            .all(|code| ended(echoed, json!(code)).is_empty())
+    );
     let own = own.iter().map(|command| (command, true, true));
     // Nobody knows how far a killed one came.
     let went_on = went_on.iter().map(|command| (command, true, false));

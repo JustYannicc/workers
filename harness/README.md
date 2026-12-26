@@ -1327,7 +1327,8 @@ says so once an hour for each chat and worker, with how many and why the first.
 `withheld` names the items that the worker's login may not see: `reason` is
 `saml`, `missing_scope` or `forbidden`, and `message` says it in a sentence. One
 that is in `items` too was read but for a part, such as its checks. The log says
-it in the same way; no answer of the harness has it.
+how many and the first one's `reason` in the same way; no answer of the harness
+has it.
 [linked-items-read.json](tests/golden/linked-items-read.json) has a request and
 the cases of an answer, each with what the harness makes of it: the harness's own
 tests run them, and a worker's can. What changed is stored with one quiet write for each
@@ -1342,7 +1343,9 @@ whose console sees all of it. In the answers of `harness::link`,
 functions and the approval gate allow that. For any other item it gets what
 names it. The same goes for the state of a pull request in
 `harness::context-items`, which is read through `github::exec`. A gate that
-doesn't answer within five seconds counts as no.
+doesn't answer within five seconds counts as no. Where a policy function
+decides, the gate answers such a question with "needs approval", so an agent
+gets the item as it was named there.
 
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats
@@ -1378,19 +1381,21 @@ that a command such as `gh pr view` may have shown after the create command
 failed (`create; view`, but not `create && view`). When the script ended with an
 error that may be the create command's own, nothing is linked either: that
 command was the last, as in `cat body.md; gh pr create --body-file body.md`, the
-script stops at errors (`set -e`), or it was killed. `git push && gh pr create
-&& gh pr checks` is linked all the same, since nothing in it would have printed
-an address had the create command failed. One case is not told apart: the create
-command failed for another reason than that one exists, the script went on, and
-something else in it printed one pull request's address on a line of its own,
-such as `cat body.md; gh pr create --body-file body.md; git status`. That one is
-linked. With more addresses than create commands, or a command beside it that
-lists pull requests, none is linked. Neither is one a script or an alias opened,
-one whose address went to a file or a variable, or one opened by a command
-inside double quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see
-[NOTICE](NOTICE)). It reads the results in the transcript, so no call or turn
-waits for it. When a link can't be made, say because the chat has as many as it
-may, the harness's log warns of it once an hour for each chat.
+script stops at errors (`set -e`), or it was killed. It is linked all the same
+when other commands come after it and none of the script would have printed an
+address had the create command failed, as in `git push && gh pr create && gh pr
+checks`. Two cases are not told apart, and an address that something else in the
+script printed on a line of its own is linked: the create command failed for
+another reason than that one exists and the script went on, as in `cat body.md;
+gh pr create --body-file body.md; git status`; or the script hides how it ended,
+as in `cat body.md; gh pr create --body-file body.md | tail -1`, or with `||
+true` after it. With more addresses than create commands, or a command beside it
+that lists pull requests, none is linked. Neither is one a script or an alias
+opened, one whose address went to a file or a variable, or one opened by a
+command inside double quotes (`echo "$(gh pr create)"`). The rule is T3 Code's
+(see [NOTICE](NOTICE)). It reads the results in the transcript, so no call or
+turn waits for it. When a link can't be made, say because the chat has as many
+as it may, the harness's log warns of it once an hour for each chat.
 `harness::context-items` calls the same ones `created`.
 
 **The branch's own.** When a turn begins and after it, the harness reads which

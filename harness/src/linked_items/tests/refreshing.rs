@@ -140,6 +140,10 @@ async fn an_answer_is_taken_as_the_shared_cases_say() {
             );
         }
         assert_eq!(fixture.readers.lock().unwrap().calls[0].1, file["request"]);
+        let asked = file["request"]["items"].as_array().unwrap();
+        let logged = json!(refresh::withheld(&case["response"], asked));
+        let wanted = case.get("withheld").cloned().unwrap_or(json!([]));
+        assert_eq!(logged, wanted, "{name}: withheld");
     }
 }
 
@@ -175,14 +179,15 @@ async fn an_answer_that_is_not_as_agreed_is_told_once_an_hour_for_each_chat_and_
 
 #[tokio::test]
 async fn what_the_workers_login_may_not_see_keeps_what_it_had_and_is_told_once_an_hour() {
-    let unseen = |id: &str| json!({ "id": id, "reason": "saml", "message": "Sign in\nto acme." });
+    let unseen = |id: &str| json!({ "id": id, "reason": "saml", "message": "Sign in to acme" });
     let answer =
         json!({ "items": [], "withheld": [unseen("issue:kanban#1"), unseen(&open(1).id)] });
     // One that nobody asked for is not counted, and an older worker has none.
     let asked = [json!({ "id": open(1).id })];
     assert_eq!(
         refresh::withheld(&answer, &asked),
-        [format!("{}: saml: Sign in to acme.", open(1).id)]
+        [format!("{}: saml", open(1).id)],
+        "without the worker's own words"
     );
     assert!(refresh::withheld(&json!({ "items": [] }), &asked).is_empty());
 

@@ -1844,11 +1844,14 @@ fn pr_view(url: &str) -> Value {
 }
 
 /// The PRs whose state the caller may be told: all of them, but of an agent
-/// those it could read itself without a person.
+/// those it could read itself without a person. None when nobody can read them.
 pub(crate) async fn readable_prs<'a>(
     deps: &Deps,
     prs: &'a mut [PullRequestItem],
 ) -> Vec<&'a mut PullRequestItem> {
+    if prs.is_empty() || deps.function_known_absent(PR_READER).await {
+        return Vec::new();
+    }
     let Some(agent) = CallingAgent::now(deps).await else {
         return prs.iter_mut().collect();
     };
@@ -1911,7 +1914,7 @@ fn remember_pr(
 /// `github::exec` within [`PR_BUDGET`]; a reading that comes in later fills
 /// the cache for the next call.
 async fn read_pr_states(deps: &Deps, prs: Vec<&mut PullRequestItem>) {
-    if prs.is_empty() || deps.function_known_absent(PR_READER).await {
+    if prs.is_empty() {
         return;
     }
     let stale: Vec<String> = {
