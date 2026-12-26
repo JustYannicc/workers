@@ -6,7 +6,7 @@ import type { Report, Span } from './types.ts'
 const BREAK_HOURS = { least: 3, most: 16 }
 
 /** A run open for longer than this may be waiting for an answer, so it does not count as work. */
-const LONGEST_WORKING_RUN_HOURS = 3
+export const LONGEST_WORKING_RUN_HOURS = 3
 
 /** The moment most spans were open. One that ends as another starts does not overlap it. */
 export function busiestMoment(spans: readonly Span[]): Report['peak'] {

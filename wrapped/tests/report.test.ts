@@ -184,3 +184,36 @@ test('the day with the most work, cut where the person’s day ends', () => {
   assert.equal(workday?.agentHours, 30)
   assert.equal(workday?.threads.length, 20)
 })
+
+test('January 1 is one day, with the night before it', () => {
+  const start = at('2026-01-01T00:00:00Z')
+  const early = Array.from({ length: 10 }, (_, n) => chat(`e${n}`, [typed(start), answered(start + 3 * HOUR)]))
+  const late = Array.from({ length: 10 }, (_, n) =>
+    chat(`l${n}`, [typed(start + 27 * HOUR), answered(start + 30 * HOUR)]),
+  )
+  const { workday } = report([...early, ...late])
+  assert.deepEqual([workday?.day, workday?.agentHours], ['2026-01-01', 60])
+})
+
+test('a day starts on the minute, also where clocks are not a quarter of an hour apart', () => {
+  const { daily } = report(
+    [
+      chat('a', [
+        typed(at('2026-05-04T05:58:00Z')),
+        answered(at('2026-05-04T05:58:30Z')),
+        typed(at('2026-05-04T05:59:00Z')),
+      ]),
+    ],
+    '+00:01',
+  )
+  assert.deepEqual(daily, [
+    { day: '2026-05-03', prompts: 1 },
+    { day: '2026-05-04', prompts: 1 },
+  ])
+})
+
+test('prompts after the last known price are not held against the money', () => {
+  const paid = day('paid', MONDAY, 20, 'claude-opus-5-6', 1)
+  const unpaid = day('unpaid', MONDAY + 30 * DAY, 40, 'gpt-6-astra')
+  assert.equal(report([paid, unpaid]).spend?.contrast, undefined)
+})

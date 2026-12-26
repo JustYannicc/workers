@@ -38,7 +38,7 @@ export function spendReport(
   // Prompts and money only compare where both are known.
   const [led] = Array.from(
     Map.groupBy(
-      prompts.filter(({ sentAt }) => sentAt >= since),
+      prompts.filter(({ sentAt }) => sentAt >= since && sentAt <= until),
       ({ family }) => family,
     ),
     ([family, list]) => ({ family, count: list.length }),

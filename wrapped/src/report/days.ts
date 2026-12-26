@@ -1,7 +1,9 @@
 // After T3 Code's `wrappedReport.ts`: see NOTICE.
 import type { Family, HistoryModel, Unit } from './types.ts'
 
-export const HOUR_MS = 3_600_000
+/** Clocks change, and days start, on a whole minute in every time zone. Not always on a quarter of an hour. */
+export const MINUTE_MS = 60_000
+export const HOUR_MS = 60 * MINUTE_MS
 export const DAY_MS = 24 * HOUR_MS
 
 /** A message a person typed. */
@@ -80,19 +82,19 @@ export function splitPeriods(prompts: readonly Typed[], unit: Unit): readonly Pe
 
 /** Each day from `from` to `to` and when it ends. Asking for the day of every run would be slow. */
 export function daysOf(from: number, to: number, dayOf: (at: number) => string) {
-  // Every time zone starts its days on a quarter of an hour, and no day has more than 25 hours.
-  const quarterMs = HOUR_MS / 4
   const days: Array<{ readonly day: string; readonly endsAt: number }> = []
   for (let at = from; at < to; at = days.at(-1)!.endsAt) {
     const day = dayOf(at)
-    let same = Math.floor(at / quarterMs)
-    let next = same + 101
+    let same = Math.floor(at / MINUTE_MS)
+    let next = same + 26 * 60
+    // January 1 has the night before it as well.
+    while (dayOf(next * MINUTE_MS) === day) next += 26 * 60
     while (next - same > 1) {
       const middle = Math.floor((same + next) / 2)
-      if (dayOf(middle * quarterMs) === day) same = middle
+      if (dayOf(middle * MINUTE_MS) === day) same = middle
       else next = middle
     }
-    days.push({ day, endsAt: next * quarterMs })
+    days.push({ day, endsAt: next * MINUTE_MS })
   }
   return days
 }

@@ -23,7 +23,7 @@ function store(chats: ReturnType<typeof chat>[], broken: string[] = [], meanwhil
       return { sessions: list, next_cursor }
     }
     assert.equal(id, 'session::messages')
-    if (broken.includes(payload.session_id)) throw new Error('gone')
+    if (broken.includes(payload.session_id)) throw new Error('gone at "a sentence"')
     const found = chats.find(({ session }) => session.session_id === payload.session_id)
     const asked = (found?.entries ?? []).filter(({ message }) => payload.roles.includes(message?.role))
     const { list, next_cursor } = page(asked, payload.cursor)
@@ -160,4 +160,32 @@ test('refuses a field it does not know, also while the same year is being counte
   await counting
   // The engine's own.
   await wrapped({ year: 2026, _caller_worker_id: 'w1' } as object)
+})
+
+test('a chat is read again after a while, because another branch of it leaves no trace', async () => {
+  let now = NOW
+  const { call, calls } = store([prompts('a', at('2026-03-01T08:00:00Z'), 1)])
+  const wrapped = createWrapped(call, () => now)
+  const reads = () => calls.filter(({ id }) => id === 'session::messages').length
+  await wrapped({})
+  now += 9 * 60_000
+  await wrapped({})
+  assert.equal(reads(), 1)
+  now += 2 * 60_000
+  await wrapped({})
+  assert.equal(reads(), 2)
+})
+
+test('the year is chosen before a count is shared', async () => {
+  let now = at('2027-01-31T23:59:59Z')
+  const wrapped = createWrapped(store([]).call, () => now)
+  const before = wrapped({})
+  now += 2_000
+  const after = wrapped({})
+  assert.deepEqual([(await before).report.year, (await after).report.year], [2026, 2027])
+})
+
+test('says why no chat could be read', async () => {
+  const { call } = store([prompts('a', at('2026-03-01T08:00:00Z'), 1)], ['a'])
+  await assert.rejects(createWrapped(call, () => NOW)({}), /session-manager.*: gone at "…"$/)
 })
