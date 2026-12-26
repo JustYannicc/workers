@@ -12,9 +12,10 @@ use super::Event;
 /// Id of the function observers observe for new mail.
 pub const ON_NEW_MAIL_FN: &str = "email::on-new-mail";
 
-pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called for each new message in a configured (account, folder), including \
-     mail that arrived while its listener was away; oldest first; may repeat: dedupe on account, \
-     folder, uid_validity, uid (unique while the account reads the same server and login). \
+pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called for each new message in a configured (account, folder), oldest \
+     first. With limits.max_catch_up_messages above 0 (default 0) also for mail that arrived \
+     while its listener was away, and then a message may repeat: dedupe on account, folder, \
+     uid_validity, uid (unique while the account reads the same server and login). \
      Observe with filters on input.account and input.folder. Only the email worker calls it. An account whose IMAP server lacks IDLE fails at startup (E610).";
 
 /// One new message in a watched `(account, folder)`.

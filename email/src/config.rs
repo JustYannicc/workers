@@ -72,7 +72,9 @@ pub struct Limits {
     /// Most messages one catch-up announces as `email::on-new-mail`: mail
     /// that arrived while the listener was reconnecting or the worker was
     /// down. The newest are announced, older ones passed over; live mail is
-    /// never capped. `0` turns catch-up off.
+    /// never capped. `0`, the default, turns catch-up off. Above `0` a
+    /// message can come twice: an observer should ignore one it already
+    /// knows by account, folder, uid_validity and uid.
     #[serde(default = "default_max_catch_up_messages")]
     pub max_catch_up_messages: usize,
 }
@@ -114,7 +116,7 @@ fn default_imap_connect_timeout() -> u64 {
 }
 
 fn default_max_catch_up_messages() -> usize {
-    100
+    0
 }
 
 fn configured_credential(username: &Option<String>, password: &Option<String>) -> Option<Value> {

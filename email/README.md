@@ -3,9 +3,10 @@
 Email worker for the iii engine. SMTP send + real-time IMAP read with
 `IDLE` push. The worker refuses to fall back to polling: an IMAP server
 without `IDLE` fails fast at startup with `E610`. Each inbound message is a
-call of `email::on-new-mail`, made the moment the server pushes `EXISTS`
-(or, for mail that landed while the listener was away, when it is back);
-observe that function to react to new mail.
+call of `email::on-new-mail`, made the moment the server pushes `EXISTS`;
+observe that function to react to new mail. Mail that landed while the
+listener was away is announced only if you
+[turn that on](#after-a-reconnect-or-a-restart).
 
 Accounts, limits, and logins live in the worker's `configuration` entry
 (hot-reloaded; see Configuration below), so a compose file is the whole
@@ -151,7 +152,7 @@ containers:
         max_recipients: 100                   # to + cc + bcc combined
         send_timeout_ms: 30000
         imap_connect_timeout_ms: 15000
-        max_catch_up_messages: 100            # most messages one catch-up announces
+        max_catch_up_messages: 0              # most messages one catch-up announces; 0: off
 ```
 
 `${NAME}` placeholders are expanded by the configuration worker against the
@@ -206,7 +207,7 @@ https://myaccount.google.com/apppasswords — the worker accepts both spaced
 
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
-| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, or the listener reconnects and finds mail that arrived while it was away |
+| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, or, with `limits.max_catch_up_messages` above 0, the listener reconnects and finds mail that arrived while it was away |
 
 `email::on-new-mail` is private: only this worker calls it, and any worker
 may observe it. Its handler returns the event it is called with, so an
@@ -265,22 +266,28 @@ function, the worker builds no event.
 
 ### After a reconnect or a restart
 
+By default, mail that arrived while a listener was away (after a dropped
+connection, a worker restart or an account change) is not announced. To
+catch up on it, set `limits.max_catch_up_messages` to the most messages one
+catch-up may announce (100, say), and have the observer ignore a message it
+already knows by `(account, folder, uid_validity, uid)`, since the same one
+can then come twice.
+
 Each listener keeps the last UID it announced per account, folder, IMAP
 host, port and login, with the folder's `UIDVALIDITY`, in the `state`
 worker; an account pointed at another server or login starts from the
 newest message there instead of trusting the old mailbox's mark. When it
-connects again (after a dropped connection, a worker restart or an account
-change), it announces the mail that arrived in between before it goes back
-to `IDLE`, oldest first.
+connects again with catch-up on, it announces the mail that arrived in
+between before it goes back to `IDLE`, oldest first.
 
-- **A message can come twice** (the mark is saved after each call): dedupe
-  on `(account, folder, uid_validity, uid)`. That key is unique while the
-  account reads the same server and login; after it is pointed at another
-  one, a new message can share an old one's key.
+- **A message can come twice** with catch-up on, since the mark is saved
+  after each call. The key above is unique while the account reads the same
+  server and login; after it is pointed at another one, a new message can
+  share an old one's key.
 - **Capped:** one catch-up announces at most `limits.max_catch_up_messages`
-  (default 100), the newest; the skipped ones are logged (with their UID
-  range unless catch-up is off) and `email::list` still reads them. `0`
-  turns catch-up off. Live mail is never capped.
+  (default `0`: off), the newest; the skipped ones are logged (with their
+  UID range unless catch-up is off) and `email::list` still reads them. Live
+  mail is never capped.
 - **Passed over:** mail past that cap, mail that arrived while the listener
   was away when the folder's `UIDVALIDITY` changed or the server reports
   none, a message whose call fails, mail that arrived while `state` could
@@ -294,7 +301,8 @@ to `IDLE`, oldest first.
   connection, answers with something the client cannot parse, or does not
   answer within two minutes) is tried by three sessions in a row, then
   passed over with a warning, so it does not hold up the mail after it; each
-  of those reconnects waits longer.
+  of those reconnects waits longer. With catch-up off the next session
+  passes it over.
 - **Who receives it:** a catch-up reaches the observers there when it
   runs. At a start, once the mark is loaded and the folder searched, it
   waits up to two seconds for the engine to report the observers it
@@ -302,21 +310,14 @@ to `IDLE`, oldest first.
   receive it. After a restart of the whole engine, observers that come back
   after the listener has caught up miss it.
 
-#### Upgrading an observer from a version without the catch-up
+#### Upgrading from a version without the catch-up
 
-Earlier versions announced a message at most once and never announced mail
-that arrived while the listener was away. The first start after the upgrade
-announces no old mail: a folder without a mark starts from its newest
-message. From the next reconnect or restart on, the catch-up runs, so before
-that:
-
-- make a target that must not act twice (one that sends a reply, say) dedupe
-  on the key above; or
-- set `limits.max_catch_up_messages: 0`, which keeps the earlier behaviour: a
-  message is announced at most once, and mail that arrived while the listener
-  was away is not. Set it after the upgrade, since earlier versions refuse a
-  field they do not know; it applies from the next connect, without a restart
-  of the worker.
+Delivery stays as it was until you turn catch-up on: a message is announced
+at most once, and mail that arrived while the listener was away is not. Set
+`limits.max_catch_up_messages` after the upgrade, since earlier versions
+refuse a field they do not know; it applies from the next connect, without a
+restart of the worker. The first start after the upgrade announces no old
+mail either way: a folder without a mark starts from its newest message.
 
 Where agents may call `fp::pipe`, upgrade `fp` too, before this worker: an
 older one does not refuse `email::state::*`, which holds the marks, as a step.

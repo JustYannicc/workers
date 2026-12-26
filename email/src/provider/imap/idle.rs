@@ -8,7 +8,8 @@
 //!
 //! Each start (first connect, reconnect, restart) resumes from the mark
 //! [`super::resume`] stored for the folder, so mail that landed while the
-//! listener was away is announced before it idles. Before every IDLE the
+//! listener was away is announced before it idles, up to
+//! `limits.max_catch_up_messages` (none by default). Before every IDLE the
 //! listener also looks above its mark once more: a server reports mail that
 //! lands while the listener is busy fetching outside IDLE, where the next
 //! wait does not see it. (A push that lands between that last search and the
@@ -326,8 +327,8 @@ where
     }
 }
 
-/// Announces `uids` in order, moving and saving the mark after each call: a
-/// crash in between announces that message again on restart.
+/// Announces `uids` in order, moving and saving the mark after each call:
+/// with catch-up on, a crash in between announces that message again on restart.
 async fn announce<T>(
     session: &mut async_imap::Session<T>,
     feed: &Feed,
@@ -380,7 +381,7 @@ where
                     uid,
                     "imap IDLE: new message; dispatching email::on-new-mail"
                 );
-                // Not at info: a catch-up may find a hundred, observed or not.
+                // Not at info: a catch-up may find many, observed or not.
                 tracing::debug!(
                     account = %account,
                     folder = %folder,

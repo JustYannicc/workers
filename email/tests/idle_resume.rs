@@ -735,6 +735,28 @@ async fn with_catch_up_off_a_restart_announces_nothing_again() {
 }
 
 #[tokio::test]
+async fn with_catch_up_off_a_live_message_lost_with_the_connection_is_passed_over() {
+    let marks = Arc::new(Marks::new(mark(VALIDITY, 41)));
+    let folder = Folder {
+        close_on_fetch: Some(42),
+        ..Folder::new(vec![40, 41])
+    };
+    let mut lost = Run::start_with(folder, marks.clone(), 0).await;
+    lost.arrive.send(Some(42)).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(60), &mut lost.listener)
+        .await
+        .expect("the listener ends")
+        .unwrap();
+    assert!(ended.is_err(), "the fetch ends the session");
+
+    let mut next = Run::start_with(Folder::new(vec![40, 41, 42]), marks, 0).await;
+    assert_eq!(next.announced(), Vec::<u32>::new());
+    assert_eq!(next.saved(), vec![42], "passed over");
+    next.arrive(43).await;
+    assert_eq!(next.announced(), vec![43]);
+}
+
+#[tokio::test]
 async fn a_connection_gone_mid_catch_up_ends_the_listener_to_reconnect() {
     let folder = Folder {
         close_on_fetch: Some(42),

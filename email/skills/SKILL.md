@@ -156,23 +156,25 @@ Event payload per inbound message:
 ```
 
 The call is event-driven off the IMAP server's `EXISTS` push —
-within milliseconds of a new message landing in the watched folder; mail
-that landed while the listener was away is announced when it reconnects.
+within milliseconds of a new message landing in the watched folder. Mail
+that landed while the listener was away is announced when it reconnects only
+if `limits.max_catch_up_messages` is above `0`, its default.
 
 ### Delivery semantics
 
 The function's own description says what is announced and the key to dedupe
 on. For a target that means:
 
-- The same message can come twice: check the key before doing anything that
-  must not happen twice, such as sending a reply.
+- With `limits.max_catch_up_messages` above `0` the same message can come
+  twice: check the key before doing anything that must not happen twice, such
+  as sending a reply.
 - An event is NOT redelivered when the target panics, times out or returns
   an error (the engine logs it). If you cannot lose it, write it to a
   durable store before doing meaningful work.
 - Some mail is never announced, for example what arrives while nothing
-  observes, or what goes past `limits.max_catch_up_messages` after an
-  outage. To fill such gaps, page `email::list` from a persisted `since_uid`
-  cursor.
+  observes, or what goes past `limits.max_catch_up_messages` after an outage
+  (all of it by default). To fill such gaps, page `email::list` from a
+  persisted `since_uid` cursor.
 
 ## Errors
 

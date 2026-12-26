@@ -2,12 +2,13 @@
 //! highest UID announced per folder of an account's mailbox (a [`Place`]) is
 //! kept together with the folder's `UIDVALIDITY` in this worker's private
 //! namespace of the `state` worker ([`super::state_marks`]), so mail that
-//! landed while the listener was away is announced once it is back instead
-//! of being skipped.
+//! landed while the listener was away can be announced once it is back
+//! (`limits.max_catch_up_messages`, off by default) instead of being skipped.
 //!
 //! Up to the hand-off to the SDK, the worker calls `email::on-new-mail` at
 //! least once per message it announces: the mark is saved after each call,
-//! so a crash between the call and the save announces that message again.
+//! so with catch-up on, a crash between the call and the save announces that
+//! message again.
 //! Some messages are passed over (the cap, a changed `UIDVALIDITY`, a failed
 //! call, an unreadable store); the README says when.
 

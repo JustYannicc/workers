@@ -192,7 +192,7 @@ pub async fn run_until_shutdown(
 
         // Hand the session to the IDLE loop; returns only when the connection
         // dies or shutdown fires. No timer-based polling inside. It logs in
-        // anew above on every pass, then catches up from the stored mark.
+        // anew above on every pass, then resumes from the stored mark.
         let feed = super::idle::Feed {
             dispatcher: dispatcher.clone(),
             marks: resume.marks.clone(),
