@@ -266,7 +266,7 @@ it('asks every chosen model with Enter, and stays where it is', async () => {
     { chatId: 'c-2', state: 'draft', reason: 'signed out', notices: [] },
   ]
   mocks.start.mockImplementation(async (_message, _chats, { onStart }) => {
-    starts.forEach((start, at) => onStart?.(start, at))
+    for (const [at, start] of starts.entries()) onStart?.(start, at)
     return starts
   })
   await act(async () => mocks.composer?.onSubmit?.(go))
