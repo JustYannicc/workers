@@ -589,7 +589,7 @@ async fn handle_with_delivery_lock(
         None => Sender::Other,
     };
     let modes = match !profile && command_of(&req).is_none() {
-        true => Box::pin(crate::new_chats::fill(deps, &mut req, sender)).await?,
+        true => crate::new_chats::fill(deps, &mut req, sender).await?,
         false => Vec::new(),
     };
     let (route, stored) =
@@ -1048,10 +1048,7 @@ async fn start_with_delivery_lock(
         // Its default is one on iii, whoever sends.
         let sender = written_at.map_or(Sender::Other, |_| Sender::Person);
         let effort = profile.reasoning_effort.is_some();
-        Box::pin(crate::new_chats::fill_for_profile(
-            deps, &mut req, sender, effort,
-        ))
-        .await?;
+        crate::new_chats::fill_for_profile(deps, &mut req, sender, effort).await?;
     }
     // A send naming only a provider starts on that provider's declared
     // default model (router-checked against its live catalog). One router
@@ -3457,10 +3454,7 @@ pub(crate) async fn seed_new(
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     if let Some(told) = effort_told {
-        Box::pin(super::carried_effort::tell(
-            deps, session_id, &turn_id, &told,
-        ))
-        .await;
+        super::carried_effort::tell(deps, session_id, &turn_id, &told).await;
     }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.

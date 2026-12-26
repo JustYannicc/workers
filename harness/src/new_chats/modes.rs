@@ -3,6 +3,7 @@
 //! turn, so the harness sets it before the first one.
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -51,29 +52,31 @@ pub struct RefusedOption {
 
 /// Sets the default's modes for a chat, before its first turn. One that is
 /// refused stops nothing.
-pub(crate) async fn set_modes(
-    deps: &Deps,
-    namespace: &str,
-    session_id: &str,
-    model: Option<&str>,
+pub(crate) fn set_modes<'a>(
+    deps: &'a Deps,
+    namespace: &'a str,
+    session_id: &'a str,
+    model: Option<&'a str>,
     modes: Vec<ModelOptionPick>,
-) -> Vec<RefusedOption> {
-    let mut refused = Vec::new();
-    for ModelOptionPick { id, value } in modes {
-        let call = deps.iii.call(CallRequest {
-            function_id: format!("{namespace}{OPTIONS_SET_SUFFIX}"),
-            payload: json!({ "session_id": session_id, "id": id, "value": value, "model": model }),
-            action: None,
-            timeout_ms: Some(SET_TIMEOUT_MS),
-        });
-        let limit = Duration::from_millis(SET_TIMEOUT_MS + 500);
-        let message = match tokio::time::timeout(limit, call).await {
-            Ok(Ok(_)) => continue,
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => format!("it did not answer within {} s", SET_TIMEOUT_MS / 1000),
-        };
-        tracing::warn!(session_id, %id, %message, "a mode of the default model was not set");
-        refused.push(RefusedOption { id, value, message });
-    }
-    refused
+) -> BoxFuture<'a, Vec<RefusedOption>> {
+    Box::pin(async move {
+        let mut refused = Vec::new();
+        for ModelOptionPick { id, value } in modes {
+            let call = deps.iii.call(CallRequest {
+                function_id: format!("{namespace}{OPTIONS_SET_SUFFIX}"),
+                payload: json!({ "session_id": session_id, "id": id, "value": value, "model": model }),
+                action: None,
+                timeout_ms: Some(SET_TIMEOUT_MS),
+            });
+            let limit = Duration::from_millis(SET_TIMEOUT_MS + 500);
+            let message = match tokio::time::timeout(limit, call).await {
+                Ok(Ok(_)) => continue,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => format!("it did not answer within {} s", SET_TIMEOUT_MS / 1000),
+            };
+            tracing::warn!(session_id, %id, %message, "a mode of the default model was not set");
+            refused.push(RefusedOption { id, value, message });
+        }
+        refused
+    })
 }

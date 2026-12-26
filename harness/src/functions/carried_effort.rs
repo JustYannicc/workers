@@ -5,6 +5,7 @@
 //! default where nobody knows how high the level is, and the chat says so. The
 //! same effort sent again counts as carried, since clients repeat it with every
 //! message. Another one is not touched: a typo is still refused there.
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
@@ -132,18 +133,26 @@ pub(crate) async fn fit(
 }
 
 /// Tells the chat, once: the next turn has nothing to carry. Best effort, as
-/// the turn itself is right without it.
-pub(crate) async fn tell(deps: &Deps, session_id: &str, turn_id: &str, message: &str) {
-    let data = json!({ "reason": "model_options", "message": message, "tone": "warn" });
-    let entry_id = format!("e_{turn_id}_effort");
-    let origin = crate::turn_loop::origin(turn_id);
-    let session = deps.session().await;
-    let written = session
-        .append_custom(session_id, "notice", data, &entry_id, Some(&origin))
-        .await;
-    if let Err(error) = written {
-        tracing::warn!(session_id, %error, "could not say that the effort was dropped");
-    }
+/// the turn itself is right without it. A box made in its own frame, as in
+/// [`crate::new_chats`].
+pub(crate) fn tell<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    turn_id: &'a str,
+    message: &'a str,
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let data = json!({ "reason": "model_options", "message": message, "tone": "warn" });
+        let entry_id = format!("e_{turn_id}_effort");
+        let origin = crate::turn_loop::origin(turn_id);
+        let session = deps.session().await;
+        let written = session
+            .append_custom(session_id, "notice", data, &entry_id, Some(&origin))
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(session_id, %error, "could not say that the effort was dropped");
+        }
+    })
 }
 
 #[cfg(test)]

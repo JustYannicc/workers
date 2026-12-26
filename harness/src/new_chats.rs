@@ -9,6 +9,11 @@
 //!
 //! The shape is T3 Code's model selection: a harness, a model, and the picks
 //! from the model's `option_descriptors`.
+//!
+//! What a send calls here hands out a box made in its own frame. A send runs deep
+//! in a turn's stack, and a debug build makes room in the caller's frame for a
+//! future it only boxes, also when no default is set.
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -360,97 +365,104 @@ pub(crate) enum Sender {
 
 /// [`fill`] for a chat on an agent profile without a model. `effort`: the
 /// profile has one, which counts before the default's.
-pub(crate) async fn fill_for_profile(
-    deps: &Deps,
-    req: &mut SendRequest,
+pub(crate) fn fill_for_profile<'a>(
+    deps: &'a Deps,
+    req: &'a mut SendRequest,
     sender: Sender,
     effort: bool,
-) -> Result<(), HarnessError> {
-    let picks = |options: &SendOptions| options.model_options.is_some();
-    let named = req.options.as_ref().is_some_and(picks);
-    fill(deps, req, sender).await?;
-    if effort
-        && !named
-        && let Some(options) = &mut req.options
-        && let Some(mut picks) = options.model_options.take()
-    {
-        picks.retain(|pick| pick.id != EFFORT);
-        options.model_options = Some(picks).filter(|picks| !picks.is_empty());
-    }
-    Ok(())
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let picks = |options: &SendOptions| options.model_options.is_some();
+        let named = req.options.as_ref().is_some_and(picks);
+        fill(deps, req, sender).await?;
+        if effort
+            && !named
+            && let Some(options) = &mut req.options
+            && let Some(mut picks) = options.model_options.take()
+        {
+            picks.retain(|pick| pick.id != EFFORT);
+            options.model_options = Some(picks).filter(|picks| !picks.is_empty());
+        }
+        Ok(())
+    })
 }
 
 /// Fills in the model of a send that starts a chat and names neither a model
 /// nor a provider. Answers the default's modes, for [`modes::set_modes`] once the chat is there. An error only where the
 /// send has nothing else to run on.
-pub(crate) async fn fill(
-    deps: &Deps,
-    req: &mut SendRequest,
+pub(crate) fn fill<'a>(
+    deps: &'a Deps,
+    req: &'a mut SendRequest,
     sender: Sender,
-) -> Result<Vec<ModelOptionPick>, HarnessError> {
-    let existing = |options: &SendOptions| options.require_existing_session;
-    if req.model.is_some() || req.provider.is_some() || req.options.as_ref().is_some_and(existing) {
-        return Ok(Vec::new());
-    }
-    let (global, projects) = stored(deps).await;
-    if global.default.is_none() && !projects.iter().any(|p| own_default(p).is_some()) {
-        return Ok(Vec::new());
-    }
-    // A repeat gets the first one's answer, whatever the default is by now.
-    if let Some(key) = &req.idempotency_key {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        if crate::state::get_idem(&deps.iii, key, timeout)
-            .await?
-            .is_some()
+) -> BoxFuture<'a, Result<Vec<ModelOptionPick>, HarnessError>> {
+    Box::pin(async move {
+        let existing = |options: &SendOptions| options.require_existing_session;
+        if req.model.is_some()
+            || req.provider.is_some()
+            || req.options.as_ref().is_some_and(existing)
         {
             return Ok(Vec::new());
         }
-    }
-    let session: Option<StoredSession> = match &req.session_id {
-        Some(id) => deps.session().await.stored(id).await?,
-        None => None,
-    };
-    if let (Some(id), Some(session)) = (&req.session_id, &session)
-        && (has_a_past(session) || has_a_turn(deps, id).await?)
-    {
-        return Ok(Vec::new());
-    }
-    let sent = req.harness.clone().filter(|id| !id.is_empty());
-    let kept = session.as_ref().map(|session| {
-        let harness = session.harness.clone().filter(|id| !id.is_empty());
-        harness.unwrap_or_else(|| III.to_string())
-    });
-    let bound = sender == Sender::Other || needs_iii(req.options.as_ref());
-    let bound = bound.then(|| III.to_string());
-    let only = sent.or(kept).or(bound);
-    let metadata = session.map(|session| Value::Object(session.metadata));
-    let home = deps.cfg().await.resolved_default_filesystem_root();
-    let project = project_of_send(req, metadata.as_ref(), home.as_deref(), &projects);
-    let (answer, modes) = choose(deps, project, &global, only.as_deref()).await;
-    if let Some(mut selection) = answer.selection {
-        // Not known to be modes, they count like any other option.
-        let own = modes.is_none() && names_options(req.options.as_ref());
-        let mut modes = take_modes(
-            &mut selection,
-            modes.as_deref(),
-            &answer.person_only,
-            sender == Sender::Person,
-        );
-        if own {
-            modes.clear();
+        let (global, projects) = stored(deps).await;
+        if global.default.is_none() && !projects.iter().any(|p| own_default(p).is_some()) {
+            return Ok(Vec::new());
         }
-        write(req, selection);
-        return Ok(modes);
-    }
-    // Another harness starts on its own model.
-    if only.is_some_and(|only| only != III) {
-        return Ok(Vec::new());
-    }
-    let mut skipped = answer.skipped.iter();
-    match skipped.find(|skipped| skipped.why != Why::OtherHarness) {
-        Some(skipped) => Err(cannot_run(skipped)),
-        None => Ok(Vec::new()),
-    }
+        // A repeat gets the first one's answer, whatever the default is by now.
+        if let Some(key) = &req.idempotency_key {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            if crate::state::get_idem(&deps.iii, key, timeout)
+                .await?
+                .is_some()
+            {
+                return Ok(Vec::new());
+            }
+        }
+        let session: Option<StoredSession> = match &req.session_id {
+            Some(id) => deps.session().await.stored(id).await?,
+            None => None,
+        };
+        if let (Some(id), Some(session)) = (&req.session_id, &session)
+            && (has_a_past(session) || has_a_turn(deps, id).await?)
+        {
+            return Ok(Vec::new());
+        }
+        let sent = req.harness.clone().filter(|id| !id.is_empty());
+        let kept = session.as_ref().map(|session| {
+            let harness = session.harness.clone().filter(|id| !id.is_empty());
+            harness.unwrap_or_else(|| III.to_string())
+        });
+        let bound = sender == Sender::Other || needs_iii(req.options.as_ref());
+        let bound = bound.then(|| III.to_string());
+        let only = sent.or(kept).or(bound);
+        let metadata = session.map(|session| Value::Object(session.metadata));
+        let home = deps.cfg().await.resolved_default_filesystem_root();
+        let project = project_of_send(req, metadata.as_ref(), home.as_deref(), &projects);
+        let (answer, modes) = choose(deps, project, &global, only.as_deref()).await;
+        if let Some(mut selection) = answer.selection {
+            // Not known to be modes, they count like any other option.
+            let own = modes.is_none() && names_options(req.options.as_ref());
+            let mut modes = take_modes(
+                &mut selection,
+                modes.as_deref(),
+                &answer.person_only,
+                sender == Sender::Person,
+            );
+            if own {
+                modes.clear();
+            }
+            write(req, selection);
+            return Ok(modes);
+        }
+        // Another harness starts on its own model.
+        if only.is_some_and(|only| only != III) {
+            return Ok(Vec::new());
+        }
+        let mut skipped = answer.skipped.iter();
+        match skipped.find(|skipped| skipped.why != Why::OtherHarness) {
+            Some(skipped) => Err(cannot_run(skipped)),
+            None => Ok(Vec::new()),
+        }
+    })
 }
 
 #[cfg(test)]
