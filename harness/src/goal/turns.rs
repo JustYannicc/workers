@@ -285,6 +285,8 @@ async fn start_locked(
         // No person's: it must not count as their word after a stop.
         written_at: None,
         keyed: false,
+        // After a restart the goal itself is paused.
+        hold_on_restart: false,
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
