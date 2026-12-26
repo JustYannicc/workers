@@ -42,7 +42,7 @@ function change(id: string, patch: Partial<SessionMeta> | null) {
       description: '',
       status: 'done',
       metadata: {},
-      created_at: 1,
+      created_at: patch.updated_at ?? 1,
       updated_at: 1,
       message_count: 1,
       ...before,
@@ -76,7 +76,10 @@ const call = vi.fn(async (fn: string, input: Record<string, unknown>) => {
   if (fn !== 'session::list') return null
   const from = Number(input.cursor ?? 0)
   const all = [...sessions.values()]
-    .filter((meta) => meta.metadata?.archived_at === undefined)
+    .filter(({ metadata }) => {
+      const parent = sessions.get(String(metadata?.parent_session_id))
+      return !metadata?.archived_at && !parent?.metadata?.archived_at
+    })
     .sort((a, b) => b.updated_at - a.updated_at)
   await listWaits?.()
   return {
@@ -200,7 +203,7 @@ describe('back after a lost connection', () => {
     await act(async () => api.olderConversations.load())
     expect(titleOf('c5')).toBe('Old one')
     // Every page is read now: nothing would bring this one later.
-    await away(() => change('c0', { updated_at: 0 }))
+    await away(() => change('c0', { updated_at: 0, created_at: 300 }))
     expect(shown()).toContain('c0')
   })
 
@@ -247,6 +250,68 @@ describe('back after a lost connection', () => {
     )
     expect(shown()).toEqual(['c1', 'c2', 'c5', 'child'])
   })
+
+  it('brings an old chat unarchived meanwhile with its sub-agents', async () => {
+    await act(async () => root.unmount())
+    change('old', { updated_at: 50, metadata: { archived_at: 5 } })
+    change('its-agent', {
+      updated_at: 50,
+      metadata: { spawned_by: 'agent', parent_session_id: 'old' },
+    })
+    await open()
+    expect(shown()).toEqual(['c1', 'c2'])
+    // The write names the chat alone.
+    change('its-agent', { updated_at: 499 })
+    await away(() => change('old', { updated_at: 500, metadata: {} }))
+    expect(shown()).toEqual(expect.arrayContaining(['its-agent', 'old']))
+  })
+
+  it('reads an open chat whose own read went down with the connection', async () => {
+    call.mockImplementationOnce(() => new Promise(() => {}))
+    await act(async () => void api.watchConversation('c5'))
+    expect(shown()).not.toContain('c5')
+    await away()
+    expect(asked()).not.toContain('session::list')
+    expect(shown()).toContain('c5')
+  })
+
+  it.each(['deleted', 'archived'])(
+    'keeps a chat %s while the answer was on its way',
+    async (how) => {
+      let answer = () => {}
+      await act(async () => connection('disconnected'))
+      change('c2', { title: 'Renamed' })
+      const before = { ...sessions.get('c2') } as SessionMeta
+      const at = cursor()
+      call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve({
+                cursor: at,
+                reset: false,
+                sessions: [before],
+                deleted: [],
+              })
+          }),
+      )
+      await act(async () => connection('connected'))
+      const event = { session_id: 'c2', timestamp: 5_000 }
+      await act(async () => {
+        if (how === 'deleted') events.handlers?.onDeleted?.(event)
+        else
+          events.handlers?.onMetaUpdated?.({
+            ...event,
+            title: 'Renamed',
+            description: '',
+            metadata: { archived_at: 5 },
+          })
+      })
+      expect(shown()).toEqual(['c1'])
+      await act(async () => answer())
+      expect(shown()).toEqual(['c1'])
+    },
+  )
 
   it('reads everything anew when the engine cannot tell, once', async () => {
     await away(() => {

@@ -41,8 +41,9 @@ const NONE: State = {
  * asks for another page when one brought it nothing to show. `readOne` does
  * the same for a single chat.
  *
- * `restart` follows a read of the list's top (the first load, a reconnect, an
- * unarchive). What was asked for before it no longer counts, unless the read
+ * `restart` follows a read of the list's top (the first load, a reconnect
+ * that can't tell what changed, an unarchive). What was asked for before it no
+ * longer counts, unless the read
  * was overtaken by a later one and the list is still the same.
  */
 export function useOlderConversations(

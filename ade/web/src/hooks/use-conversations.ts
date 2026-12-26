@@ -1051,6 +1051,27 @@ export function changedRowsToTake(
   return { take: [...take.values()], read: [...read] }
 }
 
+/** Whether `rows` name a chat that is older than the list and was not in it:
+ * unarchived meanwhile, or written again after a long time. Its sub-agents and
+ * side chats did not change themselves, so only the list brings them. */
+export function bringsBackATree(
+  rows: readonly SessionMeta[],
+  known: ReadonlySet<string>,
+  newest: number,
+): boolean {
+  return rows.some(
+    (meta) =>
+      !known.has(meta.session_id) &&
+      parentSessionIdOf(meta.metadata) === undefined &&
+      !isArchivedMetadata(meta.metadata) &&
+      meta.created_at <= newest,
+  )
+}
+
+/** The newest time the engine gave any of these chats. */
+const newestUpdate = (held: readonly Conversation[]) =>
+  held.reduce((newest, { updatedAt }) => Math.max(newest, updatedAt), 0)
+
 /** The next `limit` candidates after `after` (the last id read by the
  * previous pass), wrapping around: successive reconnects and refreshes go
  * through every candidate, `limit` reads at a time. */
@@ -2807,9 +2828,11 @@ export function useConversations(
         meta?: SessionMeta
         /** Reads a session above it; `getSession` unless given. */
         readParent?: typeof getSession
+        /** When `meta` was asked for: archive news since then counts more. */
+        began?: number
         /** It was taken in, with the tree of one that was unarchived, or is
-         *  gone. Not called when a read failed or when newer news of the
-         *  session came first. */
+         *  gone. Not called when a read failed, or when the session was
+         *  created, deleted or looked up again first. */
         onSettled?: () => void
       } = {},
     ) => {
@@ -2821,11 +2844,10 @@ export function useConversations(
 
       const run = (attempt: number) => {
         sessionMetaLookupTimersRef.current.delete(sessionId)
-        const began = archiveReadBegins(archiveRef.current)
-        const read =
-          options.meta && attempt === 0
-            ? Promise.resolve(options.meta)
-            : getSession(sessionId)
+        const given = attempt === 0 ? options.meta : undefined
+        const began =
+          (given && options.began) ?? archiveReadBegins(archiveRef.current)
+        const read = given ? Promise.resolve(given) : getSession(sessionId)
         void read
           .then(async (meta) => {
             if (
@@ -3139,6 +3161,7 @@ export function useConversations(
           let cursor: string | null = null
           let listed = true
           try {
+            const asked = archiveReadBegins(archiveRef.current)
             const away =
               since === null
                 ? null
@@ -3149,7 +3172,29 @@ export function useConversations(
             ) {
               return
             }
-            if (away) {
+            const held = conversationsRef.current.filter(
+              (conversation) => !conversation.draft,
+            )
+            const archive = archiveRef.current
+            const known = new Set([
+              ...exactIds,
+              ...archive.roots,
+              ...held.map((conversation) => conversation.id),
+            ])
+            const rows = changedRowsToTake(
+              // One deleted since the question was on its way stays deleted.
+              (away?.sessions ?? []).filter(
+                (meta) =>
+                  !missingSessionLookupGenerationRef.current.has(
+                    meta.session_id,
+                  ),
+              ),
+              { known, listed: onListedPages },
+            )
+            if (
+              away &&
+              !bringsBackATree(rows.take, known, newestUpdate(held))
+            ) {
               setConversationsLoading(false)
               const changed = new Set(away.deleted)
               for (const meta of away.sessions) changed.add(meta.session_id)
@@ -3157,18 +3202,15 @@ export function useConversations(
                 exactIds.filter((id) => read.has(id) && changed.has(id)),
               )
               readUnreadConversations()
-              const archive = archiveRef.current
-              const known = new Set([
-                ...exactIds,
-                ...archive.roots,
-                ...conversationsRef.current
-                  .filter((conversation) => !conversation.draft)
-                  .map((conversation) => conversation.id),
-              ])
-              const { take, read: missing } = changedRowsToTake(away.sessions, {
-                known,
-                listed: onListedPages,
-              })
+              // Its own read went down with the connection, and an unchanged
+              // chat is not in the answer.
+              for (const id of watchCountsRef.current.keys())
+                if (
+                  !changed.has(id) &&
+                  !held.some((conversation) => conversation.id === id)
+                )
+                  lookupSessionMeta(id, { requireWatched: true, retries: 2 })
+              const { take, read: missing } = rows
               const alone = [
                 ...missing,
                 ...away.deleted.filter((id) => known.has(id)),
@@ -3192,6 +3234,7 @@ export function useConversations(
               for (const meta of take)
                 lookupSessionMeta(meta.session_id, {
                   meta,
+                  began: asked,
                   readParent,
                   onSettled,
                 })

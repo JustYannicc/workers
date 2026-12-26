@@ -97,7 +97,8 @@ export function setSessionListHasMoreForTests(next: boolean): void {
  * which a session-manager that predates `session::archive` ignores (it has no
  * archived conversations to hide). A row the page leaves out may be archived,
  * deleted or just past its end, and an archived root is never on it, so after
- * a reconnect `useConversations` reads what it left out, 50 a time and a
+ * a reconnect that read the list again `useConversations` reads what it left
+ * out, 50 a time and a
  * different 50 each time, rather than dropping or keeping it unread.
  *
  * `onChangesCursor` hears the cursor to ask `sessionChanges` with later, or
