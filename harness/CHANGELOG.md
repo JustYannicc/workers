@@ -50,6 +50,10 @@
 
 ### Fixed
 
+- **A question card of a later harness can be closed.** After going back to an earlier
+  harness, a card with a field that one doesn't know stayed open whatever the person
+  chose, and deleting its chat never finished. The harness now compares what it can
+  read of the card. Fields it doesn't know are lost with the next change to the card.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
