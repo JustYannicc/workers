@@ -34,7 +34,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
-| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }] }` |
+| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 
 `scope` says where a text belongs, as a list from general to specific, such as `["project:prj_1", "repo:owner/name"]`. The names are up to the callers. See [Configuration](#configuration) for what it changes.
@@ -74,7 +74,7 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 
 This worker lists the functions at most every 15 seconds, and sooner when a draft needs a kind it doesn't know yet, so nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced.
 
-While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` if it has saved settings. A draft of it then needs `instructions`; its settings still count.
+While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` if it has saved settings. A draft of it then needs `instructions`; its settings still count. When the engine doesn't answer, `complete` is `false`: the list is the last one it gave, and a draft of a kind that isn't in it fails with `writing/no_model`, also with `instructions`.
 
 ### Errors
 
@@ -135,6 +135,18 @@ scopes:
 ## Privacy
 
 The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
+
+## Tests
+
+`tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
+
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+
+```bash
+III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
+```
+
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
 
 ## License
 
