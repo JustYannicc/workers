@@ -104,12 +104,14 @@ export function withOwn(
   return choices.map((choice) => (same(choice, own) ? own : choice))
 }
 
+const harnessOf = ({ harness }: Conversation) => harness
+
 /** Why no worktrees can be made for the folder the person sees. */
 function noWorktrees(chat: Conversation): string | null {
   if (chat.noProject)
-    return 'this chat belongs to no project, so there is no git repository for them'
+    return 'several models each need a git worktree, and this chat has no project. Pick a project first'
   if (chat.keepFolder)
-    return 'this chat keeps the folder it was opened in. Pick the project’s own folder first'
+    return 'several models each need a new git worktree, but this chat is set to stay in its folder. Pick the project itself first'
   return null
 }
 
@@ -138,13 +140,19 @@ export async function askSeveral(
   holdMessage(keeper, message.text, message.attachments)
   noticeBackgroundStart({ ...notice, several: { of } })
   try {
+    // The composer empties the draft right after its send.
+    await Promise.resolve()
     const why = noWorktrees(chat)
     if (why) throw new Error(why)
     const chats = chatsFor(chat, choices, takesProfiles)
-    await copyAgentOptions(
-      chat,
-      chats.filter(
-        (one) => one.harness === chat.harness && deps.keepsOptions(one),
+    // An agent the person set up here before moving on to another counts too.
+    const agents = new Set(chats.filter(deps.keepsOptions).map(harnessOf))
+    await Promise.all(
+      [...agents].map((harness) =>
+        copyAgentOptions(
+          { ...chat, harness },
+          chats.filter((one) => harnessOf(one) === harness),
+        ),
       ),
     )
     const starts = await startInBackground(message, chats, {

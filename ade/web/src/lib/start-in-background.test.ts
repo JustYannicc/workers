@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   addAlwaysAllow: vi.fn(async () => ({})),
   activateWorkingDir: vi.fn(),
   onConnection: vi.fn(),
+  copyAgentOptions: vi.fn(async () => {}),
+}))
+vi.mock('@/lib/copy-agent-options', () => ({
+  copyAgentOptions: mocks.copyAgentOptions,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -807,6 +811,23 @@ describe('one question to several models', () => {
         expect.objectContaining({ several: { of: 2, started: 2 } }),
       ]),
     )
+  })
+
+  it('takes along what was set for every agent among them, before anything starts', async () => {
+    deps.keepsOptions = ({ harness }) => harness !== 'iii'
+    const from = chat({ harness: 'iii' })
+    await ask(from)
+    expect(mocks.copyAgentOptions.mock.calls).toEqual([
+      [
+        expect.objectContaining({ id: from.id, harness: 'acp-made' }),
+        [expect.objectContaining({ id: list[1].id, model: 'b::two' })],
+      ],
+    ])
+    vi.clearAllMocks()
+    mocks.copyAgentOptions.mockRejectedValueOnce(new Error('no answer'))
+    await ask(chat({ harness: 'iii' }))
+    expect(mocks.startChatsTogether).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('a reload finds the message while the worktrees are being made', async () => {
