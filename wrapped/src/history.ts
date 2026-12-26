@@ -5,6 +5,8 @@
  */
 
 import { familyOf, publicName } from './models.ts'
+import { LONGEST_WORKING_RUN_HOURS } from './report/agents.ts'
+import { HOUR_MS } from './report/days.ts'
 import type { Family, History, HistoryModel, Prompt } from './report/types.ts'
 
 /** What `session::list` tells of a chat, as far as this worker reads it. */
@@ -52,13 +54,22 @@ const parentOf = ({ metadata, forked_from }: Session): string | null => {
   return typeof parent === 'string' && parent !== '' ? parent : null
 }
 
-/**
- * Whether an entry was in another chat or tool first. A fork copies the messages
- * before it, and an import brings those of another tool. Both keep their times
- * and get new ids, so an entry named after a key is never one.
- */
-const isCopy = ({ forked_from, metadata, created_at }: Session, entryId: string, at: number): boolean =>
-  Boolean(forked_from || metadata?.imported_at) && at < created_at && !entryId.startsWith('e_idem_')
+/** An id the session manager made up, as it does for every message it copies into a fork. */
+const isMadeUp = (entryId: string) => /^e_[0-9a-f]{32}$/.test(entryId)
+
+/** Where a fork's own messages begin, behind the ones copied into it. No clock is asked: one may run ahead. */
+function ownFrom({ forked_from, created_at }: Session, entries: readonly Entry[]): number {
+  if (!forked_from) return 0
+  const named = entries.findIndex(({ entry_id }) => !isMadeUp(entry_id))
+  if (named < 0) return entries.length
+  // A message sent without a key has a made-up id too. Its answer is the first one with a name.
+  const before = entries[named - 1]?.message
+  return before && before.role !== 'assistant' && before.timestamp >= created_at ? named - 1 : named
+}
+
+/** Whether an entry comes from another tool. An import keeps its times, and never names one after a key. */
+const isImported = ({ metadata, created_at }: Session, entryId: string, at: number): boolean =>
+  Boolean(metadata?.imported_at) && at < created_at && !entryId.startsWith('e_idem_')
 
 /** Chats of people, touched in the year: no test runs and no automations. */
 export const isOfYear = (session: Session, from: number, until: number) =>
@@ -100,15 +111,24 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
     const answers: { at: number; family: Family; model: number | undefined }[] = []
     let turn: { startedAt: number; endedAt: number } | null = null
     const closeTurn = () => {
-      if (turn && turn.endedAt > turn.startedAt) history.turns.push([t, turn.startedAt, turn.endedAt])
+      if (turn) {
+        const startedAt = Math.max(turn.startedAt, from)
+        const endedAt = Math.min(turn.endedAt, until)
+        const isCut = startedAt !== turn.startedAt || endedAt !== turn.endedAt
+        // A long one may have waited for the person. Cut at New Year it would look like a short one.
+        const isTooLong = turn.endedAt - turn.startedAt > LONGEST_WORKING_RUN_HOURS * HOUR_MS
+        if (endedAt > startedAt && !(isCut && isTooLong)) history.turns.push([t, startedAt, endedAt])
+      }
       turn = null
     }
     /** Waiting for an answer that says which model they went to. */
     let waiting: Prompt[] = []
-    for (const { entry_id, message } of entries) {
+    for (const { entry_id, message } of entries.slice(ownFrom(session, entries))) {
       if (!message) continue
       const at = message.timestamp
-      if (at < from || at >= until || isCopy(session, entry_id, at)) continue
+      if (isImported(session, entry_id, at)) continue
+      // What happened around the year only says when its work began and ended, and with which model.
+      const isInYear = at >= from && at < until
       // An agent that wakes itself, or a worker that wakes it, leaves a custom message.
       if (message.role === 'user' || message.role === 'custom') {
         closeTurn()
@@ -117,7 +137,7 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
         const last = answers.at(-1)
         const startedAt = Math.max(at, last?.at ?? 0)
         turn = { startedAt, endedAt: startedAt }
-        if (message.role === 'user' && !isSubagent && isTyped(entry_id)) {
+        if (isInYear && message.role === 'user' && !isSubagent && isTyped(entry_id)) {
           // Until its answer says which model it went to, that is the chat's last one.
           const prompt: Prompt = { t, at, family: last?.family ?? 'other', m: last?.model }
           history.prompts.push(prompt)
@@ -135,13 +155,16 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
       }
       waiting = []
       answers.push({ at, family, model: m })
+      if (!isInYear) continue
       const usd = message.usage?.cost_usd
       if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0)
         history.spend.push({ at, family, usd, ...(m === undefined ? {} : { m }) })
     }
     closeTurn()
     used.set(session.session_id, answers)
-    if (isSubagent && !isSideChat && answers.length > 0) started.push({ session, to: answers[0]?.model })
+    const isHandedOver = session.created_at >= from && session.created_at < until
+    if (isSubagent && !isSideChat && isHandedOver && answers.length > 0)
+      started.push({ session, to: answers[0]?.model })
   }
 
   for (const { session, to } of started) {

@@ -1,6 +1,6 @@
 // After T3 Code's `wrappedReport.ts`: see NOTICE.
 import { busiestBreak, busiestMoment, busiestWorkday, workingRuns } from './agents.ts'
-import { addDays, daysBetween, splitPeriods, type Turn, type Typed } from './days.ts'
+import { addDays, daysBetween, MINUTE_MS, splitPeriods, type Turn, type Typed } from './days.ts'
 import { familyShares, handoffs, hoursOfDay, mainModel, trend } from './prompts.ts'
 import { spendReport } from './spend.ts'
 import { titleOf } from './title.ts'
@@ -8,7 +8,6 @@ import { type History, MIN_PROMPTS, type Report, type Unit } from './types.ts'
 
 /** With fewer prompts than this, the longest chat is an ordinary one. */
 const LONG_THREAD_PROMPTS = 40
-const QUARTER_HOUR_MS = 900_000
 
 /** The day and hour on the person's clock. */
 function localClock(timeZone: string, firstDay: string) {
@@ -20,11 +19,9 @@ function localClock(timeZone: string, firstDay: string) {
     hour: '2-digit',
     hourCycle: 'h23',
   })
-  // Every time zone is a multiple of 15 minutes off, so what lies in the same
-  // quarter of an hour shares its day and hour.
   const known = new Map<number, { readonly day: string; readonly hour: number }>()
   return (at: number) => {
-    const bucket = Math.floor(at / QUARTER_HOUR_MS)
+    const bucket = Math.floor(at / MINUTE_MS)
     const hit = known.get(bucket)
     if (hit !== undefined) return hit
     const part = Object.fromEntries(parts.formatToParts(at).map(({ type, value }) => [type, value]))

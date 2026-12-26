@@ -36,21 +36,24 @@ const bare = ({ entry_id, message }: Entry): Entry => ({
   },
 })
 
+/** Going to another branch of a chat leaves its `updated_at` alone, so after this long a chat is read again anyway. */
+const FRESH_MS = 10 * 60_000
+
 /**
  * Reads the chats of a year. A chat that did not change since the last time is
  * not read again.
  */
-export function createChatReader(call: Call) {
-  const known = new Map<string, { updatedAt: number; entries: readonly Entry[] }>()
+export function createChatReader(call: Call, now: () => number) {
+  const known = new Map<string, { updatedAt: number; readAt: number; entries: readonly Entry[] }>()
 
   const entriesOf = async ({ session_id, updated_at }: Session) => {
     const hit = known.get(session_id)
-    if (hit?.updatedAt === updated_at) return hit.entries
+    if (hit?.updatedAt === updated_at && now() - hit.readAt < FRESH_MS) return hit.entries
     const entries: Entry[] = []
     const payload = { session_id, roles: ['user', 'assistant', 'custom'], content: 'usage' }
     for await (const page of pages<Page & { messages: Entry[] }>(call, 'session::messages', payload))
       for (const entry of page.messages) entries.push(bare(entry))
-    known.set(session_id, { updatedAt: updated_at, entries })
+    known.set(session_id, { updatedAt: updated_at, readAt: now(), entries })
     return entries
   }
 
@@ -71,20 +74,31 @@ export function createChatReader(call: Call) {
     for (const id of known.keys()) if (!sessions.has(id)) known.delete(id)
     const queue = Array.from(sessions.values()).sort((a, b) => a.created_at - b.created_at)
     const chats: (Chat | null)[] = queue.map(() => null)
+    const failures: unknown[] = []
     let next = 0
     const worker = async () => {
       for (let index = next++; index < queue.length; index = next++) {
         const session = queue[index]!
         try {
           chats[index] = { session, entries: await entriesOf(session) }
-        } catch {
+        } catch (error) {
           // One chat that cannot be read, such as one just deleted, does not cost the whole year.
+          failures.push(error)
         }
       }
     }
     await Promise.all(Array.from({ length: AT_ONCE }, worker))
     const found = chats.filter((chat) => chat !== null)
-    if (found.length === 0 && queue.length > 0) throw new Error('No chat of this year could be read.')
-    return { chats: found, unread: queue.length - found.length }
+    if (failures.length > 0) {
+      const [cause] = failures
+      // What an error quotes could be a piece of a message.
+      const why = (cause instanceof Error ? cause.message : String(cause)).replace(/"[^"]*"/g, '"…"')
+      if (found.length === 0)
+        throw new Error(
+          `No chat of this year could be read. Is session-manager running? session::messages said: ${why}`,
+        )
+      console.warn(`${failures.length} of ${queue.length} chats could not be read. The first one: ${why}`)
+    }
+    return { chats: found, unread: failures.length }
   }
 }

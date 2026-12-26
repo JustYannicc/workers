@@ -107,8 +107,8 @@ test('a model that is not public is counted without a name', () => {
 
 test('a copied or imported past is not counted twice', () => {
   const copied = [
-    { ...typed(T), entry_id: 'e_copy-1' },
-    { ...answered(T + HOUR - 1, 'gpt-6-astra', 5), entry_id: 'e_copy-2' },
+    { ...typed(T), entry_id: `e_${'1'.repeat(32)}` },
+    { ...answered(T + HOUR - 1, 'gpt-6-astra', 5), entry_id: `e_${'2'.repeat(32)}` },
   ]
   // The clock of the browser that sent this runs behind.
   const own = [typed(T + HOUR - MINUTE), answered(T + HOUR + 1, 'gpt-6-astra', 1)]
@@ -120,6 +120,22 @@ test('a copied or imported past is not counted twice', () => {
       [1],
     )
   }
+})
+
+test('a copy is one even when the clock of what wrote it ran ahead', () => {
+  const copied = { ...answered(T + 2 * HOUR, 'gpt-6-astra', 5), entry_id: `e_${'3'.repeat(32)}` }
+  const own = [typed(T + HOUR + MINUTE), answered(T + HOUR + 2 * MINUTE, 'gpt-6-astra', 1)]
+  const { spend, turns } = history(chat('b', [copied, ...own], { created_at: T + HOUR, forked_from: 'a' }))
+  assert.deepEqual([spend.map(({ usd }) => usd), turns.length], [[1], 1])
+})
+
+test('a fork that goes on with a message without a key still did that work', () => {
+  const copied = { ...answered(T), entry_id: `e_${'4'.repeat(32)}` }
+  const keyless = { ...sent(T + HOUR + MINUTE), entry_id: `e_${'5'.repeat(32)}` }
+  const { turns } = history(
+    chat('b', [copied, keyless, answered(T + HOUR + 9 * MINUTE)], { created_at: T + HOUR, forked_from: 'a' }),
+  )
+  assert.deepEqual(turns, [[0, T + HOUR + MINUTE, T + HOUR + 9 * MINUTE]])
 })
 
 test('a sub-agent’s chat that a person forked is the person’s own', () => {
@@ -139,6 +155,27 @@ test('what happened outside the year is not counted', () => {
   assert.equal(settled.length, 0)
 })
 
+test('work across New Year is cut there, and its prompt belongs to the year it was sent in', () => {
+  const { prompts, turns, spend } = history(
+    chat('a', [typed(FROM - 10 * MINUTE), answered(FROM + 10 * MINUTE, 'gpt-6-astra', 1)]),
+    chat('b', [typed(UNTIL - 10 * MINUTE), answered(UNTIL + 10 * MINUTE, 'gpt-6-astra', 2)]),
+    // Open for four hours, so it may have been waiting.
+    chat('c', [typed(FROM - 3 * HOUR), answered(FROM + HOUR)]),
+  )
+  assert.deepEqual(turns, [
+    [0, FROM, FROM + 10 * MINUTE],
+    [1, UNTIL - 10 * MINUTE, UNTIL],
+  ])
+  assert.deepEqual(
+    prompts.map(({ at, family }) => [at, family]),
+    [[UNTIL - 10 * MINUTE, 'gpt']],
+  )
+  assert.deepEqual(
+    spend.map(({ usd }) => usd),
+    [1],
+  )
+})
+
 test('a sub-agent is a task from the model that started it', () => {
   const { tasks, models, prompts } = history(
     chat('child', [sent(T + 5 * MINUTE), answered(T + 9 * MINUTE, 'gpt-6-luna')], {
@@ -151,6 +188,13 @@ test('a sub-agent is a task from the model that started it', () => {
     tasks.map(({ from, to }) => [models[from!]?.name, models[to!]?.name]),
     [['Opus 5.6', 'GPT-6 Luna']],
   )
+})
+
+test('a task belongs to the year it was handed over in', () => {
+  const child = (id: string, start: number, end: number) =>
+    chat(id, [sent(start), answered(end)], { metadata: { parent_session_id: 'p' } })
+  assert.equal(history(child('before', FROM - MINUTE, FROM + MINUTE)).tasks.length, 0)
+  assert.equal(history(child('within', UNTIL - MINUTE, UNTIL + MINUTE)).tasks.length, 1)
 })
 
 test('automations and test runs are no part of a person’s year', () => {
