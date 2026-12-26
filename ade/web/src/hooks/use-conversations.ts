@@ -101,6 +101,7 @@ import {
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
 } from '@/lib/sessions/api'
+import { briefFunctions, isBriefOfAnother } from '@/lib/sessions/brief-rows'
 import {
   type DeleteSessionTreeOptions,
   deleteSessionTree,
@@ -2007,8 +2008,13 @@ export interface ConversationsApi {
    * collapsed) and swap them in place. Ids already in flight for the
    * conversation are not requested twice; the caller still waits on them.
    * Resolves `true` once every id landed, `false` when any read failed.
+   * `closed`: for rows that stay closed, a long result may come as its brief.
    */
-  loadActivityEntries: (id: string, entryIds: string[]) => Promise<boolean>
+  loadActivityEntries: (
+    id: string,
+    entryIds: string[],
+    opts?: { closed?: boolean },
+  ) => Promise<boolean>
   /**
    * Materialise a draft conversation in session-manager before the first
    * send (idempotent). `titleHint` seeds the session title from the prompt.
@@ -2142,7 +2148,22 @@ export function mergeHydratedTranscript(
       (l) => entryIdOfMessage(l.id) === l.id && !paged.has(l.id),
     )
     if (own) takenOver.add(own.id)
-    if (isCallSettled(m) && own?.output === undefined) return m
+    // The page has a brief of the output this window holds whole.
+    const { brief } = m
+    const whole =
+      brief &&
+      same.find(
+        (l) => l.output !== undefined && !isBriefOfAnother(brief, l.output),
+      )
+    if (whole)
+      return {
+        ...m,
+        input: m.input ?? whole.input,
+        output: whole.output,
+        unloaded: false,
+        brief: undefined,
+      }
+    if (isCallSettled(m) && (brief || own?.output === undefined)) return m
     if (own) return carryLiveCall(m, own)
     const held = same.find(
       (l) => belongsToEntry(l.id, entryId) && l.pendingApproval,
@@ -2448,6 +2469,7 @@ async function fetchHydrationPage(
     try {
       const tail = await fetchTranscriptTail(sessionId, {
         limit: TRANSCRIPT_TAIL_PAGE_LIMIT,
+        briefResults: briefFunctions(),
         timeoutMs: HYDRATION_READ_TIMEOUT_MS,
       })
       return {
@@ -4633,6 +4655,7 @@ export function useConversations(
       try {
         const page = await fetchTranscriptTail(id, {
           limit: TRANSCRIPT_OLDER_PAGE_LIMIT,
+          briefResults: briefFunctions(),
           beforeEntryId: before,
           ...(opts?.untilEntryId ? { untilEntryId: opts.untilEntryId } : {}),
         })
@@ -4692,14 +4715,16 @@ export function useConversations(
   )
 
   /** Entry ids a range read is fetching, per conversation, with the read's
-      outcome so an overlapping caller can wait on it instead of asking again. */
+      outcome so an overlapping caller can wait on it instead of asking again.
+      One that needs an entry whole does not wait on a read for closed rows. */
   const activityLoadsRef = useRef(
-    new Map<string, Map<string, Promise<boolean>>>(),
+    new Map<string, Map<string, { read: Promise<boolean>; closed: boolean }>>(),
   )
 
   const loadActivityEntries = useCallback(
-    async (id: string, entryIds: string[]) => {
+    async (id: string, entryIds: string[], opts?: { closed?: boolean }) => {
       if (!serverEnabled || entryIds.length === 0) return false
+      const closed = opts?.closed === true
       let inflight = activityLoadsRef.current.get(id)
       if (!inflight) {
         inflight = new Map()
@@ -4709,13 +4734,18 @@ export function useConversations(
       const outcomes: Promise<boolean>[] = []
       for (const entryId of new Set(entryIds)) {
         const running = inflight.get(entryId)
-        if (running) outcomes.push(running)
+        if (running && (closed || !running.closed)) outcomes.push(running.read)
         else wanted.push(entryId)
       }
       if (wanted.length > 0) {
-        const read = (async () => {
+        const load = { closed, read: Promise.resolve(false) }
+        load.read = (async () => {
           try {
-            const items = await fetchTranscriptRange(id, { entryIds: wanted })
+            const items = await fetchTranscriptRange(
+              id,
+              { entryIds: wanted },
+              closed ? { briefResults: briefFunctions() } : undefined,
+            )
             // Whole entries replace their placeholders by entry id; a result
             // pairs into its row by call id. Nothing here marks running: the
             // rows are history, and their transient state was settled on read.
@@ -4733,12 +4763,13 @@ export function useConversations(
             }
             return false
           } finally {
-            for (const entryId of wanted) inflight.delete(entryId)
+            for (const entryId of wanted)
+              if (inflight.get(entryId) === load) inflight.delete(entryId)
             if (inflight.size === 0) activityLoadsRef.current.delete(id)
           }
         })()
-        for (const entryId of wanted) inflight.set(entryId, read)
-        outcomes.push(read)
+        for (const entryId of wanted) inflight.set(entryId, load)
+        outcomes.push(load.read)
       }
       return (await Promise.all(outcomes)).every(Boolean)
     },

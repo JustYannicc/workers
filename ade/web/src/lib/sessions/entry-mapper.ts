@@ -55,6 +55,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { isBriefOfAnother } from './brief-rows'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -1323,6 +1324,7 @@ export type FcallPatch = Partial<
     | 'unresolvedTarget'
     | 'unloaded'
     | 'failed'
+    | 'brief'
     | 'resultEntryId'
   >
 >
@@ -1368,9 +1370,13 @@ export function carryLiveCall(
   existing: FunctionCallMessage,
 ): FunctionCallMessage {
   // A re-read page elides a call this window already holds whole (a
-  // reconnect re-hydrates the tail). Nothing on the page is newer than the
-  // row: keep it, under the page's segment id.
-  if (segment.unloaded && !existing.unloaded) {
+  // reconnect re-hydrates the tail), or whole but for its long result.
+  // Nothing on the page is newer than the row: keep it, under the page's
+  // segment id.
+  if (
+    segment.unloaded &&
+    (!existing.unloaded || existing.input !== undefined)
+  ) {
     return {
       ...existing,
       id: segment.id,
@@ -1400,6 +1406,7 @@ export function carryLiveCall(
     resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
     ...(stillUnloaded ? { unloaded: true } : {}),
     ...(existing.failed ? { failed: true } : {}),
+    ...(existing.brief ? { brief: existing.brief } : {}),
     // A re-read placeholder keeps the label its result already resolved
     // when the page itself only knows the wrapper name.
     ...(segment.unloaded && !isAgentCall(existing.functionId)
@@ -1436,6 +1443,7 @@ export function applyEntryUpsert(
     // reads can land the result first, and a row without its `input` is
     // still a placeholder (the output rides along until the call lands).
     const elided = item.elided === true
+    const { brief } = item
     const result = item.message
     // A hidden call's result has no row to fill and gets none of its own.
     if (isHiddenFunctionId(result.function_id)) {
@@ -1454,12 +1462,16 @@ export function applyEntryUpsert(
     const patch = elided
       ? (row: FunctionCallMessage): FcallPatch =>
           // A re-read page elides a result this window already holds: the
-          // output stays, and so does the settled label.
-          row.output !== undefined
+          // output stays, and so does the settled label. A brief tells when
+          // the result has changed since; the row then reads it again.
+          row.output !== undefined &&
+          !(brief && isBriefOfAnother(brief, row.output))
             ? settled
             : {
                 ...settled,
+                ...(row.output === undefined ? {} : { output: undefined }),
                 unloaded: true,
+                brief: brief ?? (result.is_error ? undefined : row.brief),
                 functionId: result.function_id,
                 unresolvedTarget: false,
                 ...(result.is_error ? { failed: true } : {}),
@@ -1471,6 +1483,7 @@ export function applyEntryUpsert(
                 ...settled,
                 output: functionResultOutput(result),
                 unloaded: false,
+                brief: undefined,
               }
     const { messages: patched, found } = applyFcallPatch(
       messages,
@@ -1485,7 +1498,11 @@ export function applyEntryUpsert(
       functionId: result.function_id,
       input: undefined,
       ...(elided
-        ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
+        ? {
+            unloaded: true,
+            ...(brief ? { brief } : {}),
+            ...(result.is_error ? { failed: true } : {}),
+          }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
       functionCallId: result.function_call_id,

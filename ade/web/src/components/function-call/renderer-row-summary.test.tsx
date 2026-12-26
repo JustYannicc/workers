@@ -110,6 +110,30 @@ describe('rowSummary', () => {
     expect(rowSummary).not.toHaveBeenCalled()
   })
 
+  it('a call whose long result is not here reads its words from the brief', () => {
+    const rowSummary = vi.fn(({ output }: FunctionCallMessage) => ({
+      title: 'make',
+      subtitle: `${(output as { details: { n: number } }).details.n} files`,
+    }))
+    const redactRaw = vi.fn((value: unknown) => value)
+    const content = [{ type: 'text' as const, text: 'one\n…\ntwo' }]
+    const closed = {
+      unloaded: true,
+      output: undefined,
+      resultEntryId: 'e2',
+      brief: { bytes: 9_000, content, details: { n: 3, rows: [1, null] } },
+    }
+    const own = collapsedHtml(closed)
+    expect(own).toContain('2 rows · 12ms')
+    expect(own).toContain('data-function-status="done"')
+    register({ rowSummary, redactRaw })
+    expect(collapsedHtml(closed)).toContain('title="3 files">3 files</span>')
+    expect(redactRaw).toHaveBeenCalledWith({
+      content,
+      details: closed.brief.details,
+    })
+  })
+
   it('a summary line is mono under a description', () => {
     register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 0' }) })
     const html = collapsedHtml({ description: 'Build it' })

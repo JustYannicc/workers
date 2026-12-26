@@ -147,6 +147,29 @@ describe('historical call details hydration', () => {
     expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
   })
 
+  it('asks for a group that opens without the long outputs, once', async () => {
+    const load = vi.fn()
+    const inBrief = {
+      ...placeholder,
+      id: 'e_brief:0',
+      functionCallId: 'brief-call',
+      resultEntryId: 'e_brief_result',
+      input: { path: 'a.ts' },
+      brief: { bytes: 9_000, content: [], details: { matches: [null, null] } },
+    }
+    await render([inBrief, placeholder], load)
+    // Its words are those of the whole output, and the row is no failure.
+    await click('.chat-tool-group__head')
+    expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'], {
+      closed: true,
+    })
+    expect(container.textContent).toContain('2 matches')
+    expect(container.querySelector(skeleton)).toBeNull()
+    // Opening the row asks for its whole output.
+    await click(title)
+    expect(load).toHaveBeenLastCalledWith(['e_brief', 'e_brief_result'])
+  })
+
   it('does not request a loaded call, then asks once if it is elided again', async () => {
     const load = vi.fn()
     await render([hydrated], load, true)

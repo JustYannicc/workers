@@ -257,6 +257,14 @@ rowSummary(message) {
   one of `{ session }`, `{ file, line? }` (opens in the IDE), `{ page, context? }`
   and `{ url }` (http or https). Where the target cannot be opened, the text
   stays plain.
+- `rowFromBrief: ['orders::list']` names the functions whose closed row says the
+  same without the whole output. The console then fetches a long result only
+  when its row is opened, and calls `rowSummary` with a brief of it: numbers and
+  short texts as they are, long texts cut to their first and last line, lists at
+  their full length but empty after the first 20 items. Prove it per function:
+  `rowSummary({ ...call, output: briefOf(output) })` equals
+  `rowSummary({ ...call, output })`, with `briefOf` from
+  `@iii-dev/console-ui/result-brief` and an output over 2 kB.
 - For calls on files, `namedFiles(paths)` gives the name with its link, or "3
   files". `failedEntries(results)` finds what failed in a batch that itself
   succeeded.

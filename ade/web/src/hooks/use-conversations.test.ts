@@ -1,3 +1,4 @@
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -1310,6 +1311,82 @@ describe('mergeHydratedTranscript', () => {
       opts,
     )
     expect(merged.map((m) => m.id)).toEqual(['e1:0', 'e2:0', 'e3:0'])
+  })
+
+  describe('a page with the brief of a result', () => {
+    const call: TranscriptItem = {
+      entry_id: 'e1',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'function_call',
+            id: 'fc_1',
+            function_id: 'coder::read-file',
+            arguments: { path: 'a.ts' },
+          },
+        ],
+        stop_reason: 'function_call',
+        model: 'm',
+        provider: 'p',
+        timestamp: 2,
+      },
+    }
+    const result = (lines: number): TranscriptItem => ({
+      entry_id: 'e2',
+      message: {
+        role: 'function_result',
+        function_call_id: 'fc_1',
+        function_id: 'coder::read-file',
+        content: [{ type: 'text', text: 'a line\n'.repeat(lines) }],
+        details: null,
+        is_error: false,
+        timestamp: 3,
+      },
+    })
+    const inBrief = (lines: number): TranscriptItem => {
+      const { message } = result(lines)
+      if (message?.role !== 'function_result') throw new Error('no result')
+      return {
+        entry_id: 'e2',
+        message: { ...message, content: [], details: null },
+        elided: true,
+        brief: briefOf(message) ?? undefined,
+      }
+    }
+    const merge = (lines: number, id?: string) =>
+      mergeHydratedTranscript(
+        toMessages([call, inBrief(lines)]),
+        toMessages([call, result(900)]).map((m) => (id ? { ...m, id } : m)),
+        [],
+        opts,
+      )
+
+    it('keeps the output of a row that was opened', () => {
+      expect(merge(900)).toEqual([
+        expect.objectContaining({
+          unloaded: false,
+          brief: undefined,
+          output: {
+            content: [{ type: 'text', text: 'a line\n'.repeat(900) }],
+            details: null,
+          },
+        }),
+      ])
+    })
+
+    it('takes over the row an approval made, with its output', () => {
+      expect(merge(900, 'local')).toEqual([
+        expect.objectContaining({ id: 'e1:0', unloaded: false }),
+      ])
+    })
+
+    it('drops it when the result has changed since', () => {
+      for (const rows of [merge(901), merge(901, 'local')]) {
+        expect(rows).toEqual([expect.objectContaining({ unloaded: true })])
+        expect(rows[0]).not.toHaveProperty('output')
+      }
+    })
   })
 
   // Regression: the row an approval made and the row of the page are the same

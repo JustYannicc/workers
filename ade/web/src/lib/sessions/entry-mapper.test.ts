@@ -1,3 +1,4 @@
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   Attachment,
@@ -2626,6 +2627,95 @@ describe('elided placeholders', () => {
     )
     expect(bare[0]).toMatchObject({ unloaded: true })
     expect((bare[0] as FunctionCallMessage).running).toBeUndefined()
+  })
+
+  describe('a long result that comes as its brief', () => {
+    const text = (n: number) => `first\n${'a line\n'.repeat(n)}last`
+    const call = assistantItem(
+      'e_a1',
+      [
+        {
+          type: 'function_call',
+          id: 'fc_1',
+          function_id: 'coder::read-file',
+          arguments: { path: 'a.ts' },
+        },
+      ],
+      'function_call',
+    )
+    const whole = (n: number) => resultItem('e_r1', 'fc_1', text(n))
+    const inBrief = (n: number): TranscriptItem => {
+      const { message } = whole(n)
+      if (message?.role !== 'function_result') throw new Error('no result')
+      const brief = briefOf(message)
+      if (!brief) throw new Error('no brief')
+      return { ...elidedResult('e_r1', 'fc_1', 'coder::read-file'), brief }
+    }
+    const output = (n: number) => ({
+      content: [{ type: 'text', text: text(n) }],
+      details: {},
+    })
+
+    it('settles the row, which has its arguments and the brief', () => {
+      const [row] = transcriptToMessages([call, inBrief(900)], 's-1', {
+        working: true,
+      })
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        running: false,
+        unloaded: true,
+        brief: { content: [{ type: 'text', text: 'first\n…\nlast' }] },
+      })
+      expect(row).not.toHaveProperty('output')
+    })
+
+    it('makes way for the whole one when the row is opened', () => {
+      const again = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900)]),
+        call,
+      )
+      expect(again[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      const [row] = applyEntryUpsert(again, whole(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+      expect(row).toHaveProperty('brief', undefined)
+    })
+
+    it('leaves a whole output this window holds', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+    })
+
+    it('says when the result has changed since: the old output goes', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(901))
+      expect(row).toMatchObject({ unloaded: true, input: { path: 'a.ts' } })
+      expect(row).toHaveProperty('output', undefined)
+    })
+
+    it('stays with its arguments when a later page leaves both out', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const page = [
+        elidedCall('e_a1', [{ id: 'fc_1', functionId: 'coder::read-file' }]),
+        elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+      ]
+      const [row] = page.reduce(
+        (rows, item) => applyEntryUpsert(rows, item),
+        held,
+      )
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        unloaded: true,
+        brief: { details: {} },
+      })
+    })
+
+    it('stands for a call whose own entry is lost, too', () => {
+      expect(transcriptToMessages([inBrief(900)])[0]).toMatchObject({
+        unloaded: true,
+        brief: { details: {} },
+      })
+    })
   })
 
   it('records the result entry on a whole row too', () => {

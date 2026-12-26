@@ -130,6 +130,9 @@ export type SessionMeta = {
  * a `function_result` keeps its pairing fields with `content: []`. It says
  * "fetch me later through `session::messages-range`", never "this message was
  * that small".
+ *
+ * With `brief`, only the result's content and details were left out, because
+ * the read asked for the briefs of that function's long results.
  */
 export type TranscriptItem = {
   entry_id: string
@@ -139,6 +142,19 @@ export type TranscriptItem = {
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
   elided?: boolean
+  brief?: ResultBrief
+}
+
+/**
+ * What a closed row needs of a long result that did not fail: the shape of
+ * the whole, texts cut to their first and last line, lists at their length
+ * with the first items, no pictures.
+ */
+export type ResultBrief = {
+  /** JSON bytes of the whole `content` and `details`. */
+  bytes: number
+  content: unknown[]
+  details: unknown
 }
 
 /** session-manager's event functions, observed with `input.session_id` filters. */

@@ -219,7 +219,8 @@ same face in the composer, the chat, the sidebar and the Directory. A fourth,
 `callState`, `actionTitle`, `namedFiles`, `failedEntries`, `commandFailure`. A
 fifth, `@iii-dev/console-ui/without-secrets`, takes the usual credentials out of
 a command: `withoutSecrets` and, for one with its arguments apart,
-`argsWithoutSecrets`.
+`argsWithoutSecrets`. For tests there is `@iii-dev/console-ui/result-brief`:
+`briefOf` cuts a long result as session-manager does for a `rowFromBrief` row.
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.

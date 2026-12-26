@@ -63,6 +63,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { briefOutput } from '@/lib/sessions/brief-rows'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
@@ -669,12 +670,24 @@ export function FunctionCallCard({
   // reading `message.*` — redaction is a display concern, not a semantic one.
   // Memoized because `redactRaw` deep-walks the payload and this runs for
   // every card of a claimed function id, collapsed ones included.
-  const { rawInput, rawOutput } = useMemo(() => {
-    const redact = rawRedactor(renderers, message.functionId)
-    return redact
-      ? { rawInput: redact(message.input), rawOutput: redact(message.output) }
-      : { rawInput: message.input, rawOutput: message.output }
-  }, [renderers, message.functionId, message.input, message.output])
+  // `rowOutput` is what the closed row reads: the result's brief while the
+  // result itself is still on the server.
+  const { rawInput, rawOutput, rowOutput } = useMemo(() => {
+    const redact =
+      rawRedactor(renderers, message.functionId) ?? ((value: unknown) => value)
+    const rawOutput = redact(message.output)
+    return {
+      rawInput: redact(message.input),
+      rawOutput,
+      rowOutput: message.brief ? redact(briefOutput(message.brief)) : rawOutput,
+    }
+  }, [
+    renderers,
+    message.functionId,
+    message.input,
+    message.output,
+    message.brief,
+  ])
   // The collapsed row's words from the claiming renderer, read from the same
   // redacted values as the args digest. A placeholder with no input yet keeps
   // the host's row; one that only lacks its result has its words already.
@@ -685,9 +698,12 @@ export function FunctionCallCard({
         : rowSummaryOf(renderers, {
             ...message,
             input: rawInput,
-            output: unloaded ? unreadOutput(message.failed) : rawOutput,
+            output:
+              unloaded && !message.brief
+                ? unreadOutput(message.failed)
+                : rowOutput,
           }),
-    [renderers, message, rawInput, rawOutput, unloaded],
+    [renderers, message, rawInput, rowOutput, unloaded],
   )
   // Raw in-flight arguments tail (`_streaming`, injected beside the harness's
   // incrementally reconstructed fields) — rendered as a live pane.
@@ -916,7 +932,7 @@ export function FunctionCallCard({
   const rowMeta = (
     <FunctionCallRowMeta
       durationMs={message.durationMs}
-      output={rawOutput}
+      output={rowOutput}
       status={status}
       waiting={waitingOnPerson}
     />

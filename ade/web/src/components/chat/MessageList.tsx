@@ -64,6 +64,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { briefOutput } from '@/lib/sessions/brief-rows'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -247,9 +248,13 @@ interface MessageListProps {
    * group can show them when expanded, a single card can show them when
    * opened, or a renderer that wants the call visible while collapsed can
    * draw it. May resolve to whether the read succeeded, so an open card can
-   * show a failure instead of a skeleton.
+   * show a failure instead of a skeleton. `closed`: for rows that stay closed,
+   * a long result may come as its brief.
    */
-  onLoadActivityEntries?: (entryIds: string[]) => Promise<boolean> | undefined
+  onLoadActivityEntries?: (
+    entryIds: string[],
+    opts?: { closed?: boolean },
+  ) => Promise<boolean> | undefined
   /**
    * Open the side panel's Observers section. Given, a run of observer events
    * shows as an eye and a count that opens it, not an inline group.
@@ -2219,7 +2224,10 @@ function FunctionCallGroup({
       // The same signs the row's own status reads.
       ((item.message.unloaded && item.message.failed) ||
         isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
+        rowSummaryOf(renderers, {
+          ...item.message,
+          output: item.message.output ?? briefOutput(item.message.brief),
+        })?.failed === true),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
@@ -2315,6 +2323,7 @@ function FunctionCallGroup({
   const requestEntries = (
     calls: readonly FunctionCallMessage[],
     retry = false,
+    closed = false,
   ) => {
     if (!onLoadActivityEntries) return
     const ids = unloadedEntryIds(calls).filter(
@@ -2322,7 +2331,9 @@ function FunctionCallGroup({
     )
     if (ids.length === 0) return
     for (const id of ids) requestedEntryIdsRef.current.add(id)
-    return onLoadActivityEntries(ids)
+    return closed
+      ? onLoadActivityEntries(ids, { closed })
+      : onLoadActivityEntries(ids)
   }
   // A placeholder the folded batch keeps in sight because its background
   // shell or monitor still runs: fetched once, so the row shows its title
@@ -2346,7 +2357,13 @@ function FunctionCallGroup({
     if (keptUnloaded.length > 0) void requestEntries(keptUnloaded)
   }, [keptUnloadedSignature])
   const toggleExpanded = () => {
-    if (!expanded) requestEntries(unloadedCalls, true)
+    // One with its arguments and a brief has all a closed row shows.
+    if (!expanded)
+      requestEntries(
+        unloadedCalls.filter((call) => !(call.brief && call.input)),
+        true,
+        true,
+      )
     expandedGroups.set(groupKey, !expanded)
     setExpanded(!expanded)
   }

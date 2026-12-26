@@ -415,6 +415,17 @@ export interface FunctionCallRenderer {
    * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.
    */
   rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
+  /**
+   * Functions whose closed row reads the same from a brief of the result:
+   * `rowSummary`, or the console's own words when there is none. The console
+   * then fetches a long output only when the row is opened, and `rowSummary`
+   * is called with an `output` that has its texts cut to their first and last
+   * line and its lists to their first items (null after them), at their full
+   * length. Exact ids, each covered by a test with `briefOf` from
+   * `@iii-dev/console-ui/result-brief`. Failed and running calls always come
+   * whole; so does what a `metadata.display` renderer claims.
+   */
+  rowFromBrief?: readonly string[]
 }
 
 /**

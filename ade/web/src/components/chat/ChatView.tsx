@@ -4124,7 +4124,8 @@ export function ChatView({
   const handleLoadActivityEntries = useMemo(
     () =>
       loadActivityEntries
-        ? (entryIds: string[]) => loadActivityEntries(conversation.id, entryIds)
+        ? (entryIds: string[], opts?: { closed?: boolean }) =>
+            loadActivityEntries(conversation.id, entryIds, opts)
         : undefined,
     [loadActivityEntries, conversation.id],
   )

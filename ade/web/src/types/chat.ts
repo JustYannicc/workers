@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { ResultBrief } from '@/lib/sessions/types'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -316,9 +317,11 @@ export interface FunctionCallMessage extends BaseMessage {
    * sits inside a collapsed activity run. The card draws a skeleton in
    * place of the panes; opening the card or expanding the group fetches the
    * whole entries and this flag goes away. `input` is `undefined` while it
-   * is set.
+   * is set, unless only the result is missing.
    */
   unloaded?: boolean
+  /** On an `unloaded` call: what its closed row can say of the result. */
+  brief?: ResultBrief
   /**
    * The call's result was an error: the one fact an elided result keeps
    * (`is_error`), so an unloaded row still knows it.

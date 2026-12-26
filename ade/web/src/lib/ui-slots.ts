@@ -372,6 +372,10 @@ export function registerExtMessageBlockRenderer(
   return messageBlockRenderersStore.add(entry)
 }
 
+export function getExtRenderers(): readonly RegisteredRenderer[] {
+  return renderersStore.get()
+}
+
 export function getExtPages(): readonly RegisteredPage[] {
   return pagesStore.get()
 }
