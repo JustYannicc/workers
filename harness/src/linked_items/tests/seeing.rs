@@ -48,7 +48,8 @@ fn told() -> Vec<LinkedItem> {
 }
 
 /// The chat `s` with [`told`], whose agent may call `allow`, and the gate's
-/// answer when there is a gate.
+/// answer when there is a gate. The readers are gone, and what they read is
+/// told like when they were there.
 async fn chat(allow: &[&str], gate: Option<Reply>) -> Fixture {
     let fixture = fixture(&[("s", json!({ LINKED_ITEMS_KEY: told() }))]).await;
     let mut replies = vec![("github::exec", Reply::Fails)];
@@ -152,6 +153,14 @@ async fn the_gate_is_asked_about_the_call_that_would_read_the_items() {
 }
 
 #[tokio::test]
+async fn items_that_only_have_a_name_are_told_without_asking_anybody() {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    let linked = as_agent(fixture.link("s", &[PR], LinkSource::Agent)).await;
+    assert_eq!(linked.items.len(), 1);
+    assert_eq!(fixture.readers.lock().unwrap().turns_read, 0);
+}
+
+#[tokio::test]
 async fn an_agent_reads_the_state_of_a_pull_request_only_where_it_could_itself() {
     let mentioned = |n: u64| PullRequestItem {
         repo: "acme/shop".into(),
@@ -175,4 +184,20 @@ async fn an_agent_reads_the_state_of_a_pull_request_only_where_it_could_itself()
         assert_eq!(found, readable, "{allow}");
         assert_eq!(readable_prs(&fixture.deps, &mut prs).await.len(), 2);
     }
+    // Nobody is asked when there is nothing to read, or nothing to read it with.
+    let fixture = chat(&["*"], verdict("allow")).await;
+    assert!(
+        as_agent(readable_prs(&fixture.deps, &mut []))
+            .await
+            .is_empty()
+    );
+    refreshing::register(&fixture, vec![(GATE, Reply::Fails)]).await;
+    let mut prs = [mentioned(1)];
+    assert!(
+        as_agent(readable_prs(&fixture.deps, &mut prs))
+            .await
+            .is_empty()
+    );
+    let readers = fixture.readers.lock().unwrap();
+    assert_eq!((readers.turns_read, readers.gate.len()), (0, 0));
 }
