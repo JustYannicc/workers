@@ -58,6 +58,7 @@ import {
   state,
   tree,
   type,
+  until,
 } from './chat-for-tests'
 
 setUpTestChat(mocks)
@@ -99,9 +100,7 @@ const attach = async (name = 'plan.txt') => {
   await act(async () => {
     input.dispatchEvent(new Event('change', { bubbles: true }))
   })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 60))
-  })
+  await until(() => expect(field().textContent).toContain(name))
 }
 
 it('goes with the words, stored once', async () => {
@@ -204,10 +203,7 @@ it('is offered only where the answer takes files; a dropped one joins the messag
       field().dispatchEvent(event)
     }
   })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 60))
-  })
-  expect(state.files).toMatchObject([{ name: 'plan.txt' }])
+  await until(() => expect(state.files).toMatchObject([{ name: 'plan.txt' }]))
   expect(field().textContent?.trim()).toBe('a fi')
   expect(appended.mock.calls.at(-1)?.[1].content).toContain('takes no files')
 })
@@ -251,10 +247,6 @@ describe('read from the disk only after its box has gone', () => {
     Object.defineProperty(input, 'files', { configurable: true, value: files })
     input.dispatchEvent(new Event('change', { bubbles: true }))
   }
-  const read = () =>
-    act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80))
-    })
 
   it('joins the files of its answer', async () => {
     await show()
@@ -265,7 +257,7 @@ describe('read from the disk only after its box has gone', () => {
       await pick('two.txt')
       button('Next question').click()
     })
-    await read()
+    await until(() => expect(calls('put')).toHaveLength(2))
     await click('Previous question')
     await settled()
     expect(field().textContent).toContain('one.txt')
@@ -282,8 +274,7 @@ describe('read from the disk only after its box has gone', () => {
       await pick('two.txt')
       button('Pear').click()
     })
-    await read()
-    expect(field().textContent).toContain('two.txt')
+    await until(() => expect(field().textContent).toContain('two.txt'))
     await attach('three.txt')
     await click('Submit answer')
     await settled()
@@ -303,9 +294,8 @@ describe('read from the disk only after its box has gone', () => {
       await pick('two.txt')
       button('Submit answer').click()
     })
-    await read()
+    await until(() => expect(state.files).toMatchObject([{ name: 'two.txt' }]))
     expect(sent()[0][0].attachments).toMatchObject([{ name: 'one.txt' }])
-    expect(state.files).toMatchObject([{ name: 'two.txt' }])
   })
 })
 
