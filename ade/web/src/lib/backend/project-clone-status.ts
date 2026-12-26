@@ -8,6 +8,9 @@
  * packages/client-runtime/src/contractLabels.ts at 5a09406d4c,
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+ *
+ * iii: read from the harness's own words, with two states and a stage T3 hasn't,
+ * and with what a repository is missing once it is there.
  */
 import { formatBytes } from '@/lib/attachments/shared'
 

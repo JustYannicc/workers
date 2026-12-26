@@ -117,13 +117,14 @@ export function ProjectCloneToastCoordinator({
       const { id, name } = project
       const phase = projectClonePhase(clone)
       const viewing = isViewingProjectClone(id)
-      const rendered = {
-        phase,
-        startedAt: clone.started_at,
-        renderedKey: '',
-      }
-      if (viewing) silenceProjectCloneToasts(id)
       const tracked = toasts.current.get(id)
+      // Without a revision nobody but the harness speaks of it: no new attempt.
+      const startedAt =
+        clone.revision > 0
+          ? clone.started_at
+          : (tracked?.startedAt ?? clone.started_at)
+      const rendered = { phase, startedAt, renderedKey: '' }
+      if (viewing) silenceProjectCloneToasts(id)
       if (
         viewing ||
         (phase === 'running' &&
@@ -141,7 +142,7 @@ export function ProjectCloneToastCoordinator({
             ? tildePath(clone.path)
             : projectCloneError(clone)
       const renderedKey = `${phase}:${name}:${description}`
-      const sameAttempt = tracked?.startedAt === clone.started_at
+      const sameAttempt = tracked?.startedAt === startedAt
       if (sameAttempt && tracked.renderedKey === renderedKey) return
       // One that was closed comes back only for a failure.
       if (

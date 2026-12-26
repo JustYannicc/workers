@@ -37,6 +37,7 @@ import {
   useChatProjects,
 } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { cloneQuietMs, resetProjectClonesForTests } from '@/lib/project-clones'
 import { ProjectCloneToastCoordinator } from './ProjectCloneToastCoordinator'
 
 const clone = (more: object = {}) => ({
@@ -117,6 +118,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   // The store outlives what shows it.
   seedChatProjectsForTests(null)
+  resetProjectClonesForTests()
   setChatCapabilitiesForTests({ projects: false })
   document.body.replaceChildren()
   vi.useRealTimers()
@@ -203,6 +205,13 @@ describe('a clone', () => {
     expect(said).toEqual(['Receiving objects · 10%'])
   })
 
+  it('begins another silence with another attempt, whatever its revision', async () => {
+    expect(cloneQuietMs(clone())).toBe(0)
+    await wait(30_000)
+    expect(cloneQuietMs(clone())).toBe(30_000)
+    expect(cloneQuietMs(clone({ started_at: 2 }))).toBe(0)
+  })
+
   it('that ended while the connection was away is done once it is back', async () => {
     await show(true)
     expect(banner().dataset.blocked).toBe('Cloning repository')
@@ -222,6 +231,39 @@ describe('a clone', () => {
     await tell({ clone: clone({ revision: 2, stage: 'finishing' }) })
     await wait(21_000)
     expect(banner().dataset.blocked).toBe('')
+  })
+
+  it('stays closed when nobody knows how far it is', async () => {
+    await show()
+    const [{ onClose }] = mocks.add.mock.lastCall ?? []
+    await act(async () => onClose())
+    // The harness's own word has another start than the worker's.
+    await tell({
+      clone: clone({ state: 'unknown', revision: 0, started_at: 9 }),
+    })
+    await tell({ clone: clone({ revision: 3, percent: 50 }) })
+    expect(mocks.add).toHaveBeenCalledTimes(1)
+    expect(mocks.update).not.toHaveBeenCalled()
+    // A failure is something new to say.
+    await tell({ clone: clone({ revision: 4, state: 'failed' }) })
+    expect(mocks.add.mock.lastCall?.[0]).toMatchObject({ type: 'error' })
+  })
+
+  it('can be removed while nobody knows how far it is', async () => {
+    await show(true)
+    const remove = () =>
+      [...banner().querySelectorAll('button')].find(
+        (each) => each.textContent === 'Remove project',
+      )
+    expect(remove()).toBeUndefined()
+    await tell({
+      clone: clone({ state: 'unknown', revision: 0, started_at: 9 }),
+    })
+    expect(banner().textContent).toContain('Cancel')
+    await act(async () => remove()?.click())
+    expect(mocks.call).toHaveBeenCalledWith('harness::projects::delete', {
+      id: 'web',
+    })
   })
 
   it('tried again is not taken back by an older answer', async () => {
