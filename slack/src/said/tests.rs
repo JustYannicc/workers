@@ -435,17 +435,20 @@ fn every_refusal_is_read_whole() {
 
 /// A gate with another name than the worker counts on is told in the log, and only then.
 #[test]
-fn the_log_names_who_asked_while_no_line_has_counted() {
+fn the_log_names_whoever_asked_while_no_line_has_counted() {
     let lines = Lines::default();
     let start = lines.heard();
     assert_eq!(start.counted, 0);
     assert!(start.since > 0);
-    assert!(lines.hear(false));
-    assert!(!lines.hear(false), "once");
-    assert!(!lines.hear(true));
-    assert_eq!(lines.heard().counted, 1);
+    for caller in ["a-page", "my-gate"] {
+        assert!(lines.hear(caller, false));
+        assert!(!lines.hear(caller, false), "once");
+    }
+    let told = (0..40).filter(|n| lines.hear(&format!("worker-{n}"), false));
+    assert_eq!(told.count(), 8, "ten in all");
+    assert_eq!(lines.heard().counted, 0);
     let lines = Lines::default();
-    assert!(!lines.hear(true));
-    assert!(!lines.hear(false), "the gate has the right name");
+    assert!(!lines.hear("approval-gate", true));
+    assert!(!lines.hear("a-page", false), "the gate has the right name");
     assert_eq!(lines.heard().counted, 1);
 }

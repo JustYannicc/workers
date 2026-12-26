@@ -62,6 +62,8 @@ const LINES: usize = 2_000;
 
 /// The worker whose lines count, unless the start of the process names another one.
 pub const GATE: &str = "approval-gate";
+/// As many others who ask for lines as the log names.
+const TOLD: usize = 10;
 /// What the engine adds to a call.
 const OF_THE_ENGINE: &str = "_caller_worker_id";
 /// As long as a call waits for Slack to take requests again.
@@ -119,12 +121,12 @@ pub struct Lines {
 /// Who asked for lines since the worker started.
 #[derive(Debug, Clone)]
 pub struct Heard {
-    /// How many lines counted.
+    /// How many lines the gate asked for, late ones and refusals among them.
     pub counted: u64,
-    /// When the last one did, or the start: in seconds since 1970.
+    /// When it asked for the last one, or the start: in seconds since 1970.
     pub since: i64,
-    /// The log has the name of somebody whose line didn't.
-    told: bool,
+    /// Who else asked before the gate did, as far as the log has their names.
+    told: Vec<String>,
 }
 
 impl Default for Heard {
@@ -132,7 +134,7 @@ impl Default for Heard {
         Self {
             counted: 0,
             since: now_unix(),
-            told: false,
+            told: Vec::new(),
         }
     }
 }
@@ -158,9 +160,10 @@ impl Lines {
     fn counts(&self) -> bool {
         let worker = calling_worker();
         let counts = worker.as_deref() == Some(self.gate());
-        if self.hear(counts) {
+        let caller = worker.as_deref().unwrap_or("nobody the engine names");
+        if self.hear(caller, counts) {
             tracing::warn!(
-                caller = worker.as_deref().unwrap_or("nobody the engine names"),
+                caller,
                 counts = self.gate(),
                 "a call was described for a worker whose lines don't count, and none was yet for the one whose do; if the caller is the approval gate, name it with --described-for"
             );
@@ -168,8 +171,9 @@ impl Lines {
         counts
     }
 
-    /// Whether the log should say who asked: once, and only while no line has counted.
-    fn hear(&self, counts: bool) -> bool {
+    /// Whether the log should say that `caller` asked: each name once, up to [`TOLD`] of
+    /// them, and only while no line has counted.
+    fn hear(&self, caller: &str, counts: bool) -> bool {
         let mut heard = self
             .heard
             .lock()
@@ -178,8 +182,11 @@ impl Lines {
             heard.counted += 1;
             heard.since = now_unix();
         }
-        let tell = heard.counted == 0 && !heard.told;
-        heard.told |= tell;
+        let is_new = heard.told.len() < TOLD && heard.told.iter().all(|told| told != caller);
+        let tell = heard.counted == 0 && is_new;
+        if tell {
+            heard.told.push(caller.to_string());
+        }
         tell
     }
 
@@ -542,7 +549,7 @@ pub async fn again<R: Request>(
             true => Err(unsent(
                 "not_described",
                 &format!(
-                    "This worker runs only what was described to a person first, once for each time, and since it started. Only lines that the worker \"{}\" asked for count. Call it again, so that they are asked. If it fails like this after their yes, stop and tell them.",
+                    "This worker runs only what was described to a person first, once for each time, and since it started. Only lines that the worker \"{}\" asked for count. Call it again, so that they are asked. If it fails like this once more, after they said yes again, stop and tell them.",
                     lines.gate()
                 ),
             )),

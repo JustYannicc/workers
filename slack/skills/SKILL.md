@@ -75,9 +75,10 @@ authorized the user token.
   `changed` (something is not as the person read it) read the conversation again and
   make the call anew. After `not_described` (the worker restarted since they were
   asked, or their yes was used already) make the same call again. Either way they
-  are asked again. When `not_described` comes once more after their yes, stop and tell
-  them: the approval gate has another name than `described_for` in
-  `slack::config-status`. After `refused` correct the call first: the error says what is
+  are asked again. When `not_described` comes once more after they said yes again, stop and
+  tell them: with `lines_counted` 0 in `slack::config-status` the approval gate probably
+  has another name than `described_for`, otherwise its line came too late or the worker
+  restarted again. After `refused` correct the call first: the error says what is
   wrong. After `limited` wait as long as it says, then make the same call again.
 - `outcome_unknown` means that it may have happened: do what the error says before you
   make the call again. For a scheduled message look with `slack::chat::list-scheduled`,
