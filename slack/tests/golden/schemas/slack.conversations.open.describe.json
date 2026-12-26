@@ -1,0 +1,55 @@
+{
+  "description": "Describe a held call.",
+  "function_id": "slack::conversations::open::describe",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A held call, as an approval gate hands it over.",
+    "properties": {
+      "arguments": true,
+      "within_ms": {
+        "default": null,
+        "description": "How long the caller goes on waiting, for one that has less than 300 ms left: a line that takes longer doesn't count as shown.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "arguments"
+    ],
+    "title": "Held",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What a person reads before they decide.",
+    "properties": {
+      "account": {
+        "description": "The workspace it acts in.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "refused": {
+        "description": "For whoever made the call, in one line of at most 256 characters: why it is refused whatever the person answers, and what to do instead. Absent when it is not, or when that can't be told yet.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "summary": {
+        "description": "What the call does, in one line of at most 256 characters.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "summary"
+    ],
+    "title": "Description",
+    "type": "object"
+  }
+}

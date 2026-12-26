@@ -1,18 +1,22 @@
 //! `slack::files::*`. Upload uses the current 3-step external flow
 //! (`files.upload` was sunset 2025-11-12).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use base64::Engine;
-use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::clients::slack;
+use crate::clients::slack::{self, Failed};
 use crate::deps::Deps;
+use crate::said::{self, Asks, Call};
 use crate::slack_method;
+
+pub const UPLOAD_ID: &str = "slack::files::upload";
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct InfoReq {
@@ -44,7 +48,7 @@ slack_method!(
     ListReq
 );
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct UploadReq {
     pub filename: String,
     /// UTF-8 text content. Provide this OR `content_base64`.
@@ -78,23 +82,33 @@ pub struct UploadResponse {
     pub file_id: String,
 }
 
-pub async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
-    let bytes: Vec<u8> = match (req.content, req.content_base64) {
-        (Some(text), None) => text.into_bytes(),
-        (None, Some(b64)) => base64::engine::general_purpose::STANDARD
-            .decode(b64.as_bytes())
-            .map_err(|e| Error::Handler(format!("files.upload: invalid content_base64: {e}")))?,
-        (Some(_), Some(_)) => {
-            return Err(Error::Handler(
-                "files.upload: provide content OR content_base64, not both".into(),
-            ));
+impl UploadReq {
+    /// What the file holds.
+    pub fn bytes(&self) -> Result<Cow<'_, [u8]>, String> {
+        match (&self.content, &self.content_base64) {
+            (Some(text), None) => Ok(Cow::Borrowed(text.as_bytes())),
+            (None, Some(b64)) => base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map(Cow::Owned)
+                .map_err(|e| format!("files.upload: invalid content_base64: {e}")),
+            (Some(_), Some(_)) => {
+                Err("files.upload: provide content OR content_base64, not both".into())
+            }
+            (None, None) => Err("files.upload: content or content_base64 is required".into()),
         }
-        (None, None) => {
-            return Err(Error::Handler(
-                "files.upload: content or content_base64 is required".into(),
-            ));
-        }
-    };
+    }
+}
+
+const RESERVE: &str = "files.getUploadURLExternal";
+
+/// Slack drops an upload that isn't finished.
+fn unseen(why: &str) -> Error {
+    Error::Handler(format!("{why}. Nobody saw the file."))
+}
+
+pub async fn upload(deps: &Deps, call: Call<UploadReq>) -> Result<UploadResponse, Error> {
+    let req = &call.req;
+    let bytes = req.bytes().map_err(Error::Handler)?.into_owned();
 
     // The token and API root are resolved once, so the reservation and the
     // completion go to the same workspace even if the configuration changes
@@ -103,24 +117,28 @@ pub async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error
         workspace: req.workspace.clone(),
         use_user_token: req.use_user_token,
     };
-    let creds = slack::credentials(deps, "files.getUploadURLExternal", &route).await?;
+    let creds = slack::credentials(deps, RESERVE, &route).await?;
+
+    // What a person read about it has to be so still.
+    let used = said::again(deps, &creds, UPLOAD_ID, &call).await?;
 
     // 1. reserve an upload URL
-    let reserve = slack::call_with(
-        deps,
-        &creds,
-        "files.getUploadURLExternal",
-        json!({ "filename": req.filename, "length": bytes.len() }),
-    )
-    .await?;
+    let params = json!({ "filename": req.filename, "length": bytes.len() });
+    let reserve = match slack::ask_with(deps, &creds, RESERVE, params).await {
+        Ok(reserve) => reserve,
+        Err(limited @ Failed::Limited { .. }) => {
+            return said::came_of(deps, used, Err(limited));
+        }
+        Err(failed) => return Err(unseen(&failed.to_string())),
+    };
     let upload_url = reserve
         .get("upload_url")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Handler("files.upload: missing upload_url".into()))?;
+        .ok_or_else(|| unseen("files.upload: missing upload_url"))?;
     let file_id = reserve
         .get("file_id")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Handler("files.upload: missing file_id".into()))?
+        .ok_or_else(|| unseen("files.upload: missing file_id"))?
         .to_string();
 
     // 2. POST the bytes to the reserved URL as multipart/form-data (the `file`
@@ -133,9 +151,9 @@ pub async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error
         .multipart(form)
         .send()
         .await
-        .map_err(|e| Error::Handler(format!("files.upload post: {}", e.without_url())))?;
+        .map_err(|e| unseen(&format!("files.upload post: {}", e.without_url())))?;
     if !upload.status().is_success() {
-        return Err(Error::Handler(format!(
+        return Err(unseen(&format!(
             "files.upload: upload returned HTTP {}",
             upload.status()
         )));
@@ -149,22 +167,26 @@ pub async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error
     }
     let mut complete = Map::new();
     complete.insert("files".into(), json!([Value::Object(file_entry)]));
-    if let Some(c) = req.channel_id {
+    if let Some(c) = &req.channel_id {
         complete.insert("channel_id".into(), json!(c));
     }
-    if let Some(c) = req.initial_comment {
+    if let Some(c) = &req.initial_comment {
         complete.insert("initial_comment".into(), json!(c));
     }
-    if let Some(t) = req.thread_ts {
+    if let Some(t) = &req.thread_ts {
         complete.insert("thread_ts".into(), json!(t));
     }
-    slack::call_with(
+    // Only this step shows the file to anybody, and the upload may have taken long.
+    let used = said::still(deps, &creds, &call, used).await?;
+    let sent = slack::send_with(
         deps,
         &creds,
         "files.completeUploadExternal",
         Value::Object(complete),
+        req.where_to_look(UPLOAD_ID),
     )
-    .await?;
+    .await;
+    said::came_of(deps, used, sent)?;
 
     Ok(UploadResponse { ok: true, file_id })
 }
@@ -173,11 +195,15 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     info(iii, deps);
     list(iii, deps);
     super::download::register(iii, deps);
-    super::register(
-        iii,
-        deps,
-        "slack::files::upload",
-        "Upload a file to Slack and optionally share it to a channel.",
-        |d, req: UploadReq| async move { upload(&d, req).await },
+    let uploads = deps.clone();
+    iii.register_function(
+        UPLOAD_ID,
+        RegisterFunction::new_async(move |call: Call<UploadReq>| {
+            let deps = uploads.clone();
+            async move { upload(&deps, call).await }
+        })
+        .description("Upload a file to Slack and optionally share it to a channel.")
+        .metadata(said::metadata(UPLOAD_ID)),
     );
+    said::register_describer::<UploadReq>(iii, deps, UPLOAD_ID);
 }

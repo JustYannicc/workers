@@ -1,10 +1,12 @@
 use serde_json::{Value, json};
 
-use super::super::line::LINE;
-use super::super::look::{Channel, Facts, Kind, Message, Person, Team};
-use super::*;
+use super::calls::{Asks, NO_ID, NO_PERSON, NO_TS};
+use super::line::{LINE, Line};
+use super::look::{Channel, Facts, Kind, Message, Person, Team};
+use super::say::Say;
 use crate::clients::slack::{Route, TokenKind};
-use crate::functions::chat::POST_ID;
+use crate::functions::chat::{POST_ID, PostMessageReq};
+use crate::functions::reactions::{self, ReactionReq};
 
 fn person(name: &str) -> Person {
     Person {
@@ -15,7 +17,7 @@ fn person(name: &str) -> Person {
 }
 
 /// A channel, two people and a message, as Slack told them.
-fn facts() -> Facts {
+pub fn facts() -> Facts {
     Facts {
         sender: Some(TokenKind::User),
         team: Some(Team {
@@ -39,6 +41,7 @@ fn facts() -> Facts {
             text: "Shall we meet?".into(),
             ..Message::default()
         }),
+        before: None,
     }
 }
 
@@ -54,10 +57,19 @@ fn say(facts: &Facts, line: impl Fn(&Say) -> Line) -> Option<String> {
     })
 }
 
-fn post(facts: &Facts, call: Value) -> String {
-    let req: PostMessageReq = serde_json::from_value(call).unwrap();
+/// The line of a call that is not refused.
+pub fn line_of<T: Asks>(id: &str, facts: &Facts, call: Value) -> String {
+    let req: T = serde_json::from_value(call).unwrap();
     assert_eq!(req.refused(), None);
-    say(facts, |say| req.line(POST_ID, say)).unwrap()
+    say(facts, |say| req.line(id, say)).unwrap()
+}
+
+pub fn refused_of<T: Asks>(call: Value) -> Option<&'static str> {
+    serde_json::from_value::<T>(call).unwrap().refused()
+}
+
+fn post(facts: &Facts, call: Value) -> String {
+    line_of::<PostMessageReq>(POST_ID, facts, call)
 }
 
 #[test]
@@ -138,10 +150,15 @@ fn a_name_that_was_not_read_is_said_and_the_id_stands_for_it() {
 
 /// The line of a call of which Slack said nothing in time.
 pub fn unread_line<T: Asks>(id: &str, call: Value) -> Option<String> {
+    unread_line_in::<T>(&"w".repeat(64), id, call)
+}
+
+/// The same in a workspace that the configuration gives a shorter name.
+pub fn unread_line_in<T: Asks>(workspace: &str, id: &str, call: Value) -> Option<String> {
     let req: T = serde_json::from_value(call).unwrap();
     assert_eq!(req.refused(), None);
     let route = Route {
-        workspace: Some("w".repeat(64)),
+        workspace: Some(workspace.into()),
         use_user_token: false,
     };
     let say = Say {
@@ -253,15 +270,15 @@ fn what_nobody_could_say_yes_to_is_refused() {
         (json!({ "channel": "W1", "text": "Hi" }), NO_PERSON),
         (
             json!({ "channel": "C1" }),
-            "There is nothing in the message.",
+            "There is nothing in the message: give it a text.",
         ),
         (
             json!({ "channel": "C1", "text": " " }),
-            "There is nothing in the message.",
+            "There is nothing in the message: give it a text.",
         ),
         (
             json!({ "channel": "C1", "text": "Hi", "blocks": "nonsense" }),
-            "Its blocks or attachments can't be read.",
+            "Its blocks or attachments can't be read: give each as a list.",
         ),
         (
             json!({ "channel": "C1", "text": "Hi", "as_user": true }),

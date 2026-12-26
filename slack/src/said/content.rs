@@ -14,11 +14,13 @@ pub struct Content<'a> {
     pub also: &'a Map<String, Value>,
 }
 
+pub const AS_USER: &str = "With as_user nobody can say who sends it: leave it out, and choose the token with use_user_token.";
+
 /// `as_user` may send as somebody else than the token says, by rules of Slack's
 /// that depend on the app.
 pub fn hides_the_sender(also: &Map<String, Value>) -> Option<&'static str> {
     let given = also.get("as_user").is_some_and(|given| !given.is_null());
-    given.then_some("With as_user nobody can say who sends it: leave it out, and choose the token with use_user_token.")
+    given.then_some(AS_USER)
 }
 
 /// What a message may have beside its words.
@@ -61,7 +63,7 @@ fn has_words(text: Option<&str>) -> Option<&str> {
 }
 
 /// None for a list without anything in it.
-fn has_items(value: Option<&Value>) -> Option<&Value> {
+pub fn has_items(value: Option<&Value>) -> Option<&Value> {
     value.filter(|value| match value {
         Value::Null => false,
         Value::Array(items) => !items.is_empty(),
@@ -70,7 +72,21 @@ fn has_items(value: Option<&Value>) -> Option<&Value> {
     })
 }
 
-impl Content<'_> {
+impl<'a> Content<'a> {
+    /// The one of a request that has no field for `markdown_text`.
+    pub fn of(
+        text: &'a Option<String>,
+        blocks: &'a Option<Value>,
+        also: &'a Map<String, Value>,
+    ) -> Self {
+        Self {
+            text: text.as_deref(),
+            markdown: also.get("markdown_text").and_then(Value::as_str),
+            blocks: blocks.as_ref(),
+            also,
+        }
+    }
+
     /// The words of the blocks and of the attachments. None when one of them is no
     /// list that can be read.
     fn laid_out(&self) -> Option<Vec<(&'static str, String, Vec<Told>)>> {
@@ -86,17 +102,22 @@ impl Content<'_> {
     pub fn refused(&self) -> Option<&'static str> {
         let (text, markdown) = (has_words(self.text), has_words(self.markdown));
         let Some(laid_out) = self.laid_out() else {
-            return Some("Its blocks or attachments can't be read.");
+            return Some("Its blocks or attachments can't be read: give each as a list.");
         };
         if markdown.is_some() && (text.is_some() || has_items(self.blocks).is_some()) {
             return Some("Slack takes markdown_text only without text and blocks.");
         }
         if text.is_none() && markdown.is_none() && laid_out.is_empty() {
-            return Some("There is nothing in the message.");
+            return Some("There is nothing in the message: give it a text.");
         }
-        let name = self.also.get("username");
-        if name.is_some_and(|name| !name.is_string() && !name.is_null()) {
-            return Some("Its username can't be read.");
+        for (field, why) in [
+            ("username", "Its username has to be a text."),
+            ("markdown_text", "Its markdown_text has to be a text."),
+        ] {
+            let given = self.also.get(field);
+            if given.is_some_and(|given| !given.is_string() && !given.is_null()) {
+                return Some(why);
+            }
         }
         let metadata = self.also.get("metadata").filter(|data| !data.is_null());
         if metadata.is_some_and(|data| !is_for_apps(data)) {

@@ -17,6 +17,7 @@ use crate::functions::download::{DownloadReq, DownloadResponse};
 use crate::functions::files::{UploadReq, UploadResponse};
 use crate::functions::notify::{NotifyRequest, NotifyResponse};
 use crate::response::SlackResponse;
+use crate::said::{Description, Held};
 use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
     TurnCompletedEvent,
@@ -64,6 +65,11 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
     }
 }
 
+/// What says in one line what a held call does.
+fn describer(function_id: &'static str) -> FunctionSpec {
+    spec::<Held, Description>(function_id, "Describe a held call.")
+}
+
 pub fn catalog() -> Vec<FunctionSpec> {
     use crate::functions::{chat, conversations, pins, reactions, users, views};
     vec![
@@ -91,6 +97,22 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<reactions::ReactionReq>("slack::reactions::add", "Add a reaction."),
         api::<reactions::ReactionReq>("slack::reactions::remove", "Remove a reaction."),
         api::<reactions::GetReq>("slack::reactions::get", "Get reactions."),
+        // the describers of what a person may be asked about
+        describer("slack::chat::post-message::describe"),
+        describer("slack::chat::update::describe"),
+        describer("slack::chat::delete::describe"),
+        describer("slack::chat::post-ephemeral::describe"),
+        describer("slack::chat::schedule-message::describe"),
+        describer("slack::conversations::create::describe"),
+        describer("slack::conversations::invite::describe"),
+        describer("slack::conversations::join::describe"),
+        describer("slack::conversations::open::describe"),
+        describer("slack::conversations::set-topic::describe"),
+        describer("slack::conversations::set-purpose::describe"),
+        describer("slack::conversations::archive::describe"),
+        describer("slack::reactions::add::describe"),
+        describer("slack::reactions::remove::describe"),
+        describer("slack::files::upload::describe"),
         // files
         spec::<UploadReq, UploadResponse>("slack::files::upload", "Upload a file."),
         api::<crate::functions::files::InfoReq>("slack::files::info", "Get file info."),

@@ -22,8 +22,9 @@ pub enum Part {
     Own(String),
     /// Words the person knows by their start, in at most so many characters.
     Start(String, usize),
-    /// A text whose length matters: a cut one says how long it is.
-    Text(String),
+    /// A text whose length matters: a cut one says how long it is, and `open` that
+    /// the call holds all of it.
+    Text { words: String, open: bool },
     /// Who is told, after `, telling `: `always` whole or not at all, of `names` as
     /// many as fit, and how many others there are, `more` among them.
     Telling {
@@ -48,7 +49,15 @@ impl Line {
     }
 
     pub fn text(mut self, words: impl Into<String>) -> Self {
-        self.0.push(Part::Text(words.into()));
+        let words = words.into();
+        self.0.push(Part::Text { words, open: true });
+        self
+    }
+
+    /// A text that stands in Slack and not in the call.
+    pub fn text_there(mut self, words: impl Into<String>) -> Self {
+        let words = words.into();
+        self.0.push(Part::Text { words, open: false });
         self
     }
 
@@ -113,7 +122,7 @@ impl Line {
         self.0.iter().map(move |part| match part {
             Part::Own(words) => words.clone(),
             Part::Start(words, cap) => started(words, most.min(*cap)).0,
-            Part::Text(words) => sized(words, most),
+            Part::Text { words, open } => sized(words, most, *open),
             Part::Telling {
                 always,
                 names,
@@ -206,13 +215,13 @@ fn split_link(words: &str, end: usize) -> Option<usize> {
 }
 
 /// A text, and how long it is when it is cut.
-fn sized(words: &str, most: usize) -> String {
-    match started(words, most) {
-        (shown, false) => shown,
-        (shown, true) => format!(
-            "{shown} ({} characters: open the whole call)",
-            grouped(words.chars().count())
-        ),
+fn sized(words: &str, most: usize, open: bool) -> String {
+    let (shown, is_cut) = started(words, most);
+    let long = grouped(words.chars().count());
+    match (is_cut, open) {
+        (false, _) => shown,
+        (true, true) => format!("{shown} ({long} characters: open the whole call)"),
+        (true, false) => format!("{shown} ({long} characters)"),
     }
 }
 
@@ -302,7 +311,7 @@ mod tests {
         assert_eq!(started("abcdefgh", 10), ("\"abcdefgh\"".into(), false));
         assert_eq!(started("abcdefghi", 10), ("\"abcdefg…\"".into(), true));
         assert_eq!(
-            sized(&"é".repeat(1204), 10),
+            sized(&"é".repeat(1204), 10, true),
             "\"ééééééé…\" (1,204 characters: open the whole call)"
         );
         // Never between a letter and what belongs to it.

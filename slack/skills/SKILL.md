@@ -62,22 +62,25 @@ authorized the user token.
 - Identity (team, workspace, bot user) is discovered via `auth.test`, never
   configured. Models/providers come from `router::models::list` — no vendor names
   are baked in.
-- A person may be asked before a message, an answer or a reaction goes out, and
-  reads the names, not the ids. While `slack::config-status` answers
+- A person may be asked before something is sent, changed or deleted, and reads the
+  names, not the ids. Name at most 12 people in one call. While `slack::config-status` answers
   `only_described: true`, every one of them asks, every single time: say what you
-  are about to send, make the call, and wait. Name a conversation by its id (`C…`,
+  are about to do, make the call, and wait. Name a conversation by its id (`C…`,
   `D…`, `G…`), never by its name. To write to somebody directly, take the `D…` id of
   your conversation with them from `slack::conversations::list` with `types: "im"`,
   where it stands beside their `user` id: where a person is asked, a `U…` id is
-  refused. When there is no such conversation yet, the person has to write to them in
-  Slack first.
+  refused. When there is no such conversation yet, `slack::conversations::open` makes it
+  and answers its id.
 - `changed`, `not_described`, `refused` and `limited` mean that nothing was sent. After
   `changed` (something is not as the person read it) read the conversation again and
   make the call anew. After `not_described` (the worker restarted since they were
   asked, or their yes was used already) make the same call again. Either way they
   are asked again. After `refused` correct the call first: the error says what is
   wrong. After `limited` wait as long as it says, then make the same call again.
-- `outcome_unknown` means that it may have gone out: look before you send it again.
+- `outcome_unknown` means that it may have happened: do what the error says before you
+  make the call again. A scheduled message can't be seen or taken back from here; ask
+  the person to look in Slack.
+- Give a text file as `content`, not as `content_base64`: then the person can read it.
 - `slack::search::messages` needs a `user_token` (`xoxp-`); bot tokens cannot
   search.
 - `slack::files::download` sends the token only to Slack's own file host

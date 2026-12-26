@@ -11,6 +11,10 @@ use crate::deps::Deps;
 use crate::{said, slack_method};
 
 pub const POST_ID: &str = "slack::chat::post-message";
+pub const UPDATE_ID: &str = "slack::chat::update";
+pub const DELETE_ID: &str = "slack::chat::delete";
+pub const EPHEMERAL_ID: &str = "slack::chat::post-ephemeral";
+pub const SCHEDULE_ID: &str = "slack::chat::schedule-message";
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PostMessageReq {
@@ -95,34 +99,6 @@ pub struct GetPermalinkReq {
 }
 
 slack_method!(
-    update,
-    "slack::chat::update",
-    "chat.update",
-    "Edit an existing message by ts.",
-    UpdateReq
-);
-slack_method!(
-    delete,
-    "slack::chat::delete",
-    "chat.delete",
-    "Delete a message by ts.",
-    DeleteReq
-);
-slack_method!(
-    post_ephemeral,
-    "slack::chat::post-ephemeral",
-    "chat.postEphemeral",
-    "Post a message visible only to one user.",
-    PostEphemeralReq
-);
-slack_method!(
-    schedule_message,
-    "slack::chat::schedule-message",
-    "chat.scheduleMessage",
-    "Schedule a message to post at a future time.",
-    ScheduleMessageReq
-);
-slack_method!(
     get_permalink,
     "slack::chat::get-permalink",
     "chat.getPermalink",
@@ -138,9 +114,33 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "chat.postMessage",
         "Post a message to a channel, DM, or thread.",
     );
-    update(iii, deps);
-    delete(iii, deps);
-    post_ephemeral(iii, deps);
-    schedule_message(iii, deps);
+    said::register::<UpdateReq>(
+        iii,
+        deps,
+        UPDATE_ID,
+        "chat.update",
+        "Edit an existing message by ts.",
+    );
+    said::register::<DeleteReq>(
+        iii,
+        deps,
+        DELETE_ID,
+        "chat.delete",
+        "Delete a message by ts.",
+    );
+    said::register::<PostEphemeralReq>(
+        iii,
+        deps,
+        EPHEMERAL_ID,
+        "chat.postEphemeral",
+        "Post a message visible only to one user.",
+    );
+    said::register::<ScheduleMessageReq>(
+        iii,
+        deps,
+        SCHEDULE_ID,
+        "chat.scheduleMessage",
+        "Schedule a message to post at a future time.",
+    );
     get_permalink(iii, deps);
 }

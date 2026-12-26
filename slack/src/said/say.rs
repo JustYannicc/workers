@@ -121,8 +121,24 @@ impl Say<'_> {
         }
     }
 
+    /// Whether somebody is a full member here, as far as that is known.
+    pub fn is_member(&self, id: &str) -> bool {
+        let person = self.facts.people.get(id);
+        person.is_some_and(|person| !person.guest && !self.is_outside(person))
+    }
+
     /// The message a call is about: its first words, and who wrote it.
     pub fn message(&self) -> Line {
+        self.said_there(false)
+    }
+
+    /// The same for a call that takes the message away: as much of the text as there
+    /// is room for, and the name of a file in any case.
+    pub fn message_that_goes(&self) -> Line {
+        self.said_there(true)
+    }
+
+    fn said_there(&self, it_goes: bool) -> Line {
         let Some(message) = &self.facts.message else {
             return Line::default().own(match self.brief {
                 true => "a message (not read)",
@@ -131,17 +147,40 @@ impl Say<'_> {
         };
         let line = match message.text.trim() {
             "" => Line::default().own("a message without text"),
+            text if it_goes => Line::default().own("the message ").text_there(plain(text)),
             text => Line::default().own("the message ").start(plain(text), 60),
         };
         // An app may give itself any name.
-        match (&message.by, &message.app) {
+        let line = match (&message.by, &message.app) {
             (Some(by), Some(app)) => line
                 .own(format!(" by {} through the app ", self.who(by)))
                 .start(app, 40),
             (Some(by), None) => line.own(format!(" by {}", self.who(by))),
             (None, Some(app)) => line.own(" by the app ").start(app, 40),
             (None, None) => line.own(" (Slack doesn't say by whom)"),
-        }
+        };
+        let attached = match message.attached {
+            true => " and attachments",
+            false => "",
+        };
+        let files = match message.files {
+            0 if message.attached => return line.own(" (holds attachments)"),
+            0 => return line,
+            1 => " (holds 1 file".to_string(),
+            many => format!(" (holds {many} files"),
+        };
+        let line = line.own(files);
+        let line = match &message.file {
+            Some(name) if it_goes || !self.brief => {
+                let first = line.own(", ").start(name, 40);
+                match message.files {
+                    1 => first,
+                    many => first.own(format!(" and {} more", many - 1)),
+                }
+            }
+            _ => line,
+        };
+        line.own(format!("{attached})"))
     }
 
     /// That an answer is not in its thread alone.

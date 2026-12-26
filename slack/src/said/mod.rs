@@ -14,8 +14,12 @@
 
 mod calls;
 mod content;
+mod files;
+mod kinds;
 pub mod line;
 pub mod look;
+mod messages;
+mod places;
 mod say;
 pub mod words;
 
@@ -35,12 +39,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-pub use calls::Asks;
+pub use calls::{Asks, Request};
 use line::{Line, started};
 use look::{Facts, Names, Wants, look};
 use say::Say;
 
-use crate::clients::slack::{self, Credentials, Failed, Route};
+use crate::clients::slack::{self, Credentials, Failed};
 use crate::deps::Deps;
 use crate::functions::Routed;
 
@@ -66,6 +70,9 @@ type Said = Result<Facts, String>;
 struct Given {
     number: u64,
     at: Instant,
+    /// It may have come too late to be read: no call runs on it, and each has to
+    /// agree with it, since a gate can wait longer than this worker counts on.
+    late: bool,
     said: Said,
 }
 
@@ -76,10 +83,12 @@ struct Open {
     lines: HashMap<Key, Vec<Given>>,
 }
 
-/// The line a call uses up.
+/// The line a call uses up, and the others that are open for it: any of them may be
+/// the one that was read.
 pub struct Used {
     key: Key,
     line: Given,
+    others: Vec<Given>,
 }
 
 /// The lines that were given and not used yet, and the names that are known.
@@ -106,7 +115,7 @@ impl Lines {
             .unwrap_or_else(|broken| broken.into_inner())
     }
 
-    fn give(&self, key: Key, said: Said) {
+    fn give(&self, key: Key, said: Said, late: bool) {
         let mut open = self.open();
         open.lines.retain(|_, lines| {
             lines.retain(|line| line.at.elapsed() < DAY);
@@ -122,6 +131,7 @@ impl Lines {
         let line = Given {
             number: open.last,
             at: Instant::now(),
+            late,
             said,
         };
         open.lines.entry(key).or_default().push(line);
@@ -129,24 +139,24 @@ impl Lines {
 
     /// Take a line for exactly this call, and see the others that are open for it.
     /// When one of them is a refusal, it may be the one that was read: then it is
-    /// the refusal, and all of them are used up.
-    fn take(&self, key: Key) -> Option<(Used, Vec<Given>)> {
+    /// the refusal, and all of them are used up. None when there are only late ones.
+    fn take(&self, key: Key) -> Option<Used> {
         let mut open = self.open();
         let mut lines = open.lines.remove(&key)?;
         lines.retain(|line| line.at.elapsed() < DAY);
         if let Some(refusal) = lines.iter().position(|line| line.said.is_err()) {
             let line = lines.swap_remove(refusal);
-            return Some((Used { key, line }, Vec::new()));
+            let others = Vec::new();
+            return Some(Used { key, line, others });
         }
-        if lines.is_empty() {
-            return None;
-        }
-        let line = lines.remove(0);
+        let good = lines.iter().position(|line| !line.late);
+        let line = good.map(|good| lines.remove(good));
         let others = lines.clone();
         if !lines.is_empty() {
             open.lines.insert(key, lines);
         }
-        Some((Used { key, line }, others))
+        let line = line?;
+        Some(Used { key, line, others })
     }
 
     /// The call didn't happen, and what was read is as true as before.
@@ -165,23 +175,6 @@ impl Lines {
                 open.lines.remove(&key);
             }
         }
-    }
-}
-
-/// A request as a function takes it: what it asks for, and how that is sent.
-pub trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static {
-    type Params: Asks;
-    fn params(&self) -> &Self::Params;
-    fn route(&self) -> Route;
-}
-
-impl<T: Asks> Request for Routed<T> {
-    type Params = T;
-    fn params(&self) -> &T {
-        &self.params
-    }
-    fn route(&self) -> Route {
-        Routed::route(self)
     }
 }
 
@@ -278,19 +271,28 @@ pub struct Description {
     /// The workspace it acts in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// For whoever made the call, in one line of at most 256 characters: why it is
+    /// refused whatever the person answers, and what to do instead. Absent when it is
+    /// not, or when that can't be told yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
+
+/// For whoever made a call that is not one: what stood in it is not repeated.
+const NOT_A_CALL: &str = "The call can't be read: a field is missing or is not of its type. Make it as the function's request schema says.";
 
 /// The line for a call of `id`, remembered for when the call comes.
 pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> Description {
     let began = Instant::now();
     let within = held.within_ms.map_or(WITHIN, Duration::from_millis);
     let within = within.min(WITHIN);
-    let refused = |why: &str| Description {
+    let refused = |why: &str, instead: Option<&str>| Description {
         summary: format!("Slack: {id}. {why} It is refused, whatever you answer."),
         account: None,
+        refused: instead.map(str::to_string),
     };
     let Ok(call) = serde_json::from_value::<Call<R>>(held.arguments) else {
-        return refused("The call can't be read.");
+        return refused("The call can't be read.", Some(NOT_A_CALL));
     };
     let key = call.key(id);
     let params = call.req.params();
@@ -302,8 +304,8 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
         None => params.refused().map(str::to_string),
     };
     if let Some(why) = why {
-        let refused = refused(&why);
-        deps.said.give(key, Err(why));
+        let refused = refused(&why, Some(&why));
+        deps.said.give(key, Err(why), false);
         return refused;
     }
     let route = call.req.route();
@@ -311,9 +313,9 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
     let until = began + within * 5 / 6;
     let creds = timeout_at(until, slack::credentials(deps, id, &route)).await;
     let creds = creds.ok().and_then(Result::ok).map(Arc::new);
-    let facts = match &creds {
+    let (facts, is_all) = match &creds {
         Some(creds) => seen(deps, creds, params, until).await,
-        None => Facts::default(),
+        None => (Facts::default(), false),
     };
     let line = |brief: bool| {
         let say = Say {
@@ -333,29 +335,41 @@ pub async fn describe<R: Request>(deps: &Deps, id: &'static str, held: Held) -> 
             line(true).over(),
             R::Params::SHORTER
         );
-        let refused = refused(&why);
-        deps.said.give(key, Err(why));
+        // With what is missing now, the same call may have a line the next time.
+        let refused = refused(&why, is_all.then_some(why.as_str()));
+        deps.said.give(key, Err(why), false);
         return refused;
     };
     let account = facts.team.as_ref().map(|team| team.name.clone());
-    if began.elapsed() <= within {
-        deps.said.give(key, Ok(facts.folded()));
+    let late = began.elapsed() > within;
+    deps.said.give(key, Ok(facts.folded()), late);
+    Description {
+        summary,
+        account,
+        refused: None,
     }
-    Description { summary, account }
 }
 
-/// What Slack says by then, and what was known before of the rest. The look goes
-/// on after that, so that the next line has the names.
-async fn seen<T: Asks>(deps: &Deps, creds: &Arc<Credentials>, call: &T, until: Instant) -> Facts {
+/// What Slack says by then, and what was known before of the rest; and whether Slack
+/// said all of it by then. The look goes on after that, so that the next line has the
+/// names.
+async fn seen<T: Asks>(
+    deps: &Deps,
+    creds: &Arc<Credentials>,
+    call: &T,
+    until: Instant,
+) -> (Facts, bool) {
     let wants = call.wants();
     let facts = Arc::new(Mutex::new(deps.said.names.known(creds, &wants)));
     let task = tokio::spawn({
         let (deps, creds, facts) = (deps.clone(), creds.clone(), facts.clone());
+        let wants = wants.clone();
         async move { look(&deps, &creds, &wants, &facts).await }
     });
-    let _ = timeout_at(until, task).await;
+    let looked = timeout_at(until, task).await;
     let facts = facts.lock().unwrap_or_else(|broken| broken.into_inner());
-    facts.clone()
+    let is_all = matches!(looked, Ok(Ok(None))) && facts.is_all_of(&wants);
+    (facts.clone(), is_all)
 }
 
 /// Nothing happened, and why.
@@ -400,7 +414,7 @@ pub async fn again<R: Request>(
     call: &Call<R>,
 ) -> Result<Option<Used>, Error> {
     let lines = &deps.said;
-    let Some((used, others)) = lines.take(call.key(id)) else {
+    let Some(used) = lines.take(call.key(id)) else {
         return match lines.is_only_described() {
             true => Err(unsent(
                 "not_described",
@@ -409,24 +423,34 @@ pub async fn again<R: Request>(
             false => Ok(None),
         };
     };
-    let shown = match &used.line.said {
-        Ok(shown) => shown,
-        Err(why) => return Err(unsent("refused", why)),
-    };
+    if let Err(why) = &used.line.said {
+        return Err(unsent("refused", why));
+    }
+    still(deps, creds, call, Some(used)).await
+}
+
+/// Whether everything is as the lines said that a call may run on. For a call that
+/// takes a while, once more right before the step that others see.
+pub async fn still<R: Request>(
+    deps: &Deps,
+    creds: &Credentials,
+    call: &Call<R>,
+    used: Option<Used>,
+) -> Result<Option<Used>, Error> {
+    let Some(used) = used else { return Ok(None) };
     let now = match look_now(deps, creds, &call.req.params().wants()).await {
         Ok(now) => now.folded(),
         Err(wait) => {
-            lines.give_back(used);
+            deps.said.give_back(used);
             return Err(limited(wait));
         }
     };
-    // Any of them may be the one that was read.
-    let others_shown = others.iter().filter_map(|line| line.said.as_ref().ok());
-    let mut all = std::iter::once(shown).chain(others_shown);
-    match all.find_map(|shown| now.differs(shown)) {
+    let lines = std::iter::once(&used.line).chain(&used.others);
+    let mut shown = lines.filter_map(|line| line.said.as_ref().ok());
+    match shown.find_map(|shown| now.differs(shown)) {
         None => Ok(Some(used)),
         Some(why) => {
-            lines.forget(used.key, &others);
+            deps.said.forget(used.key, &used.others);
             Err(unsent(
                 "changed",
                 &format!(
@@ -462,11 +486,17 @@ pub async fn send<T: Asks>(
     let used = again(deps, &creds, id, &call).await?;
     let params = serde_json::to_value(&call.req.params)
         .map_err(|error| Error::Handler(format!("serialize {method}: {error}")))?;
-    came_of(
-        deps,
-        used,
-        slack::send_with(deps, &creds, method, params).await,
-    )
+    let where_to_look = call.req.params.where_to_look(id);
+    let sent = slack::send_with(deps, &creds, method, params, where_to_look).await;
+    let sent = sent.map_err(|failed| match failed {
+        // The first part of it may stand there already.
+        Failed::Limited { why, .. } if call.req.params.goes_in_parts() => {
+            let why = format!("Slack may post a long text in parts: {why}");
+            slack::lost(method, &why, where_to_look)
+        }
+        failed => failed,
+    });
+    came_of(deps, used, sent)
 }
 
 /// The function `id` for a method of Slack that a person may be asked about, and
@@ -517,3 +547,6 @@ pub fn register_describer<R: Request>(iii: &Arc<IIIClient>, deps: &Arc<Deps>, id
         .metadata(json!({ "internal": true, "read_only": true })),
     );
 }
+
+#[cfg(test)]
+mod tests;

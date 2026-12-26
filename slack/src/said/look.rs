@@ -14,7 +14,7 @@ use crate::clients::slack::{self, Credentials, Failed, TokenKind};
 use crate::deps::Deps;
 
 /// As many people as are looked up for one line.
-const PEOPLE: usize = 12;
+pub const PEOPLE: usize = 12;
 /// When there are more names than this, they are looked up anew.
 const KEPT: usize = 20_000;
 
@@ -66,6 +66,13 @@ pub struct Message {
     pub app: Option<String>,
     pub text: String,
     pub edited: Option<String>,
+    /// An app wrote it, and Slack never shows that such a message was edited.
+    pub by_app: bool,
+    /// How many files are in it, and the name of the first one.
+    pub files: usize,
+    pub file: Option<String>,
+    /// Whether it has attachments, previews of links aside.
+    pub attached: bool,
     /// What else is in it, as a digest: blocks and files.
     pub more: [u8; 32],
 }
@@ -78,6 +85,24 @@ pub struct Wants {
     pub people: Vec<String>,
     /// The `ts` of a message in `channel`.
     pub message: Option<String>,
+    /// What the call writes over in `channel`.
+    pub before: Option<Before>,
+}
+
+/// A text of a conversation that is replaced as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Before {
+    Topic,
+    Purpose,
+}
+
+impl Before {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Topic => "topic",
+            Self::Purpose => "purpose",
+        }
+    }
 }
 
 /// What Slack said, as far as it did.
@@ -89,6 +114,8 @@ pub struct Facts {
     pub channel: Option<Channel>,
     pub people: BTreeMap<String, Person>,
     pub message: Option<Message>,
+    /// The text that the call writes over.
+    pub before: Option<String>,
 }
 
 impl Facts {
@@ -110,12 +137,29 @@ impl Facts {
             || people.any(|id| !self.people.contains_key(id))
     }
 
-    /// The same with the text of the message as a digest: what is remembered of a
-    /// line keeps nobody's words.
+    /// Whether nothing is missing of what a line says of a call that `wants` this.
+    pub fn is_all_of(&self, wants: &Wants) -> bool {
+        self.sender.is_some()
+            && self.team.is_some()
+            && !self.lacks(wants)
+            && (wants.message.is_none() || self.message.is_some())
+            && (wants.before.is_none() || self.before.is_some())
+    }
+
+    /// The same with the texts as digests: what is remembered of a line keeps
+    /// nobody's words.
     pub fn folded(mut self) -> Self {
+        let digest = |text: &mut String| {
+            let digest = Sha256::digest(&*text);
+            *text = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        };
         if let Some(message) = &mut self.message {
-            let digest = Sha256::digest(&message.text);
-            message.text = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            digest(&mut message.text);
+            // The digest of the files' ids is in `more`.
+            message.file = None;
+        }
+        if let Some(before) = &mut self.before {
+            digest(before);
         }
         self
     }
@@ -149,6 +193,13 @@ impl Facts {
                 gone,
                 "the message it is about can't be read again",
                 "the message it is about was changed",
+            ));
+        }
+        if let Some(gone) = moved(self.before.as_ref(), shown.before.as_ref()) {
+            return Some(either(
+                gone,
+                "what it writes over can't be read again",
+                "what it writes over was changed",
             ));
         }
         shown.people.iter().find_map(|(id, person)| {
@@ -291,8 +342,20 @@ fn message_of(answer: &Value, ts: &str) -> Option<Message> {
     let all = answer["messages"].as_array()?;
     let row = all.iter().find(|row| row["ts"] == ts)?;
     let files = row["files"].as_array().into_iter().flatten();
-    let files: Vec<&Value> = files.map(|file| &file["id"]).collect();
-    let more = json!([row["blocks"], files]).to_string();
+    let files: Vec<&Value> = files.collect();
+    let ids: Vec<&Value> = files.iter().map(|file| &file["id"]).collect();
+    let more = json!([row["blocks"], ids]).to_string();
+    let first = files.first();
+    let file = first.and_then(|file| text(&file["name"]).or_else(|| text(&file["title"])));
+    // Slack makes a preview by itself, and a shared message is no preview.
+    let is_preview = |one: &Value| {
+        one["is_share"] != true
+            && ["from_url", "original_url"]
+                .iter()
+                .any(|at| one[at].is_string())
+    };
+    let attached = row["attachments"].as_array().into_iter().flatten();
+    let attached = attached.filter(|one| !is_preview(one)).count() > 0;
     let name = text(&row["username"]).or_else(|| text(&row["bot_profile"]["name"]));
     // An app can say everything in blocks or attachments.
     let words = text(&row["text"]).or_else(|| {
@@ -304,6 +367,10 @@ fn message_of(answer: &Value, ts: &str) -> Option<Message> {
         app: name,
         text: words.unwrap_or_default(),
         edited: text(&row["edited"]["ts"]),
+        by_app: row["bot_id"].is_string(),
+        files: files.len(),
+        file,
+        attached,
         more: Sha256::digest(more).into(),
     })
 }
@@ -372,7 +439,14 @@ pub async fn look(
             names.learn(creds, "conversations.info", answer);
             channel_of(&answer["channel"])
         });
-        put(&|facts| facts.channel = channel.clone());
+        let before = wants.before.and_then(|before| {
+            let row = &answer.as_ref()?["channel"][before.field()];
+            Some(row["value"].as_str()?.to_string())
+        });
+        put(&|facts| {
+            facts.channel = channel.clone();
+            facts.before = before.clone();
+        });
         if let Some(Channel {
             kind: Kind::Direct(other),
             ..
@@ -456,6 +530,43 @@ mod tests {
         let blocks = json!([{ "type": "section", "text": { "type": "mrkdwn", "text": "Pay?" } }]);
         let answer = json!({ "messages": [{ "ts": "1.1", "text": "", "blocks": blocks }] });
         assert_eq!(message_of(&answer, "1.1").unwrap().text, "Pay?");
+    }
+
+    #[test]
+    fn what_lies_in_a_message_is_counted_and_previews_are_not() {
+        let of = |more: Value| {
+            let mut row = json!({ "ts": "1.1", "user": "U1", "text": "Look" });
+            row.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            message_of(&json!({ "messages": [row] }), "1.1").unwrap()
+        };
+        let files = json!([{ "id": "F1", "name": "contract.pdf" }, { "id": "F2" }]);
+        let two = of(json!({ "files": files }));
+        assert_eq!((two.files, two.file.as_deref()), (2, Some("contract.pdf")));
+        // A file of another organisation may come without its name.
+        let one = of(json!({ "files": [{ "id": "F1", "mode": "file_access" }] }));
+        assert_eq!((one.files, one.file), (1, None));
+        let attached = |one: Value| of(json!({ "attachments": [one] })).attached;
+        assert!(attached(json!({ "title": "Invoice" })));
+        assert!(attached(
+            json!({ "is_share": true, "from_url": "https://x.example" })
+        ));
+        assert!(!attached(
+            json!({ "from_url": "https://x.example", "title": "Page" })
+        ));
+        assert!(!of(json!({})).attached && !of(json!({})).by_app);
+        assert!(of(json!({ "bot_id": "B1" })).by_app);
+        // Nobody's words are kept.
+        let facts = Facts {
+            message: Some(two),
+            before: Some("Old".into()),
+            ..Facts::default()
+        };
+        let kept = format!("{:?}", facts.folded());
+        for word in ["Look", "contract", "Old"] {
+            assert!(!kept.contains(word), "{kept}");
+        }
     }
 
     #[test]
