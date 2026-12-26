@@ -153,10 +153,13 @@ it.each(['running', 'failed', 'stopped'])(
 it.each([
   ['running', 1],
   [null, 0],
-])('puts a new chat into the project after a reload: clone %s', async (state, times) => {
-  seed(state)
-  await show({ ...chat, workingDir: undefined })
-  expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledTimes(times)
-  if (times)
-    expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledWith('new', '/w/web')
-})
+])(
+  'puts a new chat into the project after a reload: clone %s',
+  async (state, times) => {
+    seed(state)
+    await show({ ...chat, workingDir: undefined })
+    expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledTimes(times)
+    if (times)
+      expect(mocks.ctx.prefillWorkingDir).toHaveBeenCalledWith('new', '/w/web')
+  },
+)
