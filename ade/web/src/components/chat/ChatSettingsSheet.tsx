@@ -161,8 +161,10 @@ interface ChatSettingsSheetProps {
   agent?: { name: string; pageRef: (page: HTMLElement | null) => void }
   /** Starts the "/" menu in the message; absent while nothing can be typed. */
   onCommands?: () => void
-  /** Speaks more into the message, where Send has the microphone's place. */
+  /** Speaks into the message, or installs what that takes. */
   onDictate?: () => void
+  /** Dictating needs a worker that isn't there yet. */
+  dictateInstalls?: boolean
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -256,6 +258,7 @@ export function ChatSettingsSheet({
   onQuietControl,
   onCommands,
   onDictate,
+  dictateInstalls,
   agent,
   agentOptions,
   running = false,
@@ -484,6 +487,7 @@ export function ChatSettingsSheet({
         <SettingsSection id="chat-settings-dictate" label="Dictation">
           <SheetMenuRow
             label="Dictate"
+            value={dictateInstalls ? 'Install Voice' : undefined}
             icon={<Mic className="size-4.5" aria-hidden />}
             showChevron={false}
             onClick={() => {

@@ -248,7 +248,7 @@ import {
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
-import { VOICE_ACTION_ID } from '@/lib/voice-setup'
+import { installVoice, useVoiceSetup, VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
@@ -2564,8 +2564,21 @@ export function ChatView({
     return commands.register(rows)
   }, [commands, extComposerActions])
 
-  /* The mic is always there: until the voice worker's own registers (a new
-   * stack has no voice worker), the ADE's stand-in offers to set voice up. */
+  /* Without the voice worker there is no mic: "+" offers to install it, and
+   * the ADE's stand-in is here only while that runs, or says why it failed. */
+  const voiceAction = extComposerActions.find(
+    ({ id }) => id === VOICE_ACTION_ID,
+  )
+  const voiceSetup = useVoiceSetup().phase
+  const dictate = useMemo(() => {
+    if (voiceAction)
+      return voiceAction.command
+        ? { run: voiceAction.command.run, installs: false }
+        : undefined
+    return voiceSetup === 'installing'
+      ? undefined
+      : { run: () => void installVoice(), installs: true }
+  }, [voiceAction, voiceSetup])
   const composerActions = useMemo(() => {
     const nodes = [...extComposerActions].sort(compareChips).map((action) => {
       const Action = action.render
@@ -2577,11 +2590,17 @@ export function ChatView({
         />
       )
     })
-    if (!extComposerActions.some((action) => action.id === VOICE_ACTION_ID)) {
+    if (!voiceAction && voiceSetup !== 'idle') {
       nodes.unshift(<VoiceSetupMic key="voice-setup" />)
     }
     return nodes
-  }, [extComposerActions, conversation.id, streamingIndicator])
+  }, [
+    extComposerActions,
+    conversation.id,
+    streamingIndicator,
+    voiceAction,
+    voiceSetup,
+  ])
 
   /* Shared live region: SR announcements for auto-accept, stop-reason
    * notices, and compaction markers route through this hook. Sighted
@@ -5872,8 +5891,7 @@ export function ChatView({
     },
     workers: {
       actions: composerActions,
-      dictate: extComposerActions.find(({ id }) => id === VOICE_ACTION_ID)
-        ?.command?.run,
+      dictate,
       controls: composerControls?.footer.length
         ? composerControls.footer
         : undefined,

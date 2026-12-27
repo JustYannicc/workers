@@ -22,6 +22,15 @@ import { getTraitsSectionVisibility, type TraitsSelectionInput } from './traits'
 export type EffortDisplay = 'label' | 'bars'
 
 /**
+ * The level by its name: "Default (Medium)" is Medium. "Default" alone says
+ * nothing beside a model, so the button leaves it out; the picker has it.
+ */
+function levelName(label: string | null): string | null {
+  const own = label?.match(/^Default(?: \((.+)\))?$/)
+  return own ? (own[1] ?? null) : label
+}
+
+/**
  * What the model trigger shows after the model name: the effort word (or bars, per the
  * Appearance setting), a bolt for Fast, a workflow icon for Ultracode, and other traits such as a
  * context window.
@@ -79,11 +88,13 @@ export function describeComposerEffort(
           : `${reasoning.label} Off`
         : ultrathink
           ? 'Ultrathink'
-          : (getProviderOptionCurrentLabel(
-              reasoning,
-              modelSelection,
-              traits.reportedModelSelection,
-            ) ?? (reasoning.id === 'thinking' ? reasoning.label : null))
+          : levelName(
+              getProviderOptionCurrentLabel(
+                reasoning,
+                modelSelection,
+                traits.reportedModelSelection,
+              ) ?? (reasoning.id === 'thinking' ? reasoning.label : null),
+            )
   // Agent options such as modes live in the picker; the trigger adds only the context window.
   const contextWindow =
     visibility.contextWindowDescriptor &&

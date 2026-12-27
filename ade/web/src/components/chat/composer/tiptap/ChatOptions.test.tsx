@@ -380,7 +380,8 @@ describe('each entry leads to its choice and back', () => {
 
 // The microphone has given its place to Send by then.
 it('dictates more into a message that has words already', async () => {
-  const onDictate = vi.fn()
+  const speak = vi.fn()
+  const onDictate = { run: speak, installs: false }
   await render({ onDictate })
   await openMenu()
   expect(row('Dictate')).toBeUndefined()
@@ -393,11 +394,21 @@ it('dictates more into a message that has words already', async () => {
   await click(row('Dictate'))
   await settle()
   expect(popup()).toBeNull()
-  expect(onDictate).toHaveBeenCalledOnce()
+  expect(speak).toHaveBeenCalledOnce()
   // Switched off, or nobody to listen: there is no command to run.
   await render({ onDictate: undefined, initialText: 'Fix the export' })
   await openMenu()
   expect(row('Dictate')).toBeUndefined()
+})
+
+it('offers to install what dictating takes, with an empty box too', async () => {
+  const install = vi.fn()
+  await render({ onDictate: { run: install, installs: true } })
+  await openMenu()
+  expect(row('Dictate')?.textContent).toContain('Install Voice')
+  await click(row('Dictate'))
+  await settle()
+  expect(install).toHaveBeenCalledOnce()
 })
 
 it('what the agent works with is off, and says why', async () => {

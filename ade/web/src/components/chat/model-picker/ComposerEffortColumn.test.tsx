@@ -145,6 +145,25 @@ it('prints what must be known of a level under it, and only there', async () => 
   expect(onButton()).not.toContain('composer-model-effort')
 })
 
+it.each([
+  ['Default (Medium)', 'Medium'],
+  ['Default', ''],
+  ['High', 'High'],
+])('the button calls the level "%s" "%s"', async (label, said) => {
+  await open([
+    {
+      id: 'effort',
+      label: 'Reasoning',
+      type: 'select',
+      options: [{ id: 'default', label, isDefault: true }],
+    },
+  ])
+  const { suffix } = describeComposerEffort(traits, 'label', 'sm')
+  const button = document.createElement('div')
+  button.innerHTML = renderToStaticMarkup(suffix)
+  expect(button.textContent).toBe(said)
+})
+
 it('has Ultracode and Fast in the footer, each a click away', async () => {
   await open()
   await click(named('Ultracode'))

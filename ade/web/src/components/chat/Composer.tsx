@@ -108,7 +108,11 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet, type ChatSettingsStart } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { CiteDraftContext } from './cites/context'
-import type { ComposerSubmitPayload, HeldDropReason } from './composer/host'
+import type {
+  ComposerSubmitPayload,
+  ComposerWorkersHost,
+  HeldDropReason,
+} from './composer/host'
 import { MicOrSend } from './composer/MicOrSend'
 import {
   suggestionPlaceholder,
@@ -475,7 +479,7 @@ interface ComposerProps {
    */
   composerActions?: ReactNode
   /** Starts dictation at the caret; see `ComposerWorkersHost.dictate`. */
-  onDictate?: () => void
+  onDictate?: ComposerWorkersHost['dictate']
   /** Drawn by the box, so that its "+" can list the agent too. */
   agentPicker?: (inMenu?: AgentInMenu) => ReactNode
   /** Every harness, for the model picker (`ComposerModelsHost`). */
@@ -1908,13 +1912,14 @@ export function Composer({
       controls={mobileLayout ? composerControls : undefined}
       // With nothing written the microphone itself is there.
       onDictate={
-        onDictate && hasContent && !inputDisabled
+        onDictate && (hasContent || onDictate.installs) && !inputDisabled
           ? () => {
               const field = lexicalEditorRef.current
-              if (field) field.focus(() => onDictate())
+              if (field) field.focus(() => onDictate.run())
             }
           : undefined
       }
+      dictateInstalls={onDictate?.installs}
       onCommands={
         inputDisabled || answering
           ? undefined
