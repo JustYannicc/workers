@@ -21,7 +21,7 @@ export function FoldLine({
         onClick={onToggle}
       >
         {label}
-        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
+        <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
       </Pressable>
     </div>
   )

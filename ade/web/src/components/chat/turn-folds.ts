@@ -1,5 +1,4 @@
 import { parseMarkdownFileLink } from '@/lib/markdown-file-link'
-import { parseStorageLink } from '@/lib/storage-link'
 import {
   formatTurnDuration,
   harnessTurnOf,
@@ -42,6 +41,8 @@ const MIN_REPLY_KEPT = 120
 
 const IMAGE_RE = /!\[[^\]]*\]/
 const LINK_RE = /\]\(\s*<?([^)\s>]+)/g
+/** As `parseStorageLink` reads it. */
+const STORAGE_RE = /^iii:\/\/storage\//i
 /** It may still wait for an answer. */
 const QUESTION_RE = /[?？؟]["'”’)*_]*$/
 
@@ -172,7 +173,7 @@ function holdsMore({ content, pictures }: AssistantMessage): boolean {
   if (pictures?.length || IMAGE_RE.test(content)) return true
   if (QUESTION_RE.test(content.trim())) return true
   for (const [, href] of content.matchAll(LINK_RE)) {
-    if (parseMarkdownFileLink(href) || parseStorageLink(href)) return true
+    if (parseMarkdownFileLink(href) || STORAGE_RE.test(href)) return true
   }
   return false
 }
