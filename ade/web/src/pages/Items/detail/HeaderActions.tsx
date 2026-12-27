@@ -155,7 +155,9 @@ function ApproveAction({ onFinishReview }: { onFinishReview: () => void }) {
       onClick={why ? undefined : () => ask({ action: approve, filled: {} })}
     >
       <Check aria-hidden className={why ? 'opacity-50' : undefined} />
-      <span className={why ? 'opacity-50' : undefined}>Approve</span>
+      <span className={cn('@max-md/item:sr-only', why && 'opacity-50')}>
+        Approve
+      </span>
     </Button>
   )
   return why ? <Hint label={why}>{button}</Hint> : button
@@ -271,7 +273,8 @@ export function HeaderActions({
           aria-label={busy ? 'On its way' : 'Reading'}
           className={cn(
             'size-4 shrink-0 motion-safe:animate-spin',
-            !reading && !busy && 'invisible',
+            // Its room is kept, but not where the number needs it.
+            !reading && !busy && 'invisible @max-md/item:hidden',
           )}
         />
       </span>

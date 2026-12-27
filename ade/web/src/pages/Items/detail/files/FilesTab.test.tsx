@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient } from '@tanstack/react-query'
 import { act } from 'react'
 import { expect, it } from 'vitest'
 import type { Talk } from '../../types'
@@ -339,4 +340,22 @@ it('says no number where the service has not counted every file', async () => {
   expect(place.querySelectorAll('[aria-label$=" removed"]')).toHaveLength(2)
   expect(place.textContent).toContain('it is too large, or it is not text')
   expect(place.textContent).not.toContain('No line has changed')
+})
+
+it('says only once that new commits were pushed', async () => {
+  const client = new QueryClient()
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa'), client)
+  calls.callWorker.mockRejectedValue(
+    new Error('invocation_failed: head_moved: #12 has a new commit, bbb.'),
+  )
+  await act(async () => client.invalidateQueries({ queryKey: ['items'] }))
+  await settle()
+  expect(place.textContent).toContain('New commits were pushed. Look again')
+  expect(place.textContent).not.toContain('bbb')
+  // Above the tabs it stands already, with the way to load them.
+  await show(answerAt('aaa'), client, 'head')
+  expect(place.textContent).not.toContain('Look again')
+  expect(place.textContent).not.toContain('Try again')
+  expect(place.textContent).toContain('a.ts')
 })

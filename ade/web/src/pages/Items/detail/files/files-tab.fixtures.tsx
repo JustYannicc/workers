@@ -210,7 +210,11 @@ export const settle = () =>
     for (let turn = 0; turn < 5; turn++)
       await new Promise((resolve) => setTimeout(resolve, 3))
   })
-export async function show(answer: ItemAnswer, client = new QueryClient()) {
+export async function show(
+  answer: ItemAnswer,
+  client = new QueryClient(),
+  moved: 'head' | 'base' | null = null,
+) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
@@ -220,7 +224,7 @@ export async function show(answer: ItemAnswer, client = new QueryClient()) {
           latest={answer}
           service="Made-up"
           me="mira"
-          moved={null}
+          moved={moved}
           readAgain={async () => {
             await client.invalidateQueries({ queryKey: ['items', 'threads'] })
             return answer
