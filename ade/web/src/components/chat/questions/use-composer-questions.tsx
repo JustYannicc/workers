@@ -157,10 +157,9 @@ export function useComposerQuestions(
   }, [offered, sessionId, known])
 
   const [reseeds, setReseeds] = useState(0)
-  // The answer box ends as its chat goes out of sight, and is drawn anew on
-  // return with what was typed.
-  const [visits, setVisits] = useState(0)
-  useEffect(() => () => setVisits((count) => count + 1), [])
+  // The answer box ends as its chat goes out of sight. On return a new one is
+  // drawn, with what was typed.
+  useEffect(() => () => setReseeds((count) => count + 1), [])
   // Counted, not named: switched there and back is another box, too.
   const [drawnIn, setDrawnIn] = useState(composer)
   if (drawnIn !== composer) {
@@ -400,7 +399,7 @@ export function useComposerQuestions(
     takes,
     // Not the chat's own reasons to replace its composer: they write into the
     // message, which isn't here.
-    composerKey: `question:${shown.stamp}:${visits}`,
+    composerKey: `question:${shown.stamp}`,
     panel: (
       <ComposerQuestionPanel
         draftKey={key}

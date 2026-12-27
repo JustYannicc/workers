@@ -102,11 +102,14 @@ export function useSendAfterChange({
   const waits = useStableCallback(hasMessage)
   useLayoutEffect(() => {
     const now = performance.now()
-    typesOn.current =
-      questionId !== null &&
-      now - lastKeyAt.current < WROTE_MS &&
-      // Or an answer to a question that another one has replaced.
-      (before.current === null ? waits() : !closedHere())
+    // The same one again when its chat comes back to the screen.
+    if (before.current !== questionId) {
+      typesOn.current =
+        questionId !== null &&
+        now - lastKeyAt.current < WROTE_MS &&
+        // Or an answer to a question that another one has replaced.
+        (before.current === null ? waits() : !closedHere())
+    }
     before.current = questionId
     shownAt.current = now
     told.current = false

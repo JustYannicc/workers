@@ -300,8 +300,11 @@ export function ChatPanel({
     if (asked) {
       ownIdRef.current = asked
       setOwnId(asked)
+      setNarrowView('chat')
     }
     handedBackRef.current = false
+    // What became active out of sight is another pane's doing.
+    givenIdRef.current = null
     return mountChatPane(ownKey)
   }, [ownKey])
   useEffect(() => {

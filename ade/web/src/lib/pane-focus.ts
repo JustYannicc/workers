@@ -101,10 +101,16 @@ export function focusPane(root: HTMLElement, restore = false): void {
   signal.addEventListener('abort', () => observer.disconnect())
 }
 
+/**
+ * The pane on screen. A chat's own panel can be in several workspaces under one
+ * id, and one that waits out of sight is still in the page: React hides it with
+ * a style on the pane itself.
+ */
 export function paneRoot(paneId: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
+  const roots = document.querySelectorAll<HTMLElement>(
     `[data-workspace-pane-id="${CSS.escape(paneId)}"]`,
   )
+  return [...roots].find((root) => root.style.display !== 'none') ?? null
 }
 
 /** Restore once, after the server layout replaces the temporary local one. */

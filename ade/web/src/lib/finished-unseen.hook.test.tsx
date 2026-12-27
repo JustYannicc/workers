@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, useEffect, useState } from 'react'
+import { Activity, act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
-import { useFinishedUnseen } from './finished-unseen'
+import { FINISHED_UNSEEN_KEY, useFinishedUnseen } from './finished-unseen'
 
 type Row = Pick<Conversation, 'id' | 'status'>
 
@@ -33,5 +33,34 @@ it('marks a chat that finished while the panel had another update waiting', () =
   show('working')
   show('done')
   expect([...unseen]).toEqual(['a'])
+  act(() => root.unmount())
+})
+
+it('coming back marks nothing that was read elsewhere meanwhile', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  const show = (a: Row['status'], shown = true) =>
+    act(() =>
+      root.render(
+        <Activity mode={shown ? 'visible' : 'hidden'}>
+          <Panel
+            rows={[
+              { id: 'a', status: a },
+              { id: 'b', status: 'done' },
+            ]}
+          />
+        </Activity>,
+      ),
+    )
+  localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify(['b']))
+  show('working')
+  expect([...unseen]).toEqual(['b'])
+  show('working', false)
+  // The other workspace's list: `a` finished in sight there, `b` was opened.
+  localStorage.removeItem(FINISHED_UNSEEN_KEY)
+  show('done', false)
+  show('done')
+  expect([...unseen]).toEqual([])
+  expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
   act(() => root.unmount())
 })

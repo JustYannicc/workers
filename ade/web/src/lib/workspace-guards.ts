@@ -60,8 +60,17 @@ export function reportPaneDirty(
   paneId: string,
   reason: string | false,
 ): void {
-  if (!outOfSight.has(tabId)) setPaneDirty(tabId, paneId, reason)
-  else if (reason === false && entries.has(paneId)) withdrawn.add(paneId)
+  const entry = entries.get(paneId)
+  if (outOfSight.has(tabId)) {
+    if (reason === false && entry) withdrawn.add(paneId)
+    return
+  }
+  // A chat's own panel can also wait in another tab, with unsaved work of its
+  // own. This one has none, which says nothing about that.
+  const otherHasIt =
+    entry && entry.tabId !== tabId && outOfSight.has(entry.tabId)
+  if (reason === false && otherHasIt) return
+  setPaneDirty(tabId, paneId, reason)
 }
 
 /** What a tab's pages took back out of sight is gone: they came back without it, or were unmounted. */

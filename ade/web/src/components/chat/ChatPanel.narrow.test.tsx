@@ -156,6 +156,32 @@ describe('ChatPanel in a narrow desktop pane', () => {
     expect(shown('example')).toBe(true)
   })
 
+  it('leaves the list for a chat asked for while its workspace was away', async () => {
+    const show = (activeId: string, mode: 'visible' | 'hidden' = 'visible') => {
+      mocks.useConversationsCtx.mockReturnValue(ctx(['a', 'b'], activeId))
+      return act(async () =>
+        root?.render(
+          <TooltipProvider>
+            <Activity mode={mode}>
+              <ChatPanel density="dock" paneKey="tab:pane" />
+            </Activity>
+          </TooltipProvider>,
+        ),
+      )
+    }
+    await show('a')
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[data-chat-conversation-id]')
+        ?.click(),
+    )
+    expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
+    await show('a', 'hidden')
+    requestChatShown('b')
+    await show('b')
+    expect(shown('b')).toBe(true)
+  })
+
   it('stays on the list when the open chat is deleted from it', async () => {
     await onTheList(['older', 'current'], 'current')
     // A deletion clears the active chat, then the next one is picked.

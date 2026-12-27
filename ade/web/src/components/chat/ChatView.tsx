@@ -1387,6 +1387,8 @@ export function ChatView({
       awayRef.current = true
       setQueuedDrafts([])
       setDrainingQueue(false)
+      // The message box gives an edited one back as it goes.
+      setBrowsedQueuedId(null)
     }
   }, [conversation.id])
 
@@ -3083,10 +3085,12 @@ export function ChatView({
         )
       })
       .finally(() => {
-        hydratingRef.current.delete(conversationId)
+        if (!cancelled) hydratingRef.current.delete(conversationId)
       })
     return () => {
       cancelled = true
+      // Nobody takes these any more: the next visit fetches them again.
+      hydratingRef.current.delete(conversationId)
     }
   }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
 

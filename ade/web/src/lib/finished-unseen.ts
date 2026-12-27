@@ -95,6 +95,18 @@ export function useFinishedUnseen(
     new Map(),
   )
 
+  // Out of sight this list sees no turn end, and another one keeps the marks:
+  // coming back is a first look, at what is stored by then.
+  const wasAway = useRef(false)
+  useEffect(() => {
+    if (wasAway.current) setUnseen(load())
+    wasAway.current = false
+    return () => {
+      wasAway.current = true
+      previous.current = new Map()
+    }
+  }, [])
+
   useEffect(() => {
     // Taken now: with another update waiting, React runs the one below later.
     const before = previous.current

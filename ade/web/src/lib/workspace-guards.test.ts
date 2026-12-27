@@ -4,9 +4,12 @@ import {
   clearTabDirty,
   dirtyReasonsForPane,
   dirtyReasonsForTab,
+  dropWithdrawnDirty,
   pruneDirty,
+  reportPaneDirty,
   resetDirtyRegistry,
   setPaneDirty,
+  setTabsOutOfSight,
 } from './workspace-guards'
 
 describe('workspace dirty registry', () => {
@@ -73,5 +76,17 @@ describe('workspace dirty registry', () => {
     setPaneDirty('a', 'b c', 'two')
     expect(dirtyReasonsForTab('a b')).toEqual(['one'])
     expect(dirtyReasonsForTab('a')).toEqual(['two'])
+  })
+
+  it('a copy with nothing unsaved leaves the mark of one that waits', () => {
+    reportPaneDirty('tab-1', 'pane-workers', 'Settings')
+    setTabsOutOfSight(['tab-1'])
+    reportPaneDirty('tab-1', 'pane-workers', false)
+    reportPaneDirty('tab-2', 'pane-workers', false)
+    expect(dirtyReasonsForPane('pane-workers')).toEqual(['Settings'])
+    // Its tab is given up, and the unsaved work with it.
+    dropWithdrawnDirty('tab-1')
+    expect(anyDirty()).toBe(false)
+    setTabsOutOfSight([])
   })
 })
