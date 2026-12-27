@@ -200,6 +200,7 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.earlier = saved.earlier;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -230,6 +231,7 @@ impl Worker {
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
                 self.steers_taken_while_away(&id, end);
+                self.earlier_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
@@ -414,6 +416,7 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                earlier: s.earlier.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -473,6 +476,7 @@ impl Worker {
                 attachments: true,
                 stop: true,
                 compact: self.config.compact,
+                clear: true,
                 // A conversation runs on its Claude Code account (the turn's
                 // `account`): Claude Code signed in as it (`folder.rs`), the
                 // stream proxy its safety net. Declared even with the proxy
@@ -498,6 +502,7 @@ impl Worker {
                 // An iii side chat of the conversation may do what it may:
                 // `claude-code::permissions::check` (`check.rs`, H38).
                 side_chats: true,
+                fork: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -906,6 +911,49 @@ fn register(worker: &Arc<Worker>) {
                 }
             }),
             surface::CANCEL_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::RELEASE_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ReleaseRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a release request: {e}")))?;
+                    // Never waits for the start's pick-up: the harness holds
+                    // the conversation's lock meanwhile.
+                    if !w.is_resumed() {
+                        let reason = surface::BusyReason::Turn;
+                        return Ok(surface::ReleaseResponse::Busy { reason });
+                    }
+                    w.on_release(&request.session_id)
+                        .await
+                        .map_err(Error::Handler)
+                }
+            }),
+            surface::RELEASE_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::FORK_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ForkRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a fork request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.on_fork(&request).map_err(Error::Handler)
+                }
+            }),
+            surface::FORK_ID,
         )
         .metadata(internal()),
     );
@@ -1343,8 +1391,12 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s engine calls are kept, each answered `{}`.
+    /// Nothing came before any conversation, unless [`reply`] says otherwise.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+        (w.replies.lock().unwrap())
+            .entry(crate::cli::earlier::RENDER_FN.into())
+            .or_insert_with(|| Arc::new(|_: &Value| Value::Null));
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`

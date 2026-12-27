@@ -314,6 +314,13 @@ impl Worker {
         Ok(true)
     }
 
+    /// Whether `message` can reach Claude Code as one of its commands
+    /// (`content_for`).
+    pub(crate) fn goes_as_command(&self, id: &str, message: &Value) -> bool {
+        let open = self.links.get(id);
+        open.is_some_and(|open| !open.skills.is_empty()) && brings_one(message)
+    }
+
     /// What goes to Claude Code for `message`, `prompt` as text: a skill it has
     /// itself goes as its command. Not from an agent's sub-agent, whose message
     /// starts no command.

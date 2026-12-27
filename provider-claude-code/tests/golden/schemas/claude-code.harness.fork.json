@@ -1,0 +1,43 @@
+{
+  "description": "Internal: before the first turn of a Chat session that is a copy of another one (session::fork), takes it on. The copy's first turn starts a session of its own, which gets the earlier messages as text; the original's session stays as it is. Refuses a conversation that already ran here.",
+  "function_id": "claude-code::harness::fork",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The copy to take on.",
+    "properties": {
+      "from_session_id": {
+        "description": "The conversation it was made from.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "from_session_id",
+      "session_id"
+    ],
+    "title": "ForkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "oneOf": [
+      {
+        "properties": {
+          "status": {
+            "enum": [
+              "forked"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "ForkResponse"
+  }
+}

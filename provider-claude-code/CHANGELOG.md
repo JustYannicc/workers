@@ -11,6 +11,23 @@
   its terminal's screen. A conversation keeps its Claude session when the
   setting changes. Off by default (`background`); the README has what it does
   not do yet.
+- **A Claude Code conversation can be forked.** The harness declares
+  `capabilities.fork`: a copy of a conversation starts a session of its own, which
+  gets the messages up to there as text. The original's session stays as it is.
+- **Claude Code can let go of a conversation**, so that its next turn starts a
+  new session: `claude-code::harness::release`, internal, for the harness. It
+  answers busy while a turn, a sub-agent, a background command, a card or a
+  waiting message still needs the session, and deletes nothing on disk.
+- **`/clear`, `/reset` and `/new` never reach Claude Code.** It would start a
+  session in its own window that the chat doesn't follow. Alone they are
+  refused, with what to do instead; with words behind them they arrive as the
+  sentence they are.
+- **A new Claude Code session hears of the conversation it starts in.** The
+  first message it gets in a chat that has earlier ones comes with them, as the
+  harness renders them (`harness::handoff::render`): after a fresh start, only
+  what still runs. A first message that is a command goes alone, and the next
+  one brings them. When the harness can't render them, the chat says so and the
+  next message tries again.
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
   `claude-code::permissions::check { session_id, tool, input, allow? }`,
   internal and read-only, says `allow`, `deny` or `ask` of a call nobody made
@@ -147,6 +164,10 @@
 
 ### Fixed
 
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
+  held.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
