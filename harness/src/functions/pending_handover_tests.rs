@@ -765,11 +765,15 @@ async fn a_stop_after_the_move_starts_no_turn() {
     assert!(stack.record("s1").await.stopping);
 }
 
+/// A name, the call the harness stops at, and whether the call still did its
+/// work.
+type Place = (&'static str, fn(&str, &Value) -> bool, bool);
+
 // Prevents: a chat with two agents or none, and a message that is lost, there
 // twice, or with both, when the harness stops in the middle of a handover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_handover_that_is_cut_off_anywhere_goes_on_with_the_same_message() {
-    let places: [(&str, fn(&str, &Value) -> bool, bool); 6] = [
+    let places: [Place; 6] = [
         ("release", |f, _| f == "acp-fake::harness::release", true),
         ("before the move", |f, _| f == "session::set-harness", false),
         ("after the move", |f, _| f == "session::set-harness", true),

@@ -9,6 +9,9 @@ use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+/// What happens in the harness meanwhile.
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 pub(crate) struct Data {
     pub(crate) state: BTreeMap<(String, String), Value>,
@@ -62,7 +65,7 @@ pub(crate) struct Data {
     /// The body of the directory's `default` system prompt; unset, it has none.
     pub(crate) stored_prompt: Option<&'static str>,
     /// What happens in the harness while the call named here is on its way.
-    pub(crate) during: Option<(&'static str, Box<dyn FnOnce() + Send>)>,
+    pub(crate) during: Option<(&'static str, Meanwhile)>,
     /// Removing iii's record of a chat's last turn answers an error.
     pub(crate) fail_turn_delete: bool,
     /// The row `router::models::get` answers; unset, there is no router.
