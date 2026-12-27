@@ -167,6 +167,17 @@ describe('a finished turn', () => {
     expect(drawn([ask('ask'), say('answer', 3)])).toEqual(['ask', 'answer'])
   })
 
+  it('takes the time that is known by the first call', () => {
+    const labels = (ms: number | null) =>
+      turnFolds(rowsOf([ask('ask'), call('c1'), say('answer', 9)]), {
+        idle: true,
+        worked: new Map([['c1', ms]]),
+      }).map(({ label, firstCall }) => [label, firstCall])
+    expect(labels(4_000)).toEqual([['Worked for 4s', 'c1']])
+    // Known not to be known: no time that would be wrong.
+    expect(labels(null)).toEqual([['Worked', 'c1']])
+  })
+
   it('says only "Worked" where nobody knows for how long', () => {
     expect(drawn([call('c1'), say('answer', 9)])).toEqual([
       '[Worked]',

@@ -1,7 +1,8 @@
+import { turnStartedAt } from '@/lib/turn-starts'
 import {
   formatTurnDuration,
   harnessTurnOf,
-  turnDurationMs,
+  type TurnTimes,
 } from '@/lib/turn-summary'
 import type {
   AssistantMessage,
@@ -26,6 +27,9 @@ export interface Fold {
   anchor: string
   /** The transcript entries behind the line. */
   hidden: ReadonlySet<string>
+  /** The first call of the turn this line speaks for: `TurnTimes` has the
+   *  turn's time by it. */
+  firstCall?: string
 }
 
 /** Calls that put something in front of the person to answer. */
@@ -224,11 +228,14 @@ export function turnFolds(
     idle,
     keepsInSight = () => false,
     wasFolded = () => false,
+    worked = new Map(),
   }: {
     idle: boolean
     keepsInSight?: (call: FunctionCallMessage) => boolean
     /** By key: the turn was over once, with the chat at rest. */
     wasFolded?: (key: string) => boolean
+    /** By a turn's first call: how long it took, `null` when unknown. */
+    worked?: TurnTimes['worked']
   },
 ): Fold[] {
   const turns = turnsOf(rows)
@@ -280,6 +287,7 @@ export function turnFolds(
           : isStep(message, kept)
 
     const end = stopped ? messages.filter(isAgents).at(-1) : answer
+    const firstCall = messages.find((m) => m.role === 'function-call')?.id
     turn.forEach((part, partIndex) => {
       const hidden = new Set<string>()
       let steps = 0
@@ -300,7 +308,12 @@ export function turnFolds(
         partIndex === 0 || partIndex === turn.length - 1
           ? end
           : part.rows.flatMap(messagesOf).filter(isAgents).at(-1)
-      const time = timeBetween(part.opener, partEnd)
+      const known =
+        partIndex === 0 && !stopped && firstCall !== undefined
+          ? worked.get(firstCall)
+          : undefined
+      const ms = known === undefined ? msBetween(part.opener, partEnd) : known
+      const time = ms === null ? null : formatTurnDuration(ms)
       folds.push({
         key: partIndex === 0 ? `turn:${id}` : `turn:${id}:${part.opener?.id}`,
         label:
@@ -317,19 +330,27 @@ export function turnFolds(
                 : 'Worked',
         anchor: part.rows[0].key,
         hidden,
+        ...(partIndex === 0 && firstCall !== undefined ? { firstCall } : {}),
       })
     })
   }
   return folds.reverse()
 }
 
-function timeBetween(
+/** For what `TurnTimes` doesn't say: a turn without calls, one that was stopped,
+ *  and the part after a message sent into a turn. */
+function msBetween(
   opener: Message | null,
   end: Message | null | undefined,
-): string | null {
+): number | null {
   if (!end) return null
-  const ms = turnDurationMs(opener ? [opener, end] : [end], end.id)
-  return ms === null ? null : formatTurnDuration(ms)
+  const turn = harnessTurnOf(end.id)
+  const start =
+    (turn ? turnStartedAt(turn) : undefined) ??
+    (opener?.role === 'user' && !opener.command ? opener.createdAt : undefined)
+  return start !== undefined && end.createdAt > start
+    ? end.createdAt - start
+    : null
 }
 
 /**
