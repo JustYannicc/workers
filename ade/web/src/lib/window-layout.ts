@@ -17,7 +17,9 @@
  * window used last, named by its `windowId`. It is what agents read with
  * `ade::workspace::list` and change with `open` and `close`. Only the window it
  * names follows those changes at once. If that one is gone, the next window
- * used takes over what was opened meanwhile (`lib/layout-merge.ts`).
+ * used takes over what was opened meanwhile (`lib/layout-merge.ts`). A panel
+ * opened for a chat reaches every window, each when it is used next
+ * (`lib/panel-events.ts`).
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
@@ -26,9 +28,17 @@ import {
   type KnownLayout,
   knownLayout,
   same,
-  withFunctionChanges,
+  withTabChanges,
   writtenLayout,
 } from '@/lib/layout-merge'
+import {
+  lastSeq,
+  panelChanges,
+  panelEvents,
+  withChangesApplied,
+  withoutPanelEvents,
+  withPanelEvents,
+} from '@/lib/panel-events'
 import { defaultTabs, newTabId, parseWorkspaceTabs } from '@/lib/workspace-tabs'
 import {
   WORKSPACE_CONFLICT,
@@ -63,6 +73,8 @@ interface Kept {
   unsaved?: boolean
   /** The stored layout it has taken over, when that doesn't say so yet. */
   known?: KnownLayout
+  /** The last change to the chats' panels it has applied. */
+  seen?: number
   /** That window is gone, so its ids are free. */
   left?: boolean
 }
@@ -124,10 +136,10 @@ function firstState(): Kept {
   const windowId = newTabId().replace(/^tab-/, 'window-')
   const from = mine ?? last
   if (!from?.layout) return { windowId, layout: null }
-  const { known } = from
+  const { known, seen } = from
   if (mine || !from.left || !take(from.windowId))
-    return { windowId, layout: withOwnIds(from.layout), known }
-  const state = { windowId, layout: from.layout, known }
+    return { windowId, layout: withOwnIds(from.layout), known, seen }
+  const state = { windowId, layout: from.layout, known, seen }
   save('localStorage', STORAGE_KEY, state)
   return state
 }
@@ -135,7 +147,7 @@ function firstState(): Kept {
 /** The stored layout without what only says whose it is and how old. */
 function contentOf(stored: WorkspaceLayoutValue): WorkspaceLayoutValue {
   const { revision: _r, windowId: _w, written: _t, ...content } = stored
-  return content
+  return withoutPanelEvents(content)
 }
 
 export class WindowLayout {
@@ -154,6 +166,9 @@ export class WindowLayout {
   private known: KnownLayout | undefined
   /** The same for `shown`, which can be a step behind. */
   private knownShown: KnownLayout | undefined
+  /** The last change to the chats' panels that `settled` has, and `shown`. */
+  private seen: number
+  private seenShown: number
   /** Functions' changes are taken over here, but the stored layout doesn't say so yet. */
   private unconfirmed = false
   private readonly listeners = new Set<() => void>()
@@ -174,6 +189,8 @@ export class WindowLayout {
     this.unsaved = state.unsaved === true
     this.known = state.known
     this.knownShown = state.known
+    this.seen = state.seen ?? 0
+    this.seenShown = this.seen
     this.saveOwn()
     window.addEventListener('pagehide', () => this.mark(true))
     window.addEventListener('pageshow', (event) => {
@@ -191,6 +208,7 @@ export class WindowLayout {
       named: this.named,
       unsaved: this.unsaved || !same(this.shown, this.settled),
       known: this.knownShown,
+      seen: this.seenShown,
       left,
     }
   }
@@ -223,6 +241,7 @@ export class WindowLayout {
     if (value === this.shown) return
     this.shown = value
     this.knownShown = this.known
+    this.seenShown = this.seen
     this.saveOwn()
     // Not from a window that only heard of something, such as a deleted chat.
     if (inUse() || load('localStorage')?.windowId === this.windowId)
@@ -279,7 +298,7 @@ export class WindowLayout {
       return before
     }
     const next = this.takenOver(before, stored)
-    this.known = knownLayout(stored)
+    this.tookOver(stored)
     // After a failed write the confirmation goes with the next try.
     this.unconfirmed =
       !this.unsaved && !same(knownLayout(stored), writtenLayout(stored))
@@ -302,7 +321,19 @@ export class WindowLayout {
         ? this.known
         : // Never written by a window: only what was opened last is known.
           (written ?? { ...knownLayout(stored), activatedAt: 0 })
-    return withFunctionChanges(own, known, stored)
+    const events = panelEvents(stored)
+    // Numbers that went back belong to a stored layout that was started again.
+    const seen = this.seen <= lastSeq(events) ? this.seen : 0
+    return withChangesApplied(withTabChanges(own, known, stored), [
+      ...events.filter((event) => event.seq > seen),
+      ...panelChanges(known.chatPanels, knownLayout(stored).chatPanels),
+    ])
+  }
+
+  /** `settled` has everything the stored layout has. */
+  private tookOver(stored: WorkspaceLayoutValue): void {
+    this.known = knownLayout(stored)
+    this.seen = lastSeq(panelEvents(stored))
   }
 
   /** The stored layout for a window that has none yet. */
@@ -313,7 +344,7 @@ export class WindowLayout {
       stored.windowId === undefined && take(UNNAMED)
         ? content
         : withOwnIds(content)
-    this.known = knownLayout(stored)
+    this.tookOver(stored)
     return this.settled
   }
 
@@ -359,20 +390,19 @@ export class WindowLayout {
     }
     const { writeId: _before, ...written } = knownLayout(value)
     const writeId = newTabId()
+    const before = writtenLayout(stored)?.chatPanels
+    const next = withPanelEvents(
+      { ...value, windowId: this.windowId, written: { writeId, ...written } },
+      panelEvents(stored),
+      before ? panelChanges(before, knownLayout(stored).chatPanels) : [],
+    )
     try {
-      await this.options.writeStored(
-        {
-          ...value,
-          windowId: this.windowId,
-          written: { writeId, ...written },
-        },
-        stored,
-      )
+      await this.options.writeStored(next, stored)
     } catch (error) {
       // Another write came first: the writer applies the change again.
       if (errorCode(error) !== WORKSPACE_CONFLICT) {
         this.settled = value
-        this.known = knownLayout(stored)
+        this.tookOver(stored)
         this.unsaved = true
         this.unconfirmed = false
         this.changed()
@@ -381,6 +411,7 @@ export class WindowLayout {
     }
     this.settled = value
     this.known = undefined
+    this.seen = lastSeq(panelEvents(next))
     this.unsaved = false
     this.unconfirmed = false
     this.setNamed(true)

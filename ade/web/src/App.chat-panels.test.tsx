@@ -20,6 +20,13 @@ import {
   type WorkspaceLayoutValue,
 } from '@/lib/workspace-layout'
 
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: vi.fn(async () => ({
+    browserId: 'browser-1',
+    on: () => () => {},
+    observe: () => () => {},
+  })),
+}))
 vi.mock('@/lib/workspace-layout', async (original) => ({
   ...(await original<typeof import('@/lib/workspace-layout')>()),
   fetchWorkspaceLayout: vi.fn(),
@@ -102,6 +109,10 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLElement.prototype.scrollTo = vi.fn()
   resetChatsOnScreenForTest()
+  // A window opened fresh, and in use.
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   server = {
     tabs: [
       { id: 'home', columns: 1, screens: ['chat'], paneIds: ['pane-chat'] },

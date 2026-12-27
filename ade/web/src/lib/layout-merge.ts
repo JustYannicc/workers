@@ -8,6 +8,7 @@
  * again, so it is taken over once.
  */
 
+import { type ChatPanels, parseChatPanels } from '@/lib/chat-panels'
 import { withOwnIds } from '@/lib/layout-ids'
 import {
   parseActivation,
@@ -26,6 +27,7 @@ export interface KnownLayout {
   /** The window's write it goes back to. */
   writeId?: string
   tabs: WorkspaceTab[]
+  chatPanels: ChatPanels
   activatedAt: number
 }
 
@@ -33,6 +35,7 @@ export function knownLayout(layout: WorkspaceLayoutValue): KnownLayout {
   return {
     writeId: writtenLayout(layout)?.writeId,
     tabs: parseWorkspaceTabs(layout),
+    chatPanels: parseChatPanels(layout),
     activatedAt: parseActivation(layout)?.at ?? 0,
   }
 }
@@ -45,6 +48,8 @@ export function writtenLayout(
   return {
     writeId: written.writeId,
     tabs: parseWorkspaceTabs(written),
+    // Written before the panels were part of it: nothing is known to differ.
+    chatPanels: parseChatPanels(written.chatPanels ? written : layout),
     activatedAt: written.activatedAt ?? 0,
   }
 }
@@ -96,8 +101,8 @@ function withColumns(tab: WorkspaceTab, screens: readonly string[]) {
   }, tab)
 }
 
-/** `own` with everything functions changed from `known` to `stored`. */
-export function withFunctionChanges(
+/** `own` with the tabs as functions changed them from `known` to `stored`. */
+export function withTabChanges(
   own: WorkspaceLayoutValue,
   known: KnownLayout,
   stored: WorkspaceLayoutValue,
