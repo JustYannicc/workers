@@ -16,6 +16,8 @@ import {
   attachmentsFromFiles,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
+import { chipsInOrder } from '@/lib/attachments/placement'
 import {
   hasPromptOffsets,
   promptClipboardEntries,
@@ -96,6 +98,14 @@ export function useDraftState(
     },
     [show],
   )
+  /** More files for the draft; one whose name is taken gets another. */
+  const addFiles = useCallback(
+    (arriving: Attachment[], present = filesRef.current) =>
+      reportFiles([...present, ...withOwnNames(arriving, present)], {
+        reason: 'attach',
+      }),
+    [reportFiles],
+  )
 
   const blocked = chat.blocked || (send.streaming && !send.queueWhileStreaming)
   const canSend = !blocked && !send.submitBlocked
@@ -130,10 +140,16 @@ export function useDraftState(
     const written = sent?.text ?? textRef.current
     const text = written.trim()
     const lead = written.length - written.trimStart().length
-    const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+    const chips = sent?.chips ?? []
+    // The first place of a chip that stands twice.
+    const places = new Map([...chips].reverse().map((c) => [c.id, c.offset]))
+    const inOrder = chipsInOrder(
+      filesRef.current,
+      chips.map((c) => c.id),
+    )
     return {
       text,
-      attachments: filesRef.current.map((file) => {
+      attachments: inOrder.map((file) => {
         const at = places.get(file.id)
         return at === undefined || text === ''
           ? file
@@ -220,10 +236,10 @@ export function useDraftState(
         // A queued message's files are not released: they keep their copies.
         const files =
           browsedRef.current === null ? back.map(restoredDraftAttachment) : back
-        reportFiles([...kept, ...files], { reason: 'attach' })
+        addFiles(files, kept)
       }
     },
-    [reportFiles],
+    [addFiles, reportFiles],
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
@@ -252,14 +268,14 @@ export function useDraftState(
       setNotice(tooBig)
       if (fit.length === 0) return false
       // In the list first: a chip the list doesn't know is not drawn.
-      reportFiles([...filesRef.current, ...fit], { reason: 'attach' })
+      addFiles(fit)
       editorRef.current?.insertChips(
         fit.map((file) => file.id),
         placement,
       )
       return tooBig === null
     },
-    [editorRef, reportFiles],
+    [addFiles, editorRef],
   )
 
   /** Take files in once they are here (`null` = gone). */
@@ -323,7 +339,10 @@ export function useDraftState(
     (event: ClipboardEvent, chips: SentDraft['chips']) => {
       const at = new Map(chips.map((chip) => [chip.id, chip.offset]))
       const payload = promptClipboardPayload(
-        filesRef.current.flatMap((file) => {
+        chipsInOrder(
+          filesRef.current,
+          chips.map((chip) => chip.id),
+        ).flatMap((file) => {
           const offset = at.get(file.id)
           return offset === undefined
             ? []
@@ -377,13 +396,11 @@ export function useDraftState(
           if (present.has(pasted.id)) back.push(pasted)
           else deleted.current.set(pasted.id, pasted)
         })
-        if (back.length > 0) {
-          reportFiles([...filesRef.current, ...back], { reason: 'attach' })
-        }
+        if (back.length > 0) addFiles(back)
       })
       return true
     },
-    [attach, editorRef, receive, reportFiles],
+    [addFiles, attach, editorRef, receive],
   )
 
   /** Back to an empty draft of the person's own. */
