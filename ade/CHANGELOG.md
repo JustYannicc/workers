@@ -279,6 +279,8 @@
 
 ### Fixed
 
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - **Dismissing a question of Claude Code or another agent tells that agent.** The X in the notice
   above the message box closed the question silently, and the agent waited for an answer for ever.
   Where a question needs an answer, there is no X.
