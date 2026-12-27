@@ -44,6 +44,18 @@
   transform: rotate(90deg);
 }
 
+/* The answer stands close under the hairline, and the steps a little closer. On
+   what the row holds, inside its box, as in tool-group.css. */
+.chat-message-stack > .chat-live-row[data-after-fold] > :first-child {
+  margin-top: calc(var(--chat-stack-gap) * -1 + 8px);
+}
+
+.chat-message-stack
+  > .chat-live-row[data-after-fold]
+  > :is([data-function-call-group], .chat-thought):first-child {
+  margin-top: calc(var(--chat-stack-gap) * -1 + 6px);
+}
+
 /* The rows of a fold that closes give their height back, and the gap that came
    with it, so what stands under them rides up. `LEAVE_MS` takes them out. */
 .chat-message-stack > .chat-live-row[data-leaving] {

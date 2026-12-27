@@ -370,6 +370,8 @@ interface LiveTimelineRowProps {
   /** Sibling spacing, from the row model: the neighbor may not be mounted. */
   beforeGroup?: boolean
   afterProse?: boolean
+  /** Under the line of a fold. */
+  afterFold?: boolean
   afterObserverFire?: boolean
 }
 
@@ -384,6 +386,7 @@ function LiveTimelineRow({
   leaving,
   beforeGroup,
   afterProse,
+  afterFold,
   afterObserverFire,
 }: LiveTimelineRowProps) {
   const [present, setPresent] = useState(!animate)
@@ -405,6 +408,7 @@ function LiveTimelineRow({
       inert={leaving ? true : undefined}
       data-before-group={beforeGroup ? '' : undefined}
       data-after-prose={afterProse ? '' : undefined}
+      data-after-fold={afterFold ? '' : undefined}
       data-after-observer-fire={afterObserverFire ? '' : undefined}
       data-message-row={messageRow}
       data-presence={present ? 'present' : 'entering'}
@@ -1868,6 +1872,15 @@ export function MessageList({
       : 'px-3 py-5 @2xl:px-6 @2xl:py-7 @5xl:px-9 @5xl:py-8'
 
   const measureRow = windowed ? virtualizer.measureElement : undefined
+  // What stays doesn't count the rows on their way out, or it would move once
+  // more when they are gone.
+  const isLeaving = (flat: FlatTimelineRow | undefined) =>
+    flat !== undefined && flat.kind !== 'fold' && flat.leaving === true
+  const isUnderFold = (index: number) => {
+    let above = index - 1
+    if (!isLeaving(flatRows[index])) while (isLeaving(flatRows[above])) above--
+    return flatRows[above]?.kind === 'fold'
+  }
   const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
     if (flat.kind === 'fold') {
       return (
@@ -1900,6 +1913,7 @@ export function MessageList({
           rowIndex={index}
           leaving={flat.leaving}
           afterProse={isProseRow(flatRows[index - 1])}
+          afterFold={isUnderFold(index)}
           messageRow={flat.key}
           // Activity children own their stagger; animating the whole
           // group too would double-transform rich worker surfaces.
@@ -1950,6 +1964,7 @@ export function MessageList({
           rowRef={measureRow}
           rowIndex={index}
           leaving={flat.leaving}
+          afterFold={isUnderFold(index)}
           beforeGroup={beforeGroup}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
@@ -1987,6 +2002,7 @@ export function MessageList({
         rowRef={measureRow}
         rowIndex={index}
         leaving={flat.leaving}
+        afterFold={isUnderFold(index)}
         beforeGroup={beforeGroup}
         afterObserverFire={
           isObserverFireRow(flat) && isObserverFireRow(flatRows[index - 1])
