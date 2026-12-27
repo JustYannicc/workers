@@ -161,6 +161,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # A warning on the schema file of a new function; it never fails.
+      - name: New functions for the chat on Home
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch || 'main' }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          python3 .github/scripts/new_for_home.py --base "origin/$BASE_REF"
+
       - name: Validate workers
         env:
           WORKERS: ${{ needs.discover.outputs.changed_workers }}
