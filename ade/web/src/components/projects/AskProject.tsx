@@ -46,10 +46,7 @@ import {
   closeNewChatPage,
   type NewChatQuestion,
 } from '@/lib/palette/new-chat-page'
-import {
-  type PaletteOpenRequest,
-  requestPaletteOpen,
-} from '@/lib/palette/open-request'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { searchChoiceGroups } from '@/lib/project-choice-search'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import type { Conversation } from '@/types/chat'
@@ -307,35 +304,45 @@ export function AskProject({
     if (composerId !== null) requestComposerFocus(composerId)
   }
 
-  const latest = useRef({ show, dismiss: () => {} })
-  const [question] = useState<NewChatQuestion>(() => ({
-    dismiss: () => latest.current.dismiss(),
-  }))
   /**
    * The window goes on to something else without an answer. What was pasted
    * here is kept: in this chat, which stays where it is, or, from the quick
    * dialog, in a new chat of its own.
    */
-  const leaveFor = (request: PaletteOpenRequest) => {
+  const leave = () => {
     if (!open) return
     const { chatId } = asked
-    // Both in one step: the window stays, only what is in it changes.
+    // The caret goes with the window, not to the composer.
+    caretIsFree.current = null
     closeNewChatPage(question)
     setOpen(false)
-    requestPaletteOpen(request)
     if (!hasPasted(pasted)) return
     if (conversations.some((chat) => chat.id === chatId))
-      void addToDraft(chatId as string, pasted, drafts)
+      void addToDraft(chatId as string, pasted, drafts, false)
     else onStartAnother({ noProject: false, ...pasted })
   }
+  const latest = useRef({ show, leave, dismiss: () => {} })
+  const [question] = useState<NewChatQuestion>(() => ({
+    dismiss: () => latest.current.dismiss(),
+    leave: () => latest.current.leave(),
+  }))
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  // The request itself leaves the question, in one step with what it opens:
+  // the window stays, only what is in it changes.
   const addProject = (source?: string) => {
     const { chatId } = asked
-    leaveFor({
+    requestPaletteOpen({
       page: 'add-project',
       ...(source === undefined ? {} : { source }),
       ...(chatId === null ? {} : { chatId }),
       // Back leads here again, with the projects as they are then.
-      onBack: () => latest.current.show(chatId, true),
+      onBack: () => mounted.current && latest.current.show(chatId, true),
     })
   }
 
@@ -358,7 +365,11 @@ export function AskProject({
     setPasted((before) => withPasted(before, more))
   }
 
-  latest.current = { show, dismiss: () => answer(marked?.place ?? null) }
+  latest.current = {
+    show,
+    leave,
+    dismiss: () => answer(marked?.place ?? null),
+  }
   const afterClose = () => {
     if (asked.chatId === null) return
     const composerId = composerForSession(asked.chatId)
@@ -382,7 +393,7 @@ export function AskProject({
           onQueryChange={setQuery}
           onChoose={answer}
           onAddProject={addProject}
-          onBack={() => leaveFor({})}
+          onBack={() => requestPaletteOpen()}
           onClose={question.dismiss}
           onPaste={onPaste}
           status={
