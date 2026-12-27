@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from './MessageList'
 import { LEAVE_MS } from './use-folds'
+import { MOST_PAGES_FOR_A_QUESTION } from './use-older-pages'
 
 const call = (
   id: string,
@@ -178,7 +179,8 @@ describe('the way to an answer', () => {
       reply('answer'),
     ])
     expect(line()).not.toBeNull()
-    expect(row('c1')).toBeNull()
+    // The batch goes by the name of its first call, so ask for the call itself.
+    expect(container.querySelector('[data-message-id="c1"]')).toBeNull()
     const visible = Array.from(
       container.querySelectorAll('.chat-activity-item[data-visible="true"]'),
     ).map((item) =>
@@ -242,12 +244,95 @@ describe('the way to an answer', () => {
     await page(chat, true)
     await page([...older, ...chat], false)
     expect(onLoadOlder).toHaveBeenCalledTimes(1)
-    await act(async () => {
-      container
-        .querySelector('[data-message-list]')
-        ?.dispatchEvent(new WheelEvent('wheel', { deltaY: -10, bubbles: true }))
-    })
+    const wheel = () =>
+      act(async () => {
+        container
+          .querySelector('[data-message-list]')
+          ?.dispatchEvent(
+            new WheelEvent('wheel', { deltaY: -10, bubbles: true }),
+          )
+      })
+    await wheel()
     expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    // What is left of that flick when the page lands loads no other one.
+    const oldest = [{ ...question, id: 'zero' }, call('b0'), reply('long ago')]
+    const all = [...oldest, ...older, ...chat]
+    await page([...older, ...chat], true)
+    await page(all, false)
+    await wheel()
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      vi.advanceTimersByTime(300)
+    })
+    await wheel()
+    expect(onLoadOlder).toHaveBeenCalledTimes(3)
+  })
+
+  it('reads on until the question of its first line is there', async () => {
+    const onLoadOlder = vi.fn()
+    const page = (messages: Message[], loadingOlder = false) =>
+      render(messages, {
+        history: { hasMore: true, loadingOlder } as never,
+        onLoadOlder,
+      })
+    const turn = [call('c1'), reply('answer')]
+    await page(turn)
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    await page(turn, true)
+    await page([call('c0'), ...turn])
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    await page([question, call('c0'), ...turn])
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up on a question that is very far up', async () => {
+    const onLoadOlder = vi.fn()
+    let messages: Message[] = [call('c'), reply('answer')]
+    for (let page = 0; page < MOST_PAGES_FOR_A_QUESTION + 3; page++) {
+      await render(messages, { history: { hasMore: true }, onLoadOlder })
+      messages = [call(`c${page}`), ...messages]
+    }
+    expect(onLoadOlder).toHaveBeenCalledTimes(MOST_PAGES_FOR_A_QUESTION)
+  })
+
+  it('asks who is at the steps each time a turn ends', async () => {
+    await render(steps, working)
+    await render(chat)
+    expect(line()?.getAttribute('aria-expanded')).toBe('false')
+    // It goes on after all, and somebody opens a call.
+    const on = [...chat, call('c3')]
+    await render(on, working)
+    expect(line()).toBeNull()
+    const toggle = '[data-message-action="toggle"]'
+    await act(() => row('c1')?.querySelector<HTMLElement>(toggle)?.click())
+    await render([...on, reply('at last')])
+    expect(line()?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('stays open where text is marked, and only there', async () => {
+    const mark = (id: string) =>
+      document.getSelection()?.selectAllChildren(row(id) as HTMLElement)
+    const next = [
+      { ...question, id: 'ask2' },
+      reply('note2', { stopReason: 'function_call' }),
+      call('d1'),
+    ]
+    const both = () =>
+      Array.from(container.querySelectorAll('[data-fold-line] button')).map(
+        (button) => button.getAttribute('aria-expanded'),
+      )
+    await render([...chat, ...next], working)
+    await act(() => mark('answer'))
+    await render([...chat, ...next, reply('answer2')])
+    expect(both()).toEqual(['false', 'false'])
+
+    await act(() => root.unmount())
+    root = createRoot(container)
+    await render([...chat, ...next], working)
+    await act(() => mark('note2'))
+    await render([...chat, ...next, reply('answer2')])
+    expect(both()).toEqual(['false', 'true'])
+    document.getSelection()?.removeAllRanges()
   })
 
   it('is not folded where the steps are what is shown', async () => {

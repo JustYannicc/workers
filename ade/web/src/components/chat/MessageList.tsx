@@ -155,6 +155,7 @@ import {
 import { createTurnFolds, type Fold } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
 import { useFolds } from './use-folds'
+import { useOlderHold, useQuestionAbove } from './use-older-pages'
 import {
   ARRIVE_MS,
   isOpening,
@@ -881,16 +882,18 @@ export function MessageList({
   const usedRowsRef = useRef(new Set<string>())
   const isInUse = useCallback((rowKeys: readonly string[]) => {
     if (tailStateRef.current === 'paused') return true
-    const selection = document.getSelection()
-    if (
-      selection &&
-      !selection.isCollapsed &&
-      contentRef.current?.contains(selection.anchorNode)
-    )
-      return true
     const focused = topLevelRowKey(document.activeElement)
-    return rowKeys.some(
-      (key) => key === focused || usedRowsRef.current.has(key),
+    if (rowKeys.some((key) => key === focused || usedRowsRef.current.has(key)))
+      return true
+    // Text marked in these rows. What is marked in an older answer stays.
+    const selection = document.getSelection()
+    if (!selection || selection.isCollapsed) return false
+    const marked = selection.getRangeAt(0)
+    const keys = new Set(rowKeys)
+    return Array.from(contentRef.current?.children ?? []).some(
+      (row) =>
+        keys.has((row as HTMLElement).dataset.messageRow ?? '') &&
+        marked.intersectsNode(row),
     )
   }, [])
   const {
@@ -1499,19 +1502,32 @@ export function MessageList({
   const hasOlderHistory = history?.hasMore === true
   const loadingOlder = history?.loadingOlder === true
   const olderHistoryError = history?.error
-  // A page of folded turns adds little height, so the top stays in view and
-  // would ask for the next page, and the next. While turns are folded each page
-  // waits for the reader to head up once more.
-  const [olderHeld, setOlderHeld] = useState(false)
   const holdsOlder = foldedEntries.size > 0
+  const {
+    held: olderHeld,
+    hold: holdOlder,
+    movedUp: movedUpForOlder,
+    touched: touchedForOlder,
+  } = useOlderHold()
   const onLoadOlderRef = useRef(onLoadOlder)
   onLoadOlderRef.current = onLoadOlder
+  const looksForQuestion = useQuestionAbove({
+    missing: hasOlderHistory && flatRows[0]?.kind === 'fold',
+    ready:
+      transcriptHydrated &&
+      !loadingOlder &&
+      !olderHistoryError &&
+      onLoadOlder !== undefined,
+    firstId: rawMessages[0]?.id,
+    load: useCallback(() => onLoadOlderRef.current?.(), []),
+  })
   useEffect(() => {
     if (
       !hasOlderHistory ||
       loadingOlder ||
       olderHistoryError ||
       olderHeld ||
+      looksForQuestion ||
       !onLoadOlder ||
       !transcriptHydrated ||
       tailState !== 'paused' ||
@@ -1538,6 +1554,7 @@ export function MessageList({
     loadingOlder,
     olderHistoryError,
     olderHeld,
+    looksForQuestion,
     onLoadOlder,
     tailState,
     transcriptHydrated,
@@ -1589,10 +1606,10 @@ export function MessageList({
           container.scrollHeight,
         ),
       )
-      setOlderHeld(holdsOlder)
+      holdOlder(holdsOlder)
     }
     recordScrollMetrics(container)
-  }, [rawMessages, holdsOlder, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, holdsOlder, holdOlder, recordScrollMetrics, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1617,19 +1634,18 @@ export function MessageList({
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
-  /** The reader heads up, by wheel, touch or key: also at the very top, where
-   *  nothing scrolls any more. */
+  /** The reader heads up, by wheel, touch or key. */
   const headUp = useCallback(() => {
-    setOlderHeld(false)
+    movedUpForOlder()
     pauseTailFollow()
-  }, [pauseTailFollow])
+  }, [movedUpForOlder, pauseTailFollow])
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
       // The list's own writes are recorded, so this one is the reader's.
-      if (currentScrollTop < lastScrollTopRef.current) setOlderHeld(false)
+      if (currentScrollTop < lastScrollTopRef.current) movedUpForOlder()
       const nextState = tailStateAfterScroll(
         tailStateRef.current,
         lastScrollTopRef.current,
@@ -1646,6 +1662,7 @@ export function MessageList({
     },
     [
       cancelTailAnimation,
+      movedUpForOlder,
       recordScrollMetrics,
       transitionTailState,
       checkQuestions,
@@ -1664,6 +1681,7 @@ export function MessageList({
 
   const handleMouseDown = useCallback(() => {
     arrivingRef.current = null
+    touchedForOlder()
     mouseHeldRef.current = true
     window.addEventListener(
       'mouseup',
@@ -1672,12 +1690,16 @@ export function MessageList({
       },
       { once: true },
     )
-  }, [])
+  }, [touchedForOlder])
 
-  const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
-    arrivingRef.current = null
-    lastTouchYRef.current = event.touches[0]?.clientY ?? null
-  }, [])
+  const handleTouchStart = useCallback(
+    (event: TouchEvent<HTMLElement>) => {
+      arrivingRef.current = null
+      touchedForOlder()
+      lastTouchYRef.current = event.touches[0]?.clientY ?? null
+    },
+    [touchedForOlder],
+  )
 
   const handleTouchMove = useCallback(
     (event: TouchEvent<HTMLElement>) => {
@@ -2208,6 +2230,7 @@ export function MessageList({
             event.key === 'Home' ||
             (event.key === ' ' && event.shiftKey)
           ) {
+            if (!event.repeat) touchedForOlder()
             headUp()
             return
           }
