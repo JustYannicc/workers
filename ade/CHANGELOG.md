@@ -24,6 +24,10 @@
   and files return to the composer. What came after isn't lost: a line at that place brings it back,
   and then leads to the other part. Files on your computer stay as they are. Offered where the engine
   and the chat's agent can go back (`harness::go-back`), not while a turn runs.
+- **"Edit from here" can also undo what came after did to files.** The dialog lists each file and
+  what would happen to it. "Go back" leaves them all; "Go back with files" undoes what is listed. A
+  file that changed again since is left alone. An edit of your own from while the agent worked is
+  undone with the agent's, and the dialog says so. The IDE's Timeline brings the changes back.
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.

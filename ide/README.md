@@ -402,7 +402,7 @@ Conventions (hold these when adding functions to either surface):
 - **Discovery**: `coder::info` is the agent-facing contract report.
   `shell::config-status` (reload health), `shell::workspace::*` (console
   working-directory picker and the explorer's chunked byte reads) and
-  `shell::turns::*` (per-session change history and its `revert`) are
+  `shell::turns::*` (per-session change history, its `revert` and `take-back`) are
   operator/console control plane, not functions for agents to call.
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;
   `coder::*` is host-only.

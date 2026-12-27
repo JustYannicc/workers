@@ -1,0 +1,43 @@
+{
+  "function_id": "harness::go-back::turns",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_id": {
+        "description": "A message of the person, on the way the chat is on.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "entry_id",
+      "session_id"
+    ],
+    "title": "TurnsAfterRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "began_before": {
+        "description": "The message went into a turn that ran already. That one isn't in `turn_ids`.",
+        "type": "boolean"
+      },
+      "turn_ids": {
+        "description": "The turns that began after the message, in order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "began_before",
+      "turn_ids"
+    ],
+    "title": "TurnsAfterResponse",
+    "type": "object"
+  }
+}

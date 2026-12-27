@@ -51,6 +51,10 @@ describe('parseShellPanelContext', () => {
   it('opens the New worker dialog on request', () => {
     expect(parseShellPanelContext({ type: 'new-worker' })).toEqual({ type: 'new-worker' })
   })
+  it('opens the Timeline on a folder, and only with one', () => {
+    expect(parseShellPanelContext({ type: 'timeline', cwd: '/repo' })).toEqual({ type: 'timeline', cwd: '/repo' })
+    expect(parseShellPanelContext({ type: 'timeline' })).toBeNull()
+  })
   it('opens source control on a folder, and only with one', () => {
     expect(parseShellPanelContext({ type: 'source-control', cwd: '/repo' })).toEqual({ type: 'source-control', cwd: '/repo' })
     expect(parseShellPanelContext({ type: 'source-control', cwd: '' })).toBeNull()

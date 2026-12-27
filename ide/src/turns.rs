@@ -42,6 +42,8 @@ use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
 
 mod maintenance;
 
+mod take_back;
+
 const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
 const POST_HOOK_FN_ID: &str = "shell::turns::on-post-call";
 const STARTED_FN_ID: &str = "shell::turns::on-turn-started";
@@ -174,6 +176,11 @@ pub struct TurnRecord {
     /// `shell::turns::get` reads the sides of every file from, hooked or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<TurnSnapshot>,
+    /// The `st_mode` each file had before, by path: of a turn that holds what
+    /// `shell::turns::take-back` took away, so that a script and a link come back
+    /// as what they were.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub modes: std::collections::BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -695,6 +702,15 @@ pub fn record_observed(
     });
 }
 
+/// Whether a file was there before the turn although a tree from then may lack it: trees
+/// leave out what is too large, ignored, or in a repository of its own.
+fn was_there(file: &FileRecord) -> bool {
+    match &file.before {
+        Some(image) => !image.missing,
+        None => file.kind == "modified",
+    }
+}
+
 /// A tree body as the image `shell::turns::get` returns, charged to the
 /// response budget.
 fn image_from_body(body: &Body, budget: &mut usize) -> PreImage {
@@ -756,6 +772,7 @@ fn turn_mut<'a>(record: &'a mut SessionRecord, turn_id: &str, at: u64) -> &'a mu
         return &mut record.turns[index];
     }
     record.turns.push(TurnRecord {
+        modes: Default::default(),
         turn_id: turn_id.to_string(),
         started_at: at,
         ended_at: None,
@@ -876,6 +893,14 @@ impl TurnStore {
         }
         self.account_and_prune(body.len() as u64).await;
         true
+    }
+
+    /// Whether a body is there now: a limit prunes the oldest ones.
+    async fn has_blob(&self, revision: &str) -> bool {
+        match self.blob_path(revision) {
+            Some(path) => tokio::fs::metadata(path).await.is_ok(),
+            None => false,
+        }
     }
 
     pub async fn get_blob(&self, revision: &str) -> Option<Vec<u8>> {
@@ -2113,6 +2138,7 @@ pub fn register(
             ),
         );
     }
+    take_back::register(iii, &log, &resolver);
     {
         let log = log.clone();
         let resolver = resolver.clone();
@@ -2148,7 +2174,7 @@ pub fn register(
         );
     }
     tracing::info!(
-        "registered shell::turns::list, shell::turns::get, shell::turns::revert, shell::turns::adopt-root and the turn-history hooks"
+        "registered shell::turns::list, shell::turns::get, shell::turns::revert, shell::turns::take-back, shell::turns::adopt-root and the turn-history hooks"
     );
     log
 }
@@ -2293,7 +2319,13 @@ impl TurnLog {
                 continue;
             }
             let step = revert_step(&file);
-            let outcome = self.apply_revert(&file, &step, allow).await;
+            let outcome = match take_back::may_undo(turn_id, &file).await {
+                Ok(()) => {
+                    let mode = turn.modes.get(&file.path).copied();
+                    self.apply_revert(&file, &step, mode, allow).await
+                }
+                Err(why) => Err(why),
+            };
             let action = match &step {
                 RevertStep::Remove => "removed",
                 RevertStep::Restore { .. } => "restored",
@@ -2324,6 +2356,7 @@ impl TurnLog {
         &self,
         file: &FileRecord,
         step: &RevertStep,
+        mode: Option<u32>,
         allow: &(dyn Fn(&str) -> Result<(), String> + Sync),
     ) -> Result<(), String> {
         allow(&file.path)?;
@@ -2340,7 +2373,7 @@ impl TurnLog {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("stat failed: {e}")),
             },
-            RevertStep::Restore { revision } => self.write_blob(&file.path, revision).await,
+            RevertStep::Restore { revision } => self.write_blob(&file.path, revision, mode).await,
             RevertStep::MoveBack { from, overwritten } => {
                 allow(from)?;
                 if tokio::fs::metadata(from).await.is_ok() {
@@ -2358,7 +2391,7 @@ impl TurnLog {
                     .await
                     .map_err(|e| format!("move back failed: {e}"))?;
                 match overwritten {
-                    Some(revision) => self.write_blob(&file.path, revision).await,
+                    Some(revision) => self.write_blob(&file.path, revision, None).await,
                     None => Ok(()),
                 }
             }
@@ -2393,6 +2426,20 @@ impl TurnLog {
             .await;
         for (index, rel) in rels {
             let image = match bodies.get(&rel) {
+                // Not made by the turn: what a hook kept of it stays, or nothing.
+                Some(Body::Missing) if was_there(&turn.files[index]) => {
+                    if turn.files[index].before.is_some() {
+                        continue;
+                    }
+                    PreImage {
+                        revision: None,
+                        content: None,
+                        truncated: true,
+                        stored: false,
+                        missing: false,
+                        binary: false,
+                    }
+                }
                 Some(Body::Bytes(bytes)) => {
                     let revision = content_revision(bytes);
                     let stored = self.store.put_blob(&revision, bytes).await;
@@ -2431,24 +2478,21 @@ impl TurnLog {
         turn
     }
 
-    async fn write_blob(&self, path: &str, revision: &str) -> Result<(), String> {
+    /// `mode`: the `st_mode` it had, when that is known; else it stays as open as it is.
+    async fn write_blob(
+        &self,
+        path: &str,
+        revision: &str,
+        mode: Option<u32>,
+    ) -> Result<(), String> {
         let Some(body) = self.store.get_blob(revision).await else {
             return Err("the pre-image body is no longer in the store".into());
         };
-        if let Some(parent) = Path::new(path).parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| format!("create parent failed: {e}"))?;
+        let mode = mode.map(take_back::Mode::Disk);
+        match take_back::replace(path, &body, mode, None).await {
+            Err(take_back::Refused::Failed(why)) => Err(why),
+            Err(take_back::Refused::Changed) | Ok(()) => Ok(()),
         }
-        let tmp = format!("{path}.iii-revert.tmp");
-        tokio::fs::write(&tmp, &body)
-            .await
-            .map_err(|e| format!("write failed: {e}"))?;
-        if let Err(e) = tokio::fs::rename(&tmp, path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(format!("replace failed: {e}"));
-        }
-        Ok(())
     }
 }
 
@@ -2539,6 +2583,7 @@ mod tests {
     #[test]
     fn observed_never_overwrites_a_hook_record() {
         let mut turn = TurnRecord {
+            modes: Default::default(),
             turn_id: "t1".into(),
             started_at: 1,
             ended_at: None,
@@ -2577,6 +2622,7 @@ mod tests {
     #[test]
     fn observed_records_a_new_path_without_pre_image() {
         let mut turn = TurnRecord {
+            modes: Default::default(),
             turn_id: "t1".into(),
             started_at: 1,
             ended_at: None,
@@ -2673,6 +2719,7 @@ mod tests {
     #[test]
     fn record_file_folds_kinds_and_keeps_the_first_pre_image() {
         let mut turn = TurnRecord {
+            modes: Default::default(),
             turn_id: "t".into(),
             started_at: 1,
             ended_at: None,
@@ -2718,6 +2765,7 @@ mod tests {
         let mut record = SessionRecord::default();
         for i in 0..(MAX_TURNS_PER_SESSION + 3) {
             record.turns.push(TurnRecord {
+                modes: Default::default(),
                 turn_id: format!("t{i}"),
                 started_at: i as u64,
                 ended_at: None,
@@ -3438,6 +3486,7 @@ mod tests {
             .store(&SessionRecord {
                 session_id: "s".into(),
                 turns: vec![TurnRecord {
+                    modes: Default::default(),
                     turn_id: "t1".into(),
                     started_at: 1,
                     ended_at: Some(9),
@@ -3659,6 +3708,7 @@ mod tests {
             session_id: "s".into(),
             turns: vec![
                 TurnRecord {
+                    modes: Default::default(),
                     turn_id: "t1".into(),
                     started_at: 1,
                     ended_at: Some(2),
@@ -3667,6 +3717,7 @@ mod tests {
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r1)), None, 1)],
                 },
                 TurnRecord {
+                    modes: Default::default(),
                     turn_id: "t2".into(),
                     started_at: 3,
                     ended_at: Some(4),

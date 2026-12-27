@@ -2816,6 +2816,12 @@ queued is held (`queued[].left_behind`), since it was written for the other way:
 is not run again. Sub-agents, observers and forks from the part that was left go
 on; a notice says once what still reports. Files stay as they are.
 
+`harness::go-back::turns { session_id, entry_id }` (internal) answers beforehand
+which turns that would leave: `{ turn_ids, began_before }`. With them the console
+asks the ide worker what they did to files (`shell::turns::take-back`), for a person
+who wants that back too. `began_before` says that the message went into a turn that
+ran already. That turn isn't in the list, since a part of it stays in the chat.
+
 Refused with `go_back_refused { reason, session_id }`, with nothing changed:
 
 - `turn_running`: the person stops the turn first.

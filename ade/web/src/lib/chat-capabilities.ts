@@ -63,6 +63,9 @@ export interface ChatCapabilities {
   stopAndHold: boolean
   /** `harness::go-back`: a chat goes on from before one of its messages. */
   goBack: boolean
+  /** `shell::turns::take-back` and `harness::go-back::turns`: going back can take
+   *  along what the part that is left did to files. */
+  takeBackFiles: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -105,11 +108,12 @@ export interface ChatCapabilities {
   optionHarnesses: string[]
 }
 
-/** The flags named by one function; `claudeAccounts` is three of them. */
+/** The flags named by one function; `claudeAccounts` is three of them, `takeBackFiles` two. */
 type FunctionCapability = Exclude<
   keyof ChatCapabilities,
   | 'loaded'
   | 'claudeAccounts'
+  | 'takeBackFiles'
   | 'adoptHarnesses'
   | 'sessionHarnesses'
   | 'backgroundHarnesses'
@@ -147,6 +151,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sideChats: false,
   stopAndHold: false,
   goBack: false,
+  takeBackFiles: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -239,6 +244,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
     goBack: ids.has(CAPABILITY_FUNCTIONS.goBack),
+    takeBackFiles:
+      ids.has('shell::turns::take-back') && ids.has('harness::go-back::turns'),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),

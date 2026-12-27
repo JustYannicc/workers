@@ -167,6 +167,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::handoff::render",
             "harness::switch",
             "harness::go-back",
+            "harness::go-back::turns",
             "harness::accounts::list",
             "harness::accounts::usage::read",
             "harness::accounts::pins",

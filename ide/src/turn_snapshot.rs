@@ -18,7 +18,7 @@
 //! delta-packed by the repository's own `gc --auto`. Trees are pinned under
 //! `refs/turns/<session>/<turn>/{before,after}` and dropped with the turn.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -73,7 +73,7 @@ pub enum Body {
     /// nothing about it. Never read as "did not exist": a revert would
     /// delete a file the turn only modified.
     Excluded,
-    /// The blob is larger than the caller's per-file cap.
+    /// The blob is larger than the caller's per-file cap, or can't be read.
     TooLarge,
     Bytes(Vec<u8>),
 }
@@ -353,6 +353,22 @@ impl SnapshotRepo {
         let _ = self.git(None, &["gc", "--auto", "-q"]).await;
     }
 
+    /// Every file in `tree` with its git mode (`100755` runs, `120000` is a link).
+    /// None when the tree can't be read, which is no empty tree.
+    pub async fn files(&self, tree: &str) -> Option<BTreeMap<String, String>> {
+        let args = ["ls-tree", "-r", "-z", "--full-tree", tree];
+        let listing = self.git(None, &args).await.ok()?;
+        let files = listing
+            .split(|b| *b == 0)
+            .filter_map(|entry| {
+                let entry = String::from_utf8_lossy(entry);
+                let (meta, path) = entry.split_once('\t')?;
+                Some((path.to_string(), meta.split(' ').next()?.to_string()))
+            })
+            .collect();
+        Some(files)
+    }
+
     /// The bodies of `rels` in `tree`, read in two batched calls: one
     /// listing, one `cat-file --batch`. Blobs over `max_bytes` are not read.
     pub async fn bodies(
@@ -368,11 +384,16 @@ impl SnapshotRepo {
         };
         let wanted: HashSet<&str> = rels.iter().map(String::as_str).collect();
         let mut to_read: Vec<(String, String)> = Vec::new();
+        // Repositories inside the root: the tree holds their commit, no file.
+        let mut inner: Vec<String> = Vec::new();
         for entry in listing.split(|b| *b == 0) {
             let entry = String::from_utf8_lossy(entry);
             let Some((meta, path)) = entry.split_once('\t') else {
                 continue;
             };
+            if meta.starts_with("160000") {
+                inner.push(format!("{path}/"));
+            }
             if !wanted.contains(path) {
                 continue;
             }
@@ -398,7 +419,8 @@ impl SnapshotRepo {
             .collect();
         let excluded = self.left_out(&absent, snapshot_max_file_bytes).await;
         for rel in absent {
-            let body = if excluded.contains(rel.as_str()) {
+            let within = inner.iter().any(|repo| rel.starts_with(repo));
+            let body = if within || excluded.contains(rel.as_str()) {
                 Body::Excluded
             } else {
                 Body::Missing
@@ -447,14 +469,20 @@ impl SnapshotRepo {
                 continue;
             }
             let size: usize = size.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let end = (cursor + size).min(bytes.len());
+            let end = cursor + size;
+            if end > bytes.len() {
+                // Cut short: no body.
+                break;
+            }
             blobs.insert(oid.to_string(), bytes[cursor..end].to_vec());
             cursor = end + 1;
         }
         for (path, oid) in to_read {
-            let body = match blobs.remove(&oid) {
-                Some(bytes) => Body::Bytes(bytes),
-                None => Body::Missing,
+            // Two files may hold the same. One the tree lists was there, whether or not
+            // its body can still be read.
+            let body = match blobs.get(&oid) {
+                Some(bytes) => Body::Bytes(bytes.clone()),
+                None => Body::TooLarge,
             };
             out.insert(path, body);
         }

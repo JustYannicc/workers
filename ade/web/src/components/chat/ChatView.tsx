@@ -2153,6 +2153,8 @@ export function ChatView({
       !readOnly &&
       !conversation.parentId &&
       !conversation.draft,
+    files: chatCaps.takeBackFiles,
+    root: conversation.workingDir ?? null,
     working: conversation.status === 'working',
     waiting: queuedStrip.length > 0,
     messages: conversation.messages,

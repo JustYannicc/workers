@@ -4,6 +4,13 @@
 
 ### Added
 
+- **What several turns did to files goes back as one change.**
+  `shell::turns::take-back` says for each file what would happen, and does it
+  only with `apply`. A file that somebody changed since stays as it is, and so
+  does one whose earlier content isn't kept. What is taken away is a turn of its
+  own in the history, so `shell::turns::revert` can bring it back. A person's own
+  edit of the same file, made while the agent worked, can't be told from the
+  agent's: the answer marks such files (`maybe_yours`).
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -272,6 +279,10 @@
 
 ### Fixed
 
+- **Reverting a turn deletes no file that it didn't make.** A file in a repository
+  inside the root, or one the turn snapshots leave out, was taken for new when the
+  turn had only changed it. Of two files with the same content the second was, too.
+  A reverted script still runs.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

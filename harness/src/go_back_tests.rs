@@ -279,3 +279,41 @@ fn a_turn_from_before_going_back_is_not_run_again() {
     assert!(left_since(&path, 40) && left_since(&path, 50));
     assert!(!left_since(&path, 60));
 }
+
+// Prevents: file changes taken back of a turn that stays in the chat in part, or of
+// one that was there before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_turns_that_began_after_the_message_are_left() {
+    let stack = answered(&["Pick a name", "Make it blue"]).await;
+    let theirs = message(&stack, "Make it blue");
+    let entry = |id: &str, role: &str, origin: Value| {
+        json!({ "entry_id": id, "origin": origin, "message": { "role": role,
+            "content": [{ "type": "text", "text": id }], "timestamp": 1,
+            "stop_reason": "end", "model": "m", "provider": "p" } })
+    };
+    let turn = |id: &str| json!({ "turn_id": id });
+    stack.data.lock().unwrap().messages.insert(
+        "s1".into(),
+        vec![
+            entry("e_1", "user", Value::Null),
+            entry("e_2", "assistant", turn("t_a")),
+            entry(&theirs, "user", Value::Null),
+            entry("e_3", "assistant", turn("t_a")),
+            entry("e_4", "user", Value::Null),
+            entry("e_5", "assistant", turn("t_b")),
+            entry("e_6", "assistant", turn("t_b")),
+        ],
+    );
+    let ask = |entry_id: &str| TurnsAfterRequest {
+        session_id: "s1".into(),
+        entry_id: entry_id.into(),
+    };
+    let answer = turns_after(&stack.deps, ask(&theirs)).await.unwrap();
+    assert_eq!(answer.turn_ids, ["t_b"]);
+    assert!(answer.began_before);
+    let all = turns_after(&stack.deps, ask("e_1")).await.unwrap();
+    assert_eq!(all.turn_ids, ["t_a", "t_b"]);
+    assert!(!all.began_before);
+    let gone = turns_after(&stack.deps, ask("e_x")).await.unwrap_err();
+    assert_eq!(reason(&gone), "not_found");
+}

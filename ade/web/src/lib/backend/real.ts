@@ -60,6 +60,7 @@ import {
   type SessionObserverInfo,
 } from './observers'
 import { parseProjectError } from './projects'
+import { leftFiles, takeBackFiles } from './take-back'
 import {
   isTerminalSource,
   type TurnSourceEvent,
@@ -1384,5 +1385,7 @@ export const realBackend: ChatBackend = {
   sendCompactCommand: realSendCompactCommand,
   switchHarness: realSwitchHarness,
   goBack: realGoBack,
+  leftFiles,
+  takeBackFiles,
   previewModelSwitch: realPreviewModelSwitch,
 }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { GoBackResult } from '@/lib/backend/types'
+import { getPanelContext } from '@/lib/panel-context'
 import { getAttachment } from '@/lib/sessions/api'
 import type { UserMessage } from '@/types/chat'
 import {
@@ -38,20 +39,32 @@ const withFile: UserMessage = {
 }
 
 const goBack = vi.fn<NonNullable<ChatBackend['goBack']>>()
+const leftFiles = vi.fn<NonNullable<ChatBackend['leftFiles']>>()
+const takeBackFiles = vi.fn<NonNullable<ChatBackend['takeBackFiles']>>()
 const onEdit = vi.fn()
 const onNotice = vi.fn()
 let root: Root
+
+const backend = {
+  id: 'real',
+  goBack,
+  leftFiles,
+  takeBackFiles,
+} as unknown as ChatBackend
 
 function Chat(props: {
   message: UserMessage
   able?: boolean
   working?: boolean
+  files?: boolean
   waiting?: boolean
 }) {
   const { value, dialog } = useGoBack({
-    backend: { id: 'real', goBack } as unknown as ChatBackend,
+    backend,
     sessionId: 's1',
     able: props.able ?? true,
+    files: props.files ?? false,
+    root: '/w',
     working: props.working ?? false,
     waiting: props.waiting ?? false,
     messages: [props.message],
@@ -174,4 +187,111 @@ it('brings back what came after with one press', async () => {
   const place = { markerId: 'e_back' }
   expect(goBack).toHaveBeenCalledWith('s1', place, expect.any(String))
   expect(onNotice).not.toHaveBeenCalled()
+})
+
+// Prevents: files changed at a click that said nothing of them, or others than the
+// ones that were listed; and one that stayed without a word.
+it('undoes what was listed, and only with the button that says so', async () => {
+  leftFiles.mockResolvedValue({
+    turnIds: ['t_1'],
+    beganBefore: false,
+    older: false,
+    files: [
+      { path: '/w/src/a.ts', action: 'restore', maybe_yours: true },
+      { path: '/w/new.ts', action: 'remove' },
+      { path: '/w/mine.ts', action: 'leave', reason: 'changed_since' },
+      { path: '/w/same.ts', action: 'nothing' },
+    ],
+  })
+  takeBackFiles.mockResolvedValue([
+    { path: '/w/src/a.ts', action: 'restore' },
+    { path: '/w/new.ts', action: 'leave', reason: 'changed_since' },
+    { path: '/w/mine.ts', action: 'leave', reason: 'changed_since' },
+  ])
+  await show(<Chat message={typed} files />)
+  await press(edit())
+  expect(leftFiles).toHaveBeenCalledWith('s1', 'e_idem_1')
+  const text = document.body.textContent
+  expect(text).toContain('src/a.ts, as it was before')
+  expect(text).toContain('new.ts, will be deleted')
+  expect(text).toContain('mine.ts, changed again since')
+  expect(text).not.toContain('same.ts')
+  expect(text).toContain('If you edited one of these files')
+  await press(named('Go back with files'))
+  const paths = ['/w/src/a.ts', '/w/new.ts']
+  expect(takeBackFiles).toHaveBeenCalledWith('s1', ['t_1'], paths)
+  expect(goBack).toHaveBeenCalledTimes(1)
+  expect(onEdit).toHaveBeenCalledTimes(1)
+  expect(onNotice).toHaveBeenCalledWith(
+    'These files stayed as they were: /w/new.ts (changed again since)',
+  )
+})
+
+// Prevents: a sentence that names a place nobody finds.
+it('leads to the Timeline, and the dialog makes way', async () => {
+  const files = [{ path: '/w/a', action: 'restore' as const }]
+  leftFiles.mockResolvedValue({
+    turnIds: ['t_1'],
+    files,
+    beganBefore: false,
+    older: false,
+  })
+  await show(<Chat message={typed} files />)
+  await press(edit())
+  await press(named('the IDE’s Timeline'))
+  expect(getPanelContext('ide')?.context).toEqual({
+    type: 'timeline',
+    cwd: '/w',
+  })
+  expect(goBack).not.toHaveBeenCalled()
+})
+
+// Prevents: a chat that can't go back because its files can't be looked up, files
+// touched by the plain button, and files touched although the chat stayed.
+it('leaves the files alone otherwise', async () => {
+  leftFiles.mockRejectedValue(new Error('gone'))
+  await show(<Chat message={typed} files />)
+  await press(edit())
+  expect(document.body.textContent).toContain('looked up')
+  expect(named('Go back with files')).toBeUndefined()
+  await press(named('Go back'))
+  expect(goBack).toHaveBeenCalledTimes(1)
+
+  const files = [{ path: '/w/a', action: 'restore' as const }]
+  leftFiles.mockResolvedValue({
+    turnIds: ['t_1'],
+    files,
+    beganBefore: false,
+    older: false,
+  })
+  goBack.mockResolvedValue({ status: 'refused', message: 'Stop it first.' })
+  await press(edit())
+  await press(named('Go back with files'))
+  expect(document.body.textContent).toContain('Stop it first.')
+  expect(takeBackFiles).not.toHaveBeenCalled()
+})
+
+// Prevents: a press on Cancel that hits "Go back with files", which shows up there once
+// the files are looked up.
+it('keeps the place of the second button while it looks', async () => {
+  let found = (_: Awaited<ReturnType<typeof leftFiles>>) => {}
+  leftFiles.mockReturnValue(
+    new Promise((resolve) => {
+      found = resolve
+    }),
+  )
+  await show(<Chat message={typed} files />)
+  await press(edit())
+  expect(named('Go back with files')?.disabled).toBe(true)
+  const files = [{ path: '/w/a', action: 'restore' as const }]
+  await act(async () =>
+    found({ turnIds: ['t_1'], files, beganBefore: true, older: true }),
+  )
+  expect(named('Go back with files')?.disabled).toBe(false)
+  expect(document.body.textContent).toContain(
+    'What it did to files in that turn',
+  )
+  expect(document.body.textContent).toContain(
+    'older than the history goes back',
+  )
 })

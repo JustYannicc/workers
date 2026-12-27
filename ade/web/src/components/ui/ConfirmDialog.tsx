@@ -17,6 +17,8 @@ export interface ConfirmDialogProps {
   title: string
   /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
+  /** What the action touches, listed below the description. */
+  details?: React.ReactNode
   confirmLabel?: string
   cancelLabel?: string
   /** `danger` paints the confirm control in `destructive` for destructive actions. */
@@ -28,6 +30,16 @@ export interface ConfirmDialogProps {
    * under the description, and the confirm control tries again.
    */
   onConfirm: () => void | Promise<void>
+  /**
+   * A second way to confirm that does more than the first, named in full. It
+   * stands before the confirm control and runs like it. `disabled` keeps its place
+   * while it isn't known yet, so that no control moves under the pointer.
+   */
+  alternative?: {
+    label: string
+    onConfirm: () => void | Promise<void>
+    disabled?: boolean
+  }
   onCancel?: () => void
   /** The confirm control's label while an async `onConfirm` runs. */
   busyLabel?: string
@@ -47,7 +59,7 @@ export interface ConfirmDialogProps {
 /**
  * The console's one confirmation, in place of `window.confirm`: the shadcn
  * dialog as an alert dialog, with a title, a short description, and the
- * actions on their own band. Nothing else goes in it. Cancel owns initial
+ * actions on their own band. Nothing else goes in it, save `details`. Cancel owns initial
  * focus; Escape, the close control, Cancel and a click outside all cancel.
  */
 export function ConfirmDialog({
@@ -55,10 +67,12 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  details,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
   tone = 'default',
   onConfirm,
+  alternative,
   onCancel,
   busyLabel,
   error: outsideError = null,
@@ -81,9 +95,9 @@ export function ConfirmDialog({
     onOpenChange(false)
     onCancel?.()
   }
-  const confirm = () => {
+  const confirm = (action: () => void | Promise<void>) => {
     if (busyRef.current) return
-    const result = onConfirm()
+    const result = action()
     if (!(result instanceof Promise)) {
       confirmedRef.current = true
       onOpenChange(false)
@@ -137,6 +151,11 @@ export function ConfirmDialog({
               {description}
             </DialogDescription>
           ) : null}
+          {details ? (
+            <div className="text-sm leading-[22px] text-muted-foreground">
+              {details}
+            </div>
+          ) : null}
         </section>
         {/* Why the action failed stays in sight, above the actions, however
  far the text above is scrolled; on a very short screen it shrinks
@@ -163,12 +182,23 @@ export function ConfirmDialog({
           >
             {error ? 'Close' : cancelLabel}
           </Button>
+          {alternative ? (
+            <Button
+              type="button"
+              size="lg"
+              variant="secondary"
+              disabled={busy || alternative.disabled}
+              onClick={() => confirm(alternative.onConfirm)}
+            >
+              {alternative.label}
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
             disabled={busy}
-            onClick={confirm}
+            onClick={() => confirm(onConfirm)}
           >
             {busy && busyLabel
               ? busyLabel

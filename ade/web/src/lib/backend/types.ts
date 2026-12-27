@@ -4,6 +4,7 @@ import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
+import type { leftFiles, takeBackFiles } from './take-back'
 
 /**
  * The streaming contract every ChatBackend honors. The order is:
@@ -611,4 +612,7 @@ export interface ChatBackend {
     place: GoBackPlace,
     key: string,
   ): Promise<GoBackResult>
+  /** What the part that going back before `entryId` leaves did to files. */
+  leftFiles?: typeof leftFiles
+  takeBackFiles?: typeof takeBackFiles
 }

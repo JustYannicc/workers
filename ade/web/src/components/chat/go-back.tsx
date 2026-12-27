@@ -3,6 +3,7 @@ import {
   createContext,
   type ReactNode,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from 'react'
@@ -17,13 +18,16 @@ import { IconButton } from '@/components/ui/IconButton'
 import { hydrateDraftAttachments } from '@/lib/attachments/draft-hydrate'
 import { base64ToBlob } from '@/lib/attachments/store'
 import type { ChatBackend, GoBackPlace } from '@/lib/backend'
+import type { LeftFile, LeftFiles } from '@/lib/backend/take-back'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { cn } from '@/lib/utils'
 import type { Attachment, Message, UserMessage } from '@/types/chat'
+import { goes, LeftFilesList, whyItStays } from './go-back-files'
 
 // "Edit from here" (`harness::go-back`): the chat goes on from before one of the
 // person's messages, whose words and files return to the composer. What came
-// after stays, and a line in the chat brings it back.
+// after stays, and a line in the chat brings it back. What it did to files goes only
+// when the person says so, after they saw which files that touches.
 
 /** What a chat lets its messages do; `null` where it can't go back. */
 interface GoBack {
@@ -133,6 +137,10 @@ interface Options {
   sessionId: string
   /** The engine and the chat's agent can go back, and it is the person's own chat. */
   able: boolean
+  /** The engine can say what the part that is left did to files, and undo it. */
+  files: boolean
+  /** The chat's folder, for shorter file names. */
+  root: string | null
   working: boolean
   /** Messages of the person wait in the chat's queue. */
   waiting: boolean
@@ -181,6 +189,33 @@ function ownBytes(file: Attachment): Pick<Attachment, 'file'> | null {
   return { file: new File([blob], file.name, { type: file.type }) }
 }
 
+/** What the part after the message did to files: `undefined` while it is looked up,
+ * `null` when that didn't work. */
+function useLeftFiles(
+  { backend, sessionId, files }: Options,
+  messageId: string | undefined,
+): LeftFiles | null | undefined {
+  const [found, setFound] = useState<{
+    of: string
+    left: LeftFiles | null
+  } | null>(null)
+  const look = files ? backend.leftFiles : undefined
+  useEffect(() => {
+    if (!look || !messageId) return
+    let current = true
+    look(sessionId, entryIdOfMessage(messageId))
+      .catch(() => null)
+      .then((left) => {
+        if (current) setFound({ of: messageId, left })
+      })
+    return () => {
+      current = false
+      setFound(null)
+    }
+  }, [look, sessionId, messageId])
+  return found && found.of === messageId ? found.left : undefined
+}
+
 export function useGoBack(options: Options): {
   value: GoBack | null
   dialog: ReactNode
@@ -195,6 +230,8 @@ export function useGoBack(options: Options): {
     key: string
   } | null>(null)
   const go = backend.goBack
+  const editingId = editing?.message.id
+  const left = useLeftFiles(options, editingId)
   const lastId = useMemo(() => {
     const theirs = (message: Message): message is UserMessage =>
       message.role === 'user' && isTheirs(message)
@@ -218,7 +255,7 @@ export function useGoBack(options: Options): {
     }
   }, [able, go, sessionId, working, going, lastId, onNotice])
 
-  const confirm = async () => {
+  const confirm = async (files?: LeftFiles) => {
     if (!editing || !go) return
     // Before anything changes: one that is gone stops it all.
     const { message, key } = editing
@@ -227,7 +264,29 @@ export function useGoBack(options: Options): {
     const result = await go(sessionId, place, key)
     if (result.status === 'refused') throw new Error(result.message)
     onEdit({ text: message.content, attachments })
+    if (files) await takeBack(files)
   }
+  // The chat went back already, so what goes wrong here is said in it.
+  const takeBack = async ({ turnIds, files }: LeftFiles) => {
+    const paths = files.filter(goes).map((file) => file.path)
+    let stayed: LeftFile[]
+    try {
+      const done = await backend.takeBackFiles?.(sessionId, turnIds, paths)
+      const failed = (file: LeftFile) =>
+        file.action === 'leave' && paths.includes(file.path)
+      stayed = done?.filter(failed) ?? []
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err)
+      onNotice(`The file changes may not all be undone: ${why}`)
+      return
+    }
+    if (stayed.length === 0) return
+    const names = stayed
+      .map((file) => `${file.path} (${whyItStays(file)})`)
+      .join(', ')
+    onNotice(`These files stayed as they were: ${names}`)
+  }
+  const undoable = left?.files.some(goes) ? left : null
   const dialog = (
     <ConfirmDialog
       open={editing !== null}
@@ -235,11 +294,29 @@ export function useGoBack(options: Options): {
         if (!open) setEditing(null)
       }}
       title="Edit from here?"
-      description={`The chat goes back to before this message, and the message returns to the box. You can bring back what came after. ${options.waiting ? 'The messages that wait stay paused. ' : ''}Your files stay as they are.`}
+      description={`The chat goes back to before this message, and the message returns to the box. You can bring back what came after. ${options.waiting ? 'The messages that wait stay paused. ' : ''}${undoable ? '“Go back” leaves your files as they are.' : 'Your files stay as they are.'}`}
+      details={
+        options.files ? (
+          <LeftFilesList
+            left={left}
+            root={options.root}
+            onLeave={() => setEditing(null)}
+          />
+        ) : undefined
+      }
+      alternative={
+        undoable || (options.files && left === undefined)
+          ? {
+              label: 'Go back with files',
+              disabled: !undoable,
+              onConfirm: () => confirm(undoable ?? undefined),
+            }
+          : undefined
+      }
       confirmLabel="Go back"
       busyLabel="Going back…"
       returnFocus="cancel"
-      onConfirm={confirm}
+      onConfirm={() => confirm()}
     />
   )
   return { value, dialog }

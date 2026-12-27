@@ -7,6 +7,8 @@
 //! message starts one that gets the messages of this way as text. What a person
 //! picked for the agent stays. Files stay as they are.
 
+use std::collections::HashSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -21,6 +23,9 @@ use crate::types::message::AgentMessage;
 
 pub const ID: &str = "harness::go-back";
 pub const DESC: &str = "Internal control-plane: go on from before one of the person's messages, { session_id, before_entry_id }, or bring back what that left, { session_id, marker_id } -> { entry_id, messages }. Nothing is deleted; entry_id is the went_back entry that leads to the other way. Between turns only; queued messages are held, and the agent no longer knows what was left. Refused as go_back_refused with a reason: turn_running, open_card, compacting, not_here, not_found, agent_busy or release_failed.";
+
+pub const TURNS_AFTER_ID: &str = "harness::go-back::turns";
+pub const TURNS_AFTER_DESC: &str = "Internal control-plane: { session_id, entry_id } -> { turn_ids, began_before }, the turns that going back before this message would leave. shell::turns::take-back takes back what they did to files.";
 
 const GO_BACK_FN: &str = "session::go-back";
 
@@ -37,6 +42,21 @@ pub struct GoBackRequest {
     pub marker_id: Option<String>,
     /// The same key goes back once.
     pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct TurnsAfterRequest {
+    pub session_id: String,
+    /// A message of the person, on the way the chat is on.
+    pub entry_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnsAfterResponse {
+    /// The turns that began after the message, in order.
+    pub turn_ids: Vec<String>,
+    /// The message went into a turn that ran already. That one isn't in `turn_ids`.
+    pub began_before: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -78,6 +98,32 @@ fn place(path: &[LoadedEntry], req: &GoBackRequest) -> Option<usize> {
         None => matches!(entry.message, Some(AgentMessage::User { .. })),
     };
     points.then_some(place)
+}
+
+pub async fn turns_after(
+    deps: &Deps,
+    req: TurnsAfterRequest,
+) -> Result<TurnsAfterResponse, HarnessError> {
+    let session = deps.session().await;
+    let path = session.messages_without_images(&req.session_id).await?;
+    let Some(at) = path.iter().position(|entry| entry.entry_id == req.entry_id) else {
+        let message = "This chat has moved on. Look at it again, then go back.";
+        return Err(refused(&req.session_id, "not_found", message));
+    };
+    let turn = |entry: &LoadedEntry| Some(entry.origin.as_ref()?["turn_id"].as_str()?.to_string());
+    let before: HashSet<String> = path[..at].iter().filter_map(turn).collect();
+    let mut answer = TurnsAfterResponse {
+        turn_ids: Vec::new(),
+        began_before: false,
+    };
+    for turn in path[at..].iter().filter_map(turn) {
+        if before.contains(&turn) {
+            answer.began_before = true;
+        } else if !answer.turn_ids.contains(&turn) {
+            answer.turn_ids.push(turn);
+        }
+    }
+    Ok(answer)
 }
 
 fn may_go_back(session_id: &str, metadata: &Map<String, Value>) -> Result<(), HarnessError> {

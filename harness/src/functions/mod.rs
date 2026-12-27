@@ -913,6 +913,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::go_back::DESC,
         |d, r| async move { crate::go_back::handle(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::go_back::TURNS_AFTER_ID,
+        crate::go_back::TURNS_AFTER_DESC,
+        |d, r| async move { crate::go_back::turns_after(&d, r).await },
+    );
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);

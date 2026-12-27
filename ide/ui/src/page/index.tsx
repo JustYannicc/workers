@@ -1946,13 +1946,13 @@ export function ShellExplorerPage({
       setNewWorkerBase('workers')
       return
     }
-    if (context.type === 'source-control') {
+    if (context.type === 'source-control' || context.type === 'timeline') {
       // A newly mounted page resolves its own root first; changing it before
       // that would cancel the resolution and skip the restored view state.
       if (root === null) return
       appliedContextRef.current = panelContext.id
       changeRoot(context.cwd)
-      setSideTab('scm')
+      setSideTab(context.type === 'timeline' ? 'timeline' : 'scm')
       setCollapsed(false)
       return
     }
