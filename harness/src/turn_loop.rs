@@ -5,6 +5,7 @@
 //! deterministic entry ids, and per-call checkpoints make redelivery safe.
 
 use async_trait::async_trait;
+use futures_util::future::BoxFuture;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
 use iii_sdk::protocol::CallRequest;
@@ -2778,14 +2779,8 @@ async fn finish_step(
                 // step still refuses a second ask and still ends on the first.
                 let mut ask_annotations = serde_json::Map::new();
                 let data = if asks_secret {
-                    Box::pin(secret_result(
-                        deps,
-                        &mut record,
-                        strategy.is_json(),
-                        &call.id,
-                        call_args,
-                    ))
-                    .await?
+                    secret_result(deps, &mut record, strategy.is_json(), &call.id, call_args)
+                        .await?
                 } else {
                     let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
                         Ok(req) => {
@@ -3629,32 +3624,36 @@ fn gate_ask(
 /// Answer one in-turn `harness::ask::secret`: open its card, or refuse it. It
 /// uses up the step's one ask like [`gate_ask`]'s, and marks the turn as ended
 /// on the card only once that is open.
-async fn secret_result(
-    deps: &Deps,
-    record: &mut TurnRecord,
+/// Hands out its own box: a debug build keeps room in the step's frame for every
+/// future named there, for as long as the step runs.
+fn secret_result<'a>(
+    deps: &'a Deps,
+    record: &'a mut TurnRecord,
     has_output_contract: bool,
-    call_id: &str,
-    args: &Value,
-) -> Result<call::ResultData, HarnessError> {
-    let already_asked = record.ask_seen_step == Some(record.step);
-    record.ask_seen_step = Some(record.step);
-    let decision =
-        crate::ask_secret::decide(record.depth, has_output_contract, already_asked, args);
-    let opened = match decision {
-        Ok(req) => crate::ask_store::secret::open(deps, record, call_id, req).await?,
-        Err(why) => Err(why),
-    };
-    let details = match opened {
-        Ok(entry) => crate::ask_store::secret::details(entry),
-        Err(why) => return Ok(crate::ask::refused(&why)),
-    };
-    let Some(details) = details else {
-        return Ok(crate::ask::refused("this call's question is another card"));
-    };
-    if !details.keep_working {
-        record.ask_step = Some(record.step);
-    }
-    Ok(crate::ask_secret::awaiting_result(&details))
+    call_id: &'a str,
+    args: &'a Value,
+) -> BoxFuture<'a, Result<call::ResultData, HarnessError>> {
+    Box::pin(async move {
+        let already_asked = record.ask_seen_step == Some(record.step);
+        record.ask_seen_step = Some(record.step);
+        let decision =
+            crate::ask_secret::decide(record.depth, has_output_contract, already_asked, args);
+        let opened = match decision {
+            Ok(req) => crate::ask_store::secret::open(deps, record, call_id, req).await?,
+            Err(why) => Err(why),
+        };
+        let details = match opened {
+            Ok(entry) => crate::ask_store::secret::details(entry),
+            Err(why) => return Ok(crate::ask::refused(&why)),
+        };
+        let Some(details) = details else {
+            return Ok(crate::ask::refused("this call's question is another card"));
+        };
+        if !details.keep_working {
+            record.ask_step = Some(record.step);
+        }
+        Ok(crate::ask_secret::awaiting_result(&details))
+    })
 }
 
 fn dispatched_checkpoint(call: &policy::PlannedCall) -> CallCheckpoint {

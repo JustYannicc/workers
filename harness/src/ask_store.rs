@@ -1,6 +1,7 @@
 //! Durable human questions. Reservations and completion use the harness's
 //! private CAS accessor; delivery reuses `harness::send`'s idempotency key.
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1597,9 +1598,10 @@ pub async fn relay(
 }
 
 /// `entry` closed: say so, and let go of a secret it asked for in vain.
-async fn settled(deps: &Deps, entry: &Entry) {
+/// Boxed, as every way a card closes awaits it, deep in a turn.
+fn settled<'a>(deps: &'a Deps, entry: &'a Entry) -> BoxFuture<'a, ()> {
     secret::let_go(deps, entry);
-    announce(deps, crate::events::ON_ASK_SETTLED_FN, entry).await;
+    Box::pin(announce(deps, crate::events::ON_ASK_SETTLED_FN, entry))
 }
 
 /// Call an ask event (`harness::on-ask`, `on-ask-settled`, `on-ask-relay`)

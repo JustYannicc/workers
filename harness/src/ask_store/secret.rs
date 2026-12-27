@@ -247,40 +247,42 @@ fn check_open(entry: &Entry) -> Result<(), HarnessError> {
 
 /// `entry` with its answer on the way: saved, or declined (`dismissed`).
 /// Anything else is refused, and not repeated.
-pub(super) async fn reserve(
-    deps: &Deps,
-    entry: &Entry,
-    card: &SecretCard,
+pub(super) fn reserve<'a>(
+    deps: &'a Deps,
+    entry: &'a Entry,
+    card: &'a SecretCard,
     req: AnswerRequest,
-) -> Result<Entry, HarnessError> {
-    check_caller_channel(&req.by)?;
-    check_open(entry)?;
-    let (card, outcome, text) = match (&req.secret, &req.answers, req.dismissed) {
-        (Some(given), None, false) if given.saved => {
-            let card = SecretCard {
-                refs: saved_refs(deps, entry, card).await?,
-                ..card.clone()
-            };
-            let text = card.saved_text();
-            (card, Outcome::Answered, text)
-        }
-        (None, None, true) => (card.clone(), Outcome::Dismissed, DECLINED_TEXT.into()),
-        _ => {
-            return Err(refused(
-                entry,
-                "ask.secret_only",
-                "This card takes no answer here: open the chat in the console to enter the secret. \
-                 The answer was not used.",
-            ));
-        }
-    };
-    Ok(Entry {
-        state: AskState::Answering,
-        answer_text: Some(text),
-        by: Some(req.by),
-        outcome: Some(outcome),
-        secret: Some(card),
-        ..entry.clone()
+) -> BoxFuture<'a, Result<Entry, HarnessError>> {
+    Box::pin(async move {
+        check_caller_channel(&req.by)?;
+        check_open(entry)?;
+        let (card, outcome, text) = match (&req.secret, &req.answers, req.dismissed) {
+            (Some(given), None, false) if given.saved => {
+                let card = SecretCard {
+                    refs: saved_refs(deps, entry, card).await?,
+                    ..card.clone()
+                };
+                let text = card.saved_text();
+                (card, Outcome::Answered, text)
+            }
+            (None, None, true) => (card.clone(), Outcome::Dismissed, DECLINED_TEXT.into()),
+            _ => {
+                return Err(refused(
+                    entry,
+                    "ask.secret_only",
+                    "This card takes no answer here: open the chat in the console to enter the secret. \
+                     The answer was not used.",
+                ));
+            }
+        };
+        Ok(Entry {
+            state: AskState::Answering,
+            answer_text: Some(text),
+            by: Some(req.by),
+            outcome: Some(outcome),
+            secret: Some(card),
+            ..entry.clone()
+        })
     })
 }
 
