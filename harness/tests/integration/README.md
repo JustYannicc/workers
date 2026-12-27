@@ -75,6 +75,7 @@ No provider key or network access is required.
 | UI-006 | `console-set-description` | playground | a Console turn whose reply comes with `harness::set-description`: the description reaches the header and the sidebar, the transcript shows no call, and the turn ends on the reply with one model call (`work_remains: false`) |
 | UI-007 | `console-side-chat` | playground | after the conversation's turn, the Console opens a side chat at its reply (`harness::side-chat::open`) and sends in it with no model or effort; the run waits for that second generation (`await_generations`). Its request carries the conversation's system prompt, system sections and tools, its history starts with the conversation's, nothing reaches the conversation, and the run makes exactly two model calls |
 | UI-008 | `console-account-usage-limit` | playground | Playwright stands in for tmux (`tmux::accounts::list` and the rest, registered with iii-browser-sdk; the fixture has no stand-in of its own) with `personal` global, and a setup call creates the project `acme-web` over the send's folder, following the global. The turn runs on `personal` and the router answers its five-hour usage limit; the Console's limit card ("Continue in Work") writes `claude_account: default` and calls `harness::retry`, and the turn runs again on `default` with no second user message. `verify` is INT-048's |
+| UI-011 | `console-chat-servers` | playground | the agent starts two small servers with `shell::exec_bg` in the real shell worker (`ide`, which the other scenarios do without); Playwright finds both in the chat's side panel, stops one there and deletes the chat with "Stop it too", which ends the other |
 | UI-SEC-001 | `adversarial-content-rendering` | playground | hostile-looking user, model, function-argument, and function-result content remains inert across persistence, rendering, and reload |
 
 Each fixture is defined end to end in its own `src/scenarios/*.rs` file with a
@@ -84,10 +85,13 @@ visible at the call site. Builders compile directly to the runtime types; there
 is no YAML, macro layer, inferred history, or generic authored-scenario
 compiler.
 
-Two builders reach outside the stack's workers. A stand-in function
+Three builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
-does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
+does not run (INT-048's `tmux::accounts::list`). A worker that one scenario
+needs and most do without is started for that one alone (`worker`, UI-011's
+`ide`), with the scenario's own scripts first on its PATH (`program`,
+UI-011's servers). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`).
 

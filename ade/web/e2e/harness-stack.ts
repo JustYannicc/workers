@@ -94,6 +94,8 @@ function workerArgs(): string[] {
     ['cron', 'CRON_BIN'],
     ['state', 'STATE_BIN'],
     ['database', 'DATABASE_BIN'],
+    // Only the scenarios that start the shell worker need it.
+    ...(process.env.IDE_BIN ? [['ide', 'IDE_BIN']] : []),
   ].flatMap(([name, env]) => ['--worker-bin', `${name}=${required(env)}`])
 }
 
