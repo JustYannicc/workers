@@ -703,7 +703,7 @@
   display: flex;
   width: fit-content;
   min-height: 28px;
-  padding: 0 6px 0 2px;
+  padding: 0 6px 0 0;
   font-family: var(--font-inter);
   font-size: 14px;
   line-height: 20px;
@@ -711,8 +711,8 @@
   transition: color 160ms ease-out;
 }
 
-.chat-thought__summary > .iii-chev {
-  margin-inline: 4px;
+.chat-thought__mark {
+  margin-inline: 2px;
 }
 
 @media (pointer: coarse) {
@@ -728,8 +728,8 @@
 }
 
 .chat-thought__body {
-  margin-left: 13px;
-  padding-left: 18px;
+  margin-left: 9px;
+  padding-left: 16px;
   border-left: 1px solid var(--color-edge);
   font-family: var(--font-inter);
   font-size: 13px;
