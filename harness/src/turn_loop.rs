@@ -924,25 +924,18 @@ async fn generate_step(
     let calls_memory = crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id);
     // Load the active path (custom entries carry the compaction record):
     // from the latest compaction record when the step needs nothing before
-    // it (crate::context_path). Memory's recall reads history of any age.
-    let context = if calls_memory {
-        crate::context_path::ContextPath {
-            entries: session.messages(&record.session_id, true).await?,
-            partial: false,
-        }
-    } else {
-        let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
-        let first_notice = ids::notice_entry_id(&record.turn_id, payload.step, 0);
-        crate::context_path::read(
-            &session,
-            &record.session_id,
-            &crate::context_path::StepView {
-                prev_watermark: record.watermark_entry_id.as_deref(),
-                own_entries: &[own_reply.as_str(), first_notice.as_str()],
-            },
-        )
-        .await?
-    };
+    // it (crate::context_path).
+    let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
+    let first_notice = ids::notice_entry_id(&record.turn_id, payload.step, 0);
+    let context = crate::context_path::read(
+        &session,
+        &record.session_id,
+        &crate::context_path::StepView {
+            prev_watermark: record.watermark_entry_id.as_deref(),
+            own_entries: &[own_reply.as_str(), first_notice.as_str()],
+        },
+    )
+    .await?;
     let partial_path = context.partial;
     let entries = context.entries;
     // A reply whose calls already ran replays: regenerating would orphan their logged results.
@@ -956,8 +949,17 @@ async fn generate_step(
         ))
         .await);
     }
+    // Memory's recall looks at delivered messages of any age, so it gets those
+    // from before the slice as well, and nothing else of them.
+    let delivered = if calls_memory && partial_path {
+        let last = entries.last().map(|e| e.entry_id.as_str());
+        Some(Box::pin(session.delivered_messages(&record.session_id, last)).await?)
+    } else {
+        None
+    };
+    let recall_entries = delivered.as_deref().unwrap_or(&entries);
     record.recall_context = if calls_memory {
-        crate::hooks::recall::resolve(deps, &record, &entries).await
+        crate::hooks::recall::resolve(deps, &record, recall_entries).await
     } else {
         None
     };
@@ -1327,7 +1329,7 @@ async fn generate_step(
                 &assembled.messages,
                 current_generation,
                 &decision_tools,
-                &entries,
+                recall_entries,
             ))
             .await
             {
