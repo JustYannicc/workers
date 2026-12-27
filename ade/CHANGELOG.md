@@ -25,13 +25,9 @@
   leads to the setting that decides, the project's or the general one, or to the workers page.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder is gone or can't be reached. Afterwards both are in the
-  Context pane under Project ("Change folder…", and the branch), in a phone's chat settings, and in
-  the palette as "Change folder" and "Change branch". While that pane is
-  closed or shows a side chat, or with its Project section hidden, the composer has a folder button
-  instead. A narrow composer leaves it out where the pane has the folder.
-  To keep the row as it was: Settings › Chat › "Keep folder and branch above the composer", or
-  "Always show above the composer" in the pane's folder menu.
+  was refused, and when the folder is gone or can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
 - **The model's name stays readable in a narrow composer.** The decision
   model and memory are icons there. The permissions and the agent fold earlier than before, one
   after the other, and then what stands beside the model's name.
