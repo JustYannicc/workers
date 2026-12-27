@@ -1351,7 +1351,13 @@ export function MessageList({
         scrollRowToCenter(container, arriving.row, true)
         return
       }
-      if (tailStateRef.current === 'paused') return
+      if (tailStateRef.current === 'paused') {
+        // All in view once the keyboard is gone: no scroll event will say so.
+        if (target <= TAIL_REARM_DISTANCE_PX && pullsKeyboardAway()) {
+          transitionTailState('following')
+        }
+        return
+      }
       if (!didInitialScrollRef.current || openingRef.current) {
         // Hydration and the veiled settle include late layout (images, rich
         // cards, fonts). Keep the tail pinned with direct writes: nothing
@@ -1379,6 +1385,7 @@ export function MessageList({
   }, [
     hasScrollableContent,
     noteOpeningLayout,
+    pullsKeyboardAway,
     scheduleTailFollow,
     scrollRowToCenter,
     transitionTailState,
