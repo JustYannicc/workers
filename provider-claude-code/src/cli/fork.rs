@@ -28,8 +28,8 @@ mod tests {
 
     // Prevents: a conversation that already runs taken for a new copy, whose agent
     // would then be told nothing of what came before.
-    #[test]
-    fn only_a_conversation_that_never_ran_is_taken_on() {
+    #[tokio::test]
+    async fn only_a_conversation_that_never_ran_is_taken_on() {
         let root = tempfile::tempdir().unwrap();
         let w = moving(root.path(), "[]");
         let ask = |copy: &str, from: &str| {
