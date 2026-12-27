@@ -7,7 +7,12 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
 import { problemOf } from '../api/calls'
 import { lookAgain } from '../api/fresh'
-import { itemKey, useItem, useItemSources } from '../api/queries'
+import {
+  itemKey,
+  useItem,
+  useItemSources,
+  useItemsChange,
+} from '../api/queries'
 import { SharedHints } from '../list/hint'
 import type { ItemAnswer, ItemRow, Problem } from '../types'
 import { Clock, useNow } from './Ago'
@@ -116,6 +121,12 @@ export function ItemDetail({
   } = useItem(worker, id, visible)
   const { answer, moved, load } = useSeenCommit(latest)
   const item = answer?.item ?? row
+  useItemsChange(
+    item?.kind ?? 'pull_request',
+    [worker],
+    visible && !!item,
+    item && { host: item.host, scope: item.scope, ids: [item.id, id] },
+  )
   const { sources } = useItemSources(
     item?.kind ?? 'pull_request',
     [worker],
