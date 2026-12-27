@@ -1,0 +1,61 @@
+[workspace]
+
+[package]
+name = "iii-browser-sign-ins"
+version = "0.1.0"
+edition = "2024"
+description = "Copies the sign-ins a person picks, site by site, from a browser on their own computer: finds browsers and profiles, counts cookies per site, reads the picked sites only"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished, as the other crates here.
+publish = false
+
+[lib]
+name = "iii_browser_sign_ins"
+path = "src/lib.rs"
+
+# What a person starts in a terminal on the computer their browser is on.
+[[bin]]
+name = "copy-sign-ins"
+path = "src/main.rs"
+
+[dependencies]
+# Chromium locks a cookie with AES-128-CBC under a PBKDF2-SHA1 key. The same
+# versions as in queue/Cargo.lock.
+aes = "0.8"
+cbc = "0.1"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = "0.10"
+# Chromium 127 and later puts the SHA-256 of the host in front of the value.
+sha2 = "0.10"
+# Which site a cookie's host belongs to; the browser worker's own pin.
+psl = "=2.1.180"
+# The browser worker's own pin. `bundled`: a person's computer has no SQLite
+# this could count on.
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
+# Chromium's list of profiles is JSON.
+serde_json = "1"
+# The private folder of a database copy.
+tempfile = "3"
+# Drives the one future of the program, `Destination::put`.
+tokio = { version = "1", features = ["rt"] }
+# Wipes keys and cookie values when they are dropped.
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+# Whether a lock's process lives, who holds a file lock, signals held back
+# while a copy lies on disk.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The keychain. Already in every worker's lock file, through rustls.
+security-framework = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The keyring (Secret Service) over the session bus, as computer/ uses zbus.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
