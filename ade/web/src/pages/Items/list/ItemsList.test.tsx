@@ -306,10 +306,13 @@ describe('the filter menu', () => {
   })
 
   it('offers the names of the rows when the worker has no list of them', async () => {
-    await show({
-      harbor: () =>
-        answer({ items: [item('1', { author: { id: 'bo', name: 'Bo' } })] }),
-    })
+    await show(
+      {
+        harbor: () =>
+          answer({ items: [item('1', { author: { id: 'bo', name: 'Bo' } })] }),
+      },
+      [source('harbor', 'Harbor', { host: 'git.example.com' })],
+    )
     await press('Filters')
     await act(async () => row('Author')?.click())
     await settle()
