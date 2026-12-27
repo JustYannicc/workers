@@ -1839,18 +1839,23 @@ async fn step_one_with_registry(
     ids: Option<&[&str]>,
 ) -> Result<TurnStepResult, HarnessError> {
     if let Some(ids) = ids {
-        let listed = ids
-            .iter()
-            .map(|id| crate::clients::engine::FunctionDescriptor {
-                function_id: id.to_string(),
-                namespace: crate::clients::engine::resolve_namespace(id, None),
-                description: None,
-                parameters: None,
-            })
-            .collect();
-        crate::discovery::apply(&deps.functions, listed).await;
+        list_functions(&deps, ids).await;
     }
     step_one(deps).await
+}
+
+/// What the registry knows: `ids` and nothing else.
+async fn list_functions(deps: &Deps, ids: &[&str]) {
+    let listed = ids
+        .iter()
+        .map(|id| crate::clients::engine::FunctionDescriptor {
+            function_id: id.to_string(),
+            namespace: crate::clients::engine::resolve_namespace(id, None),
+            description: None,
+            parameters: None,
+        })
+        .collect();
+    crate::discovery::apply(&deps.functions, listed).await;
 }
 
 fn pre_call_ran(calls: &[(String, Value)]) -> bool {

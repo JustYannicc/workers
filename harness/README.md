@@ -1437,20 +1437,22 @@ The first of these keeps the chat:
    reached a usage limit.
 2. A card or a held call waits for the person, in the chat, a sub-agent or a
    side chat of it.
-3. The last call of the turn, beside this one, failed.
-4. A message came in after the call, from the person or from anything else: it
-   waits in the queue, joined this turn or started the next one.
-5. The person wrote something in the chat's composer, or put a file there, and
-   has not sent it.
+3. The last call of the turn failed. Tidying up after it does not count: the
+   description, the execution list, `harness::unobserve` and this call.
+4. A message came in after the call, from the person or from anything else: it is
+   on its way, waits in the queue, joined this turn or started the next one.
+5. The person wrote something in the composer of the chat, a sub-agent or a side
+   chat of it, or put a file there, and has not sent it.
 6. A sub-agent or a side chat still works.
 7. An observer of one of them can still fire. A one-time observer that has
    fired does not count; one that repeats does, also when it woke this turn, so
    an agent that is done with it calls `harness::unobserve` first.
-8. A compaction runs, or a command one of them started with `shell::exec_bg`.
+8. A compaction runs, or a command one of them started with `shell::exec_bg`
+   (without a shell worker none does).
 9. One of these could not be read.
 
-Otherwise it calls `session::archive`. A message that comes while it looks goes
-first, and it looks again. Work it cannot see does not keep a chat: a workflow
+Otherwise it calls `session::archive`. What waits for the session's lock while it
+looks goes first, and it looks again. Work it cannot see does not keep a chat: a workflow
 run, a Compose operation or a job elsewhere that no observer of the chat waits
 for, and a background command in another namespace.
 

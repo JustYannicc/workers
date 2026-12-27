@@ -545,6 +545,8 @@ async fn handle_with_delivery_lock(
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
+    // Before anything is awaited: a chat is not put away under it.
+    let _coming = req.session_id.as_deref().map(|id| deps.locks.coming(id));
     if !allow_reserved_idempotency_key
         && req
             .idempotency_key

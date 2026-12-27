@@ -13,11 +13,13 @@ use crate::clients::SessionClient;
 use crate::clients::session::{LoadedEntry, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::observe::UNOBSERVE_ID;
 use crate::needs_you::{ItemKind, approval_draft, approvals, ask_draft};
 use crate::side_chat::SIDE_CHAT_OF;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{ArchiveWish, TurnRecord};
 
+const SHELL_LIST: &str = "shell::list";
 pub(super) const NEWS: &str = "something new came in";
 /// A function id is a name, not a text: one this long is somebody's text.
 const NAME_CHARS: usize = 80;
@@ -35,6 +37,7 @@ struct Relative {
     id: String,
     side_chat: bool,
     working: bool,
+    unsent: bool,
 }
 
 pub(super) async fn look(
@@ -63,6 +66,15 @@ pub(super) async fn look(
         Some(NEWS.to_string())
     } else if chat.has_draft() {
         Some("something you wrote in it is still unsent".to_string())
+    } else if let Some(relative) = relatives.iter().find(|relative| relative.unsent) {
+        let place = if relative.side_chat {
+            "a side chat"
+        } else {
+            "a sub-agent"
+        };
+        Some(format!(
+            "something you wrote in {place} of it is still unsent"
+        ))
     } else if let Some(running) = running(deps, &relatives).await? {
         Some(running.to_string())
     } else if let Some(watched) = watched(deps, turn, &ids).await? {
@@ -98,6 +110,7 @@ async fn relatives(session: &SessionClient, root: &str) -> Result<Vec<Relative>,
                 next.push(chat.session_id.clone());
                 found.push(Relative {
                     working: chat.status.as_deref() == Some("working"),
+                    unsent: chat.has_draft(),
                     id: chat.session_id,
                     side_chat,
                 });
@@ -163,15 +176,19 @@ async fn something_came(
     Ok(newest.map(|newest| &newest.entry_id) != wish.after_entry_id.as_ref())
 }
 
-/// Whether the last thing turn `turn_id` called failed, beside the call that asked
-/// for the archive.
+/// Whether the last thing turn `turn_id` called failed. Tidying up after it does
+/// not count: its lists, the call that asked for the archive, and
+/// `harness::unobserve`, which that call's own description names.
 fn last_call_failed(entries: &[LoadedEntry], turn_id: &str) -> bool {
     entries
         .iter()
         .rev()
         .filter(|entry| super::of_turn(entry, turn_id))
         .find_map(|entry| match &entry.message {
-            Some(AgentMessage::FunctionResult(result)) if result.function_id != super::ID => {
+            Some(AgentMessage::FunctionResult(result))
+                if result.function_id != UNOBSERVE_ID
+                    && !crate::description::is_bookkeeping(&result.function_id) =>
+            {
                 Some(result.is_error)
             }
             _ => None,
@@ -256,13 +273,18 @@ async fn command_runs(
     let answer = deps
         .iii
         .call(CallRequest {
-            function_id: "shell::list".into(),
+            function_id: SHELL_LIST.into(),
             payload: json!({}),
             action: None,
             timeout_ms: Some(deps.cfg().await.session_timeout_ms),
         })
-        .await
-        .map_err(|error| HarnessError::Dependency(format!("shell::list: {error}")))?;
+        .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        // Its commands ended with it.
+        Err(_) if super::is_absent(deps, SHELL_LIST).await => return Ok(false),
+        Err(error) => return Err(HarnessError::Dependency(format!("{SHELL_LIST}: {error}"))),
+    };
     let jobs = answer["jobs"]
         .as_array()
         .ok_or_else(|| HarnessError::Dependency("shell::list answered no jobs".into()))?;

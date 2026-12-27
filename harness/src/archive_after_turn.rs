@@ -115,7 +115,8 @@ async fn wish(
         Ok(None) => return Err("This chat cannot be put away: it no longer exists.".into()),
         Err(error) => return Err(format!("This chat could not be looked up: {error}")),
     }
-    if cannot_archive(deps).await {
+    // A session-manager from before archiving.
+    if is_absent(deps, ARCHIVE_FN).await {
         return Err(TOO_OLD.into());
     }
     let unread = |error: HarnessError| format!("This chat could not be read: {error}");
@@ -130,11 +131,16 @@ async fn wish(
     })
 }
 
-/// The last message somebody sent into the chat. What turn `turn_id` told its
-/// own model, like the note to go on after a cut stream, is none.
+/// The last message somebody sent into the chat, a tap on a surface too. What
+/// the harness writes for the model is none: the note to go on after a cut
+/// stream (turn `turn_id`'s own), or that a skill has changed.
 fn newest_message<'a>(entries: &'a [LoadedEntry], turn_id: &str) -> Option<&'a LoadedEntry> {
     entries.iter().rfind(|entry| {
-        matches!(entry.message, Some(AgentMessage::User(_))) && !of_turn(entry, turn_id)
+        matches!(
+            entry.message,
+            Some(AgentMessage::User(_) | AgentMessage::Custom(_))
+        ) && !of_turn(entry, turn_id)
+            && !says_a_skill_changed(entry)
     })
 }
 
@@ -143,6 +149,13 @@ fn of_turn(entry: &LoadedEntry, turn_id: &str) -> bool {
         .origin
         .as_ref()
         .is_some_and(|origin| origin["turn_id"] == turn_id)
+}
+
+fn says_a_skill_changed(entry: &LoadedEntry) -> bool {
+    entry
+        .origin
+        .as_ref()
+        .is_some_and(|origin| origin["skill_update"] == true)
 }
 
 /// The person's only when they wrote the newest message, by the stamp their send
@@ -198,16 +211,34 @@ fn is_sub_agent(chat: &SessionSummary) -> bool {
             .is_some_and(|metadata| metadata.contains_key("spawned_by"))
 }
 
-/// A session-manager from before archiving. The snapshot can lag behind one that
+/// Whether nobody offers `function_id`. The snapshot can lag behind a worker that
 /// just restarted, so its "absent" is asked for once more.
-async fn cannot_archive(deps: &Deps) -> bool {
-    let namespace = crate::clients::engine::resolve_namespace(ARCHIVE_FN, None);
-    deps.function_known_absent(ARCHIVE_FN).await
+async fn is_absent(deps: &Deps, function_id: &str) -> bool {
+    let namespace = crate::clients::engine::resolve_namespace(function_id, None);
+    deps.function_known_absent(function_id).await
         && deps
             .engine()
             .await
-            .function_not_found(&namespace, ARCHIVE_FN)
+            .function_not_found(&namespace, function_id)
             .await
+}
+
+/// The cards that the end of turn `record` announces. A read that fails is also
+/// the end of that end: what it asked for in `after` is said not to happen, or it
+/// would be lost without a word.
+pub(crate) async fn open_asks(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &TurnRecord,
+    after: Option<&AfterTurn>,
+) -> Result<usize, HarnessError> {
+    let open = crate::ask_store::open_count(deps, &record.session_id).await;
+    if let Some(wish) = after.and_then(|after| after.archive.as_ref())
+        && open.is_err()
+    {
+        say(session, record, wish.by, &stays(wish.by, COULD_NOT_LOOK)).await;
+    }
+    open
 }
 
 /// The turn `record` is over and announced: do what it asked for in `after`. The
@@ -268,6 +299,10 @@ async fn put_away(deps: &Deps, turn: &TurnRecord, wish: &ArchiveWish) {
                 // It came while this looked. Let it have the lock, then look again.
                 if deps.locks.waited_for(id) {
                     continue;
+                }
+                if deps.locks.is_coming(id) {
+                    say(&session, turn, wish.by, &stays(wish.by, look::NEWS)).await;
+                    return;
                 }
                 match session.archive(id).await {
                     Ok(true) => put_away_line(wish.by).into(),

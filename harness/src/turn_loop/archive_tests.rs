@@ -305,6 +305,15 @@ async fn settled(deps: &Deps) {
     }
 }
 
+fn the_wish() -> Option<AfterTurn> {
+    Some(AfterTurn {
+        archive: Some(ArchiveWish {
+            after_entry_id: Some("e_user".into()),
+            by: StartedBy::Person,
+        }),
+    })
+}
+
 /// End turn `t1`, which asked for its chat to be put away, under the lock its
 /// step holds. `before` changes the turn or the chat first; `meanwhile` runs
 /// when the look already waits for that lock. Answers every call, once nobody
@@ -320,12 +329,7 @@ async fn end(
     let drive = |deps: Deps| async move {
         let mut record = stored(&deps).await;
         merge_into(&mut record, from_the_person("e_user"));
-        record.after_turn = Some(AfterTurn {
-            archive: Some(ArchiveWish {
-                after_entry_id: Some("e_user".into()),
-                by: StartedBy::Person,
-            }),
-        });
+        record.after_turn = the_wish();
         put(&deps, &record).await;
         before(&deps, &mut record).await;
         let session = deps.session().await;
@@ -651,6 +655,63 @@ async fn a_command_it_left_running_keeps_it_open() {
     }
 }
 
+/// Its commands ended with the shell; one that only does not answer says nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_shell_no_command_runs() {
+    let started = json!([{ "entry_id": "e_job", "message": {
+        "role": "function_result", "function_call_id": "c", "function_id": "shell::exec_bg",
+        "content": [], "details": { "job_id": "j1" }, "is_error": false, "timestamp": 3 } }]);
+    for (listed, gone) in [
+        (&["session::get"][..], true),
+        (&["session::get", "shell::list"][..], false),
+    ] {
+        let hooks = chat(json!({ "engine::functions::info": { "functions": [
+            { "function_id": "shell::list", "error": "not_found" }] } }));
+        let refuse = |function: &str, _: &Value| function == "shell::list";
+        let known = async |deps: &Deps, _: &mut TurnRecord| list_functions(deps, listed).await;
+        let messages = started.clone();
+        let (calls, _) = end(hooks, messages, refuse, End::Completed, known, async |_| {}).await;
+        if gone {
+            assert_put_away(&calls);
+        } else {
+            assert_open(&calls, NOT_CHECKED);
+        }
+    }
+}
+
+/// The end itself fails after the write that dropped the wish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_that_fails_says_that_the_chat_stays() {
+    for how in [End::Completed, End::Failed, End::Cancelled] {
+        let refuse = |function: &str, data: &Value| {
+            function.ends_with("state::list") && data["scope"] == "harness_ask"
+        };
+        let drive = |deps: Deps| async move {
+            let mut record = stored(&deps).await;
+            record.after_turn = the_wish();
+            put(&deps, &record).await;
+            let session = deps.session().await;
+            let _guard = deps.locks.guard("s").await;
+            let boom = INTERNAL_FAILURE;
+            let ended = match how {
+                End::Completed => {
+                    Box::pin(finalize_completed(&deps, &session, &mut record, None)).await
+                }
+                End::Failed => {
+                    Box::pin(finalize_failed(&deps, &session, &mut record, "boom", boom)).await
+                }
+                End::Cancelled => {
+                    Box::pin(finalize_cancelled(&deps, &session, &mut record, "stop")).await
+                }
+            };
+            assert!(ended.is_err());
+        };
+        let (hooks, none) = (chat(json!({})), json!([]));
+        let (_, calls, _) = run_on_faulty_engine(json!({}), none, None, hooks, refuse, drive).await;
+        assert_open(&calls, NOT_CHECKED);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_being_compacted_stays_open() {
     let (calls, _) = completes(json!({}), async |deps, _| {
@@ -706,7 +767,9 @@ async fn a_queued_message_keeps_it_open_and_its_turn_has_no_wish() {
 async fn a_message_after_the_call_keeps_it_open() {
     let more = json!([{ "entry_id": "e_more", "message": { "role": "user",
         "timestamp": 2, "content": [{ "type": "text", "text": "One more thing." }] } }]);
-    for messages in [an_event(), more] {
+    let tap = json!([{ "entry_id": "e_tap", "message": { "role": "custom", "timestamp": 2,
+        "custom_type": "a2ui", "content": [{ "type": "text", "text": "Pressed: Undo" }] } }]);
+    for messages in [an_event(), more, tap] {
         let refuse = |_: &str, _: &Value| false;
         let nothing = async |_: &Deps, _: &mut TurnRecord| {};
         let hooks = chat(json!({}));
@@ -721,15 +784,17 @@ async fn a_message_after_the_call_keeps_it_open() {
         .await;
         assert_open(&calls, NEWS);
     }
-    // What the turn told its own model is no message.
-    let note = json!([{ "entry_id": "e_t1_nudge_1", "origin": { "turn_id": "t1" },
-        "message": { "role": "user", "timestamp": 2,
-            "content": [{ "type": "text", "text": "Go on." }] } }]);
-    let refuse = |_: &str, _: &Value| false;
-    let nothing = async |_: &Deps, _: &mut TurnRecord| {};
-    let hooks = chat(json!({}));
-    let (calls, _) = end(hooks, note, refuse, End::Completed, nothing, async |_| {}).await;
-    assert_put_away(&calls);
+    // What the harness told the model is no message.
+    for origin in [json!({ "turn_id": "t1" }), json!({ "skill_update": true })] {
+        let note = json!([{ "entry_id": "e_note", "origin": origin,
+            "message": { "role": "user", "timestamp": 2,
+                "content": [{ "type": "text", "text": "Go on." }] } }]);
+        let refuse = |_: &str, _: &Value| false;
+        let nothing = async |_: &Deps, _: &mut TurnRecord| {};
+        let hooks = chat(json!({}));
+        let (calls, _) = end(hooks, note, refuse, End::Completed, nothing, async |_| {}).await;
+        assert_put_away(&calls);
+    }
 }
 
 /// The turn itself completes: its last call did not work out.
@@ -747,6 +812,16 @@ async fn a_failed_last_step_keeps_it_open() {
         // The call that asked for the archive comes after it.
         (
             json!([result("t1", push, true), result("t1", ID, false)]),
+            true,
+        ),
+        // Tidying up in between makes up for nothing.
+        (
+            json!([
+                result("t1", push, true),
+                result("t1", crate::todo::TODO_ID, false),
+                result("t1", crate::functions::observe::UNOBSERVE_ID, false),
+                result("t1", ID, false),
+            ]),
             true,
         ),
         // It was tried again, and worked.
@@ -794,6 +869,18 @@ async fn something_unsent_keeps_it_open() {
             "Not put away: something you wrote in it is still unsent.",
         );
     }
+    for (link, place) in [
+        ("side_chat_of", "a side chat"),
+        ("parent_session_id", "a sub-agent"),
+    ] {
+        let mut metadata = json!({});
+        metadata[link] = json!("s");
+        let beside = json!({ "session::list": { "sessions": [{ "session_id": "s_2",
+            "status": "done", "metadata": metadata, "draft": "Half a question" }] } });
+        let (calls, _) = completes(beside, async |_, _| {}).await;
+        let line = format!("Not put away: something you wrote in {place} of it is still unsent.");
+        assert_open(&calls, &line);
+    }
     let empty = json!({ "draft": " ", "draft_attachments": [] });
     let (calls, _) = completes(with(empty), async |_, _| {}).await;
     assert_put_away(&calls);
@@ -813,6 +900,26 @@ async fn a_chat_that_stays_after_an_event_says_so() {
         "Not put away after an event: it still watches cron::on-tick.",
     );
     assert_eq!(written_by(&calls), "event");
+}
+
+/// A send looks up a lot before it writes the message or waits for the lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_on_its_way_keeps_it_open() {
+    let (calls, _) = completes(json!({}), async |deps, _| {
+        let request = json!({ "session_id": "s", "message": "And one more", "model": "fake",
+            "idempotency_key": "k" });
+        let request = serde_json::from_value(request).unwrap();
+        {
+            let sending = crate::functions::send::handle_call(deps, request);
+            let mut sending = Box::pin(sending);
+            assert!(futures_util::poll!(&mut sending).is_pending());
+            assert!(deps.locks.is_coming("s"), "counted before it waits");
+        }
+        assert!(!deps.locks.is_coming("s"), "given up");
+        std::mem::forget(deps.locks.coming("s"));
+    })
+    .await;
+    assert_open(&calls, NEWS);
 }
 
 /// The message waits for the lock the look holds: the look lets it go first.

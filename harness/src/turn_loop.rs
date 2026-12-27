@@ -4238,7 +4238,7 @@ async fn finalize_completed(
             record.display_parent_session_id.as_deref(),
             terminal,
             record.context_snapshot.as_ref(),
-            crate::ask_store::open_count(deps, &record.session_id).await?,
+            crate::archive_after_turn::open_asks(deps, session, record, after.as_ref()).await?,
             record.account.as_ref(),
         )
         .await;
@@ -4628,7 +4628,7 @@ async fn finalize_failed(
             record.display_parent_session_id.as_deref(),
             terminal,
             record.context_snapshot.as_ref(),
-            crate::ask_store::open_count(deps, &record.session_id).await?,
+            crate::archive_after_turn::open_asks(deps, session, record, after.as_ref()).await?,
             record.account.as_ref(),
         )
         .await;
@@ -5040,7 +5040,7 @@ pub(crate) async fn finalize_cancelled(
             record.display_parent_session_id.as_deref(),
             terminal,
             record.context_snapshot.as_ref(),
-            crate::ask_store::open_count(deps, &record.session_id).await?,
+            crate::archive_after_turn::open_asks(deps, session, record, after.as_ref()).await?,
             record.account.as_ref(),
         )
         .await;

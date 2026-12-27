@@ -20,6 +20,25 @@ type LockMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
 #[derive(Clone, Default)]
 pub struct SessionLocks {
     map: LockMap,
+    coming: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// A message on its way into a session, from [`SessionLocks::coming`].
+pub struct Coming {
+    key: String,
+    coming: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        let mut coming = self.coming.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(count) = coming.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                coming.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// A held [`SessionLocks`] lock. Dropping it releases the lock, and removes
@@ -91,6 +110,22 @@ impl SessionLocks {
         // The map's own clone, the holder's, and one of everybody who waits.
         map.get(session_id)
             .is_some_and(|lock| Arc::strong_count(lock) > 2)
+    }
+
+    /// Say that a message for `session_id` is on its way, until this is dropped.
+    /// A send waits for a lot before it waits for the lock.
+    pub fn coming(&self, session_id: &str) -> Coming {
+        let mut coming = self.coming.lock().unwrap_or_else(|p| p.into_inner());
+        *coming.entry(session_id.to_string()).or_default() += 1;
+        Coming {
+            key: session_id.to_string(),
+            coming: self.coming.clone(),
+        }
+    }
+
+    pub fn is_coming(&self, session_id: &str) -> bool {
+        let coming = self.coming.lock().unwrap_or_else(|p| p.into_inner());
+        coming.contains_key(session_id)
     }
 
     /// Keys with an entry (held, waited for, or not yet cleaned).
@@ -263,6 +298,17 @@ mod tests {
         drop(held);
         let _next = next.await;
         assert!(!locks.waited_for("s"));
+    }
+
+    #[test]
+    fn a_message_is_coming_until_the_last_one_is_through() {
+        let locks = SessionLocks::new();
+        let first = locks.coming("s");
+        let second = locks.clone().coming("s");
+        drop(first);
+        assert!(locks.is_coming("s") && !locks.is_coming("s_other"));
+        drop(second);
+        assert!(!locks.is_coming("s"));
     }
 
     #[test]
