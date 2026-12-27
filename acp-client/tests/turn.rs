@@ -71,7 +71,7 @@ async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_complet
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
                "context": {"used": 1200, "size": 200000},
-               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "owed"})
+               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "taken"})
     );
 
     assert_eq!(logged(&s, "initialize"), [initialize_params()]);
@@ -174,7 +174,7 @@ async fn usage_is_reported_as_progress() {
     assert_eq!(
         s.host.reports("s1")[0],
         json!({"session_id": "s1", "turn_id": "t1", "kind": "progress", "context": {"used": 10, "size": 1000},
-               "model": {"id": "fake-smart", "name": "Smart"}})
+               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "taken"})
     );
 }
 

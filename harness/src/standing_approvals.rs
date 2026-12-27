@@ -46,8 +46,11 @@ impl std::fmt::Display for Standing {
 
 /// Whether the approvals of the chat can end, asked before anything is touched.
 pub(crate) async fn check(deps: &Deps, session_id: &str) -> Result<(), Standing> {
-    if in_gate(deps, session_id).await? && !registered(&deps.functions().await, CLEAR_GRANTS_FN) {
-        return Err(Standing::GateTooOld);
+    if in_gate(deps, session_id).await? {
+        let functions = deps.functions().await;
+        if !registered(&functions, CLEAR_GRANTS_FN) {
+            return Err(Standing::GateTooOld);
+        }
     }
     Ok(())
 }
