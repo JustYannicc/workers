@@ -38,6 +38,10 @@ test('an open pull request goes by the worker’s event', async ({
         body: { markup: 'markdown', value: 'The tide table is old.' },
       },
     ]
+    // The open one has an observer of its own, beside the list's.
+    await expect
+      .poll(() => service.places())
+      .toEqual([{ host: item.host, scope: item.scope }])
     await service.ring(item)
     await expect(pane).toContainText('The tide table is old.')
   } finally {

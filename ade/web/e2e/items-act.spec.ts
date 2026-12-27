@@ -81,14 +81,24 @@ test('a comment goes out once, and nothing is merged that nobody has seen', asyn
     await pane.getByRole('button', { name: 'Comment or review' }).click()
     const box = page.getByRole('dialog').getByRole('textbox')
     await box.fill('It holds.')
-    // Twice as fast as an answer comes.
-    await box.press('ControlOrMeta+Enter')
-    await box.press('ControlOrMeta+Enter')
+    // Pressed twice before the page can draw anything in between.
+    await box.evaluate((field) => {
+      for (let press = 0; press < 2; press += 1)
+        field.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+    })
     await expect(pane).toContainText('It holds.')
-    expect(service.asked('comment')).toEqual([{ number: 1, body: 'It holds.' }])
 
-    // Somebody pushes, and the page hasn't heard of it.
+    // Somebody pushes: the page says so, and stays with what was read.
     head = NEWER
+    await service.ring(item())
+    await expect(pane).toContainText('New commits were pushed')
     const merge = pane.getByRole('button', { name: /^Squash/ }).first()
     await merge.click()
     // Sooner a second click doesn't count.
@@ -100,6 +110,8 @@ test('a comment goes out once, and nothing is merged that nobody has seen', asyn
       { number: 1, commit_sha: HEAD, method: 'squash' },
     ])
     expect(merged).toEqual([])
+    // Looked at last: a second one would have come by now.
+    expect(service.asked('comment')).toEqual([{ number: 1, body: 'It holds.' }])
   } finally {
     await service.stop()
   }

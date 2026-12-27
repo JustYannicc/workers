@@ -88,18 +88,26 @@ export async function serve(
     },
   })
   // The functions are known to the engine a moment after the worker is.
-  await expect
-    .poll(() =>
-      stack.invoke(`${NAME}::items::sources`, {}).then(
-        () => 'there',
-        (error) => String(error),
-      ),
-    )
-    .toBe('there')
+  try {
+    await expect
+      .poll(() =>
+        stack.invoke(`${NAME}::items::sources`, {}).then(
+          () => 'there',
+          (error) => String(error),
+        ),
+      )
+      .toBe('there')
+  } catch (error) {
+    await worker.shutdown()
+    throw error
+  }
   asked.length = 0
   return {
     asked: (name: string) =>
       asked.filter((one) => one.name === name).map(({ input }) => input),
+    /** The places the page listens for: those of what is open. */
+    places: () =>
+      worker.observers(event).flatMap(({ args }) => args?.places ?? []),
     /** Tells what has changed, once the page listens. */
     ring: async (...items: Item[]) => {
       await expect.poll(() => worker.isObserved(event)).toBe(true)
