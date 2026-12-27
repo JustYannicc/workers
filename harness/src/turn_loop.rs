@@ -1160,6 +1160,7 @@ async fn generate_step(
     } else {
         None
     };
+    let today = crate::today::notice(&record, &entries, &window, chrono::Utc::now());
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
@@ -1178,6 +1179,7 @@ async fn generate_step(
             summary_notice,
         ),
         (crate::todo::NOTICE_KIND, todo_notice),
+        (crate::today::NOTICE_KIND, today),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
