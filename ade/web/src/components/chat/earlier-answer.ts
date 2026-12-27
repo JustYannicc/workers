@@ -37,22 +37,21 @@ const isAnswer = (text: string) =>
   (text.length >= MIN_ANSWER || CODE.test(text) || listItems(text) > 1)
 
 /**
- * The answer an agent gave before its closing words, which begin at `end`:
- * "Saved and pushed." after the long reply it saved. Of all replies above it is
- * the last table, or else the longest that is clearly longer than the closing
- * words. However many calls and small notes came after it.
+ * What an agent answered before its closing words, which begin at `end`: "Saved
+ * and pushed." after the long reply it saved. Of all replies above it is the
+ * last table, and the longest one that is clearly longer than the closing words:
+ * neither pushes the other out. However many calls and small notes came after.
  */
-export function earlierAnswer(
+export function earlierAnswers(
   turn: readonly Message[],
   end: number,
-): AssistantMessage | null {
+): AssistantMessage[] {
   const lengthOf = ({ content }: AssistantMessage) => content.trim().length
   const isReply = (message: Message): message is AssistantMessage =>
     message.role === 'assistant'
   const above = turn.slice(0, end).filter(isReply)
   const table = above.filter(({ content }) => TABLE.test(content)).at(-1)
-  if (table) return table
-  let longest: AssistantMessage | null = null
+  let longest: AssistantMessage | undefined
   for (const reply of above) {
     if (!isAnswer(reply.content.trim())) continue
     if (!longest || lengthOf(reply) >= lengthOf(longest)) longest = reply
@@ -61,7 +60,8 @@ export function earlierAnswer(
     .slice(end)
     .filter(isReply)
     .reduce((sum, reply) => sum + lengthOf(reply), 0)
-  return longest && lengthOf(longest) >= closing * CLEARLY_LONGER
-    ? longest
-    : null
+  if (longest && lengthOf(longest) < closing * CLEARLY_LONGER) {
+    longest = undefined
+  }
+  return above.filter((reply) => reply === table || reply === longest)
 }

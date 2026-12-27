@@ -10,7 +10,7 @@ import type {
   FunctionCallMessage,
   Message,
 } from '@/types/chat'
-import { earlierAnswer, isProgressNote } from './earlier-answer'
+import { earlierAnswers, isProgressNote } from './earlier-answer'
 import { type FlatTimelineRow, rowEntryIds } from './transcript-window'
 
 /**
@@ -67,6 +67,17 @@ const messagesOf = (row: FlatTimelineRow): Message[] => {
     : [row.message]
 }
 
+/**
+ * A notice that was sent to the agent, and not only written down: what woke
+ * Claude Code (`e_idem_cc_wake_…`), a click on an A2UI surface. `harness::send`
+ * names its message by the sender's key, the queue, or not at all, and so does a
+ * fork every copy. One too many costs a line, one too few an answer.
+ */
+const isSentNotice = (message: Message) =>
+  message.role === 'system' &&
+  message.kind === 'notice' &&
+  /^e_(?:idem_|q_|[0-9a-f]{32}$)/.test(message.id)
+
 /** The message a row starts a turn with, if it does. */
 function openerOf(row: FlatTimelineRow): Message | null {
   if (row.kind === 'activity-group') {
@@ -77,7 +88,9 @@ function openerOf(row: FlatTimelineRow): Message | null {
     }
     return null
   }
-  if (row.kind !== 'message' || row.message.role !== 'user') return null
+  if (row.kind !== 'message') return null
+  if (isSentNotice(row.message)) return row.message
+  if (row.message.role !== 'user') return null
   // The harness sent the reply back for its form, or somebody typed
   // `/compact`: the turn goes on.
   return row.message.validation || row.message.command ? null : row.message
@@ -141,7 +154,7 @@ function turnsOf(rows: readonly FlatTimelineRow[]): Turn[] {
       turn.push(stretch)
       continue
     }
-    // An event in the middle of a turn begins nothing new.
+    // An event or a notice in the middle of a turn begins nothing new.
     if (opening) part.rows.push(opening)
     part.rows.push(...stretch.rows)
   }
@@ -172,34 +185,73 @@ const goesOn = (message: Message) =>
   message.role === 'function-call' ||
   (message.role === 'user' && message.validation === true)
 
+/** Up to here a step with a link names the file it is at: "Updated a.ts". */
+const SHORT_NOTE = 180
+
 /** A reply with something in it that the person may want to have. */
-function holdsMore({ content, pictures }: AssistantMessage): boolean {
+function holdsMore({
+  content,
+  pictures,
+  stopReason,
+}: AssistantMessage): boolean {
   if (pictures?.length || IMAGE_RE.test(content)) return true
   if (QUESTION_RE.test(content.trim())) return true
-  // "I'm updating a.ts" names the file it is at, and so does a link to a line.
-  if (isProgressNote(content.trim())) return false
-  for (const [, href] of content.matchAll(LINK_RE)) {
-    if (STORAGE_RE.test(href)) return true
+  const links = Array.from(content.matchAll(LINK_RE), ([, href]) => href)
+  if (links.some((href) => STORAGE_RE.test(href))) return true
+  const isNote = stopReason !== 'end' && content.trim().length < SHORT_NOTE
+  if (isNote || isProgressNote(content.trim())) return false
+  for (const href of links) {
+    // One to a line shows where something is.
     const file = parseMarkdownFileLink(href)
     if (file && !file.range) return true
   }
   return false
 }
 
-/** What was said since the last call, where the agent had come to an end. */
-function endedOn(messages: readonly Message[]): Message[] {
-  const said: Message[] = []
+/** The entry a message is a block of: `<entry>:<index>`. */
+const entryOf = (message: Message) => message.id.replace(/:\d+$/, '')
+
+/**
+ * The replies the agent had come to an end on, though the turn goes on below:
+ * something waited for it, or its harness went on by itself. With whatever there
+ * is between, also nothing: not every harness writes down what woke it.
+ *
+ * A step ends on its calls, and they are blocks of the same entry. Where every
+ * entry says `end` (an imported chat, the `claude-code` worker), a call that
+ * comes next is taken for the step's own. A reply that the harness sent back
+ * for its form was no answer.
+ */
+function answersOnTheWay(messages: readonly Message[]): Set<Message> {
+  const found = new Set<Message>()
+  let next: Message | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
-    if (goesOn(message)) break
-    if (isWords(message) && message.stopReason === 'end') said.push(message)
+    if (message.role === 'thought') continue
+    if (message.role === 'assistant' && !isWords(message)) continue
+    if (isWords(message) && next) {
+      const ended =
+        message.stopReason === 'end' || message.stopReason === 'length'
+      const sameEntry = entryOf(next) === entryOf(message)
+      const tellsItsEnd = turnNameOf(message) || message.id.startsWith('cc_')
+      const isAnswer =
+        sameEntry || (next.role === 'function-call' && !tellsItsEnd)
+          ? found.has(next)
+          : ended && !(next.role === 'user' && next.validation)
+      if (isAnswer) found.add(message)
+      // Two that ended, one after the other: the second is no step either.
+      if (
+        ended &&
+        next.role === 'assistant' &&
+        next.stopReason === 'end' &&
+        !sameEntry
+      ) {
+        found.add(next)
+      }
+    }
+    next = message
   }
-  return said
+  return found
 }
-
-const isEvent = (message: Message) =>
-  (message.role === 'system' && message.kind === 'observer-fired') ||
-  (message.role === 'user' && message.notification === true)
 
 interface TurnFacts {
   messages: Message[]
@@ -209,6 +261,9 @@ interface TurnFacts {
   answer: AssistantMessage | null
   /** The agent is done: it said so, and called nothing after its last words. */
   closed: boolean
+  /** The same for a turn with another one below it, where a chat that was
+   *  written long ago may not say how a reply ended. */
+  wasClosed: boolean
   stopped: boolean
   /** Failed, or still being written. */
   stays: boolean
@@ -234,14 +289,10 @@ function readTurn(turn: Turn): TurnFacts {
     (answer?.stopReason === 'end' || answer?.stopReason === 'length')
 
   const kept = new Set<Message>()
-  let end = closing[0] ?? last ?? messages.length
-  if (stopped && closing.length === 0) {
-    // It never came to an answer. Its last words stand in for one.
-    if (answer) kept.add(answer)
-    end = messages.length
-  }
-  const earlier = earlierAnswer(messages, end)
-  if (earlier) kept.add(earlier)
+  const end = closing[0] ?? messages.length
+  // Stopped before it came to an answer: its last words stand in for one.
+  if (stopped && closing.length === 0 && answer) kept.add(answer)
+  for (const reply of earlierAnswers(messages, end)) kept.add(reply)
   let next: Message | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
@@ -252,17 +303,14 @@ function readTurn(turn: Turn): TurnFacts {
       next = undefined
     } else if (message.role === 'function-call') next = message
   }
-  // An event or a message that waits when the agent is done keeps the turn
-  // going: what it had said by then was an answer all the same.
-  messages.forEach((message, index) => {
-    if (!isEvent(message)) return
-    for (const reply of endedOn(messages.slice(0, index))) kept.add(reply)
-  })
+  const withOpeners = turn.flatMap(({ opener, rows }) => [
+    ...(opener ? [opener] : []),
+    ...rows.flatMap(messagesOf),
+  ])
+  for (const reply of answersOnTheWay(withOpeners)) kept.add(reply)
   for (const part of turn.slice(0, -1)) {
-    const above = part.rows.flatMap(messagesOf)
-    for (const reply of endedOn(above)) kept.add(reply)
     // Somebody read it, and wrote the message under it.
-    const read = above.filter(isWords).at(-1)
+    const read = part.rows.flatMap(messagesOf).filter(isWords).at(-1)
     if (read && read.content.trim().length >= MIN_REPLY_KEPT) kept.add(read)
   }
   return {
@@ -270,6 +318,8 @@ function readTurn(turn: Turn): TurnFacts {
     end,
     answer,
     closed,
+    wasClosed:
+      closed || (closing.length > 0 && answer?.stopReason === undefined),
     stopped,
     stays:
       answer?.stopReason === 'error' ||
@@ -375,17 +425,15 @@ function foldsOf(
   return folds
 }
 
-/** For what `TurnTimes` doesn't say: a turn without calls, one that was stopped,
- *  and the part after a message sent into a turn. */
+/** For what `TurnTimes` doesn't say: a turn without calls or a name, one that a
+ *  notice began or that was stopped, and the part after a message sent into it. */
 function msBetween(
   opener: Message | null,
   end: Message | null | undefined,
 ): number | null {
   if (!end) return null
   const turn = harnessTurnOf(end.id)
-  const start =
-    (turn ? turnStartedAt(turn) : undefined) ??
-    (opener?.role === 'user' && !opener.command ? opener.createdAt : undefined)
+  const start = (turn ? turnStartedAt(turn) : undefined) ?? opener?.createdAt
   return start !== undefined && end.createdAt > start
     ? end.createdAt - start
     : null
@@ -479,7 +527,10 @@ export function createTurnFolds() {
       const before = known.get(id)
       const same = before !== undefined && sameTurn(before.turn, turn)
       const facts = same ? before.facts : readTurn(turn)
-      const worked = times?.get(firstCallOf(facts) ?? '')
+      const time = name ? times?.get(firstCallOf(facts) ?? '') : undefined
+      // It doesn't take a notice for a beginning.
+      const worked =
+        time === null && opener?.role === 'system' ? undefined : time
       const isLast = index === turns.length - 1
       const over = isLast
         ? !facts.stopped &&
@@ -487,10 +538,11 @@ export function createTurnFolds() {
           // `/compact` keeps the chat busy and the turn above it as it was.
           (idle || facts.messages.slice(facts.end).some(isCommand))
         : facts.stopped ||
-          !atWork ||
-          // It may go on with the message under it, unless it had come to rest
-          // before, or was over when the list first saw it.
-          (facts.closed && before?.over !== false)
+          // Without closing words a message came into the middle of its work,
+          // and all of it is above that one. With them it may go on under the
+          // message, unless it had come to rest before, or was over when the
+          // list first saw it.
+          (facts.wasClosed && (!atWork || before?.over !== false))
       if (facts.messages.some(isAgents)) atWork = false
       const entry: KnownTurn = {
         turn,
