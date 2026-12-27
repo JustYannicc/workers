@@ -58,6 +58,7 @@ import {
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useNextPrompt } from '@/hooks/use-next-prompt'
+import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -375,6 +376,7 @@ import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { NewChatRows } from './NewChatRows'
 import { OpenFolderPicker } from './OpenFolderPicker'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
@@ -564,6 +566,13 @@ interface ChatViewProps {
   takesCaret?: boolean
   /** Somebody has written, attached or sent something here. */
   onUsed?: () => void
+  /**
+   * For an empty new chat of somebody who has used iii: what the rows under
+   * the box are made of. `null` while that isn't known; absent for somebody
+   * new, who gets the first steps.
+   */
+  newChatFacts?: NewChatFacts | null
+  onOpenChat?: (id: string) => void
 }
 
 /**
@@ -676,6 +685,8 @@ export function ChatView({
   asideSide = 'right',
   takesCaret = true,
   onUsed,
+  newChatFacts,
+  onOpenChat,
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
@@ -5897,6 +5908,22 @@ export function ChatView({
         !harnessBlocked,
       compact: side?.compact,
       showSuggestions: welcome,
+      renderSuggestions:
+        newChatFacts === undefined
+          ? undefined
+          : ({ dormant, fill }) =>
+              newChatFacts && onOpenChat ? (
+                <NewChatRows
+                  facts={newChatFacts}
+                  chatId={conversation.id}
+                  folder={
+                    workingDirEnabled ? (conversation.workingDir ?? null) : null
+                  }
+                  dormant={dormant}
+                  onOpenChat={onOpenChat}
+                  onFill={fill}
+                />
+              ) : null,
       header:
         startsFreshNext || side?.quote ? (
           <>

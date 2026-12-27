@@ -210,6 +210,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         : 'Generating a response…'
       : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
+  const fillEmptyBox = (text: string) => {
+    if (state.hasContent) return
+    editorRef.current?.insertText(text)
+    editorRef.current?.focus()
+  }
   const { suggestion } = chat
   const acceptSuggestion = (text: string) => {
     editorRef.current?.insertText(text)
@@ -741,14 +746,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         </div>
       </div>
       {chat.showSuggestions && !state.blocked && !send.streaming ? (
-        <StarterPrompts
-          dormant={state.hasContent}
-          onPick={(prompt) => {
-            if (state.hasContent) return
-            editorRef.current?.insertText(prompt)
-            editorRef.current?.focus()
-          }}
-        />
+        chat.renderSuggestions ? (
+          chat.renderSuggestions({
+            dormant: state.hasContent,
+            fill: fillEmptyBox,
+          })
+        ) : (
+          <StarterPrompts dormant={state.hasContent} onPick={fillEmptyBox} />
+        )
       ) : null}
       <input
         ref={fileInputRef}

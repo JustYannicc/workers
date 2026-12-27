@@ -36,6 +36,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     autoFocus: chat.autoFocus,
     compact: chat.compact,
     showSuggestions: chat.showSuggestions,
+    renderSuggestions: chat.renderSuggestions,
     header: chat.header,
 
     initialText: draft.initialText,

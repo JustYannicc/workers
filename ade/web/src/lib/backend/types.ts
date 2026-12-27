@@ -9,6 +9,7 @@ import type {
 } from '@/types/chat'
 import type { AskBackend } from './ask-questions'
 import type { HarnessImageBlock } from './harness-send'
+import type { NeedsYou } from './needs-you'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -553,7 +554,7 @@ export interface ChatBackend {
    * (`harness::needs-you::list`), keyed by session id. Rejects when the
    * snapshot is unavailable.
    */
-  listNeedsYou?(): Promise<Map<string, ChatNeed>>
+  listNeedsYou?(): Promise<NeedsYou>
   /**
    * `harness::on-needs-you` for every session (plus one catch-up call per
    * reconnect): the signal to refetch `listNeedsYou`.

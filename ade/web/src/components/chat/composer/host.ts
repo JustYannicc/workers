@@ -98,6 +98,13 @@ export interface ComposerChatHost {
   compact?: boolean
   /** Offer starter prompts under an empty composer. */
   showSuggestions: boolean
+  /** What stands under the box instead of the first steps. */
+  renderSuggestions?: (box: {
+    /** Something is written or attached: they keep their place, out of reach. */
+    dormant: boolean
+    /** Put this into the empty box. Nothing is sent. */
+    fill: (text: string) => void
+  }) => ReactNode
   /** Shown at the top of the card: a side chat's quote. */
   header?: ReactNode
 }

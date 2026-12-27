@@ -507,6 +507,12 @@ interface ComposerProps {
   modelProviders?: ProviderListEntry[]
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
+  /** What stands under the box instead of the starter prompts. */
+  renderSuggestions?: (box: {
+    /** Something is typed or attached. */
+    dormant: boolean
+    fill: (prompt: string) => void
+  }) => ReactNode
   /**
    * Injected per-session settings rendered beside the model picker (the
    * `host.chat.registerComposerControl` slot), already built by the host.
@@ -716,6 +722,7 @@ export function Composer({
   harness,
   modelProviders,
   showSuggestions = false,
+  renderSuggestions,
   composerControls,
   projectControls,
   projectColor,
@@ -2031,6 +2038,7 @@ export function Composer({
     />
   )
 
+  const dormant = hasText || attachments.length > 0
   return (
     <div
       ref={shell}
@@ -2330,10 +2338,11 @@ export function Composer({
       {/* The prompts stay mounted while a draft exists, faded and inert:
           clearing the draft brings them back where they were. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (
-        <StarterPrompts
-          dormant={hasText || attachments.length > 0}
-          onPick={fillEmptyBox}
-        />
+        renderSuggestions ? (
+          renderSuggestions({ dormant, fill: fillEmptyBox })
+        ) : (
+          <StarterPrompts dormant={dormant} onPick={fillEmptyBox} />
+        )
       ) : null}
 
       {mobileLayout ? settings : null}

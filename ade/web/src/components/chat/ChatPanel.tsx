@@ -19,7 +19,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useConversationsWithNeeds } from '@/hooks/use-needs-you'
+import { useConversationsWithNeeds, useNeedsYou } from '@/hooks/use-needs-you'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -58,11 +58,13 @@ import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { hasUsedChats } from '@/lib/new-chat-rows'
 import { useSeenFailures } from '@/lib/seen-failures'
 import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
+import { useChatsOnScreen } from '@/lib/shown-chats'
 import { saveNewChatNoProject } from '@/lib/storage'
 import { offerUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
@@ -96,6 +98,8 @@ interface ChatPanelProps {
   panelSide?: PanelSide
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
+  /** The pane can be seen: not behind another tab. */
+  visible?: boolean
   /** The pane's command registrar; chat's keys and palette rows go through it. */
   commands?: PageCommandsApi
 }
@@ -143,6 +147,7 @@ export function ChatPanel({
   visible = true,
   panelSide = 'left',
   onRequestClose,
+  visible = true,
   commands,
 }: ChatPanelProps) {
   const {
@@ -762,11 +767,18 @@ export function ChatPanel({
   const showList =
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
-  const observerWaiting = useObserverWaiting(backend, showList)
+  // An empty new chat says what waits too, also where the list is away.
+  const mayBeNew =
+    displayedConversation !== undefined &&
+    displayedConversation !== null &&
+    !displayedConversation.started &&
+    !displayedConversation.parentId
+  const showsWaiting = showList || mayBeNew
+  const observerWaiting = useObserverWaiting(backend, showsWaiting)
+  const needs = useNeedsYou(backend, showsWaiting)
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(conversations, observerWaiting),
-    backend,
-    showList,
+    needs,
   )
   const showChat =
     pinned ||
@@ -774,16 +786,54 @@ export function ChatPanel({
     (narrowView === 'chat' && Boolean(displayedConversation))
   // A reply or a failure that landed while the reader was elsewhere stays
   // marked until they open the chat; a phone's list is elsewhere too.
-  const onScreen = useMemo(
-    () => new Set(showChat && displayedId ? [displayedId] : []),
-    [showChat, displayedId],
-  )
+  const shows = showChat && visible && displayedId ? displayedId : null
+  const onScreen = useChatsOnScreen(shows)
   const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const seenFailures = useSeenFailures(
     conversations,
     onScreen,
     connectionState === 'connected' && !conversationsLoading,
   )
+
+  const newChat = showChat && mayBeNew
+  // An empty answer while the harness starts says nothing yet.
+  const needsKnown =
+    !backend.listNeedsYou || chatCaps.folders || !!needs.items?.length
+  const [listRead, setListRead] = useState(false)
+  // A reconnect reads the list again: the rows stay meanwhile.
+  if (!listRead && !conversationsLoading && !conversationsError) {
+    setListRead(true)
+  }
+  const hasMoreChats = olderConversations?.hasMore === true
+  const newChatFacts = useMemo(() => {
+    // Until the list was read once nobody is taken for somebody new.
+    if (!newChat || !listRead) return null
+    // The list is its newest page: more behind it is somebody's as well.
+    if (!hasMoreChats && !hasUsedChats(conversations)) return undefined
+    // A column that is one chat's has no place to open another.
+    if (pinned) return null
+    return {
+      conversations: listedConversations,
+      finishedUnseen,
+      seenFailures,
+      // A backend that can't be asked has nothing to add.
+      needs: !needsKnown ? undefined : backend.listNeedsYou ? needs.items : [],
+      inSight: onScreen,
+    }
+  }, [
+    newChat,
+    listRead,
+    hasMoreChats,
+    pinned,
+    conversations,
+    listedConversations,
+    finishedUnseen,
+    seenFailures,
+    backend.listNeedsYou,
+    needsKnown,
+    needs.items,
+    onScreen,
+  ])
 
   return (
     <div
@@ -955,6 +1005,8 @@ export function ChatPanel({
             asideSide={panelSide === 'right' ? 'left' : 'right'}
             takesCaret={opened.caret}
             onUsed={waiting ? keepStandIn : undefined}
+            newChatFacts={newChatFacts}
+            onOpenChat={handleSelect}
           />
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
