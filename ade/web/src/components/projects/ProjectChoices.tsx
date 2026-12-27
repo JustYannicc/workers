@@ -71,6 +71,7 @@ export function ProjectChoices({
   phone,
 }: ProjectChoicesProps) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const backRef = useRef<HTMLButtonElement>(null)
   // With no match only "No project" is left, and the list would light it: a
   // typing mistake and Enter must not start a chat without a project.
   const [reached, setReached] = useState(false)
@@ -84,7 +85,10 @@ export function ProjectChoices({
   // The dialog moves focus a moment after it opens; letters typed until then
   // must not land in the composer behind it.
   useLayoutEffect(() => {
-    if (!phone) inputRef.current?.focus()
+    // On a phone the field would bring up the keyboard; a button doesn't, and
+    // the focus is still in the window.
+    if (phone) backRef.current?.focus()
+    else inputRef.current?.focus()
   }, [phone])
 
   const drawGroup = (group: ChoiceGroup<NewChatPlace>) => (
@@ -129,6 +133,7 @@ export function ProjectChoices({
         )}
       >
         <IconButton
+          ref={backRef}
           label="Back to search"
           tooltip={false}
           size={phone ? 'touch' : 'sm'}

@@ -190,7 +190,7 @@ export interface PaletteHostProps {
 }
 
 export function PaletteHost({
-  open: asked,
+  open,
   onOpenChange,
   openScreen,
   workspace,
@@ -204,7 +204,6 @@ export function PaletteHost({
 }: PaletteHostProps) {
   // A pane that asks for a new chat's project borrows the window.
   const question = useNewChatQuestion()
-  const open = asked || question !== null
   const { screenOptions, extPageTitles } = useScreenOptions()
   const {
     conversations,
@@ -640,7 +639,10 @@ export function PaletteHost({
     openChat,
     openWorker: openWorkerToSetUp,
     onClose: closePalette,
-    onExit: () => (page?.onBack ? page.onBack() : onPageChange?.(null)),
+    // The pane that asked may be gone by now: then back to the search.
+    onExit: () => {
+      if (!page?.onBack?.()) onPageChange?.(null)
+    },
   })
 
   return (
