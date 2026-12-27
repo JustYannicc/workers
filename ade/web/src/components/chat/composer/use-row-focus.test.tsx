@@ -80,6 +80,15 @@ it('Stop hands it to the words, but opens no keyboard on a touch screen', async 
   expect(document.activeElement).toBe(find('[data-chat-options-trigger]'))
 })
 
+it('hands it on in a drawer too, where a phone has its side chat', async () => {
+  document.body.setAttribute('role', 'dialog')
+  await show('agent')
+  find('#agent').focus()
+  await show()
+  document.body.removeAttribute('role')
+  expect(document.activeElement).toBe(find('[data-chat-options-trigger]'))
+})
+
 it('a Send with nothing to send keeps no focus', async () => {
   await show('stop')
   find('#stop').focus()

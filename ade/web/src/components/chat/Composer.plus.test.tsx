@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   $createNodeSelection,
+  $createTextNode,
   $getRoot,
   $isElementNode,
   $selectAll,
@@ -116,8 +117,13 @@ describe('"Commands"', () => {
         if ($isAttachmentNode(node)) selection.add(node.getKey())
       $setSelection(selection)
     })
+    // Words behind it stay behind it.
+    await change(() => {
+      const line = $getRoot().getFirstChild()
+      if ($isElementNode(line)) line.append($createTextNode(' and fix it'))
+    })
     await commands()
-    expect(words()).toMatch(/^ ?\/$/)
+    expect(words()).toBe(' / and fix it')
   })
 })
 

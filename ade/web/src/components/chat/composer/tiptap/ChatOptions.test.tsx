@@ -423,6 +423,23 @@ it.each([
   },
 )
 
+// Prevents: a recording lost because the phone was turned.
+it("a side chat's one row keeps the microphone's part, the same one", async () => {
+  await render({
+    compact: true,
+    composerActions: <button type="button" aria-label="Recording" />,
+  })
+  const before = button('Recording')
+  expect(before).not.toBeNull()
+  phone = true
+  await act(async () => {
+    for (const changed of widths) changed()
+  })
+  await settle()
+  expect(document.querySelector('.composer-one-line')).not.toBeNull()
+  expect(button('Recording')).toBe(before)
+})
+
 it('offers to install what dictating takes, with an empty box too', async () => {
   const install = vi.fn()
   await render({ onDictate: { run: install, installs: true } })

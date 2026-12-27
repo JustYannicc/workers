@@ -1953,8 +1953,12 @@ export function Composer({
                 field.update(() => {
                   const selected = $getSelection()
                   // Behind what is selected, a chip too, not in its place.
-                  const selection = $isNodeSelection(selected)
-                    ? selected.getNodes().at(-1)?.selectNext()
+                  const chip = $isNodeSelection(selected)
+                    ? selected.getNodes().at(-1)
+                    : undefined
+                  const after = (chip?.getIndexWithinParent() ?? 0) + 1
+                  const selection = chip
+                    ? chip.getParent()?.select(after, after)
                     : selected
                   if (!$isRangeSelection(selection)) return
                   const { key, offset, type } = selection.isBackward()

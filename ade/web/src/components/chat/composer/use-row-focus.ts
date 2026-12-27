@@ -20,8 +20,13 @@ export function useRowFocus(shellRef: RefObject<HTMLElement | null>): void {
   const last = useRef<{ control: HTMLElement; sends: boolean } | null>(null)
 
   useEffect(() => {
+    // A drawer the box itself stands in is none of its popups.
+    const inPopup = (target: Element) => {
+      const popup = target.closest(POPUP)
+      return popup !== null && !popup.contains(shellRef.current)
+    }
     const onFocus = ({ target }: FocusEvent) => {
-      if (!(target instanceof HTMLElement) || target.closest(POPUP)) return
+      if (!(target instanceof HTMLElement) || inPopup(target)) return
       // Whoever goes on somewhere else stays there, by key or by hand.
       last.current =
         shellRef.current?.contains(target) && target.closest(ROW)
@@ -34,7 +39,7 @@ export function useRowFocus(shellRef: RefObject<HTMLElement | null>): void {
     const onPress = ({ target }: PointerEvent) => {
       if (
         target instanceof Element &&
-        !target.closest(POPUP) &&
+        !inPopup(target) &&
         !last.current?.control.contains(target)
       )
         last.current = null

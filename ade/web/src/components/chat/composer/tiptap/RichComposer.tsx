@@ -1,5 +1,5 @@
 import { Plus, TriangleAlert, X } from '@iii-workers/icons'
-import { TextSelection } from '@tiptap/pm/state'
+import { Selection } from '@tiptap/pm/state'
 import {
   type MouseEvent,
   type ReactNode,
@@ -489,10 +489,17 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               if (!view) return
               // Behind what is selected, not in its place.
               const { tr, doc, selection } = view.state
-              tr.setSelection(TextSelection.near(doc.resolve(selection.to), -1))
-              const before = tr.selection.$to.nodeBefore
+              const end = doc.resolve(selection.to)
+              // Words only: a selected divider would be replaced.
+              const caret =
+                Selection.findFrom(end, 1, true) ??
+                Selection.findFrom(end, -1, true)
+              if (!caret) return
+              const before = caret.$to.nodeBefore
               const joins = before && !/\s$/.test(before.text ?? '')
-              view.dispatch(tr.insertText(joins ? ' /' : '/'))
+              view.dispatch(
+                tr.setSelection(caret).insertText(joins ? ' /' : '/'),
+              )
             }
       }
       agentOptions={phone ? options.agent : null}
