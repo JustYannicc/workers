@@ -25,6 +25,9 @@ export interface OpenWrite {
   failure?: { code: string | null; message: string }
   /** What is said about it until then. */
   text?: string
+  /** Its words are there, and gone from the drafts: only the action itself
+   * isn't known. */
+  posted?: boolean
 }
 
 export interface From {
@@ -84,10 +87,10 @@ export const addOpen = (key: string, one: OpenWrite) =>
 export const dropOpen = (key: string, id: string) =>
   changeOpen(key, (writes) => writes.filter((one) => one.id !== id))
 
-export const failOpen = (
+export const changeOpenWrite = (
   key: string,
   id: string,
-  what: Required<Pick<OpenWrite, 'since' | 'failure' | 'text'>>,
+  what: Partial<Pick<OpenWrite, 'since' | 'failure' | 'text' | 'posted'>>,
 ) =>
   changeOpen(key, (writes) =>
     writes.map((one) => (one.id === id ? { ...one, ...what } : one)),

@@ -76,6 +76,20 @@ function Box() {
       >
         close from the menu
       </button>
+      <button
+        type="button"
+        onClick={() =>
+          ask({
+            action: act('approve', {
+              asks: true,
+              needs: [{ field: 'body', name: 'Summary', required: false }],
+            }),
+            filled: { body: text },
+          })
+        }
+      >
+        approve with it
+      </button>
       <output>
         {busy ? 'on its way' : outcomes.map(({ text }) => text).join(' | ')}
       </output>
@@ -390,6 +404,23 @@ it('closes all the same after its comment went out alone', async () => {
     {},
   ])
   expect(document.querySelector('[role=dialog]')).toBeNull()
+})
+
+it('approves once more without the words that are there', async () => {
+  await show(answerWith())
+  await settle(async () => setAnswer(KEY, COMMENT, 'Not needed'))
+  now = answerWith({ talk: [mine()] })
+  calls.runAction.mockRejectedValueOnce({ code: 'half_done', message: 'No.' })
+  await press('approve with it')
+  await submit()
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+    'The comment is posted',
+  )
+  await submit()
+  expect(calls.runAction.mock.calls.map(([, extra]) => extra)).toEqual([
+    { body: 'Not needed' },
+    {},
+  ])
 })
 
 it('keeps a comment the answer says was not sent', async () => {

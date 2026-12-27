@@ -13,7 +13,7 @@ import { summarizeChecks } from './checks'
 import { keepWords } from './drafts'
 import { type Extra, type Question, useItemActions } from './item-actions'
 import { isThere, type Outcome } from './outcome'
-import { NOTE } from './said-since'
+import { withoutWords } from './said-since'
 
 const isEmpty = (value: unknown) =>
   value === undefined ||
@@ -122,7 +122,7 @@ export function ActionDialog({
     // It is there already: sending it once more would say it twice.
     if (note === 'posted') {
       setPosted(true)
-      setValues((now) => ({ ...now, [NOTE]: '' }))
+      setValues((now) => withoutWords(action, now))
     }
     // Without an answer it stands above the tabs until the item tells.
     if (became.became !== 'done' && became.became !== 'unsure') return

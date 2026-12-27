@@ -8,7 +8,7 @@ const LIST = '::items::list'
 
 /** The workers that offer lists, by the name in front of `::items::list`. */
 export async function findItemWorkers(): Promise<string[]> {
-  const functions = await fetchFunctionsCatalog()
+  const functions = await fetchFunctionsCatalog({ fresh: true })
   return functions
     .filter(({ id }) => id.endsWith(LIST))
     .map(({ id }) => id.slice(0, -LIST.length))

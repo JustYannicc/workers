@@ -38,17 +38,20 @@ export function ReviewForm({
   const steps = reviewSteps(answer.can, verdict, words, comments)
   const linesGo = steps.some(({ sent }) => sent.length > 0)
   const wordsGo = takesText(verdict.action)
-  const stays = (!!words && !wordsGo) || (comments.length > 0 && !linesGo)
+  const staying = [
+    words && !wordsGo ? 'your summary' : '',
+    comments.length > 0 && !linesGo ? 'your comments on lines' : '',
+  ].filter(Boolean)
   const ready =
     !busy &&
     !why &&
-    (!!words ||
-      (!verdict.needsText && (verdict.id === 'approve' || comments.length > 0)))
+    ((!!words && wordsGo) ||
+      (!verdict.needsText && (verdict.id === 'approve' || linesGo)))
 
   const submit = async () => {
     if (!ready) return
     const build = (mine: readonly DraftComment[]) =>
-      mine.length === 0 && !words && verdict.id !== 'approve'
+      mine.length === 0 && !(words && wordsGo) && verdict.id !== 'approve'
         ? []
         : reviewSteps(answer.can, verdict, words, mine)
     const isStill = () => (readDrafts(drafts).answers[REVIEW] ?? '') === text
@@ -92,10 +95,10 @@ export function ReviewForm({
         .
       </p>
       {why ? <p className="text-xs text-warn-strong">{why}</p> : null}
-      {stays && !why ? (
+      {staying.length > 0 && !why ? (
         <p role="status" className="text-xs text-warn-strong">
-          Only “{verdict.name}” goes out. What you wrote stays here.{' '}
-          {findAction(answer.can, 'review')?.blocked?.why}
+          “{verdict.name}” doesn’t take {staying.join(' and ')} along: that
+          stays here. {findAction(answer.can, 'review')?.blocked?.why}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">

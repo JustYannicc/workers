@@ -4,7 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act as settle, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { act, answerWith, HEAD, NEWER } from './detail.fixtures'
+import type { ItemAction, ItemAnswer } from '../types'
+import { act, answerWith, HEAD, NEWER, said } from './detail.fixtures'
 import { REVIEW } from './drafts'
 import {
   changeDrafts,
@@ -56,6 +57,27 @@ function Form() {
 }
 
 let root: Root
+let queries: QueryClient
+/** `after` is what reading it again shows. */
+const show = (latest: ItemAnswer, after = latest) =>
+  settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemActionsProvider
+          worker="made-up"
+          answer={latest}
+          latest={latest}
+          service="Harbor"
+          me="mira"
+          moved={null}
+          readAgain={async () => after}
+        >
+          <Form />
+        </ItemActionsProvider>
+      </QueryClientProvider>,
+    ),
+  )
+
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
@@ -65,23 +87,8 @@ beforeEach(async () => {
     ...drafts,
     comments: [draft('one'), draft('two'), draft('old', NEWER)],
   }))
-  await settle(async () =>
-    root.render(
-      <QueryClientProvider client={new QueryClient()}>
-        <ItemActionsProvider
-          worker="made-up"
-          answer={answer}
-          latest={answer}
-          service="Harbor"
-          me="mira"
-          moved={null}
-          readAgain={async () => answer}
-        >
-          <Form />
-        </ItemActionsProvider>
-      </QueryClientProvider>,
-    ),
-  )
+  queries = new QueryClient()
+  await show(answer)
 })
 afterEach(async () => {
   await settle(async () => root.unmount())
@@ -138,4 +145,67 @@ it('sends nothing when nothing is left', async () => {
   otherWindowSends(['one', 'two'])
   await send()
   expect(calls.runAction).not.toHaveBeenCalled()
+})
+
+/** An approval that takes a summary, but shows nowhere that it was given. */
+const approve = act('approve', {
+  needs: [{ field: 'body', name: 'Summary', required: false }],
+})
+const LOST = { code: 'timeout', message: 'No answer in 30 seconds.' }
+const read = (seconds: number, can: ItemAction[], words = false) =>
+  answerWith({
+    can,
+    read_at: new Date(Date.UTC(2027, 0, 1, 0, 0, seconds)).toISOString(),
+    talk: words
+      ? [said('mine', { body: { markup: 'markdown', value: 'Looks good' } })]
+      : [],
+  })
+const write = () =>
+  settle(async () => {
+    changeDrafts(KEY, (drafts) => ({ ...drafts, comments: [] }))
+    setAnswer(KEY, REVIEW, 'Looks good')
+  })
+
+it('doesn’t keep words that are there, though no answer came', async () => {
+  calls.runAction.mockRejectedValue(LOST)
+  await show(read(1, [approve]), read(2, [approve], true))
+  await write()
+  await send()
+  expect(calls.runAction).toHaveBeenCalledTimes(1)
+  expect(readDrafts(KEY).answers[REVIEW]).toBeUndefined()
+  // The same words, written anew, are others.
+  await write()
+  await show(read(3, [approve], true))
+  expect(readDrafts(KEY).answers[REVIEW]).toBe('Looks good')
+})
+
+it('drops them once a later reading shows them, and only then', async () => {
+  calls.runAction.mockRejectedValue(LOST)
+  await show(read(1, [approve]), read(2, [approve]))
+  await write()
+  await send()
+  expect(readDrafts(KEY).answers[REVIEW]).toBe('Looks good')
+  await show(read(3, [approve], true))
+  expect(readDrafts(KEY).answers[REVIEW]).toBeUndefined()
+  await write()
+  await show(read(4, [approve], true))
+  expect(readDrafts(KEY).answers[REVIEW]).toBe('Looks good')
+})
+
+it('sends no review with nothing in it', async () => {
+  // This one takes no summary: what is typed would stay here.
+  await write()
+  expect(readDrafts(KEY).comments).toEqual([])
+  await send()
+  expect(calls.runAction).not.toHaveBeenCalled()
+})
+
+it('names what an approval leaves behind', async () => {
+  await show(read(1, [act('approve')]))
+  expect(document.body.textContent).toContain('your comments on lines')
+  expect(document.body.textContent).not.toContain('your summary')
+  await settle(async () => setAnswer(KEY, REVIEW, 'Looks good'))
+  expect(document.body.textContent).toContain(
+    'your summary and your comments on lines',
+  )
 })
