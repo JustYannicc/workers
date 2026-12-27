@@ -12,8 +12,9 @@ use std::time::Duration;
 
 /// Answers every message with "ok", one that says `wait` only once it is
 /// stopped, and one that says `busy` after the end of a turn of its own. One
-/// that says `refuse` or `ignore` runs on, whatever becomes of its Stop. Knows
-/// the background session until it is told to stop it.
+/// that says `refuse` or `ignore` runs on, whatever becomes of its Stop, and one
+/// that says `deaf` ends without an answer to that. Knows the background session
+/// until it is told to stop it.
 const CLAUDE: &str = r##"#!/bin/bash
 root=ROOT
 echo "$*" >> "$root/calls"
@@ -37,8 +38,9 @@ stop) touch "$root/stopped" ;;
         printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"no"}}\n' "$(field request_id)"
         continue ;;
       *ignore*) while :; do sleep 0.2; done ;;
+      *deaf*) ;;
+      *) answered ;;
       esac
-      answered
       printf '{"type":"user","uuid":"i-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
     *'"type":"user"'*)
@@ -51,7 +53,7 @@ stop) touch "$root/stopped" ;;
       esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
       printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
-      case "$line" in *wait*|*refuse*|*ignore*) continue ;; esac
+      case "$line" in *wait*|*refuse*|*ignore*|*deaf*) continue ;; esac
       said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
       echo "$said" >> "$file"
       echo "$said"
@@ -113,6 +115,18 @@ async fn end_of(w: &Arc<Worker>, turn: &str) -> Value {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("{turn} never ended: {:?}", calls(w));
+}
+
+/// Waits until the Chat knows all that `c1`'s Claude Code did.
+async fn free(w: &Worker) -> Arc<super::open::Open> {
+    let open = w.links.get("c1").expect("it runs");
+    for _ in 0..200 {
+        if open.free() {
+            return open;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never free: {:?}", calls(w));
 }
 
 fn starts(root: &Path) -> Vec<String> {
@@ -205,6 +219,24 @@ async fn the_message_after_a_stop_nobody_heard_starts_another_claude() {
     w.stop();
 }
 
+// Prevents: a Claude Code killed at the next message, for a Stop it took
+// without a word.
+#[tokio::test]
+async fn a_stop_that_worked_without_an_answer_ends_no_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "deaf").await;
+    stop(&w, "t1").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "cancelled");
+    send(&w, "t2", "wait").await;
+    tokio::time::sleep(Duration::from_millis(crate::cli::turns::CANCEL_GRACE_MS)).await;
+    assert!(w.turn_is("c1", "t2"), "{:?}", calls(&w));
+    assert!(w.links.get("c1").is_some_and(|open| !open.ending()));
+    assert_eq!(starts(&root).len(), 1);
+    w.stop();
+}
+
 // Prevents: a retry told as done, with no answer, because the turn before it
 // ended only now.
 #[tokio::test]
@@ -241,14 +273,13 @@ async fn a_message_that_waited_for_a_card_goes_to_the_same_claude() {
     let w = worker(&root);
     send(&w, "t1", "bake").await;
     assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    free(&w).await;
     // As the turn that answered the card leaves it.
-    let waits = json!({ "message": { "role": "user", "content": "with rye" }, "entry": "e2" });
-    let waits = serde_json::from_value(waits).unwrap();
     w.with("c1", |s| {
         let mut turn = Turn::new("t2", 0);
         turn.prompt_seen = true;
         s.turn = Some(turn);
-        s.behind = vec![waits];
+        s.behind = vec![waiting("with rye", "e2")];
     });
     w.behind_tick("c1").await;
     assert_eq!(end_of(&w, "t2").await["status"], "completed");
@@ -256,6 +287,87 @@ async fn a_message_that_waited_for_a_card_goes_to_the_same_claude() {
     let said = std::fs::read_to_string(file).unwrap();
     assert!(said.contains("with rye"), "{said}");
     assert_eq!(starts(&root).len(), 1);
+    w.stop();
+}
+
+fn waiting(text: &str, entry: &str) -> crate::cli::behind::Behind {
+    let message = json!({ "role": "user", "content": text });
+    serde_json::from_value(json!({ "message": message, "entry": entry })).unwrap()
+}
+
+// Prevents: a turn that ends with the answer to the first of two messages, and
+// the answer to the second told as something Claude began by itself.
+#[tokio::test]
+async fn the_second_message_that_waited_waits_for_the_firsts_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "bake").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    let open = free(&w).await;
+    w.with("c1", |s| {
+        let mut turn = Turn::new("t2", 0);
+        turn.prompt_seen = true;
+        s.turn = Some(turn);
+        s.behind = vec![waiting("wait", "e2"), waiting("with rye", "e3")];
+    });
+    w.behind_tick("c1").await;
+    // Read: from here on the turn could take the next.
+    for _ in 0..100 {
+        if w.with("c1", |s| s.turn.as_ref().is_some_and(|t| t.prompt_seen)) == Some(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        w.poll_session("c1").await;
+    }
+    assert!(open.at_work());
+    w.behind_tick("c1").await;
+    assert_eq!(w.with("c1", |s| s.behind.len()), Some(1));
+    w.stop();
+}
+
+// Prevents: the turn that follows a message sent into a stopped one ended by
+// that one's late end.
+#[tokio::test]
+async fn a_late_end_is_none_of_what_claude_does_next() {
+    use super::open::News;
+    use super::turns::End;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "bake").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    w.with("c1", |s| {
+        let mut turn = Turn::new("w1", 0);
+        turn.prompt_seen = true;
+        turn.wake = true;
+        s.turn = Some(turn);
+        s.steers.push(crate::cli::sess::Steer {
+            entry_id: "e2".into(),
+            turn_id: "t1".into(),
+            text: Some("wait".into()),
+            held: false,
+        });
+    });
+    let open = free(&w).await;
+    assert_eq!(open.say(None, "wait", || true), Ok(true));
+    let late = News::Ended(Some("t1".into()), End::Stopped { by_person: true });
+    w.on_news("c1", &open, vec![late]).await;
+    assert!(w.turn_is("c1", "w1"), "{:?}", calls(&w));
+    // What it follows failed, and Claude goes on with the message.
+    let failed = |of: Option<&str>, words: &str| {
+        let mut failure = super::failure::Failure::gone();
+        failure.kind = super::failure::Kind::Other;
+        failure.words = words.into();
+        News::Ended(of.map(str::to_string), End::Failed(failure))
+    };
+    w.on_news("c1", &open, vec![failed(Some("t1"), "before")]).await;
+    assert!(w.with("c1", |s| s.failure.is_none()).unwrap());
+    w.on_news("c1", &open, vec![failed(None, "its own")]).await;
+    assert!(w.with("c1", |s| s.failure.is_some()).unwrap());
+    assert!(w.turn_is("c1", "w1"));
+    open.stop().await.unwrap();
+    end_of(&w, "w1").await;
     w.stop();
 }
 

@@ -237,11 +237,14 @@ impl Worker {
         let Some(Some(bg)) = look else {
             return;
         };
-        // Over the stream no screen is in the way.
-        if self.links.get(id).is_some() {
+        // Over the stream no screen is in the way. What Claude Code is at ends
+        // first: its end would else count for the message, too.
+        if let Some(open) = self.links.get(id) {
+            // Asked first: `Open::say` locks the two the other way round.
+            let free = open.free();
             let next = self.with(id, |s| match &s.turn {
                 None => Some(Next::Wake),
-                Some(_) if s.steers.is_empty() => take(s),
+                Some(_) if s.steers.is_empty() && free => take(s),
                 Some(_) => None,
             });
             if let Some(next) = next.flatten() {

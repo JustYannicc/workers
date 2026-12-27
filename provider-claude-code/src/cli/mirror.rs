@@ -499,7 +499,7 @@ impl Worker {
         // ended before it was read is not the next turn's.
         let said = entry["uuid"].as_str();
         let said = said.and_then(|uuid| self.links.said.take(uuid));
-        if said.is_some_and(|turn| !self.turn_is(id, &turn)) {
+        if said.as_ref().is_some_and(|turn| !self.turn_is(id, turn)) {
             self.with(id, |s| {
                 s.copy_pending = false;
                 s.prompt_owed = None;
@@ -512,6 +512,16 @@ impl Worker {
         }
         if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
+        }
+        // And one of this turn is, whatever was taken for it before.
+        if said.is_some() {
+            self.with(id, |s| {
+                s.copy_pending = false;
+                if let Some(turn) = &mut s.turn {
+                    turn.prompt_seen = true;
+                }
+            });
+            return;
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
         if text.starts_with("<task-notification") {
@@ -689,7 +699,13 @@ impl Worker {
         if !self.quiet(id) && !compacted {
             self.command_output(id, &output, false).await;
         }
-        if self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true) {
+        let ends = self.with(id, |s| {
+            // Over the stream it may be the output of the turn before.
+            let stream = s.way == crate::cli::link::way::Way::Stream;
+            let turn = s.turn.as_ref();
+            turn.is_some_and(|t| t.slash && !(stream && t.to_be_read()))
+        });
+        if ends == Some(true) {
             self.end_turn(id, "completed", json!({}), false).await;
         }
     }
@@ -976,9 +992,25 @@ mod tests {
         let stopped = "[Request interrupted by user for tool use]";
         w.on_user("s1", &line("i1", stopped)).await;
         assert_eq!(seen(), Some(Some(false)));
-        w.on_user("s1", &line("u2", "with rye")).await;
+        // One nobody knows is taken for it: its own still counts.
+        w.on_user("s1", &line("x1", "a prompt of its own")).await;
         assert_eq!(seen(), Some(Some(true)));
+        w.on_user("s1", &line("u2", "with rye")).await;
         assert!(tests_support::calls(&w).is_empty());
+
+        // What a command before it printed ends no command to come.
+        w.links.said.note("u3", "t3");
+        let mut turn = Turn::new("t3", 1);
+        turn.want = Some(Want::default());
+        turn.slash = true;
+        w.with("s1", |s| s.turn = Some(turn));
+        let printed = "<local-command-stdout>done</local-command-stdout>";
+        w.on_user("s1", &line("o2", printed)).await;
+        assert!(w.turn_is("s1", "t3"));
+        w.on_user("s1", &line("u3", "<command-name>/cost</command-name>"))
+            .await;
+        w.on_user("s1", &line("o3", printed)).await;
+        assert!(!w.turn_is("s1", "t3"));
     }
 
     // Prevents: a person's message that has those words shown again as Claude

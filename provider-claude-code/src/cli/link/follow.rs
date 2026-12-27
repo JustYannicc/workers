@@ -53,6 +53,7 @@ impl Worker {
                 Event::Ended => break,
             };
             self.on_news(&id, &open, news).await;
+            open.told();
         }
         waiting.withdraw_all();
         // First: a turn that starts now starts another.
@@ -62,7 +63,7 @@ impl Worker {
         tracing::info!(session = %id, "Claude Code ended");
     }
 
-    async fn on_news(self: &Arc<Self>, id: &str, open: &Open, news: Vec<News>) {
+    pub(super) async fn on_news(self: &Arc<Self>, id: &str, open: &Open, news: Vec<News>) {
         for news in news {
             if !matches!(news, News::Mode(_)) {
                 self.read_all(id).await;
@@ -75,24 +76,29 @@ impl Worker {
                 // One Claude Code began by itself, or one a card ended in the
                 // Chat, whose answer opened another. The regular look ends the
                 // Chat's turn when Claude Code is gone.
-                News::Ended(_, end) => {
+                News::Ended(of, end) => {
                     let current = self.with(id, |s| {
                         let turn = s.turn.as_ref()?;
                         Some((turn.id.clone(), turn.to_be_read()))
                     });
                     let (current, to_be_read) = current.flatten().unzip();
-                    // The Chat's turn is about a message still to be sent or
-                    // answered: this end is not its own.
-                    if to_be_read == Some(true)
-                        || current.as_deref().is_some_and(|turn| open.waits(turn))
-                    {
+                    // The Chat's turn is about a message still to be sent, or
+                    // about what Claude Code does next: this end is not its own.
+                    if to_be_read == Some(true) {
                         continue;
                     }
+                    let goes_on = open.at_work();
                     if let End::Failed(failure) = &end {
                         if failure.kind == Kind::Gone {
                             continue;
                         }
-                        self.keep_words(id, current.as_deref(), failure);
+                        // Of what the turn follows, not of one before it.
+                        if !goes_on || of.is_none() {
+                            self.keep_words(id, current.as_deref(), failure);
+                        }
+                    }
+                    if goes_on {
+                        continue;
                     }
                     self.on_idle(id).await;
                 }

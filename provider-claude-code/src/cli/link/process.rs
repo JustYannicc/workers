@@ -45,7 +45,8 @@ pub enum NotStarted {
     NoSession,
     /// It ended, refused or said nothing before the handshake was through:
     /// which of them ([`Failed::kind`]), and its words. Those may name private
-    /// things and go nowhere, not into the log either.
+    /// things: nobody reads them, in the log either, but for the line that
+    /// refuses to skip permissions (`skip::refusal_error`).
     NoHandshake(&'static str, String),
 }
 
