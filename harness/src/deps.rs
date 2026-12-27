@@ -77,6 +77,9 @@ pub struct Deps {
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// Which workers say when a chat's commands end, and whose lists named
+    /// them; see [`crate::functions::waiting`].
+    pub ears: crate::functions::waiting::Ears,
 }
 
 impl Deps {
@@ -119,6 +122,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            ears: crate::functions::waiting::Ears::default(),
         }
     }
 

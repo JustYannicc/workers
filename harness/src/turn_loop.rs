@@ -3163,6 +3163,8 @@ async fn finish_step(
             // intercepted (trusted session injected); everything else invokes the
             // target. Then the post_call chain runs over the result.
             //
+            // This session's own turn makes the call.
+            let own = engine.in_own_turn();
             // An engine dispatch is raced against `harness::stop`: a target
             // that never returns would otherwise hold this step, and the
             // session lock `harness::stop` waits on, until the dispatch
@@ -3177,7 +3179,7 @@ async fn finish_step(
                 ) {
                 Box::pin(crate::functions::observe::invoke(
                     deps,
-                    &engine,
+                    &own,
                     &policy,
                     &call.function_id,
                     call.namespace.as_deref(),
@@ -3191,7 +3193,7 @@ async fn finish_step(
                 .await
             } else {
                 let dispatch = {
-                    let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
+                    let (deps, engine, policy) = (deps.clone(), own.clone(), policy.clone());
                     let (function_id, args) = (call.function_id.clone(), eff_args.clone());
                     let (session_id, options) = (record.session_id.clone(), record.options.clone());
                     let call_namespace = call.namespace.clone();

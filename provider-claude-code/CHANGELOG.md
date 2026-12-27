@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A background command names its process groups.** An item of
+  `claude-code::background::list` has `groups`, the same names
+  `shell::servers::list` gives, so that a dev server Claude Code started is
+  told from a command that ends. Found once per command and kept.
+
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
