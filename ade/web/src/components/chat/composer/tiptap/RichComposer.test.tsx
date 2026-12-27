@@ -657,3 +657,73 @@ it('sends an answer alone that comes right after text for the draft', async () =
   })
   expect(onTextChange).toHaveBeenLastCalledWith('a pick')
 })
+
+const running = { isStreaming: true, queueWhileStreaming: true }
+
+it.each([
+  ['steer', 'steer message'],
+  ['queue', 'queue message'],
+] as const)(
+  'with %s, a chord does the opposite for one message',
+  async (followUp, label) => {
+    await render({ ...running, followUp, initialText: 'pears' })
+    expect(button(label)).not.toBeNull()
+    await press('Enter', { ctrlKey: true })
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'pears',
+      attachments: [],
+      opposite: true,
+    })
+    await type('plums')
+    await press('Enter')
+    expect(onSubmit).toHaveBeenLastCalledWith({
+      text: 'plums',
+      attachments: [],
+    })
+  },
+)
+
+it('without a choice the chord asks for nothing', async () => {
+  await render({ ...running, initialText: 'pears' })
+  await press('Enter', { ctrlKey: true })
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty('opposite')
+})
+
+it('a send that waits for the chat keeps what it was asked for', async () => {
+  const props = { ...running, followUp: 'queue', initialText: 'pears' } as const
+  await render({ ...props, submitBlocked: true, holdSubmit: true })
+  await press('Enter', { ctrlKey: true })
+  expect(onSubmit).not.toHaveBeenCalled()
+  await render(props)
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    text: 'pears',
+    attachments: [],
+    opposite: true,
+  })
+})
+
+it('a waiting message opens only once the draft has its files', async () => {
+  let arrive = (_files: Attachment[]) => {}
+  readFiles.mockReturnValue(
+    new Promise<Attachment[]>((resolve) => {
+      arrive = resolve
+    }),
+  )
+  const props = {
+    initialText: 'pears',
+    onEditQueued: vi.fn(),
+    queuedForEdit: [{ id: 'q', text: 'queued', attachments: [] }],
+  }
+  await render(props)
+  await act(async () => attachToComposer([picture('shot.png')]))
+  await render({ ...props, editQueuedRequest: { id: 'q', nonce: 1 } })
+  expect(field().textContent).toContain('pears')
+  expect(document.body.textContent).toContain('still being read')
+  await act(async () => arrive([asRead(picture('shot.png'))]))
+  expect(document.body.textContent).not.toContain('still being read')
+  expect(document.querySelector('[data-attachment-node]')).not.toBeNull()
+  await render({ ...props, editQueuedRequest: { id: 'q', nonce: 2 } })
+  expect(field().textContent).toContain('queued')
+})

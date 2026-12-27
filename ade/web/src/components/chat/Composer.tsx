@@ -732,9 +732,9 @@ export function Composer({
   // until its edit settles, so leaving means delivered.
   useEffect(() => {
     if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
-      dropBrowsed()
+      returnToDraft()
     }
-  }, [queuedForEdit, browseId, dropBrowsed])
+  }, [queuedForEdit, browseId, returnToDraft])
 
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
   // only in this editor, so it goes to the host rather than vanish.

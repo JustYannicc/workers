@@ -7,6 +7,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import { type DragEvent, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Kbd } from '@/components/ui/Kbd'
 import { cn } from '@/lib/utils'

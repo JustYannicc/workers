@@ -1,9 +1,10 @@
 import type { ComponentProps } from 'react'
+import type { FollowUp } from '@/lib/follow-up'
 import type { Composer } from '../../../Composer'
 import type { ComposerHost } from '../../host'
 import { RichComposer } from '../RichComposer'
 
-type Props = ComponentProps<typeof Composer>
+type Props = ComponentProps<typeof Composer> & { followUp?: FollowUp }
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
@@ -71,6 +72,7 @@ export function RichComposerFromProps(props: Props) {
       streaming: props.isStreaming ?? false,
       stopping: props.stopping ?? false,
       queueWhileStreaming: props.queueWhileStreaming ?? false,
+      followUp: props.followUp,
       submitBlocked: props.submitBlocked ?? false,
       holdSubmit: props.holdSubmit ?? false,
       heldSends: props.heldSends ?? OWN_HELD_SENDS,

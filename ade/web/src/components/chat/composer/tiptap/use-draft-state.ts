@@ -118,6 +118,9 @@ export function useDraftState(
   // The draft a send waits for: an Enter while the chat still loads, or an
   // answer with nowhere to go yet. Once it changes, it is the person's again.
   const waiting = useRef<string | null>(null)
+  // Whether the send that waits, here or for its files, was asked to do the
+  // opposite of the follow-up setting.
+  const waitsOpposite = useRef(false)
   // How many pastes and drops still have files on their way, and the draft whose
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
@@ -151,10 +154,7 @@ export function useDraftState(
   const aside = useRef<ComposerDraft | null>(null)
   /** The queued message has left the editor: back to the person's own draft. */
   const returnToDraft = useCallback(() => {
-    const back = draftToReturn(
-      aside.current,
-      hostRef.current.draft.stored?.(),
-    )
+    const back = draftToReturn(aside.current, hostRef.current.draft.stored?.())
     aside.current = null
     browse(null)
     show(back.attachments.map(withoutOffset))
@@ -166,7 +166,7 @@ export function useDraftState(
   }, [browse, editorRef, show])
 
   const submit = useCallback(
-    (beforeSend?: () => void) => {
+    (beforeSend?: () => void, opposite = false) => {
       const { send: now, queue } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
@@ -174,11 +174,13 @@ export function useDraftState(
       if (!canSendRef.current) {
         if (now.holdSubmit && browsed === null && payload.text !== '') {
           waiting.current = textRef.current
+          waitsOpposite.current = opposite
         }
         return
       }
       if (arriving.current > 0) {
         waitsForFiles.current = textRef.current
+        waitsOpposite.current = opposite
         sentInWord.current =
           editorRef.current?.editor()?.view.composing ?? false
         setNotice(WAITS_FOR_FILES)
@@ -192,7 +194,7 @@ export function useDraftState(
       }
       if (empty) return
       beforeSend?.()
-      now.submit(payload)
+      now.submit(opposite ? { ...payload, opposite } : payload)
       clear()
       hostRef.current.draft.onTextChange('')
       // `remove` would delete the files the message now carries.
@@ -209,7 +211,9 @@ export function useDraftState(
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
     const decided = waiting.current ?? claimed
-    if (decided?.trim() && decided === textRef.current) submit()
+    if (decided?.trim() && decided === textRef.current) {
+      submit(undefined, waiting.current !== null && waitsOpposite.current)
+    }
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
@@ -315,7 +319,7 @@ export function useDraftState(
         setNotice(WAITS_FOR_FILES)
       } else if (sends) {
         setNotice(null)
-        submitRef.current()
+        submitRef.current(undefined, waitsOpposite.current)
       }
     },
     [editorRef],
@@ -562,6 +566,7 @@ export function useDraftState(
           setHasText(true)
           seed.onTextChange(text)
           waiting.current = text
+          waitsOpposite.current = false
         }
       }, composerId),
     ]

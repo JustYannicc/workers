@@ -38,8 +38,6 @@ const show = (props: Partial<QueuedStripProps>) =>
       </TooltipProvider>,
     ),
   )
-const button = (label: string) =>
-  host.querySelector<HTMLButtonElement>(`li [aria-label="${label}"]`)
 
 it('a message open in the message box can only be given up', async () => {
   const onCancelEdit = vi.fn()

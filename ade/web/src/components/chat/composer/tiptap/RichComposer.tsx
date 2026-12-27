@@ -84,14 +84,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
 
-  const submit = () =>
+  const submit = (opposite = false) =>
     state.submit(() => {
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
-    })
+    }, opposite)
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
@@ -137,7 +137,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       chips={chips}
       keys={{
         sendKey,
-        submit,
+        submit: () => submit(),
+        submitOpposite: send.followUp ? () => submit(true) : undefined,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
       }}
@@ -152,6 +153,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       stopping={send.stopping}
       hasContent={state.hasContent}
       queues={send.queueWhileStreaming}
+      followUp={send.followUp}
       disabled={!state.canSend}
       onSend={submit}
       onStop={send.stop}

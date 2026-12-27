@@ -40,6 +40,7 @@ import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
+import type { FollowUp } from '@/lib/follow-up'
 import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
@@ -62,6 +63,8 @@ import type { ComposerDraft } from '../queue-history'
 export interface ComposerSubmitPayload {
   text: string
   attachments: Attachment[]
+  /** The person asked for the opposite of their follow-up setting. */
+  opposite?: boolean
 }
 
 /** The conversation the composer writes into, and how it presents itself. */
@@ -183,6 +186,12 @@ export interface ComposerSendHost {
   stopping: boolean
   /** A message sent during a turn is queued. False: the composer refuses it. */
   queueWhileStreaming: boolean
+  /**
+   * What a message sent now does by the person's setting, when they can choose:
+   * join the turn or wait for its end. A chord does the opposite for one
+   * message. Absent without a turn, and with an agent that can't be steered.
+   */
+  followUp?: FollowUp
   /** Sending is not possible right now; typing is. */
   submitBlocked: boolean
   /**
