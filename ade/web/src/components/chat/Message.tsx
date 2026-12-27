@@ -57,7 +57,7 @@ import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton } from './CopyMessageButton'
 import { FoldedText } from './FoldedText'
-import { MemoryChip } from './MemoryChip'
+import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
@@ -828,7 +828,7 @@ function AssistantMessage({
       // Nothing on screen says who wrote this any more, only where it is.
       aria-label={`Reply from ${agentLabel}`}
     >
-      {showHeader || message.memory || quoted ? (
+      {showHeader || hasMemoryChip(message.memory) || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
