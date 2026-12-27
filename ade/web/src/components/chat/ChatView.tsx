@@ -354,6 +354,7 @@ import {
 } from './use-awaiting-questions'
 import { useHandoverPick } from './use-handover-pick'
 import { type HarnessPick, useHarnessSwitch } from './use-harness-switch'
+import { useKnownAgents } from './use-known-agents'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -660,7 +661,10 @@ export function ChatView({
   // The harness that runs this conversation (chat harnesses M2): its model
   // list, its mark and the controls it takes. A side chat runs on its parent's.
   const harnessUi = chatCaps.harnesses && !side && conversationsCtx !== null
-  const harnessCatalog = useHarnessCatalog(harnessUi)
+  const harnessCatalog = useKnownAgents(
+    useHarnessCatalog(harnessUi),
+    conversation,
+  )
   const harnessId = harnessUi
     ? (conversation.harness ??
       (conversation.draft ? harnessCatalog.default : DEFAULT_HARNESS_ID))

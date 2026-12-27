@@ -13,6 +13,10 @@ import {
   type HarnessEntry,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
+import {
+  type HarnessSwitchEntry,
+  parseHarnessSwitch,
+} from '@/lib/sessions/handover'
 import type { StoredPick } from '@/lib/sessions/pending-handover'
 import type { Conversation } from '@/types/chat'
 import type { ComposerProps } from './Composer'
@@ -349,6 +353,31 @@ it('puts the caret back into the composer, also when the way back is refused', a
   expect(line()).not.toBeNull()
   expect(onFocus).toHaveBeenCalledOnce()
   off()
+})
+
+it('calls an agent that was removed by the name the chat has for it', async () => {
+  const removed = {
+    id: 'move',
+    role: 'system' as const,
+    kind: 'harness-switch' as const,
+    tone: 'info' as const,
+    content: 'Handed over.',
+    createdAt: 1,
+    harnessSwitch: parseHarnessSwitch('harness_switch', {
+      from: 'codex',
+      to: 'acp-two',
+      state: 'done',
+      old_agent: { name: 'Codex' },
+      new_agent: { name: 'Agent Two' },
+    }) as HarnessSwitchEntry,
+  }
+  await open({
+    harness: 'acp-two',
+    messages: [removed],
+    sessionMetadata: pending,
+  })
+  expect(line()?.textContent).toContain('Agent Two’s memory of this chat ends')
+  expect(line()?.textContent).toContain('Stay with Agent Two')
 })
 
 it('says what stays with iii', async () => {

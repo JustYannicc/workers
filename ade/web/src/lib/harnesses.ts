@@ -85,6 +85,9 @@ export interface HarnessCatalog {
   /** The harness takes a switch that counts with the chat's next message. An
    *  older one would move the chat at once. */
   switchesWithNextMessage?: true
+  /** The names a chat has for agents this list may lack, by harness id
+   *  (`useKnownAgents`). */
+  names?: Readonly<Record<string, string>>
 }
 
 export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
@@ -266,7 +269,9 @@ export function harnessNameOf(id: string): string {
 /**
  * The catalogue's row for `id`. A harness the catalogue doesn't list (a
  * session a worker that no longer describes itself made) reads by the
- * name its id gives ({@link harnessNameOf}), with every control: what the Chat did with it before harnesses.
+ * name the chat has for it, else by the one its id gives
+ * ({@link harnessNameOf}), with every control: what the Chat did with it before
+ * harnesses.
  */
 export function harnessEntry(
   catalog: HarnessCatalog,
@@ -277,7 +282,7 @@ export function harnessEntry(
   if (id === DEFAULT_HARNESS_ID) return BUILT_IN_HARNESS
   return {
     id,
-    name: harnessNameOf(id),
+    name: catalog.names?.[id] ?? harnessNameOf(id),
     description: '',
     worker: id,
     state: 'ready',
