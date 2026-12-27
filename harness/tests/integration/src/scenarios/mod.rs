@@ -30,6 +30,7 @@ mod direct_spawn_leaf_pipeline;
 mod dsl;
 mod engine_restart_recovery;
 mod exactly_once_function;
+mod fork_goes_on;
 mod function_call_id_collision;
 mod function_contract_reuse;
 mod harness_crash_recovery;
@@ -105,6 +106,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         direct_spawn_leaf_pipeline::scenario(),
         engine_restart_recovery::scenario(),
         exactly_once_function::scenario(),
+        fork_goes_on::scenario(),
         function_call_id_collision::scenario(),
         function_contract_reuse::scenario(),
         harness_crash_recovery::scenario(),
