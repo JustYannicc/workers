@@ -73,13 +73,16 @@ export function describeComposerEffort(
           traits.reportedModelSelection,
         )
       : null
-  const glyph =
+  const drawn =
     reasoning?.type === 'select'
       ? resolveEffortGlyph(reasoning, ultrathink ? 'ultrathink' : level)
       : null
+  // Bars for a default nobody knows would call it the lowest level.
+  const glyph = drawn && levelName(drawn.label) !== null ? drawn : null
   // Workflow levels such as Ultracode always show their name; the setting names every level.
   const word = glyph
-    ? (glyph.special ?? (effortDisplay === 'label' ? glyph.label : null))
+    ? (glyph.special ??
+      (effortDisplay === 'label' ? levelName(glyph.label) : null))
     : !reasoning
       ? null
       : reasoning.type === 'boolean'

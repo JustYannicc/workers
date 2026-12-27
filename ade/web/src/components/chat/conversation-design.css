@@ -1648,3 +1648,22 @@
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
 }
+
+/* Folded, a phone's message box is empty: one line, whatever it was before and
+   however long a suggestion for the next message is. A tap opens it. */
+.composer-shell[data-composer-folded] .composer-card .composer-editor {
+  height: 44px;
+  min-height: 44px;
+  overflow: hidden;
+}
+
+.composer-shell[data-composer-folded] .composer-card [data-next-prompt] {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-shell[data-composer-folded] [data-use-suggestion] {
+  display: none;
+}

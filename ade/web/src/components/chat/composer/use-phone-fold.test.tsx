@@ -101,6 +101,16 @@ describe('the message box of a phone', () => {
     expect(folded()).toBe(true)
   })
 
+  it('opens with a tap on a field that never lost the focus', async () => {
+    await show()
+    await open()
+    await tap('p')
+    expect(folded()).toBe(true)
+    expect(document.activeElement).toBe(find('textarea'))
+    await tap('textarea')
+    expect(folded()).toBe(false)
+  })
+
   it('stays open for what a sheet or a menu outside the chat is told', async () => {
     const sheet = document.body.appendChild(document.createElement('dialog'))
     await show()

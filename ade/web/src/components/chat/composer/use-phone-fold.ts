@@ -40,6 +40,9 @@ export function usePhoneFold(
     }
     const onClick = (event: MouseEvent) => {
       if (outside(event)) setOpen(false)
+      // A field that kept the focus while the box folded gets no new one.
+      else if (event.target instanceof Element && event.target.closest(FIELD))
+        setOpen(true)
     }
     let start: Touch | null = null
     let pulled = false
