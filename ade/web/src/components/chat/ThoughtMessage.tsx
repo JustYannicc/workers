@@ -1,4 +1,4 @@
-import { ChevronRight } from '@iii-workers/icons'
+import { Brain, ChevronRight } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Caret } from '@/components/ui/Caret'
 import { Pressable } from '@/components/ui/Pressable'
@@ -107,9 +107,9 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
           data-open={open || undefined}
           onClick={() => setOpen((value) => !value)}
         >
-          <ChevronRight
+          <Brain
             aria-hidden
-            className="iii-chev size-4 shrink-0 text-ink-ghost"
+            className="chat-thought__mark size-4 shrink-0 text-ink-ghost"
           />
           <span className="chat-thought__label">
             <span
@@ -128,6 +128,10 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
               {doneLabel}
             </span>
           </span>
+          <ChevronRight
+            aria-hidden
+            className="iii-chev size-4 shrink-0 text-ink-ghost"
+          />
         </Pressable>
         <div
           id={foldId}
