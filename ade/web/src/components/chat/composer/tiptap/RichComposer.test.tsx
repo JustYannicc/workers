@@ -201,7 +201,7 @@ it('attaches a long pasted text, and keeps it with Shift', async () => {
 
 it('leaves a press to the pickers, and to a phone its caret', async () => {
   const press = (target: Element) => {
-    const event = new Event('pointerdown', { bubbles: true, cancelable: true })
+    const event = new Event('mousedown', { bubbles: true, cancelable: true })
     target.dispatchEvent(event)
     return event.defaultPrevented
   }

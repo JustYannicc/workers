@@ -135,7 +135,7 @@ it('says that the mode is loading instead of guessing it', async () => {
 // Prevents: a tap that closes the keyboard over a message being written.
 it('leaves the caret in the message', async () => {
   await render({ compact: true })
-  const down = new MouseEvent('pointerdown', {
+  const down = new MouseEvent('mousedown', {
     bubbles: true,
     cancelable: true,
   })

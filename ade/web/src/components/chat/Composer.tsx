@@ -2085,13 +2085,14 @@ export function Composer({
             </div>
             {/* Tapping a toolbar button must not take the caret: that drops the
                 keyboard, and the tap would land on a surface that just moved.
-                The pickers open on click, which a cancelled pointerdown leaves
-                alone. */}
+                On the mouse event a browser makes of a tap: cancelled there, the
+                focus stays and the click still comes. */}
             {/* Never wrapping: "+", the model by its name, the permissions, and
                 at the end, where the thumb lands, the microphone or Send. */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its buttons are the controls */}
             <div
               className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-1 px-2 pb-2 sm:hidden"
-              onPointerDown={(event) => {
+              onMouseDown={(event) => {
                 // Not for what a popup of these buttons sends up here: its
                 // search could never be tapped.
                 if (event.currentTarget.contains(event.target as Node))

@@ -64,6 +64,16 @@ test('a tap on its own buttons lands, and moves nothing', async ({ page }) => {
   await expect(folded(page)).toHaveCount(0)
 })
 
+test('a tap on a button leaves the caret, and so the keyboard, alone', async ({
+  page,
+}) => {
+  await field(page).tap()
+  await expect(field(page)).toBeFocused()
+  await button(page, 'Dictate').tap()
+  await expect(button(page, 'Dictate')).toHaveAttribute('data-presses', '1')
+  await expect(field(page)).toBeFocused()
+})
+
 test('folds with a tap on the conversation, and not with text in it', async ({
   page,
 }) => {

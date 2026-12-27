@@ -1,6 +1,6 @@
 import { Plus, TriangleAlert, X } from '@iii-workers/icons'
 import {
-  type PointerEvent,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -97,8 +97,11 @@ function Fold({
  * A finger on a button must not take the caret: that drops the keyboard and
  * moves the button away. A press in something the button opened, which React
  * hands up here too, is that thing's own.
+ *
+ * On the mouse event a browser makes of a tap: that one moves the focus, and
+ * stopping it never costs the tap its click.
  */
-function keepCaret(event: PointerEvent<HTMLElement>): void {
+function keepCaret(event: MouseEvent<HTMLElement>): void {
   if (event.currentTarget.contains(event.target as Node)) event.preventDefault()
 }
 
@@ -354,7 +357,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     <Button
       variant="secondary"
       size={oneRow ? 'icon-touch' : 'icon-lg'}
-      onPointerDown={keepCaret}
+      onMouseDown={keepCaret}
       onClick={() => openSettings('settings')}
       aria-label="attach files, model and settings"
     >
@@ -631,13 +634,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 accept={acceptSuggestion}
               />
             </div>
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its buttons are the controls */}
             <div
               className={cn(
                 'flex min-w-0 items-center gap-1 px-2 pb-2',
                 // The desktop's controls fold to icons as the pane narrows.
                 phone ? 'composer-mobile-toolbar' : 'composer-desktop-toolbar',
               )}
-              onPointerDown={phone ? keepCaret : undefined}
+              onMouseDown={phone ? keepCaret : undefined}
             >
               {phone ? settingsButton : null}
               {!phone && !listsMore && capabilities.attachments ? (
