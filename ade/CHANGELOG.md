@@ -71,19 +71,11 @@
 - **Code wraps** instead of running out of the block, with a button per block to switch it off.
   The language and the buttons stay in view while a long block scrolls by.
 - **A long message of yours folds** to its first lines, with "Show full message" to open it.
-- **On a phone, Return starts a new line, and the send button sends.** The on-screen keyboard has no
-  Shift + Enter, so a message could only ever have one paragraph, and half-written ones went out. A
-  keyboard attached to a phone or tablet still follows the send key chosen in Settings.
 - **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
   wanted to read back. The draft stays.
 - **On a phone, Return starts a new line, and the send button sends.** With the default
   send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
   still follows the send key chosen in Settings.
-- **A phone's keyboard leaves names, commands and addresses as typed.** The console's one-line fields,
-  and those of the worker pages, no longer start with a capital or get corrected: `npx` became `Npx`,
-  and the command failed. Text areas and the message box keep both.
-- **On an Android phone, Back closes what is open.** A picture, dialog, sheet, menu or the page
-  sidebar's drawer goes first, the topmost one, and the page stays. Back left the page before.
 - **On an Android phone, Back closes what is open.** The topmost picture, dialog, sheet, menu or
   sidebar drawer goes first, and the page stays; Back left the page before. Settings keeps its own
   steps back. The traces page's menus and dialogs don't do it yet.
