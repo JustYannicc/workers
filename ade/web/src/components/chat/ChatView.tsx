@@ -1225,6 +1225,8 @@ export function ChatView({
   const lostFolder = lostFolderOf(conversation)
   const lostFolderRef = useRef(lostFolder)
   lostFolderRef.current = lostFolder
+  /** The message whose send is checking the folder. */
+  const lostFolderFinderRef = useRef<string>(undefined)
   const saveMetadata = conversationsCtx?.setSessionMetadata
   const setLostFolder = useCallback(
     (lost: LostFolder | null) => {
@@ -2938,6 +2940,7 @@ export function ChatView({
                     ? `${basename(dir)} is gone. Choose a folder.`
                     : `${basename(dir)} is gone. The chat works here now.`,
                 at: Date.now(),
+                foundBy: lostFolderFinderRef.current,
               })
             if (
               result.status === 'recovered' &&
@@ -3483,9 +3486,16 @@ export function ChatView({
       }
 
       let workingDirForSend = conversation.workingDir
-      const lostBefore = lostFolderRef.current?.at
+      // `harness::send` carries `idempotency_key: messageId`, so the harness
+      // appends the user message with the deterministic entry id
+      // `e_idem_<messageId>`; using the same id here lets the
+      // session::on-message-added snapshot reconcile this optimistic row in place.
+      const messageId = newMessageId()
       if (workingDirEnabled && workingDirForSend) {
+        // Found gone only now, this message doesn't go on there knowingly.
+        lostFolderFinderRef.current = predictedUserEntryId(messageId)
         const reconciled = await reconcileWorkingDir(workingDirForSend)
+        lostFolderFinderRef.current = undefined
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
           // back into the composer, and the person picks where it runs.
@@ -3502,11 +3512,6 @@ export function ChatView({
         workingDirForSend = reconciled
       }
 
-      // `harness::send` carries `idempotency_key: messageId`, so the harness
-      // appends the user message with the deterministic entry id
-      // `e_idem_<messageId>`; using the same id here lets the
-      // session::on-message-added snapshot reconcile this optimistic row in place.
-      const messageId = newMessageId()
       const trimmed = payload.text.trim()
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
@@ -3536,10 +3541,6 @@ export function ChatView({
         ...(payload.skills ? { skills: payload.skills } : {}),
         ...(isCompact ? { command: true } : {}),
       }
-      // Found gone only now: this message doesn't go on there knowingly.
-      const lostNow = lostFolderRef.current
-      if (lostNow && lostNow.at !== lostBefore)
-        setLostFolder({ ...lostNow, foundBy: userMsg.id })
 
       // Mid-stream sends are queued by the harness (MOT-3837): the message
       // waits above the composer instead of rendering mid-transcript, and pops
@@ -4356,7 +4357,6 @@ export function ChatView({
       imported,
       conversationsCtx,
       restoreDraft,
-      setLostFolder,
       conversation.id,
       conversation.agentProfile,
       conversation.model,
