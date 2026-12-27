@@ -126,6 +126,7 @@ export function RichComposerFromProps({
     },
     workers: {
       actions: props.composerActions,
+      dictate: props.onDictate,
       controls: props.composerControls,
       projectControls: props.projectControls,
     },

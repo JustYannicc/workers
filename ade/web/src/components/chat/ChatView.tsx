@@ -5872,6 +5872,8 @@ export function ChatView({
     },
     workers: {
       actions: composerActions,
+      dictate: extComposerActions.find(({ id }) => id === VOICE_ACTION_ID)
+        ?.command?.run,
       controls: composerControls?.footer.length
         ? composerControls.footer
         : undefined,

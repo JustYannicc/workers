@@ -345,6 +345,11 @@ export interface ComposerOptionsHost {
 export interface ComposerWorkersHost {
   /** Buttons beside send. They hold state (a microphone): mount each once. */
   actions?: ReactNode
+  /**
+   * Starts dictation at the caret; absent while nobody listens or it is
+   * switched off. The voice worker's own command, so its rules hold.
+   */
+  dictate?: () => void
   /** Controls beside the model picker. */
   controls?: ReactNode
   /** Controls that belong to the folder (its branch). */

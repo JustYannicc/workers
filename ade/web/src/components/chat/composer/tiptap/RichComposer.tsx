@@ -460,6 +460,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ? { name: agentName, pageRef: setAgentPage }
           : undefined
       }
+      // With nothing written the microphone itself is there.
+      onDictate={
+        workers.dictate && state.hasContent && !state.blocked
+          ? () => {
+              // It writes where the caret is.
+              editorRef.current?.focus()
+              workers.dictate?.()
+            }
+          : undefined
+      }
       onCommands={
         state.blocked || answering
           ? undefined

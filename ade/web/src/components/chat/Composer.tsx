@@ -474,6 +474,8 @@ interface ComposerProps {
    * `host.chat.registerComposerAction` slot), already built by the host.
    */
   composerActions?: ReactNode
+  /** Starts dictation at the caret; see `ComposerWorkersHost.dictate`. */
+  onDictate?: () => void
   /** Drawn by the box, so that its "+" can list the agent too. */
   agentPicker?: (inMenu?: AgentInMenu) => ReactNode
   /** Every harness, for the model picker (`ComposerModelsHost`). */
@@ -691,6 +693,7 @@ export function Composer({
   onAttachmentsChange,
   syncedAttachments,
   composerActions,
+  onDictate,
   agentPicker,
   harnessChoice,
   modelLockedReason,
@@ -1903,6 +1906,15 @@ export function Composer({
       attachDisabled={inputDisabled}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={mobileLayout ? composerControls : undefined}
+      // With nothing written the microphone itself is there.
+      onDictate={
+        onDictate && hasContent && !inputDisabled
+          ? () => {
+              const field = lexicalEditorRef.current
+              if (field) field.focus(() => onDictate())
+            }
+          : undefined
+      }
       onCommands={
         inputDisabled || answering
           ? undefined

@@ -3,6 +3,7 @@ import {
   Bot,
   Brain,
   Command,
+  Mic,
   Paperclip,
   Shield,
   SlidersHorizontal,
@@ -160,6 +161,8 @@ interface ChatSettingsSheetProps {
   agent?: { name: string; pageRef: (page: HTMLElement | null) => void }
   /** Starts the "/" menu in the message; absent while nothing can be typed. */
   onCommands?: () => void
+  /** Speaks more into the message, where Send has the microphone's place. */
+  onDictate?: () => void
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -252,6 +255,7 @@ export function ChatSettingsSheet({
   quietControls = [],
   onQuietControl,
   onCommands,
+  onDictate,
   agent,
   agentOptions,
   running = false,
@@ -285,7 +289,7 @@ export function ChatSettingsSheet({
   // The row stays and its control waits until the menu has closed: a closing
   // menu takes back the focus that a vanished row or an opening control took.
   const chosenControl = useRef<string | null>(null)
-  const startsCommands = useRef(false)
+  const afterClosing = useRef<(() => void) | null>(null)
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
@@ -476,6 +480,19 @@ export function ChatSettingsSheet({
         </SettingsSection>
       ) : null}
 
+      {onDictate ? (
+        <SettingsSection id="chat-settings-dictate" label="Dictation">
+          <SheetMenuRow
+            label="Dictate"
+            icon={<Mic className="size-4.5" aria-hidden />}
+            showChevron={false}
+            onClick={() => {
+              afterClosing.current = onDictate
+              handleOpenChange(false)
+            }}
+          />
+        </SettingsSection>
+      ) : null}
       {onCommands ? (
         <SettingsSection id="chat-settings-commands" label="Commands">
           <SheetMenuRow
@@ -483,7 +500,7 @@ export function ChatSettingsSheet({
             icon={<Command className="size-4.5" aria-hidden />}
             showChevron={false}
             onClick={() => {
-              startsCommands.current = true
+              afterClosing.current = onCommands
               handleOpenChange(false)
             }}
           />
@@ -696,8 +713,9 @@ export function ChatSettingsSheet({
     const id = chosenControl.current
     chosenControl.current = null
     if (id !== null) onQuietControl?.(id)
-    if (startsCommands.current) onCommands?.()
-    startsCommands.current = false
+    const next = afterClosing.current
+    afterClosing.current = null
+    next?.()
   }
 
   if (menu) {

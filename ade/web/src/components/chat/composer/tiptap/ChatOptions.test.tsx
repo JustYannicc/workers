@@ -378,6 +378,28 @@ describe('each entry leads to its choice and back', () => {
   })
 })
 
+// The microphone has given its place to Send by then.
+it('dictates more into a message that has words already', async () => {
+  const onDictate = vi.fn()
+  await render({ onDictate })
+  await openMenu()
+  expect(row('Dictate')).toBeUndefined()
+  await key('Escape')
+  await settle()
+  await act(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await render({ onDictate, initialText: 'Fix the export' })
+  await openMenu()
+  await click(row('Dictate'))
+  await settle()
+  expect(popup()).toBeNull()
+  expect(onDictate).toHaveBeenCalledOnce()
+  // Switched off, or nobody to listen: there is no command to run.
+  await render({ onDictate: undefined, initialText: 'Fix the export' })
+  await openMenu()
+  expect(row('Dictate')).toBeUndefined()
+})
+
 it('what the agent works with is off, and says why', async () => {
   await render({ isStreaming: true })
   await openMenu()

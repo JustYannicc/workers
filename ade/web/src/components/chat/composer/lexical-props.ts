@@ -119,6 +119,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     agentPicker: host.options.agentPicker,
 
     composerActions: host.workers.actions,
+    onDictate: host.workers.dictate,
     composerControls: host.workers.controls,
     projectControls: host.workers.projectControls,
   }
