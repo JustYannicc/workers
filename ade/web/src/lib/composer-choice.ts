@@ -3,15 +3,30 @@ import { useSyncExternalStore } from 'react'
 /**
  * Which composer the chat uses: `classic`, or `rich`, the TipTap one that is
  * being tried. Per browser, like the send key. A build can start people on
- * the new one with `VITE_ADE_COMPOSER=rich`; a choice made here wins.
+ * the new one with `VITE_ADE_COMPOSER=rich`, on a computer: a phone or tablet
+ * used by touch alone starts on `classic`. A choice made here wins.
  */
 export type ComposerChoice = 'classic' | 'rich'
 
 const KEY = 'iii-composer'
 const CHANGE_EVENT = 'iii:composer'
 
+/**
+ * No mouse or trackpad, only fingers. Some phones report their pen as a mouse,
+ * so a touch screen as small as a phone's counts as well.
+ */
+function isTouchOnly(): boolean {
+  const matches = (query: string) => window.matchMedia?.(query).matches ?? false
+  if (!matches('(pointer: coarse)')) return false
+  const { width, height } = window.screen
+  return !matches('(any-pointer: fine)') || Math.min(width, height) < 600
+}
+
+// Read once: plugging in a mouse must not swap the box under a draft.
 export const DEFAULT_COMPOSER: ComposerChoice =
-  import.meta.env.VITE_ADE_COMPOSER === 'rich' ? 'rich' : 'classic'
+  import.meta.env.VITE_ADE_COMPOSER === 'rich' && !isTouchOnly()
+    ? 'rich'
+    : 'classic'
 
 export function loadComposerChoice(): ComposerChoice {
   try {
