@@ -472,7 +472,10 @@ impl Worker {
             let before = self.with(id, |s| {
                 s.stop_owed = None;
                 crate::cli::steer::turn_ended(s);
-                s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
+                let stream = s.way == crate::cli::link::way::Way::Stream;
+                s.turn
+                    .as_ref()
+                    .is_some_and(|t| (t.untyped && !t.stopping) || (stream && t.to_be_read()))
             });
             // The work before a message not typed yet: its turn goes on.
             if before == Some(true) {
@@ -492,6 +495,17 @@ impl Worker {
             LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
         static OUTPUT: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
+        // Over the stream the line says which message it is. One of a turn that
+        // ended before it was read is not the next turn's.
+        let said = entry["uuid"].as_str();
+        let said = said.and_then(|uuid| self.links.said.take(uuid));
+        if said.is_some_and(|turn| !self.turn_is(id, &turn)) {
+            self.with(id, |s| {
+                s.copy_pending = false;
+                s.prompt_owed = None;
+            });
+            return;
+        }
         // Slash commands and their output (older Claude Code writes them as user entries).
         if COMMAND.is_match(&text) {
             return self.on_command(id, &text).await;
@@ -936,6 +950,35 @@ mod tests {
 
     fn prompt(text: &str) -> Value {
         json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": text } })
+    }
+
+    // Prevents: a turn that ends with the one before it, whose message was read
+    // only once this one had begun, or that message sent to the Chat again.
+    #[tokio::test]
+    async fn a_line_over_the_stream_counts_for_the_turn_it_was_sent_for() {
+        use crate::cli::sess::{Sess, Turn, Want};
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        let line = |uuid: &str, text: &str| json!({ "type": "user", "uuid": uuid, "message": { "role": "user", "content": text } });
+        for uuid in ["u1", "u2"] {
+            w.links.said.note(uuid, &uuid.replace('u', "t"));
+        }
+        let mut s = Sess::new("s1", "/tmp");
+        s.way = crate::cli::link::way::Way::Stream;
+        let mut turn = Turn::new("t2", 1);
+        turn.want = Some(Want::default());
+        s.turn = Some(turn);
+        w.world().sessions.insert("s1".into(), s);
+        let seen = || w.with("s1", |s| s.turn.as_ref().map(|t| t.prompt_seen));
+
+        w.on_user("s1", &line("u1", "bake")).await;
+        let stopped = "[Request interrupted by user for tool use]";
+        w.on_user("s1", &line("i1", stopped)).await;
+        assert_eq!(seen(), Some(Some(false)));
+        w.on_user("s1", &line("u2", "with rye")).await;
+        assert_eq!(seen(), Some(Some(true)));
+        assert!(tests_support::calls(&w).is_empty());
     }
 
     // Prevents: a person's message that has those words shown again as Claude

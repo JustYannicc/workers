@@ -344,7 +344,7 @@ impl Worker {
 
     fn listen(self: &Arc<Self>, id: &str, mut running: Running) {
         let events = running.events.take();
-        let open = Arc::new(Open::new(running));
+        let open = Arc::new(Open::new(running, self.links.said.clone()));
         self.links.set(id, open.clone());
         if let Some(mode) = open.mode() {
             self.tell_mode(id, &mode);
