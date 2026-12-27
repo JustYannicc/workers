@@ -13,7 +13,8 @@
   max-width: 100%;
   align-items: center;
   gap: 4px;
-  padding: 0 4px 0 2px;
+  /* The words stand at the edge of the reply's. */
+  padding: 0 4px 0 0;
   border-radius: var(--radius-md);
   font-size: 14px;
   line-height: 20px;
