@@ -162,6 +162,8 @@ export function useComposerQuestions(
     reseeds,
     touch: options.touch,
   })
+  // For a box that was replaced: its own `read` goes by what was asked then.
+  const readNow = useStableCallback(read)
   const { questionId, index, sending } = shown
   const entry = entries?.find((each) => each.questionId === questionId) ?? null
   const question = entry?.questions[index] ?? null
@@ -374,8 +376,9 @@ export function useComposerQuestions(
 
   const key = draftKey(sessionId, entry.questionId)
   // A composer that has just handed its text over reports the empty field it
-  // leaves behind; by then another question, or none, is on screen.
-  const isShown = () => read().stamp === shown.stamp
+  // leaves behind; by then another question, or none, is on screen. Not by the
+  // stamp: a question that was left and is back has the same one.
+  const isShown = () => readNow() === shown
   return {
     asking: true,
     takes,
@@ -424,7 +427,7 @@ export function useComposerQuestions(
         },
         initialAttachments: [...(shown.seed.files ?? [])],
         onAttachmentsChange: (attachments, { reason }) => {
-          if (!isShown()) {
+          if (!isMounted.current || !isShown()) {
             // Read from the disk only now, after the box was replaced. The box
             // names the others too, or no longer: they have their place.
             if (reason !== 'attach') return
@@ -438,10 +441,11 @@ export function useComposerQuestions(
               const { files = [] } = readDraft(key).answers[index] ?? {}
               if (late.length === 0) return
               changeFiles(sessionId, key, index, [...files, ...late])
-              // The box on screen would say that it holds the others alone.
-              const now = read()
-              if (now.questionId === entry.questionId && now.index === index) {
-                setReseeds((count) => count + 1)
+              // A box with this answer, here or in another view of the chat,
+              // would say that it holds the others alone.
+              const draft = readDraft(key)
+              if (shownIndex(draft, entry.questions) === index) {
+                writeDraft(key, { seed: draft.seed + 1 })
               }
               return
             }

@@ -241,6 +241,32 @@ it('read from the disk only after the question closed, joins the message', async
   expect(state.files).toMatchObject([{ name: 'plan.txt' }])
 })
 
+/** Picks a file that is read from the disk once this is called. */
+const pickSlow = async (name = 'slow.txt') => {
+  const input = document.querySelector<HTMLInputElement>('input[type=file]')
+  let read = () => {}
+  const slow = vi
+    .spyOn(FileReader.prototype, 'readAsDataURL')
+    .mockImplementation(function (this: FileReader) {
+      read = () => {
+        Object.defineProperty(this, 'result', {
+          value: 'data:text/plain;base64,eA==',
+        })
+        this.onload?.({} as ProgressEvent<FileReader>)
+      }
+    })
+  const file = new File(['x'], name, { type: 'text/plain' })
+  Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+  await act(async () => {
+    input?.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  slow.mockRestore()
+  return async () => {
+    await act(async () => read())
+    await settled()
+  }
+}
+
 describe('read from the disk only after its box has gone', () => {
   const pick = async (name: string) => {
     const input = document.querySelector<HTMLInputElement>('input[type=file]')
@@ -287,6 +313,82 @@ describe('read from the disk only after its box has gone', () => {
     ])
   })
 
+  // Prevents: a box that still takes itself for the one on screen, and writes
+  // its own list over what came since.
+  it('joins what another late one brought, and what was attached since', async () => {
+    await show()
+    await arrives(ask({ questions: [{ ...tree, multiSelect: true }] }))
+    await type('see these')
+    const readOne = await pickSlow('one.txt')
+    await click('Pear')
+    await settled()
+    const readTwo = await pickSlow('two.txt')
+    await readOne()
+    await attach('three.txt')
+    await readTwo()
+    for (const name of ['one.txt', 'two.txt', 'three.txt']) {
+      expect(field().textContent).toContain(name)
+    }
+    expect(calls('delete')).toHaveLength(0)
+  })
+
+  // Prevents: a question that was left and is back taken for one never left.
+  it('joins what was attached once its question is back', async () => {
+    await show()
+    await arrives(ask({ questions: [tree, { ...tree, header: 'Place' }] }))
+    await type('see these')
+    const readOne = await pickSlow('one.txt')
+    await click('Next question')
+    await settled()
+    await click('Previous question')
+    await settled()
+    await attach('two.txt')
+    await readOne()
+    expect(field().textContent).toContain('one.txt')
+    expect(field().textContent).toContain('two.txt')
+    expect(calls('delete')).toHaveLength(0)
+  })
+
+  it('leaves the box of another question as it is', async () => {
+    await show()
+    await arrives(ask({ questions: [tree, { ...tree, header: 'Place' }] }))
+    await type('see these')
+    const readOne = await pickSlow('one.txt')
+    await click('Next question')
+    await settled()
+    const second = field()
+    await readOne()
+    expect(field()).toBe(second)
+    await click('Previous question')
+    await settled()
+    expect(field().textContent).toContain('one.txt')
+  })
+
+  it('shows in another view of the chat as well', async () => {
+    await show(chat, ['a', 'b'])
+    await arrives(ask({ questions: [{ ...tree, multiSelect: true }] }))
+    await type('see these')
+    const readOne = await pickSlow('one.txt')
+    await click('Pear')
+    await settled()
+    await readOne()
+    expect(field(0).textContent).toContain('one.txt')
+    expect(field(1).textContent).toContain('one.txt')
+  })
+
+  it('joins what was attached after another chat was looked at', async () => {
+    await show()
+    await arrives(ask())
+    await type('see these')
+    const readOne = await pickSlow('one.txt')
+    await show(chat, ['b'])
+    await attach('two.txt')
+    await readOne()
+    expect(field().textContent).toContain('one.txt')
+    expect(field().textContent).toContain('two.txt')
+    expect(calls('delete')).toHaveLength(0)
+  })
+
   it('joins the message alone, once the answer is out', async () => {
     await show()
     await arrives(ask())
@@ -302,31 +404,6 @@ describe('read from the disk only after its box has gone', () => {
 })
 
 describe('of the message, read from the disk only after its box has gone', () => {
-  /** Picks a file for the message that is read once this is called. */
-  const pickSlow = async (name = 'slow.txt') => {
-    const input = document.querySelector<HTMLInputElement>('input[type=file]')
-    let read = () => {}
-    const slow = vi
-      .spyOn(FileReader.prototype, 'readAsDataURL')
-      .mockImplementation(function (this: FileReader) {
-        read = () => {
-          Object.defineProperty(this, 'result', {
-            value: 'data:text/plain;base64,eA==',
-          })
-          this.onload?.({} as ProgressEvent<FileReader>)
-        }
-      })
-    const file = new File(['x'], name, { type: 'text/plain' })
-    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
-    await act(async () => {
-      input?.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    slow.mockRestore()
-    return async () => {
-      await act(async () => read())
-      await settled()
-    }
-  }
   const names = () => state.files.map((file) => file.name)
   const handOver = async () => {
     await act(async () => {
