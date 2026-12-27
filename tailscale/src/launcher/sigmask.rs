@@ -95,7 +95,8 @@ mod tests {
         let mut command = std::process::Command::new("sh");
         command.args([
             "-c",
-            "grep -E '^SigBlk' /proc/self/status 2>/dev/null || echo none",
+            // `exec`: some shells, dash among them, unblock every signal in what they start.
+            "exec grep -E '^SigBlk' /proc/self/status 2>/dev/null",
         ]);
         // SAFETY: restore is async-signal-safe.
         unsafe {

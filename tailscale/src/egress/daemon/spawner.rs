@@ -154,11 +154,11 @@ mod linux {
             dir
         }
 
-        /// `sleep` with `token` among its arguments, so it can be found by them. Not
-        /// `kill_on_drop`: only the [`Daemon`]'s own drop can kill it.
+        /// A shell that waits until it is killed, with `token` among its arguments, so it can be
+        /// found by them. Not `kill_on_drop`: only the [`Daemon`]'s own drop can kill it.
         fn marked_sleep(token: &str) -> Command {
-            let mut command = Command::new("sleep");
-            command.arg("600").arg(token);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "while :; do sleep 0.05; done", "sh", token]);
             command
         }
 
@@ -174,6 +174,18 @@ mod linux {
                     })
                 })
                 .collect()
+        }
+
+        /// Whether `daemon` is among them within two seconds: a process shows its arguments a
+        /// moment after its start returns. Its own child shows them too until it runs `sleep`.
+        async fn comes_up_with(token: &str, daemon: &Daemon) -> bool {
+            for _ in 0..200 {
+                if running_with(token).contains(&daemon.pid.unwrap()) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
         }
 
         async fn none_running_with(token: &str) -> bool {
@@ -214,7 +226,7 @@ mod linux {
             let token = format!("ts-spawner-thread-ends-{}", std::process::id());
             let slot = Mutex::new(None);
             let mut daemon = spawn(&slot, &dir, marked_sleep(&token)).await.unwrap();
-            assert_eq!(running_with(&token).len(), 1);
+            assert!(comes_up_with(&token, &daemon).await);
 
             // The thread ends: its channel's only sender goes, and a dead one takes its place,
             // as a thread that died leaves the slot.
@@ -237,7 +249,7 @@ mod linux {
 
             // The next start makes another thread, whose daemon runs.
             let restarted = spawn(&slot, &dir, marked_sleep(&token)).await.unwrap();
-            assert_eq!(running_with(&token), [restarted.pid.unwrap()]);
+            assert!(comes_up_with(&token, &restarted).await);
             drop(restarted);
             assert!(none_running_with(&token).await);
             let _ = std::fs::remove_dir_all(dir);
