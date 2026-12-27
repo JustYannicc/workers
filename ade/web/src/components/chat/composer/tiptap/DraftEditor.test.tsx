@@ -315,6 +315,28 @@ it('sends and breaks the line with a key handed on without modifiers', async () 
   expect(submit).toHaveBeenCalledTimes(1)
 })
 
+it("breaks the line with Android's on-screen Return, handed on as a real one", async () => {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    matches: media === '(pointer: coarse)',
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  await open('hello')
+  submit.mockClear()
+  for (const key of ['Enter', 'Unidentified']) {
+    await act(async () => void keydown({ key, code: '' }))
+    submit.mockClear()
+    await replay('Enter')
+    expect(submit).not.toHaveBeenCalled()
+  }
+  // A keyboard attached to the phone names its key, and sends.
+  await act(async () => void keydown({ key: 'Enter', code: 'Enter' }))
+  submit.mockClear()
+  await replay('Enter')
+  expect(submit).toHaveBeenCalledTimes(1)
+})
+
 it('opens chips at their places whatever order the files are in', async () => {
   const handle = await open('ab\ncd', [
     { ...file('late'), offset: 3 },

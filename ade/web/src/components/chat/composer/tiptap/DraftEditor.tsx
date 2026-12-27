@@ -256,12 +256,15 @@ export function DraftEditor(props: DraftEditorProps) {
           const instance = editorRef.current
           if (!instance) return false
           // On phones and iPads ProseMirror hands some keys on later, as an
-          // event of its own without modifiers: the real key's are used.
+          // event of its own without modifiers: the real key's are used. So is
+          // its `code`, empty for an on-screen key: that Return never sends.
           const page = view.dom.ownerDocument.defaultView ?? window
           if (!(event instanceof page.KeyboardEvent)) {
             const { key, ...held } = lastKey.current
             const replayed: KeyboardEvent = event
             Object.assign(replayed, key === replayed.key ? held : NO_MODIFIERS)
+            // Android's keyboards can call the key 'Unidentified'.
+            if (held.code === '') Object.assign(replayed, { code: '' })
           }
           return handleComposerKey(instance, view, event, latest.current.keys)
         },
@@ -300,7 +303,8 @@ export function DraftEditor(props: DraftEditorProps) {
           },
           keydown: (view, event) => {
             const { key, shiftKey, altKey, metaKey, ctrlKey } = event
-            lastKey.current = { key, shiftKey, altKey, metaKey, ctrlKey }
+            const { code } = event
+            lastKey.current = { key, code, shiftKey, altKey, metaKey, ctrlKey }
             if (key !== 'Escape') return false
             // ProseMirror claims every Escape. True keeps it from doing so,
             // and one no menu wants goes on to the chat, which stops the turn.
@@ -341,7 +345,7 @@ export function DraftEditor(props: DraftEditorProps) {
     [],
   )
   const editorRef = useRef<Editor | null>(null)
-  const lastKey = useRef({ key: '', ...NO_MODIFIERS })
+  const lastKey = useRef({ key: '', code: '', ...NO_MODIFIERS })
   const composing = useRef(false)
   const compositionWaits = useRef(new Set<() => void>())
 
