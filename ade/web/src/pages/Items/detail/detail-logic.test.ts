@@ -452,6 +452,32 @@ describe('what became of a write', () => {
     expect(does({ checks: [], unread: ['checks'] })).toBe('turn-on-auto-merge')
   })
 
+  it('says why where the worker does, though the end is open', () => {
+    const { became, text } = outcomeOf({
+      action: act('edit'),
+      extra: { title: 'New' },
+      before: beforeOf(answerWith()),
+      after: answerWith(),
+      failure: { code: 'unclear', message: 'It answered HTTP 403: No.' },
+    })
+    expect(became).toBe('unsure')
+    expect(text).toBe(
+      "“Save” failed: It answered HTTP 403: No. It doesn't show here, but it may have been done all the same. Look again before you repeat it.",
+    )
+  })
+
+  it('takes a comment in the answer for no sentence', () => {
+    const { text } = outcomeOf({
+      action: act('comment'),
+      extra: { body: 'Good' },
+      before: beforeOf(answerWith()),
+      after: answerWith(),
+      failure: null,
+      said: { note: { id: 7, body: 'Good' } },
+    })
+    expect(text).toBe('The comment is posted.')
+  })
+
   it('says how a merge ended, which can be a queue', () => {
     const after = {
       merged: answerWith({}, { state: { category: 'merged' } }),

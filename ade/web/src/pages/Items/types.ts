@@ -99,6 +99,8 @@ export type ProblemCode =
   | 'offline'
   /** The text says something else by now: nothing was written over it. */
   | 'changed'
+  /** The worker says why it failed, but not whether anything was done. */
+  | 'unclear'
 
 export interface Problem {
   code: ProblemCode

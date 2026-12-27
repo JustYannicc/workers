@@ -126,6 +126,10 @@ export function useItemList(
     first.data && !first.isPlaceholderData && !lastPage?.isPending
       ? cursorsAfter(lastPage?.data ?? first.data, asked)
       : undefined
+  // Something couldn't be read there, so it goes on from the same place: that
+  // page once more, not another one behind it.
+  const isAgain =
+    !!next && JSON.stringify(next) === JSON.stringify(later.at(-1))
   return {
     ...merged,
     pages,
@@ -133,12 +137,13 @@ export function useItemList(
     isPlaceholderData: first.isPlaceholderData,
     refetch: first.refetch,
     isLoadingMore:
-      !!lastPage && (lastPage.isPending || (lastFailed && lastPage.isFetching)),
+      !!lastPage &&
+      (lastPage.isPending || ((lastFailed || isAgain) && lastPage.isFetching)),
     /** "Load more" failed; what is here stays. */
     moreFailed: lastFailed && !lastPage.isFetching,
     hasMore: lastFailed || !!lastPage?.isPending || next !== undefined,
     loadMore: () => {
-      if (lastFailed) void lastPage.refetch()
+      if (lastPage && (lastFailed || isAgain)) void lastPage.refetch()
       else if (next) setMore({ list, pages: [...later, next] })
     },
   }
