@@ -22,6 +22,7 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { useSavedChatList } from '@/hooks/use-saved-chat-list'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -638,6 +639,13 @@ export function ChatPanel({
     conversations,
     observerWaiting,
   )
+  // The last visit's list, until the engine has answered: for the sidebar only.
+  const savedList = useSavedChatList({
+    enabled: realBackend && showList,
+    loading: conversationsLoading,
+    failed: Boolean(conversationsError),
+    conversations,
+  })
   // A reply that landed while the reader was elsewhere stays marked until
   // they open the chat (the list's green check).
   const onScreen = useMemo(
@@ -691,7 +699,9 @@ export function ChatPanel({
         onOpenFull={(draft) => handleNewChat(draft, { send: false })}
       />
       <ConversationLoadNotice
-        loading={conversationsLoading && connectionState === 'connected'}
+        loading={
+          conversationsLoading && connectionState === 'connected' && !savedList
+        }
         error={
           conversationsError ||
           (displayedId ? conversationLoadErrors?.[displayedId] : null)
@@ -746,7 +756,8 @@ export function ChatPanel({
             }
           >
             <ConversationSidebar
-              conversations={listedConversations}
+              conversations={savedList?.conversations ?? listedConversations}
+              savedAt={savedList?.savedAt}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
@@ -807,9 +818,12 @@ export function ChatPanel({
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
-            {pinned &&
-            connectionState === 'connected' &&
-            !(conversationId && missingConversationIds.has(conversationId)) ? (
+            {(savedList && displayedId) ||
+            (pinned &&
+              connectionState === 'connected' &&
+              !(
+                conversationId && missingConversationIds.has(conversationId)
+              )) ? (
               <div
                 aria-live="polite"
                 className="min-h-0 flex-1 overflow-hidden"

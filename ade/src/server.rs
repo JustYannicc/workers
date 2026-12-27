@@ -79,6 +79,8 @@ pub struct AppState {
     pub iii: Option<Arc<IIIClient>>,
     /// The iii Cloud account behind `/cloud/*`; `None` leaves them unmounted.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// Whose chats a browser may show from its own copy ([`crate::copy_id`]).
+    pub copy_id: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -94,7 +96,14 @@ impl AppState {
             ui,
             iii,
             cloud: None,
+            copy_id: None,
         }
+    }
+
+    /// The same state with the id browsers keep their copies under.
+    pub fn with_copy_id(mut self, copy_id: Option<String>) -> Self {
+        self.copy_id = copy_id.map(Arc::from);
+        self
     }
 
     /// The same state with the iii Cloud routes on.
@@ -210,6 +219,7 @@ async fn runtime_handler(State(state): State<AppState>) -> Response {
         "compose_file": crate::compose::project_file(),
         "engine_url": crate::config::redact_url(&state.engine_url),
         "telemetry": crate::telemetry::runtime(state.iii.as_deref()).await,
+        "copy_id": state.copy_id.as_deref(),
     }))
     .into_response();
     response
@@ -806,6 +816,19 @@ mod tests {
         assert!(value.get("compose_file").is_some());
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
+        assert!(value["copy_id"].is_null());
+    }
+
+    #[tokio::test]
+    async fn runtime_says_whose_copy_a_browser_may_show() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None)
+            .with_copy_id(Some("garden".to_string()));
+        let response = get_response(router(state), "/runtime", &[]).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["copy_id"], "garden");
     }
 
     #[tokio::test]

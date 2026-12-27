@@ -118,6 +118,12 @@ export interface EngineConnectionInfo {
    * engine: an iii Cloud computer's console, through this ADE's worker.
    */
   assetBase?: string
+  /**
+   * Whose chats this browser may show from its own copy (`lib/saved-copy`):
+   * the ADE worker's id for this engine, namespace and data directory. Unset
+   * on an older ADE worker and on a saved engine: no copy is kept then.
+   */
+  copyId?: string
 }
 
 export interface IiiClient {
@@ -193,6 +199,8 @@ let _runtimeEngineUrl: string | undefined
 let _runtimeComposeNamespace: string | undefined
 /** The ADE's own compose file the ADE worker reported on `/runtime`. */
 let _runtimeComposeFile: string | undefined
+/** The id of this engine's saved copy the ADE worker reported on `/runtime`. */
+let _runtimeCopyId: string | undefined
 
 function defaultDeps(): Deps {
   return {
@@ -242,6 +250,7 @@ export function __resetIiiClientForTests(): void {
   _runtimeEngineUrl = undefined
   _runtimeComposeNamespace = undefined
   _runtimeComposeFile = undefined
+  _runtimeCopyId = undefined
 }
 
 async function bootstrap(deps: Deps): Promise<IiiClient> {
@@ -262,12 +271,14 @@ async function bootstrap(deps: Deps): Promise<IiiClient> {
     ? undefined
     : _runtimeComposeNamespace
   const composeFile = engineWsOverride() ? undefined : _runtimeComposeFile
+  const copyId = engineWsOverride() ? undefined : _runtimeCopyId
   return wrapSdk(sdk, browserId, {
     wsUrl,
     ...(namespace === undefined ? {} : { namespace }),
     ...(engineUrl === undefined ? {} : { engineUrl }),
     ...(composeNamespace === undefined ? {} : { composeNamespace }),
     ...(composeFile === undefined ? {} : { composeFile }),
+    ...(copyId === undefined ? {} : { copyId }),
   })
 }
 
@@ -575,6 +586,7 @@ async function resolveNamespace(): Promise<string | undefined> {
     engine_url?: unknown
     compose_namespace?: unknown
     compose_file?: unknown
+    copy_id?: unknown
   }
   // Older ADE workers do not report the engine; the indicator then names
   // the proxy it reached instead.
@@ -592,6 +604,10 @@ async function resolveNamespace(): Promise<string | undefined> {
   _runtimeComposeFile =
     typeof value.compose_file === 'string' && value.compose_file.length > 0
       ? value.compose_file
+      : undefined
+  _runtimeCopyId =
+    typeof value.copy_id === 'string' && value.copy_id.length > 0
+      ? value.copy_id
       : undefined
   if (value.namespace === null || value.namespace === undefined)
     return undefined

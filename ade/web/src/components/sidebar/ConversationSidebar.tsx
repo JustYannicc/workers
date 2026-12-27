@@ -71,6 +71,7 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -134,6 +135,11 @@ interface ConversationSidebarProps {
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
   finishedUnseen?: ReadonlySet<string>
+  /**
+   * The rows are the last visit's, saved at this time: they can be opened, and
+   * nothing here changes them until the engine has answered.
+   */
+  savedAt?: number
 }
 
 const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
@@ -277,7 +283,9 @@ export function ConversationSidebar({
   onNewProject,
   onEditProject,
   finishedUnseen,
+  savedAt,
 }: ConversationSidebarProps) {
+  const saved = savedAt !== undefined
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
@@ -921,13 +929,16 @@ export function ConversationSidebar({
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         pinned={pinned.has(c.id)}
-        onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
+        onTogglePin={
+          group.archived || saved ? undefined : () => togglePin(c.id)
+        }
+        saved={saved}
         archived={depth === 0 && archivedChats.has(c.id)}
         // Under No project, a chat with a folder says which: nothing else
         // in the list shows it.
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
         onToggleArchive={
-          depth === 0
+          depth === 0 && !saved
             ? () => {
                 // An archived chat leaves Pinned too: it is out of the way.
                 if (!archivedChats.has(c.id) && pinned.has(c.id))
@@ -938,6 +949,7 @@ export function ConversationSidebar({
         }
         reorder={
           depth === 0 &&
+          !saved &&
           !group.archived &&
           group.roots.length > 1 &&
           (group.key === PINNED_GROUP_KEY || isProjectGroupKey(group.key))
@@ -975,7 +987,7 @@ export function ConversationSidebar({
     item: Extract<(typeof items)[number], { kind: 'header' }>,
   ) => {
     const { group } = item
-    const archivable = isProjectGroupKey(group.key)
+    const archivable = isProjectGroupKey(group.key) && !saved
     const reorder =
       archivable && !group.archived && projectOrder.length > 1
         ? reorderFor(
@@ -1009,9 +1021,9 @@ export function ConversationSidebar({
         chatProject={group.chatProject}
         archived={group.archived}
         reorder={reorder}
-        onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateIn={group.archived || saved ? undefined : onCreateInProject}
         menu={
-          group.chatProject ? (
+          group.chatProject && !saved ? (
             <ProjectMenu
               project={group.chatProject}
               // As the list counts a project: its conversations, not the
@@ -1226,6 +1238,14 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
+      {saved ? (
+        <p
+          role="status"
+          className="px-2 pb-1 pl-4.5 text-xs text-muted-foreground"
+        >
+          Saved list · {shortAge(savedAt)}. Connecting…
+        </p>
+      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}

@@ -228,8 +228,15 @@ async fn main() -> Result<()> {
         );
     }
 
+    let copy_id = ade::copy_id::load(
+        &workspace.dir().await,
+        &engine_url,
+        iii.namespace().as_deref(),
+    )
+    .await;
     let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
-        .with_cloud(ade::cloud::Cloud::from_env());
+        .with_cloud(ade::cloud::Cloud::from_env())
+        .with_copy_id(copy_id);
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 
