@@ -17,6 +17,13 @@ import {
   useWorkspaceTabs,
 } from './use-workspace-tabs'
 
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: vi.fn(async () => ({
+    browserId: 'browser-1',
+    on: () => () => {},
+    observe: () => () => {},
+  })),
+}))
 vi.mock('@/lib/workspace-layout', async (original) => ({
   ...(await original<typeof import('@/lib/workspace-layout')>()),
   fetchWorkspaceLayout: vi.fn(),
@@ -36,7 +43,7 @@ function Probe({ follow }: { follow: boolean }) {
   return null
 }
 
-const client = new QueryClient()
+let client: QueryClient
 async function render(follow = true) {
   await act(async () =>
     root.render(
@@ -63,7 +70,11 @@ async function open(screen: string) {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
-  client.clear()
+  // A window opened fresh, and in use.
+  client = new QueryClient()
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   resetChatsOnScreenForTest()
   server = {
     tabs: [

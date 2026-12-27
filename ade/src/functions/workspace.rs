@@ -3,9 +3,11 @@
 //!
 //! The workspace layout (tabs, columns, screens, active pointer) is
 //! server-persisted in `<data_dir>/workspace.json` ([`WorkspaceStore`]). Every
-//! write calls `ade::workspace::on-changed`, which each connected browser
-//! observes to re-read at once, so a caller that writes it is showing the
-//! human something next to the conversation. It is ephemeral per-instance
+//! write calls `ade::workspace::on-changed`. Each console window has its own
+//! layout; the stored one is that of the window used last, named by its
+//! `windowId`, and only that window observes the call and re-reads at once. So
+//! a caller that writes it is showing the human something next to the
+//! conversation, in one window. It is ephemeral per-instance
 //! state — deliberately NOT part of the `console` configuration entry, whose
 //! YAML is meant to be committed. These functions wrap the read-modify-write
 //! with the same placement rules the SPA uses (`web/src/lib/workspace-tabs.ts`);
@@ -698,7 +700,7 @@ struct Layout {
 
 impl Layout {
     /// `activate` stamps a function activation even when the pointer stays:
-    /// every browser follows it, not only those whose pointer it moves.
+    /// the window used last follows it also when it was on another tab.
     async fn store(
         self,
         store: &WorkspaceStore,
@@ -797,8 +799,8 @@ pub struct OpenInput {
     /// screen order.
     #[serde(default)]
     pub sizes: Option<Vec<f64>>,
-    /// Make the tab holding the screen the active one in every connected
-    /// browser (default true), even when it already was the active tab.
+    /// Make the tab holding the screen the active one in the console window
+    /// used last (default true), even when it already was the active tab.
     #[serde(default)]
     pub activate: Option<bool>,
     /// `auto` (default) reuses a tab already showing the screen; `new-tab`
@@ -1088,6 +1090,13 @@ async fn open_for_chat(
         new_pane_id,
         now_ms(),
     );
+    chat_panels::note(
+        &mut layout.value,
+        Some(chat),
+        screen,
+        chat_panels::Noted::Opened { direction, size },
+        new_pane_id,
+    );
     let panels = chat_panels::list(&layout.value, chat);
     let (tabs, active_tab_id) = (layout.tabs.clone(), layout.active_tab_id.clone());
     layout.store(store, &tabs, &active_tab_id, false).await?;
@@ -1119,7 +1128,18 @@ async fn open(
         return Ok(opened);
     }
     let _guard = store.lock().await;
-    let layout = load_layout(store).await?;
+    let mut layout = load_layout(store).await?;
+    // Here every chat shares the page already; another window may not.
+    if let Some(chat) = chat {
+        let size = None;
+        chat_panels::note(
+            &mut layout.value,
+            Some(chat),
+            &screen,
+            chat_panels::Noted::Opened { direction, size },
+            new_pane_id,
+        );
+    }
     let opened = match input.placement.unwrap_or_default() {
         PlacementRequest::NewTab => open_in_new_tab(&layout.tabs, &screen, new_tab_id),
         PlacementRequest::Auto => open_screen(
@@ -1156,7 +1176,7 @@ async fn open(
     };
     // An activating open always writes: the stamp is what makes a browser
     // showing another tab switch to this one, pointer moved or not.
-    if opened.tabs.is_some() || resized || activate {
+    if opened.tabs.is_some() || resized || activate || chat.is_some() {
         layout.store(store, &tabs, &active_tab_id, activate).await?;
     }
     let sizes = tabs
@@ -1171,6 +1191,39 @@ async fn open(
         screens: opened.screens,
         sizes,
         activated: activate,
+    })
+}
+
+async fn close(
+    store: &WorkspaceStore,
+    chat: Option<&str>,
+    screen: &str,
+) -> Result<CloseOutput, Error> {
+    let _guard = store.lock().await;
+    let mut layout = load_layout(store).await?;
+    let chat_panel = match chat {
+        Some(chat) => chat_panels::close(&mut layout.value, chat, screen, now_ms()),
+        None => chat_panels::close_everywhere(&mut layout.value, screen, now_ms()),
+    };
+    let (tabs, tab_ids) = close_screen(&layout.tabs, screen);
+    // A page this window shows nowhere may be a chat's in another.
+    let page = !is_chat_screen(screen);
+    if page {
+        chat_panels::note(
+            &mut layout.value,
+            chat,
+            screen,
+            chat_panels::Noted::Closed,
+            new_pane_id,
+        );
+    }
+    if page || chat_panel || !tab_ids.is_empty() {
+        let active_tab_id = layout.active_tab_id.clone();
+        layout.store(store, &tabs, &active_tab_id, false).await?;
+    }
+    Ok(CloseOutput {
+        tab_ids,
+        chat_panel,
     })
 }
 
@@ -1285,7 +1338,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             }
         })
         .description(
-            "List the console workspace the human sees: every tab with its columns, \
+            "List the console workspace the human sees, in the window used last: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
              `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
              `chat_panels` are the calling chat's own, shown beside it only. \
@@ -1308,7 +1361,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         })
         .description(
             "Show a screen in the console workspace next to the conversation (reusing the tab \
-             that already shows it) and switch every open console to that tab. Screens: \
+             that already shows it) and switch the console window used last to that tab; \
+             other windows stay as they are. Screens: \
              `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or \
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
@@ -1334,25 +1388,11 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
                     }
                     None => None,
                 };
-                let _guard = store.lock().await;
-                let mut layout = load_layout(&store).await?;
-                let chat_panel = match &chat {
-                    Some(chat) => chat_panels::close(&mut layout.value, chat, &screen, now_ms()),
-                    None => chat_panels::close_everywhere(&mut layout.value, &screen, now_ms()),
-                };
-                let (tabs, tab_ids) = close_screen(&layout.tabs, &screen);
-                if chat_panel || !tab_ids.is_empty() {
-                    let active_tab_id = layout.active_tab_id.clone();
-                    layout.store(&store, &tabs, &active_tab_id, false).await?;
-                }
-                Ok::<_, Error>(CloseOutput {
-                    tab_ids,
-                    chat_panel,
-                })
+                close(&store, chat.as_deref(), &screen).await
             }
         })
         .description(
-            "Remove a screen from the console workspace wherever it is shown, and your \
+            "Remove a screen from the console window used last, wherever it is shown there, and your \
              conversation's own panel of it; other conversations keep theirs (a call \
              from no conversation closes it in all of them). Pass `screen: chat` with \
              `session_id` to close one pinned conversation panel. Idempotent: an \
@@ -2009,6 +2049,57 @@ mod tests {
 
     async fn doc_columns(store: &WorkspaceStore) -> usize {
         load_layout(store).await.unwrap().tabs[0].column_count()
+    }
+
+    #[tokio::test]
+    async fn a_call_for_a_chat_is_noted_also_when_nothing_changes_here() {
+        let store = WorkspaceStore::new(
+            std::env::temp_dir().join(format!("ade-workspace-noted-{}", uuid::Uuid::new_v4())),
+        );
+        let input = |value: Value| serde_json::from_value::<OpenInput>(value).unwrap();
+        let ide = || input(json!({ "screen": "ext:ide" }));
+        // Its own panel, twice.
+        open(&store, Some("c1"), ide()).await.unwrap();
+        open(&store, Some("c1"), ide()).await.unwrap();
+        // One every chat shares here.
+        open(&store, None, input(json!({ "screen": "ext:browser" })))
+            .await
+            .unwrap();
+        let shared = input(json!({ "screen": "ext:browser" }));
+        open(&store, Some("c2"), shared).await.unwrap();
+        // Shown nowhere here, a page every chat has, and a chat.
+        close(&store, Some("c3"), "ext:ide").await.unwrap();
+        close(&store, None, "traces").await.unwrap();
+        close(&store, None, "chat:c9").await.unwrap();
+
+        let doc = store.load().await.unwrap().unwrap();
+        let noted: Vec<_> = doc["panelEvents"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                (
+                    event["seq"].as_u64().unwrap(),
+                    event["chatId"].as_str().map(str::to_string),
+                    event["screen"].as_str().unwrap().to_string(),
+                    event["side"].is_string(),
+                )
+            })
+            .collect();
+        let row = |seq, chat: Option<&str>, screen: &str, opened| {
+            (seq, chat.map(str::to_string), screen.to_string(), opened)
+        };
+        assert_eq!(
+            noted,
+            vec![
+                row(1, Some("c1"), "ext:ide", true),
+                row(2, Some("c1"), "ext:ide", true),
+                row(3, Some("c2"), "ext:browser", true),
+                row(4, Some("c3"), "ext:ide", false),
+                row(5, None, "traces", false),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(store.dir().await);
     }
 
     #[tokio::test]
