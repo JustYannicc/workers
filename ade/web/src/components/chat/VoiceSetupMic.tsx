@@ -3,8 +3,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { installVoice, useVoiceSetup } from '@/lib/voice-setup'
 
 /**
- * The composer's mic while the voice worker's own is not there: a new
- * stack has no voice worker, so without this there would be no mic at all.
+ * A stand-in for the voice worker's mic where that isn't there.
  * Clicking adds voice through compose and, once its mic loads, starts
  * dictating; the worker's mic then takes this one's place.
  */

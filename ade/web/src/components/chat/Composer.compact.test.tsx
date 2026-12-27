@@ -45,6 +45,10 @@ async function render(compact: boolean, modelPickerOpenRequest?: number) {
   )
 }
 
+const open = () =>
+  act(async () =>
+    document.querySelector<HTMLElement>('.composer-editor')?.focus(),
+  )
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find(
     (el) =>
@@ -57,7 +61,9 @@ describe('the compact composer on a phone', () => {
     await render(true)
     const shell = document.querySelector('[data-composer-compact]')
     expect(shell).not.toBeNull()
-    const row = button('attach files, model and settings')?.parentElement
+    const row = button('attach files, model and settings')?.closest(
+      '.composer-one-line',
+    )
     expect(row?.querySelector('.composer-editor-slot')).not.toBeNull()
     expect(row?.querySelector('[aria-label="send message"]')).not.toBeNull()
     expect(button('chat settings')).toBeUndefined()
@@ -76,6 +82,7 @@ describe('the compact composer on a phone', () => {
 
   it('keeps the regular layout unless asked', async () => {
     await render(false)
+    await open()
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Attach files')).toBeUndefined()
   })
@@ -84,6 +91,7 @@ describe('the compact composer on a phone', () => {
 // Prevents: `/model` doing nothing in a pane too narrow for the picker.
 it('a request for the model picker opens the settings where the picker is hidden', async () => {
   await render(false, 1)
+  await open()
   await render(false, 2)
   // Where the picker is on screen, it opens itself.
   const settings = () =>
@@ -96,3 +104,16 @@ it('a request for the model picker opens the settings where the picker is hidden
   expect(settings()?.textContent).toContain('Model')
   style.remove()
 })
+
+// Prevents: "Change model" doing nothing while the box is one line.
+it.each([true, false])(
+  'and where one line has no picker at all, side chat %s',
+  async (compact) => {
+    await render(compact, 1)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await render(compact, 2)
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Model',
+    )
+  },
+)

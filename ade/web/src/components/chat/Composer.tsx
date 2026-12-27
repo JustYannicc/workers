@@ -81,7 +81,6 @@ import {
 } from '@/lib/composer-place'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
-import { folderLockReason } from '@/lib/folder-row'
 import type { FunctionEntry } from '@/lib/functions'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -100,32 +99,41 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import type { AgentInMenu } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
-import { ChatSettingsSheet } from './ChatSettingsSheet'
-import {
-  ComposerFolderButton,
-  type FolderRequest,
-  focusProjectControl,
-} from './ComposerFolderButton'
+import { ChatSettingsSheet, type ChatSettingsStart } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { CiteDraftContext } from './cites/context'
-import type { ComposerSubmitPayload, HeldDropReason } from './composer/host'
+import type {
+  ComposerSubmitPayload,
+  ComposerWorkersHost,
+  HeldDropReason,
+} from './composer/host'
+import { MicOrSend } from './composer/MicOrSend'
 import {
   suggestionPlaceholder,
   UseSuggestion,
 } from './composer/next-prompt/NextPromptHint'
 import { useNextPromptKeys } from './composer/next-prompt/use-next-prompt-keys'
 import {
+  openQuietControl,
+  QuietControlsContext,
+  useQuietControls,
+} from './composer/quiet-controls'
+import {
   SendLockLatch,
   SendLockStrike,
 } from './composer/send-lock/SendLockLatch'
 import { useSendLock } from './composer/send-lock/use-send-lock'
 import { usePasteAsText } from './composer/use-paste-as-text'
+import { usePhoneFold } from './composer/use-phone-fold'
+import { useRowFocus } from './composer/use-row-focus'
+import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -269,6 +277,8 @@ interface ComposerProps {
   catalogLoading?: boolean
   /** Increment to open the visible model picker from an external CTA. */
   modelPickerOpenRequest?: number
+  /** Goes up to open what is behind "+": the palette's "Chat options". */
+  settingsRequest?: number
   /** What the picker then searches for (`/model opus`). */
   modelPickerOpenQuery?: string
   /** The model can't be changed now: a switch or the first read is under way. */
@@ -470,7 +480,10 @@ interface ComposerProps {
    * `host.chat.registerComposerAction` slot), already built by the host.
    */
   composerActions?: ReactNode
-  agentPicker?: ReactNode
+  /** Starts dictation at the caret; see `ComposerWorkersHost.dictate`. */
+  onDictate?: ComposerWorkersHost['dictate']
+  /** Drawn by the box, so that its "+" can list the agent too. */
+  agentPicker?: (inMenu?: AgentInMenu) => ReactNode
   /** Every harness, for the model picker (`ComposerModelsHost`). */
   harnessChoice?: HarnessChoice
   /** An agent profile sets model, effort and speed: the picker says so. */
@@ -508,13 +521,9 @@ interface ComposerProps {
   projectColor?: ProjectColor
   /**
    * Off once the chat has started (`shouldShowFolderRow`): the folder and
-   * its controls are in the Context pane then, or behind one button here.
+   * its branch are in the Context pane then.
    */
   folderRow?: boolean
-  /** The folder is in sight nowhere else: a button for it here. */
-  folderButton?: boolean
-  /** The chat has a Context pane with the folder, open or not. */
-  folderInPane?: boolean
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
@@ -626,6 +635,7 @@ export function Composer({
   modelOptions,
   catalogLoading,
   modelPickerOpenRequest,
+  settingsRequest,
   modelPickerOpenQuery,
   modelLocked,
   lockedModel,
@@ -689,6 +699,7 @@ export function Composer({
   onAttachmentsChange,
   syncedAttachments,
   composerActions,
+  onDictate,
   agentPicker,
   harnessChoice,
   modelLockedReason,
@@ -701,8 +712,6 @@ export function Composer({
   projectControls,
   projectColor,
   folderRow = true,
-  folderButton = false,
-  folderInPane = false,
   folderRequest,
   functionEntries,
   searchFiles,
@@ -728,14 +737,19 @@ export function Composer({
     setAttachmentsState(next)
   }, [])
   const [clearToken, setClearToken] = useState(0)
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
-  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
-    'settings',
-  )
-  const openMobileSettings = (page: 'settings' | 'permissions') => {
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] =
+    useState<ChatSettingsStart>('settings')
+  const openSettings = useCallback((page: ChatSettingsStart) => {
     setSettingsPage(page)
-    setMobileSettingsOpen(true)
-  }
+    setSettingsOpen(true)
+  }, [])
+  const handledSettingsRequest = useRef(settingsRequest)
+  useEffect(() => {
+    if (handledSettingsRequest.current === settingsRequest) return
+    handledSettingsRequest.current = settingsRequest
+    openSettings('settings')
+  }, [settingsRequest, openSettings])
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(
@@ -970,8 +984,9 @@ export function Composer({
     [setAttachments, onAttachmentsChange, setPending],
   )
 
-  // The narrowest panes keep the model picker in the settings sheet only: a
-  // request to open it opens that.
+  // The narrowest panes and a phone's one line have the model in the settings
+  // sheet only: a request to open it opens that.
+  const oneLineRef = useRef(false)
   const pickerRequestRef = useRef(modelPickerOpenRequest)
   useEffect(() => {
     if (pickerRequestRef.current === modelPickerOpenRequest) return
@@ -979,14 +994,14 @@ export function Composer({
     const pickers = [
       ...(shell.current?.querySelectorAll('.composer-mobile-model') ?? []),
     ]
-    const hidden = pickers.some(
-      (picker) => getComputedStyle(picker).display === 'none',
-    )
+    const hidden =
+      oneLineRef.current ||
+      pickers.some((picker) => getComputedStyle(picker).display === 'none')
     const toolbar = shell.current?.querySelector('.composer-mobile-toolbar')
     if (hidden && toolbar && getComputedStyle(toolbar).display !== 'none') {
-      setMobileSettingsOpen(true)
+      openSettings('settings')
     }
-  }, [modelPickerOpenRequest])
+  }, [modelPickerOpenRequest, openSettings])
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
@@ -1796,7 +1811,33 @@ export function Composer({
       />
     </ComposerAttachmentsContext.Provider>
   )
-  const compactRow = compact && mobileLayout
+  // Anything but iii asking first is said in words, and on the folded line.
+  const permissionsStandOut =
+    Boolean(permissionNote) ||
+    (showPermissionMode &&
+      !permissionModeLoading &&
+      permissionMode !== 'manual')
+  const hasContent = hasText || attachments.length > 0
+  // A side chat's one row on a phone keeps the place for Send; "+" dictates.
+  const oneRow = mobileLayout && compact === true
+  const sends = hasContent || lock?.on === true || answering || oneRow
+  const { folded } = usePhoneFold(shell, {
+    enabled: mobileLayout && !compact && !showSuggestions && !answering,
+    held: hasContent || lock?.on === true || attachNotice !== null,
+  })
+  const oneLine = oneRow || folded
+  useRowFocus(shell)
+  useLayoutEffect(() => {
+    oneLineRef.current = oneLine
+  }, [oneLine])
+  const quiet = useQuietControls(sessionId ?? '')
+  const [agentName, setAgentName] = useState<string | null>(null)
+  const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
+  const agentNode = agentPicker?.({
+    page: agentPage,
+    onName: setAgentName,
+    onDone: () => setSettingsOpen(false),
+  })
   // In both phone layouts: a message can be sent from either.
   const permissionButton =
     permissionNote || showPermissionMode ? (
@@ -1804,9 +1845,7 @@ export function Composer({
         note={permissionNote}
         mode={permissionModeLoading ? null : permissionMode}
         // A note is explained in the sheet; a mode is picked on its page.
-        onOpen={() =>
-          openMobileSettings(permissionNote ? 'settings' : 'permissions')
-        }
+        onOpen={() => openSettings(permissionNote ? 'settings' : 'permissions')}
       />
     ) : null
   const attachInputRef = useRef<HTMLInputElement>(null)
@@ -1829,19 +1868,157 @@ export function Composer({
   }
   const trayRef = useRef<HTMLDivElement>(null)
   const handledFolderRequest = useRef(folderRequest)
-  // The row's picker and the button take the request themselves.
+  // The row's picker takes a request for the folder itself.
   useEffect(() => {
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest
-    if (!showTray) {
-      if (!mobileLayout) return
-      setSettingsPage('settings')
-      setMobileSettingsOpen(true)
-    } else if (folderRequest.part === 'branch') {
+    if (showTray && folderRequest.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [folderRequest, showTray, mobileLayout])
+  }, [folderRequest, showTray])
+
+  // A desktop's "+" lists at least the files and the commands.
+  const listsMore =
+    !inputDisabled ||
+    Boolean(showMemoryBank && onMemoryBankChange) ||
+    quiet.list.length > 0 ||
+    agentName !== null
+  // Gone while it was open, or asked for while it was gone, the menu doesn't
+  // come back open.
+  useEffect(() => {
+    if (settingsOpen && !mobileLayout && !listsMore) setSettingsOpen(false)
+  }, [settingsOpen, mobileLayout, listsMore])
+  const settings = (
+    <ChatSettingsSheet
+      presentation={mobileLayout ? 'sheet' : 'menu'}
+      open={settingsOpen}
+      openAt={settingsPage}
+      // Its own button opens the list, wherever the palette led to before.
+      onOpenChange={(open) =>
+        open ? openSettings('settings') : setSettingsOpen(false)
+      }
+      model={model}
+      modelOptions={modelOptions}
+      harness={harness}
+      harnessChoice={harnessChoice}
+      modelLockedReason={modelLockedReason ?? modelPaused}
+      modelSwitching={modelSwitching}
+      modelProviders={modelProviders}
+      showReasoningEffort={harnessControls.effort}
+      catalogLoading={catalogLoading}
+      permissionMode={permissionMode}
+      permissionModeLocked={permissionModeLocked}
+      onReadPermissionMode={onReadPermissionMode}
+      permissionModeLoading={permissionModeLoading}
+      // A desktop has a button for these in the row, always.
+      showPermissionMode={mobileLayout && showPermissionMode}
+      permissionNote={mobileLayout ? permissionNote : null}
+      thinkingLevel={thinkingLevel}
+      speed={speed}
+      onSpeedChange={onSpeedChange}
+      modelOptionChoices={modelOptionChoices}
+      onModelOptionsChange={onModelOptionsChange}
+      modelOptionsError={modelOptionsError}
+      showMemoryBank={showMemoryBank}
+      memoryBank={memoryBank}
+      disabled={optionsDisabled}
+      offReason={
+        // The agent alone is never off.
+        !(mobileLayout || showMemoryBank)
+          ? undefined
+          : isStreaming
+            ? "What's off can't be changed while the agent works."
+            : blocked
+              ? "What's off can't be changed until the harness runs."
+              : undefined
+      }
+      showModel={
+        mobileLayout && (harnessControls.model || Boolean(harnessChoice))
+      }
+      modelDisabled={
+        modelLocked ||
+        lockedModel !== undefined ||
+        (!harnessControls.model && !harnessChoice)
+      }
+      onModelChange={onModelChange}
+      onMemoryBankChange={onMemoryBankChange}
+      onThinkingLevelChange={onThinkingLevelChange}
+      onPermissionModeChange={onPermissionModeChange}
+      attachDisabled={inputDisabled}
+      // On a desktop these stay in the toolbar: they hold state, so once.
+      controls={mobileLayout ? composerControls : undefined}
+      // Where Send has the microphone's place, or there is none.
+      onDictate={
+        onDictate && (sends || onDictate.installs) && !inputDisabled
+          ? () => {
+              const field = lexicalEditorRef.current
+              if (field) field.focus(() => onDictate.run())
+            }
+          : undefined
+      }
+      dictateInstalls={onDictate?.installs}
+      onCommands={
+        inputDisabled || answering
+          ? undefined
+          : () => {
+              const field = lexicalEditorRef.current
+              // Focus first: the menu follows the caret.
+              field?.focus(() =>
+                field.update(() => {
+                  const selected = $getSelection()
+                  // Behind what is selected, a chip too, not in its place.
+                  const chip = $isNodeSelection(selected)
+                    ? selected.getNodes().at(-1)
+                    : undefined
+                  const after = (chip?.getIndexWithinParent() ?? 0) + 1
+                  const selection = chip
+                    ? chip.getParent()?.select(after, after)
+                    : selected
+                  if (!$isRangeSelection(selection)) return
+                  const { key, offset, type } = selection.isBackward()
+                    ? selection.anchor
+                    : selection.focus
+                  selection.anchor.set(key, offset, type)
+                  selection.focus.set(key, offset, type)
+                  const node = selection.anchor.getNode()
+                  const before = $isElementNode(node)
+                    ? node.getChildAtIndex(offset - 1)
+                    : node
+                  const text = before?.getTextContent() ?? ''
+                  const joins = $isElementNode(node)
+                    ? before !== null && !/\s$/.test(text)
+                    : /\S$/.test(text.slice(0, offset))
+                  selection.insertText(joins ? ' /' : '/')
+                }),
+              )
+            }
+      }
+      quietControls={quiet.list}
+      onQuietControl={(id) => {
+        quiet.keep(id)
+        // After the menu has given the focus back.
+        requestAnimationFrame(() => openQuietControl(shell.current, id))
+      }}
+      agent={
+        agentPicker && agentName !== null
+          ? { name: agentName, pageRef: setAgentPage }
+          : undefined
+      }
+      agentOptions={mobileLayout ? agentOptions : null}
+      running={!!isStreaming}
+      agentOptionsDisabled={blocked}
+      onAttachFiles={
+        harnessControls.attachments
+          ? () => {
+              // Inside the tap, so the browser lets the picker open.
+              attachInputRef.current?.click()
+              setSettingsOpen(false)
+            }
+          : undefined
+      }
+    />
+  )
 
   return (
     <div
@@ -1851,7 +2028,8 @@ export function Composer({
       onFocusCapture={() => markComposerUsed(composerId)}
       data-composer-id={composerId}
       data-composer-streaming={isStreaming ? 'true' : undefined}
-      data-composer-compact={compactRow ? 'true' : undefined}
+      data-composer-compact={oneLine ? 'true' : undefined}
+      data-composer-folded={folded || undefined}
       data-composer-answering={answering || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
@@ -1946,81 +2124,63 @@ export function Composer({
           {/* The attachments are chips in the draft itself (see
               `lexical/AttachmentNode`): there is no strip above it. */}
 
-          {compactRow ? (
-            <div className="flex items-end gap-1 p-1">
+          {/* One line on a phone while nobody writes, else the text with its
+              row below. The same elements in the same places: a field or a
+              microphone that is built anew loses its text or its recording. */}
+          <div className={oneLine ? 'composer-one-line' : undefined}>
+            <div
+              className={cn('composer-editor-slot', !oneLine && 'px-1 pt-1')}
+            >
+              {editor}
+            </div>
+            {/* Tapping a toolbar button must not take the caret: that drops the
+                keyboard, and the tap would land on a surface that just moved.
+                On the mouse event a browser makes of a tap: cancelled there, the
+                focus stays and the click still comes. */}
+            {/* Never wrapping: "+", the model by its name, the permissions, and
+                at the end, where the thumb lands, the microphone or Send. */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its buttons are the controls */}
+            <div
+              className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-1 px-2 pb-2 sm:hidden"
+              onMouseDown={(event) => {
+                // Not for what a popup of these buttons sends up here: its
+                // search could never be tapped.
+                if (event.currentTarget.contains(event.target as Node))
+                  event.preventDefault()
+              }}
+            >
+              {/* The desktop's outlined +, as big as send beside it. */}
               <Button
-                variant="quiet"
-                size="icon-touch"
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => openMobileSettings('settings')}
+                variant="secondary"
+                size={oneLine ? 'icon-touch' : 'icon-lg'}
+                onClick={() => openSettings('settings')}
                 aria-label="attach files, model and settings"
                 className="relative"
               >
-                <Plus className="size-5 shrink-0" aria-hidden />
+                <Plus className="size-4 shrink-0" aria-hidden />
               </Button>
-              {permissionButton}
-              <div className="composer-editor-slot min-w-0 flex-1">
-                {editor}
-              </div>
-              {/* Room for the send lock's shackle: the card cuts off what
-                  stands out of it. */}
-              <div
-                className="pt-1.5"
-                onPointerDown={(event) => event.preventDefault()}
-              >
-                {renderActionButton()}
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="composer-editor-slot px-1 pt-1">{editor}</div>
-
-              {/* Tapping a toolbar button must not take the caret: on a phone the
- blur folds the card to one line and drops the keyboard, so the
- tap would land on a surface that just moved. The pickers open on
- click, which a cancelled pointerdown leaves alone. */}
-              {/* One row at every phone width, never wrapping. Leading: what
- the message goes out with — the + menu (attach, model,
- permissions, memory, folder), the agent and the model, which
- truncates first. Trailing: mic and send together, where the
- thumb lands. */}
-              <div
-                className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
-                onPointerDown={(event) => {
-                  // Not for what a popup of these buttons sends up here: its
-                  // search could never be tapped.
-                  if (event.currentTarget.contains(event.target as Node))
-                    event.preventDefault()
-                }}
-              >
-                {/* The desktop's outlined +, as big as send beside it. */}
-                <Button
-                  variant="secondary"
-                  size="icon"
-                  onClick={() => openMobileSettings('settings')}
-                  aria-label="attach files, model and settings"
-                  className="relative"
-                >
-                  <Plus className="size-4 shrink-0" aria-hidden />
-                </Button>
-                {permissionButton}
+              <span className={oneLine ? 'hidden' : 'contents'}>
                 <ComposerActionsSlot layout="narrow">
-                  {agentPicker}
+                  {agentNode}
                 </ComposerActionsSlot>
-                {renderModelPicker('narrow')}
-                <span aria-hidden className="min-w-2 flex-1" />
-                {composerActions ? (
-                  <div className="flex shrink-0 items-center">
-                    <ComposerActionsSlot layout="narrow">
-                      {composerActions}
-                    </ComposerActionsSlot>
-                  </div>
-                ) : null}
+              </span>
+              {oneLine ? null : renderModelPicker('narrow')}
+              {folded && !permissionsStandOut ? null : permissionButton}
+              {oneLine ? null : <span aria-hidden className="min-w-0 flex-1" />}
+              <MicOrSend
+                sends={sends}
+                stops={!!isStreaming}
+                actions={
+                  <ComposerActionsSlot layout="narrow">
+                    {composerActions}
+                  </ComposerActionsSlot>
+                }
+              >
                 {renderActionButton()}
-              </div>
-            </>
-          )}
-          {mobileLayout ? (
+              </MicOrSend>
+            </div>
+          </div>
+          {harnessControls.attachments ? (
             <input
               ref={attachInputRef}
               type="file"
@@ -2036,43 +2196,31 @@ export function Composer({
             />
           ) : null}
 
-          {/* Desktop toolbar: on the left what the message goes out with —
- attach, then a worker's controls (the judge), the agent, memory and
- permissions, each folding to its icon as the row narrows
- (`.composer-fold`); on the right what answers — the harness and its
- model — then a worker's actions (the mic) and send. */}
+          {/* Desktop toolbar: on the left "+" and what this chat has changed,
+              by name, each folding to its icon as the row narrows
+              (`.composer-fold`); on the right what answers, what it may do, and
+              the microphone or Send. */}
           <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
             {/* No `min-w-0`: this group keeps the width of its controls, so
                 a narrow row squeezes the model's name and never draws the
                 right-hand group over them. */}
             <div className="flex flex-1 items-center gap-1">
-              {harnessControls.attachments ? (
+              {mobileLayout ? null : listsMore ? (
+                settings
+              ) : harnessControls.attachments ? (
                 <AttachmentButton
                   onAttach={handleAttach}
                   disabled={inputDisabled}
                 />
               ) : null}
-              {workingDirShown && !mobileLayout ? (
-                <ComposerFolderButton
-                  shown={folderButton && !showTray}
-                  inPane={folderInPane}
-                  picker={folderPicker}
-                  color={projectColor}
-                  controls={projectControls}
-                  lockReason={folderLockReason({
-                    working: !!isStreaming,
-                    blocked: !!blocked,
-                    loading: workingDirPending,
-                  })}
-                  request={folderRequest}
-                />
-              ) : null}
-              {composerControls ? (
+              {composerControls && !mobileLayout ? (
                 <span
                   className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
                   data-fold="controls"
                 >
-                  {composerControls}
+                  <QuietControlsContext.Provider value={quiet}>
+                    {composerControls}
+                  </QuietControlsContext.Provider>
                 </span>
               ) : null}
               {agentPicker ? (
@@ -2081,18 +2229,30 @@ export function Composer({
                   data-fold="agent"
                 >
                   <ComposerActionsSlot layout="wide">
-                    {agentPicker}
+                    {agentNode}
                   </ComposerActionsSlot>
                 </span>
               ) : null}
-              {showMemoryBank && onMemoryBankChange ? (
+              {showMemoryBank && onMemoryBankChange && memoryBank ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="memory"
                 >
                   <BankPicker
-                    value={memoryBank ?? null}
-                    onChange={onMemoryBankChange}
+                    value={memoryBank}
+                    onChange={(bank) => {
+                      onMemoryBankChange(bank)
+                      // This button goes with its bank: on to "+", which lists
+                      // the memory too.
+                      if (bank === null)
+                        requestAnimationFrame(() =>
+                          shell.current
+                            ?.querySelector<HTMLElement>(
+                              '[data-chat-options-trigger]',
+                            )
+                            ?.focus(),
+                        )
+                    }}
                     disabled={optionsDisabled}
                   />
                 </span>
@@ -2111,6 +2271,9 @@ export function Composer({
                   />
                 </span>
               ) : null}
+            </div>
+            <div className="flex min-w-0 items-center justify-end gap-1">
+              {renderModelPicker('wide')}
               {permissionNote ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
@@ -2122,6 +2285,7 @@ export function Composer({
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="permissions"
+                  data-quiet={permissionsStandOut ? undefined : ''}
                 >
                   <PermissionModePicker
                     value={permissionMode}
@@ -2133,17 +2297,21 @@ export function Composer({
                   />
                 </span>
               ) : null}
-            </div>
-            <div className="flex min-w-0 items-center justify-end gap-1">
-              {renderModelPicker('wide')}
-              <ComposerActionsSlot layout="wide">
-                {composerActions}
-              </ComposerActionsSlot>
-              {/* ONE action button. Mid-stream the slot shows Stop, but the moment
- the composer holds queueable content (text or attachments) it
- flips to send — the editor advertises "queue a message…", and the
- click must queue it, not kill the turn. */}
-              {renderActionButton()}
+              {/* Mid-stream the end shows Stop, but the moment the composer
+                  holds queueable content (text or attachments) it flips to
+                  send: the editor advertises "queue a message…", and the click
+                  must queue it, not kill the turn. */}
+              <MicOrSend
+                sends={sends}
+                stops={!!isStreaming}
+                actions={
+                  <ComposerActionsSlot layout="wide">
+                    {composerActions}
+                  </ComposerActionsSlot>
+                }
+              >
+                {renderActionButton()}
+              </MicOrSend>
             </div>
           </div>
         </div>
@@ -2158,66 +2326,7 @@ export function Composer({
         />
       ) : null}
 
-      <ChatSettingsSheet
-        open={mobileSettingsOpen}
-        openAt={settingsPage}
-        onOpenChange={setMobileSettingsOpen}
-        model={model}
-        modelOptions={modelOptions}
-        harness={harness}
-        harnessChoice={harnessChoice}
-        modelLockedReason={modelLockedReason ?? modelPaused}
-        modelSwitching={modelSwitching}
-        modelProviders={modelProviders}
-        showReasoningEffort={harnessControls.effort}
-        catalogLoading={catalogLoading}
-        permissionMode={permissionMode}
-        permissionModeLocked={permissionModeLocked}
-        onReadPermissionMode={onReadPermissionMode}
-        permissionModeLoading={permissionModeLoading}
-        showPermissionMode={showPermissionMode}
-        permissionNote={permissionNote}
-        thinkingLevel={thinkingLevel}
-        speed={speed}
-        onSpeedChange={onSpeedChange}
-        modelOptionChoices={modelOptionChoices}
-        onModelOptionsChange={onModelOptionsChange}
-        modelOptionsError={modelOptionsError}
-        showWorkingDir={showWorkingDir}
-        workingDir={workingDir}
-        showMemoryBank={showMemoryBank}
-        memoryBank={memoryBank}
-        workingDirLocked={workingDirLocked}
-        workingDirError={workingDirError}
-        defaultWorkingDir={defaultWorkingDir}
-        worktreePicker={worktreePicker}
-        disabled={optionsDisabled}
-        modelDisabled={
-          modelLocked ||
-          lockedModel !== undefined ||
-          (!harnessControls.model && !harnessChoice)
-        }
-        onModelChange={onModelChange}
-        onMemoryBankChange={onMemoryBankChange}
-        onWorkingDirChange={onWorkingDirChange}
-        onThinkingLevelChange={onThinkingLevelChange}
-        onPermissionModeChange={onPermissionModeChange}
-        attachDisabled={inputDisabled}
-        controls={composerControls}
-        projectControls={projectControls}
-        agentOptions={agentOptions}
-        running={!!isStreaming}
-        agentOptionsDisabled={blocked}
-        onAttachFiles={
-          mobileLayout && harnessControls.attachments
-            ? () => {
-                // Inside the tap, so the browser lets the picker open.
-                attachInputRef.current?.click()
-                setMobileSettingsOpen(false)
-              }
-            : undefined
-        }
-      />
+      {mobileLayout ? settings : null}
     </div>
   )
 }

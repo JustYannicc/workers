@@ -97,7 +97,7 @@ export interface AgentProfilePickerProps {
   details?: ReactNode
   /**
    * The options list this choice too, so its own button is there only while
-   * there is something to choose or the agent isn't the default one.
+   * the agent isn't the default one.
    */
   inMenu?: AgentInMenu
 }
@@ -537,9 +537,7 @@ export function AgentProfilePicker({
   const isDefault = activeId
     ? activeId === DEFAULT_AGENT_ID
     : systemPrompt.choice === 'default'
-  // Until the list is read there is nothing either: no button that comes and goes.
-  const nothingToChoose = selectionLocked || agents.length < 2
-  const buttonShown = !inMenu || open || !isDefault || !nothingToChoose
+  const buttonShown = !inMenu || open || !isDefault
   const menuPage = inMenu?.page ?? null
   const onName = inMenu?.onName
   const menuName = isDefault ? (selected?.name ?? 'Default') : name
