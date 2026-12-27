@@ -177,7 +177,8 @@
   --chat-waiting-swap-distance: var(--distance-micro, 4px);
   --chat-waiting-swap-blur: var(--blur-small, 2px);
 
-  min-height: 0;
+  /* As high as a line about a call. */
+  min-height: 28px;
 }
 
 .chat-model-waiting[data-active="false"] {

@@ -128,8 +128,12 @@ export function isProseRow(flat: FlatTimelineRow | undefined): boolean {
   )
 }
 
-/** What the agent did on the way: its calls, and what it thought. */
-export function isWorkRow(flat: FlatTimelineRow | undefined): boolean {
+/** What the agent did on the way: its calls, what it thought, and the line that
+ *  says it is at it. */
+export function isWorkRow(
+  flat: FlatTimelineRow | 'waiting' | undefined,
+): boolean {
+  if (flat === 'waiting') return true
   return (
     flat?.kind === 'activity-group' ||
     (flat?.kind === 'message' && flat.message.role === 'thought')
@@ -142,10 +146,12 @@ export function isWorkRow(flat: FlatTimelineRow | undefined): boolean {
  */
 export function spaceAbove(
   above: FlatTimelineRow | undefined,
-  below: FlatTimelineRow | undefined,
+  below: FlatTimelineRow | 'waiting' | undefined,
 ): number | undefined {
+  // Lines of one height, like the calls in a list.
+  if (isWorkRow(above) && isWorkRow(below)) return 0
   if (isProseRow(above) && isWorkRow(below)) return 0.625
-  if (isWorkRow(above) && isProseRow(below)) return 0.625
+  if (below !== 'waiting' && isWorkRow(above) && isProseRow(below)) return 0.625
   return undefined
 }
 

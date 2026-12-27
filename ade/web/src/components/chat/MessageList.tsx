@@ -1863,6 +1863,7 @@ export function MessageList({
     transitionTailState,
   ])
 
+  const waitingSpace = spaceAbove(flatRows.at(-1), 'waiting')
   if (
     messages.length === 0 &&
     header === undefined &&
@@ -2186,6 +2187,15 @@ export function MessageList({
             <div
               className="chat-waiting-slot"
               data-active={Boolean(isThinking)}
+              data-space-above={waitingSpace}
+              style={
+                {
+                  '--space-above':
+                    waitingSpace === undefined
+                      ? undefined
+                      : `${waitingSpace}rem`,
+                } as CSSProperties
+              }
               aria-hidden={!isThinking}
               inert={!isThinking ? true : undefined}
             >

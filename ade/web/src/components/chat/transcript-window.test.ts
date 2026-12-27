@@ -91,6 +91,9 @@ describe('spaceAbove', () => {
     ])
     expect(spaceAbove(batch, reply)).toBe(0.625)
     expect(spaceAbove(reply, batch)).toBe(0.625)
+    expect(spaceAbove(batch, batch)).toBe(0)
+    expect(spaceAbove(batch, 'waiting')).toBe(0)
+    expect(spaceAbove(ask, 'waiting')).toBeUndefined()
     // A question keeps the stack's own space, and the first row has none.
     expect(spaceAbove(ask, batch)).toBeUndefined()
     expect(spaceAbove(reply, ask)).toBeUndefined()
