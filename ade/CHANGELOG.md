@@ -169,6 +169,8 @@
 
 ### Added
 
+- **The folder picker works with the arrow keys.** They walk from the search field through the
+  folders and back, and Enter takes the first match.
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
   keeps the place while the person types on, sends or opens another chat, and puts the text there in
   one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
