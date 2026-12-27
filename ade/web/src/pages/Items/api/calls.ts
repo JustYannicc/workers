@@ -1,4 +1,5 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { isFunctionNotFound } from '@/lib/errors'
 import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 import { getIiiClient } from '@/lib/iii-client'
 import type { ItemAction, Problem, ProblemCode } from '../types'
@@ -80,6 +81,11 @@ export function problemOf(error: unknown): Problem {
         .replace(new RegExp(`^(?:${named[1]}: )+`), '')
     : message
   const own = codeOf(error)
+  if (isFunctionNotFound(error))
+    return {
+      code: 'unavailable',
+      message: 'Its worker isn’t running at the moment.',
+    }
   const code =
     CODES.find((name) => name === own) ??
     (named?.[1] as ProblemCode | undefined) ??

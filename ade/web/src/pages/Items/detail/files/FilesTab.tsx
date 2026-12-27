@@ -15,8 +15,10 @@ import type {
   FileAnswer,
   FilesAnswer,
   ItemAnswer,
+  Problem,
 } from '../../types'
 import { findAction } from '../allowed-actions'
+import { useItemActions } from '../item-actions'
 import { wayToComment } from './actions'
 import { CodeToolbar } from './CodeToolbar'
 import { CodeUnavailable } from './CodeUnavailable'
@@ -61,6 +63,7 @@ export function FilesTab({
   visible: boolean
 }) {
   const { item } = answer
+  const { moved } = useItemActions()
   const head = item.branch?.head_sha
   const drafts = draftsKey(worker, item.id)
   const [prefs] = useDiffPrefs()
@@ -262,14 +265,21 @@ export function FilesTab({
             ...(said.late
               ? [`Read a while ago: ${said.late.problem.message}`]
               : []),
-            ...(isOldCode ? [`This may be old: ${problem.message}`] : []),
-            ...(said.failed
+            ...(isOldCode && !isMoved(problem)
+              ? [`This may be old: ${problem.message}`]
+              : []),
+            ...(said.failed && !isMoved(said.failed)
               ? [`The conversations may be old: ${said.failed.message}`]
+              : []),
+            // Above the tabs it says so, with the way to load them.
+            ...((isMoved(problem) || isMoved(said.failed)) && !moved
+              ? ['New commits were pushed. Look again to load them.']
               : []),
             ...(notice ? [notice] : []),
           ]}
           onRetry={
-            isOldCode || said.failed
+            (isOldCode && !isMoved(problem)) ||
+            (said.failed && !isMoved(said.failed))
               ? () => {
                   if (isOldCode) void query.refetch()
                   if (said.failed) said.readAgain()
@@ -313,6 +323,10 @@ function sizeOf(files: readonly ChangedFile[]) {
   }
   return sum
 }
+
+/** Reading the same commit again can't help. */
+const isMoved = (problem: Problem | null | undefined) =>
+  problem?.code === 'head_moved' || problem?.code === 'base_moved'
 
 function Troubles({
   texts,

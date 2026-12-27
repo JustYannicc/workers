@@ -24,20 +24,38 @@ import { idsOf } from './read-list'
 
 const ROOT = 'items'
 const NO_WORKERS: string[] = []
+/** Those that had lists, and have none at the moment. */
+const away = new Set<string>()
 
-/** The workers that have lists. Looks again when one comes or goes. */
+const WORKERS = [ROOT, 'workers']
+
+/**
+ * The workers that have lists. One that goes away stays among them, since it
+ * mostly only restarts: its rows stay, its calls say that it is away, and all
+ * is read again once it is back.
+ */
 export function useItemWorkers() {
   const queries = useQueryClient()
   const query = useQuery({
-    queryKey: [ROOT, 'workers'],
-    queryFn: findItemWorkers,
+    queryKey: WORKERS,
+    queryFn: async () => {
+      const there = await findItemWorkers()
+      const known = queries.getQueryData<string[]>(WORKERS) ?? NO_WORKERS
+      const back = there.filter((worker) => away.delete(worker))
+      for (const worker of known) if (!there.includes(worker)) away.add(worker)
+      if (back.length > 0)
+        void queries.invalidateQueries({
+          queryKey: [ROOT],
+          predicate: ({ queryKey }) => queryKey[1] !== WORKERS[1],
+        })
+      return [...new Set([...known, ...there])].sort()
+    },
     staleTime: 60_000,
   })
   useWorkersChanged({
     enabled: true,
     fnId: 'iii::console::items::workers',
-    onChange: () =>
-      void queries.invalidateQueries({ queryKey: [ROOT, 'workers'] }),
+    onChange: () => void queries.invalidateQueries({ queryKey: WORKERS }),
   })
   return { ...query, workers: query.data ?? NO_WORKERS }
 }
