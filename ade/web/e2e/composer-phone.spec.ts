@@ -126,11 +126,11 @@ for (const [box, search] of [
         [(bow?.x ?? 0) + (bow?.width ?? 0) / 2, (bow?.y ?? 0) + 1] as const,
       )
       expect(top).toBe('Lock sending')
-      // And it takes no tap from what stands above the box.
+      // Above its drawing, which is 4px higher than it, it takes no tap.
       const above = await page.evaluate(
         ([x, y]) =>
           document.elementFromPoint(x, y)?.closest('button')?.ariaLabel ?? null,
-        [(bow?.x ?? 0) + (bow?.width ?? 0) / 2, (bow?.y ?? 0) - 3] as const,
+        [(bow?.x ?? 0) + (bow?.width ?? 0) / 2, (bow?.y ?? 0) - 6] as const,
       )
       expect(above).toBeNull()
       await field(page).tap()
