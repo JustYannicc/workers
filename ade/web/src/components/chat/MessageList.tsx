@@ -61,6 +61,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { loadFoldTurns } from '@/lib/fold-turns'
 import {
   assistantCopyText,
   functionCallsByAssistant,
@@ -802,10 +803,12 @@ export function MessageList({
   )
   const idle = turnVisualPhase === 'idle'
   const [turnFolds] = useState(createTurnFolds)
+  const [switchedOn] = useState(loadFoldTurns)
+  const foldsTurns = foldTurns && switchedOn
   const folds = useMemo(
     () =>
-      foldTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : NO_FOLDS,
-    [foldTurns, turnFolds, unfoldedRows, idle, keepsInSight],
+      foldsTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : NO_FOLDS,
+    [foldsTurns, turnFolds, unfoldedRows, idle, keepsInSight],
   )
   // Rows somebody clicked in, by key. Answering an approval is not reading.
   const usedRowsRef = useRef(new Set<string>())
@@ -1428,7 +1431,9 @@ export function MessageList({
   const onLoadOlderRef = useRef(onLoadOlder)
   onLoadOlderRef.current = onLoadOlder
   const looksForQuestion = useQuestionAbove({
-    missing: hasOlderHistory && flatRows[0]?.kind === 'fold',
+    line:
+      hasOlderHistory && flatRows[0]?.kind === 'fold' ? flatRows[0].key : null,
+    opened: transcriptHydrated && flatRows.length > 0,
     ready:
       transcriptHydrated &&
       !loadingOlder &&

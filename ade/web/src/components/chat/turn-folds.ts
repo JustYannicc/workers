@@ -9,7 +9,7 @@ import type {
   FunctionCallMessage,
   Message,
 } from '@/types/chat'
-import { earlierAnswer } from './earlier-answer'
+import { earlierAnswer, isProgressNote } from './earlier-answer'
 import { type FlatTimelineRow, rowEntryIds } from './transcript-window'
 
 /**
@@ -172,11 +172,30 @@ const goesOn = (message: Message) =>
 function holdsMore({ content, pictures }: AssistantMessage): boolean {
   if (pictures?.length || IMAGE_RE.test(content)) return true
   if (QUESTION_RE.test(content.trim())) return true
+  // "I'm updating a.ts" names the file it is at, and so does a link to a line.
+  if (isProgressNote(content.trim())) return false
   for (const [, href] of content.matchAll(LINK_RE)) {
-    if (parseMarkdownFileLink(href) || STORAGE_RE.test(href)) return true
+    if (STORAGE_RE.test(href)) return true
+    const file = parseMarkdownFileLink(href)
+    if (file && !file.range) return true
   }
   return false
 }
+
+/** What was said since the last call, where the agent had come to an end. */
+function endedOn(messages: readonly Message[]): Message[] {
+  const said: Message[] = []
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (goesOn(message)) break
+    if (isWords(message) && message.stopReason === 'end') said.push(message)
+  }
+  return said
+}
+
+const isEvent = (message: Message) =>
+  (message.role === 'system' && message.kind === 'observer-fired') ||
+  (message.role === 'user' && message.notification === true)
 
 interface TurnFacts {
   messages: Message[]
@@ -229,16 +248,18 @@ function readTurn(turn: Turn): TurnFacts {
       next = undefined
     } else if (message.role === 'function-call') next = message
   }
+  // An event or a message that waits when the agent is done keeps the turn
+  // going: what it had said by then was an answer all the same.
+  messages.forEach((message, index) => {
+    if (!isEvent(message)) return
+    for (const reply of endedOn(messages.slice(0, index))) kept.add(reply)
+  })
   for (const part of turn.slice(0, -1)) {
+    const above = part.rows.flatMap(messagesOf)
+    for (const reply of endedOn(above)) kept.add(reply)
     // Somebody read it, and wrote the message under it.
-    const read = part.rows.flatMap(messagesOf).filter(isWords).at(-1)
-    if (
-      read &&
-      (read.stopReason === 'end' ||
-        read.content.trim().length >= MIN_REPLY_KEPT)
-    ) {
-      kept.add(read)
-    }
+    const read = above.filter(isWords).at(-1)
+    if (read && read.content.trim().length >= MIN_REPLY_KEPT) kept.add(read)
   }
   return {
     messages,
@@ -384,6 +405,8 @@ const sameTurn = (a: Turn, b: Turn) =>
 interface KnownTurn {
   turn: Turn
   facts: TurnFacts
+  /** As of the last time. */
+  over: boolean
   folds?: readonly Fold[]
 }
 
@@ -423,22 +446,28 @@ export function createTurnFolds() {
       const turn = turns[index]
       const [{ turn: name, opener, rows: own }] = turn
       const id = name ?? opener?.id ?? own[0]?.key ?? ''
-      let entry = known.get(id)
-      if (!entry || !sameTurn(entry.turn, turn)) {
-        entry = { turn, facts: readTurn(turn) }
-      } else if (askedWith !== keepsInSight) {
-        entry = { ...entry, folds: undefined }
-      }
-      next.set(id, entry)
-      const { facts } = entry
+      const before = known.get(id)
+      const same = before !== undefined && sameTurn(before.turn, turn)
+      const facts = same ? before.facts : readTurn(turn)
       const isLast = index === turns.length - 1
       const over = isLast
         ? !facts.stopped &&
           facts.closed &&
           // `/compact` keeps the chat busy and the turn above it as it was.
           (idle || facts.messages.slice(facts.end).some(isCommand))
-        : facts.stopped || facts.closed || !atWork
+        : facts.stopped ||
+          !atWork ||
+          // It may go on with the message under it, unless it had come to rest
+          // before, or was over when the list first saw it.
+          (facts.closed && before?.over !== false)
       if (facts.messages.some(isAgents)) atWork = false
+      const entry: KnownTurn = {
+        turn,
+        facts,
+        over,
+        folds: same && askedWith === keepsInSight ? before.folds : undefined,
+      }
+      next.set(id, entry)
       if (!over || facts.stays || !(facts.answer || facts.stopped)) continue
       entry.folds ??= foldsOf(turn, facts, keepsInSight)
       found.push(entry.folds)
