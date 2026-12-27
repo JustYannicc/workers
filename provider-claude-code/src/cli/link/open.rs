@@ -8,7 +8,7 @@ use super::own_skills::{Named, named};
 use super::process::Running;
 use super::turns::{End, Id, Step, Turns};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -20,13 +20,45 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// the next message finds this one ending.
 const STOP: Duration = Duration::from_millis(crate::cli::turns::CANCEL_GRACE_MS - 500);
 
+/// How many messages wait at most for their line in the transcript.
+const MOST_SAID: usize = 256;
+
+/// The messages sent for a turn of the Chat's whose line in the transcript was
+/// not read yet, by the id both have (seen on 2.1.358). They outlive their
+/// connection: a line may be read once that ended, and another turn began.
+#[derive(Debug, Default, Clone)]
+pub struct Said(Arc<Mutex<VecDeque<(String, String)>>>);
+
+impl Said {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<(String, String)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn note(&self, uuid: &str, turn: &str) {
+        let mut said = self.lock();
+        said.push_back((uuid.into(), turn.into()));
+        let over = said.len().saturating_sub(MOST_SAID);
+        said.drain(..over);
+    }
+
+    /// The turn the message `uuid` was sent for, once.
+    pub fn take(&self, uuid: &str) -> Option<String> {
+        let mut said = self.lock();
+        let at = said.iter().position(|(own, _)| own == uuid)?;
+        said.remove(at).map(|(_, turn)| turn)
+    }
+}
+
 /// The open connections, by conversation.
 #[derive(Debug, Default)]
-pub struct Links(Mutex<HashMap<String, Arc<Open>>>);
+pub struct Links {
+    open: Mutex<HashMap<String, Arc<Open>>>,
+    pub said: Said,
+}
 
 impl Links {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Open>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Open>> {
@@ -81,6 +113,7 @@ struct Course {
     joined: Option<String>,
     /// The permission mode Claude Code runs in, once it said so.
     mode: Option<String>,
+    said: Said,
 }
 
 impl Course {
@@ -88,8 +121,9 @@ impl Course {
     fn send(&mut self, sent: Sent) -> Value {
         // Claude Code passes over an id its session already has.
         let uuid = uuid::Uuid::new_v4().to_string();
-        let when = match sent.turn {
-            Some(_) => {
+        let when = match &sent.turn {
+            Some(turn) => {
+                self.said.note(&uuid, turn);
                 self.turns.sent(&uuid);
                 When::Later
             }
@@ -172,11 +206,12 @@ pub struct Open {
 }
 
 impl Open {
-    pub fn new(running: Running) -> Self {
+    pub fn new(running: Running, said: Said) -> Self {
         Self {
             link: running.link.clone(),
             course: Mutex::new(Course {
                 mode: text(&running.about["current_permission_mode"]),
+                said,
                 ..Course::default()
             }),
             skills: named(&running.about),

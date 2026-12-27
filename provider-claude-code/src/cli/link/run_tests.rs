@@ -39,6 +39,7 @@ stop) touch "$root/stopped" ;;
       *ignore*) while :; do sleep 0.2; done ;;
       esac
       answered
+      printf '{"type":"user","uuid":"i-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
     *'"type":"user"'*)
       uuid=$(field uuid)
@@ -91,7 +92,9 @@ fn worker(root: &Path) -> Arc<Worker> {
 
 async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
-    w.with("c1", |s| s.turn = Some(Turn::new(turn, 0)));
+    let mut own = Turn::new(turn, 0);
+    own.want = Some(Want::default());
+    w.with("c1", |s| s.turn = Some(own));
     w.run_turn("c1", turn, &message, None, Want::default(), None)
         .await;
 }
