@@ -1,4 +1,4 @@
-import { Shield, ShieldOff } from '@iii-workers/icons'
+import { Shield, ShieldCheck, ShieldOff } from '@iii-workers/icons'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
@@ -20,7 +20,7 @@ export function openPermissionNote(note: PermissionNote) {
     openGeneralSettingsRow([GENERAL_ANCHOR.skipPermissions])
 }
 
-/** Crossed out where nothing is asked, else Manual's: it has to say so alone. */
+/** The shield of iii's mode that is most like it: it has to say so alone. */
 export function PermissionNoteIcon({
   note,
   className,
@@ -28,7 +28,11 @@ export function PermissionNoteIcon({
   note: PermissionNote
   className?: string
 }) {
-  const Icon = note.asksNothing ? ShieldOff : Shield
+  const Icon = note.asksNothing
+    ? ShieldOff
+    : note.asksFirst
+      ? Shield
+      : ShieldCheck
   return <Icon aria-hidden className={className} />
 }
 
