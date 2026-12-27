@@ -240,7 +240,7 @@ describe('a finished turn', () => {
     expect(drawn(messages)).toEqual(rowsOf(messages).map(words))
   })
 
-  it('folds an older one that ended on a call only down to its last words', () => {
+  it('has no line above a message that came into the middle of its work', () => {
     const older = [
       ask('ask'),
       call('c1'),
@@ -248,10 +248,25 @@ describe('a finished turn', () => {
       call('c2'),
       ask('next'),
     ]
-    const folded = ['ask', '[Worked for 4s]', 'words', 'c2', 'next']
-    expect(drawn(older)).toEqual(folded)
-    // Nothing says yet that the message isn't for the running turn.
-    expect(drawn(older, { idle: false })).toContain('c1')
+    for (const idle of [true, false]) {
+      expect(drawn(older, { idle })).toEqual(rowsOf(older).map(words))
+    }
+    const goesOn = [...older, call('c3'), say('answer', 9)]
+    expect(drawn(goesOn)).toEqual([
+      ...rowsOf(older).map(words),
+      '[Worked for 9s]',
+      'answer',
+    ])
+  })
+
+  it('folds an older one that does not say how its reply ended', () => {
+    const old = say('answer', 9, { stopReason: undefined })
+    expect(drawn([ask('ask'), call('c1'), old, ask('next')])).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+      'next',
+    ])
   })
 
   it('stays as it is around `/compact`', () => {
@@ -306,7 +321,10 @@ describe('what is never behind the line', () => {
     ['a question in words', step('x', 0, 'Is the API v2? Or **v3?**')],
     ['a question in Chinese', step('x', 0, '可以合并吗？')],
     ['a question in Arabic', step('x', 0, 'هل أدمجه الآن؟')],
-    ['a link to a file', step('x', 0, 'Wrote [the plan](docs/plan.md).')],
+    [
+      'a link to a stored file',
+      step('x', 0, 'Here is [it](iii://storage/out/report.pdf).'),
+    ],
     ['another harness', notice('x', { kind: 'harness-switch' })],
   ])('keeps %s', (_, kept) => {
     expect(shown(kept)).toEqual(['ask', '[Worked for 9s]', 'x', 'answer'])
@@ -316,11 +334,30 @@ describe('what is never behind the line', () => {
     ['the checklist', notice('c0:checklist')],
     ['a link to a page', step('x', 0, 'Read [this](https://example.com).')],
     ['a link to a line', step('x', 0, 'It is in [a.ts](/repo/a.ts:12).')],
-    ['the file it is at', step('x', 0, "I'm updating [a.ts](/repo/a.ts) now.")],
+    ['the file it is at', step('x', 0, 'Updated [a.ts](/repo/a.ts), next one')],
     ['what the model was told', notice('x', { kind: 'model-note' })],
     ['a nudge of the harness', ask('x', 0, { validation: true })],
   ])('takes %s for a step', (_, hidden) => {
     expect(shown(hidden)).toEqual(['ask', '[Worked for 9s]', 'answer'])
+  })
+
+  it('keeps a longer reply that links to a file, and no progress note', () => {
+    const rest = 'It has all the steps in it. '.repeat(7)
+    const longer = step('longer', 6, rest.repeat(3))
+    const chat = (x: string) =>
+      drawn([
+        ask('ask'),
+        step('x', 5, x),
+        call('c1'),
+        longer,
+        call('c2'),
+        say('answer', 9),
+      ])
+    expect(chat(`Wrote [the plan](docs/plan.md). ${rest}`)).toContain('x')
+    expect(chat(`It is in [a.ts](/repo/a.ts:12). ${rest}`)).not.toContain('x')
+    expect(chat(`I'm writing [the plan](docs/plan.md). ${rest}`)).not.toContain(
+      'x',
+    )
   })
 
   it('keeps the words that lead up to a question', () => {
@@ -485,6 +522,130 @@ describe('several stretches', () => {
       of('t1', 3),
     ])
     expect(drawn(chat('function_call'))).not.toContain(of('t1', 1))
+  })
+
+  describe('without a message of the person', () => {
+    /** Claude Code's entries name no turn. */
+    const cc = (n: number, block = 0) => `cc_msg_${n}:${block}`
+    const woke = (id: string, second: number) =>
+      notice(id, { content: 'A task ended', createdAt: second * 1000 })
+
+    it.each([
+      ['wakes', 'e_idem_cc_wake_0b1c-9f'],
+      ['is clicked at on a surface', 'e_idem_a2ui-action-7'],
+      ['takes a notice from the queue', 'e_q_1f'],
+      ['is sent one without a key', `e_${'0a'.repeat(16)}`],
+    ])('has an answer and a line each time it %s', (_, id) => {
+      expect(
+        drawn([
+          ask('ask', 0),
+          call(cc(1, 1)),
+          say(cc(2), 5),
+          woke(`${id}`, 60),
+          call(cc(3, 1)),
+          say(cc(4), 67),
+          woke(id.replace(/.$/, 'b'), 100),
+          call(cc(5, 1)),
+          say(cc(6), 109),
+        ]),
+      ).toEqual([
+        'ask',
+        '[Worked for 5s]',
+        cc(2),
+        id,
+        '[Worked for 7s]',
+        cc(4),
+        id.replace(/.$/, 'b'),
+        '[Worked for 9s]',
+        cc(6),
+      ])
+    })
+
+    it.each([
+      ['a message of another session', 'e_idem_cc_peer_1'],
+      ['an observer that lost its events', 'e_claimfail_sub_1'],
+      ['a condition that failed', 'e_condfail_sub_1'],
+    ])('has a line of its own for %s', (_, id) => {
+      const told = ask(id, 60, { notification: true })
+      expect(
+        drawn([
+          ask('ask', 0),
+          call('c1'),
+          say('one', 5),
+          told,
+          call('c2'),
+          say('two', 67),
+        ]),
+      ).toEqual(['ask', '[Worked for 5s]', 'one', id, '[Worked for 7s]', 'two'])
+    })
+
+    it('has one for what an agent says between its turns', () => {
+      expect(
+        drawn([
+          ask('ask', 0),
+          call(of('t1', 0)),
+          say(of('t1', 1), 5),
+          call(of('t1_after', 0)),
+          say(of('t1_after', 1), 50),
+        ]),
+      ).toEqual([
+        'ask',
+        '[Worked for 5s]',
+        of('t1', 1),
+        '[Worked]',
+        of('t1_after', 1),
+      ])
+    })
+
+    it.each<[string, Message[]]>([
+      ['nothing', []],
+      ['a thought', [thought('t')]],
+      ['a notice that was only written down', [notice('cc_n_1_a')]],
+      ['a note for the model', [notice('n', { kind: 'model-note' })]],
+    ])('keeps every answer when it goes on after %s', (_, between) => {
+      const chat = [
+        ask('ask', 0),
+        call(cc(1, 1)),
+        say(cc(2), 5),
+        ...between,
+        call(cc(3, 1)),
+        say(cc(4), 30),
+      ]
+      expect(drawn(chat)).toContain(cc(2))
+      expect(drawn(chat)).toContain(cc(4))
+      expect(drawn(chat)).not.toContain(cc(1, 1))
+    })
+
+    it('knows a step by its own call, whatever it says of its end', () => {
+      const same = [say(cc(1, 0), 1), call(cc(1, 1)), say(cc(2), 9)]
+      expect(drawn([ask('ask', 0), ...same])).toEqual([
+        'ask',
+        '[Worked for 9s]',
+        cc(2),
+      ])
+      // An imported chat: each block is an entry, and each entry an end.
+      const imported = [say('one', 1), call('c1'), say('two', 9)]
+      expect(drawn([ask('ask', 0), ...imported])).toEqual([
+        'ask',
+        '[Worked for 9s]',
+        'two',
+      ])
+      const noted = [say('one', 1), notice('n'), call('c1'), say('two', 9)]
+      expect(drawn([ask('ask', 0), ...noted])).toContain('one')
+    })
+
+    it('keeps two replies that ended one after the other', () => {
+      const chat = [
+        ask('ask', 0),
+        call('c1'),
+        say('one', 5),
+        say('two', 6),
+        call('c2'),
+        say('three', 9),
+      ]
+      expect(drawn(chat)).toContain('one')
+      expect(drawn(chat)).toContain('two')
+    })
   })
 
   it('waits for the agent when a message lands as it finishes', () => {
