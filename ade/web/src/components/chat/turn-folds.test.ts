@@ -485,17 +485,30 @@ describe('several stretches', () => {
     ])
   })
 
-  it('keeps the reply somebody wrote into the turn after', () => {
-    const chat = (reply: string) => [
+  it('keeps the last words above every message sent into it, however short', () => {
+    const chat = [
       ask('ask', 0),
-      call(of('t1', 0)),
-      step(of('t1', 1), 5, reply),
-      ask('also', 10),
-      call(of('t1', 2)),
-      say(of('t1', 3), 30),
+      step(of('t1', 0), 2, 'Looking.'),
+      call(of('t1', 0, 1)),
+      step(of('t1', 1), 5, "I'll rename it to main unless you object"),
+      call(of('t1', 1, 1)),
+      ask('NO', 10),
+      step(of('t1', 2), 12, 'Fine, it stays.'),
+      ask('thanks', 14),
+      step(of('t1', 3), 16, 'One more look.'),
+      call(of('t1', 3, 1)),
+      say(of('t1', 4), 30),
     ]
-    expect(drawn(chat('Found it. '.repeat(13)))).toContain(of('t1', 1))
-    expect(drawn(chat('Looking.'))).not.toContain(of('t1', 1))
+    expect(drawn(chat)).toEqual([
+      'ask',
+      '[Worked for 30s]',
+      of('t1', 1),
+      'NO',
+      of('t1', 2),
+      'thanks',
+      '[Continued for 16s]',
+      of('t1', 4),
+    ])
   })
 
   it('leaves the turn alone while nobody knows whether a message is for it', () => {
