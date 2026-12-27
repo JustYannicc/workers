@@ -94,6 +94,8 @@ export function PermissionModePicker({
     // quiet until hovered. Auto carries a gear to the allowlist that decides
     // what it runs.
     className: 'inline-flex min-w-0 shrink-0 items-center',
+    // Manual is its icon alone.
+    title: `Permissions: ${loading ? 'loading' : (MODES.find((mode) => mode.value === value)?.label ?? value)}`,
   }
 
   if (lockedReason && isLocked)

@@ -18,7 +18,6 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { SheetDensityContext } from '@/components/ui/SheetNavigation'
-import { cn } from '@/lib/utils'
 
 const CHOICE = '[data-sheet-choice]:not(:disabled)'
 
@@ -49,24 +48,17 @@ function onKeyDown(event: KeyboardEvent<HTMLElement>) {
 /** The desktop composer's "+": files and this chat's other choices. */
 export function ChatOptionsMenu({
   open,
-  hidden,
   onOpenChange,
   onClosed,
   atList,
-  keepMounted,
-  className,
   children,
 }: {
   open: boolean
-  /** Without its button, only what it keeps mounted. */
-  hidden: boolean
   onOpenChange: (open: boolean) => void
   /** Its closing animation is over: it no longer holds the focus. */
   onClosed?: () => void
   /** The list of choices is shown, not one choice's page. */
   atList: boolean
-  keepMounted?: boolean
-  className?: string
   children: ReactNode
 }) {
   // Back from a page, the focus is where it left the list, or on the first
@@ -106,7 +98,7 @@ export function ChatOptionsMenu({
                 <Button
                   variant="secondary"
                   size="icon"
-                  className={hidden ? 'hidden' : 'shrink-0'}
+                  className="shrink-0"
                   data-chat-options-trigger=""
                   aria-label="Files and chat options"
                 />
@@ -120,7 +112,6 @@ export function ChatOptionsMenu({
       </Tooltip>
       <PopoverContent
         flush
-        keepMounted={keepMounted}
         side="top"
         align="start"
         sideOffset={8}
@@ -128,10 +119,7 @@ export function ChatOptionsMenu({
         aria-label="Files and chat options"
         onKeyDown={onKeyDown}
         onClickCapture={onClickCapture}
-        className={cn(
-          'max-h-[min(32rem,var(--available-height))] w-[min(20rem,calc(100vw-24px))]',
-          className,
-        )}
+        className="max-h-[min(32rem,var(--available-height))] w-[min(20rem,calc(100vw-24px))]"
       >
         <SheetDensityContext.Provider value="menu">
           <div ref={content} className="contents">

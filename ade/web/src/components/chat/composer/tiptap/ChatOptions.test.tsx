@@ -442,9 +442,7 @@ it('opens when the palette asks, and goes where nobody can write', async () => {
     blocked: true,
     options: { menu: { shown: false, openRequest: 1 } },
   })
-  expect(button('Files and chat options')?.className ?? 'hidden').toContain(
-    'hidden',
-  )
+  expect(button('Files and chat options')).toBeNull()
   // Back later, it isn't open by itself.
   await render({ options: { menu: { shown: true, openRequest: 1 } } })
   expect(button('Files and chat options')).not.toBeNull()

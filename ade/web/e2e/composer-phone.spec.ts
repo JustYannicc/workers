@@ -115,6 +115,32 @@ test("without a microphone the place is Send's alone", async ({ page }) => {
   await expect(button(page, 'Dictate')).toHaveCount(0)
 })
 
+test('the bow of the send lock stays off the words', async ({ page }) => {
+  await field(page).tap()
+  await field(page).pressSequentially('Add a test')
+  const bow = await button(page, 'Lock sending').boundingBox()
+  expect(bow?.height).toBeLessThanOrEqual(20)
+  expect(bow?.width).toBeLessThanOrEqual(24)
+  const words = await field(page).locator('p').last().boundingBox()
+  expect((words?.y ?? 0) + (words?.height ?? 0)).toBeLessThanOrEqual(
+    (bow?.y ?? 0) + 8,
+  )
+})
+
+test('a microphone that records keeps its button, also with words in the box', async ({
+  page,
+}) => {
+  await field(page).tap()
+  await page.evaluate(() =>
+    document
+      .querySelector('.voice-composer-action')
+      ?.setAttribute('data-recording', ''),
+  )
+  await field(page).pressSequentially('Add')
+  await expect(button(page, 'send message')).toBeVisible()
+  await expect(button(page, 'Dictate')).toBeVisible()
+})
+
 test('Full is in sight on the folded line too', async ({ page }) => {
   await expect(button(page, /^Permissions/)).toHaveCount(0)
   await page.evaluate(() =>

@@ -48,6 +48,7 @@ function Chat() {
       </div>
       <footer className="px-3 pb-3">
         <Composer
+          sessionId="chat"
           model={MODEL}
           modelOptions={[{ id: MODEL, label: 'Claude Sonnet 5.6' }]}
           permissionMode={mode}

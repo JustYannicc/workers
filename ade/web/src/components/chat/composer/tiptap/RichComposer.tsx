@@ -1,4 +1,5 @@
 import { Plus, TriangleAlert, X } from '@iii-workers/icons'
+import { TextSelection } from '@tiptap/pm/state'
 import {
   type MouseEvent,
   type ReactNode,
@@ -58,6 +59,7 @@ import { useSendLock } from '../send-lock/use-send-lock'
 import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
 import { usePhoneFold } from '../use-phone-fold'
+import { useRowFocus } from '../use-row-focus'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -290,7 +292,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     enabled: phone && !chat.compact && !chat.showSuggestions && !answering,
     held: state.hasContent || sendLocked || state.notice !== null,
   })
-  const oneRow = phone && (chat.compact === true || folded)
+  // A side chat's one row on a phone has no room for a recording.
+  const sideRow = phone && chat.compact === true
+  const oneRow = sideRow || folded
+  const sends = state.hasContent || sendLocked || answering
+  useRowFocus(shellRef)
   const listsMore = menuShown || agentName !== null
 
   const { change } = state
@@ -391,7 +397,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const settings = (
     <ChatSettingsSheet
       presentation={phone ? 'sheet' : 'menu'}
-      hidden={!phone && !listsMore}
       open={settingsOpen}
       openAt={settingsPage}
       // Its own button opens the list, wherever the palette led to before.
@@ -463,10 +468,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           ? { name: agentName, pageRef: setAgentPage }
           : undefined
       }
-      // With nothing written the microphone itself is there.
+      // Where Send has the microphone's place, or there is none.
       onDictate={
         workers.dictate &&
-        (state.hasContent || workers.dictate.installs) &&
+        !sideRow &&
+        (sends || workers.dictate.installs) &&
         !state.blocked
           ? () => {
               // It writes where the caret is.
@@ -484,10 +490,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               editorRef.current?.focus()
               const view = editorRef.current?.editor()?.view
               if (!view) return
-              const { $from } = view.state.selection
-              const before = $from.nodeBefore
+              // Behind what is selected, not in its place.
+              const { $to, to } = view.state.selection
+              const before = $to.nodeBefore
               const joins = before && !/\s$/.test(before.text ?? '')
-              view.dispatch(view.state.tr.insertText(joins ? ' /' : '/'))
+              const { tr, doc } = view.state
+              view.dispatch(
+                tr
+                  .setSelection(TextSelection.near(doc.resolve(to), -1))
+                  .insertText(joins ? ' /' : '/'),
+              )
             }
       }
       agentOptions={phone ? options.agent : null}
@@ -718,9 +730,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                 <span aria-hidden className="min-w-0 flex-1" />
               ) : null}
               <MicOrSend
-                sends={state.hasContent || sendLocked || answering}
+                sends={sends}
                 stops={send.streaming}
-                actions={workers.actions}
+                actions={sideRow ? null : workers.actions}
               >
                 {sendButton}
               </MicOrSend>

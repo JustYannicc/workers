@@ -4,18 +4,20 @@
 
 ### Changed
 
-- **The new message box shows only what still has to be decided.** One button, "Chat options", lists
-  the chat's agent and memory with their values, and the folder and branch while the Context pane
-  is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
-  while it has something to list. A
-  button of its own is left for the memory while a bank is set, and for the agent while a new chat
-  has more than one to choose from or the chat runs another than the default. What can't be changed
-  while the agent works is off there and says why. A worker's control that says it is at its default,
-  such as the decision model's, is listed there too, and comes back beside the model once that
-  changes, or when something is wrong with it. The palette opens it as "Chat options". On a
-  phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
+- **The message box has four things in its row instead of up to twelve.** "+", the model,
+  the permissions, and at the end the microphone or Send. What this chat has changed stands there by
+  its name ("Memory: work", an agent other than the default, "Full"); at its default it is behind
+  "+", with files, commands and skills. The palette opens that list as "Chat options". What can't be
+  changed while the agent works is off there and says why. A worker's control that says it is at its
+  default, such as the decision model's, is listed there too. Who serves the model, and how it is
+  paid for, is the last line of the model's picker.
+- **The microphone and Send share one place.** The microphone is there while the message is empty,
+  Send once it isn't. "Dictate" behind "+" speaks more into words that are there already, and
+  installs `voice` where it is missing.
+- **On a phone the message box is one line while you read.** A tap on it opens it. It folds again
+  with a tap in the conversation, never while something is in it.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
-  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
+  in the message box now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
   also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for
   Auto, a crossed-out shield for Full.
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
@@ -28,9 +30,6 @@
   was refused, and when the folder is gone or can't be reached. A chat keeps the folder it was
   started in; one that was started without gets a folder once, in the Context pane. The pane says
   which it is, under Project, and has the branch; "Change branch" in the palette leads there.
-- **The model's name stays readable in a narrow composer.** The decision
-  model and memory are icons there. The permissions and the agent fold earlier than before, one
-  after the other, and then what stands beside the model's name.
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
   another agent it has the agent's own commands and your skills; before, it had only the first. The
   exact name comes first, then names that start with what you typed, a word inside a name, a part of
@@ -69,8 +68,8 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
-- Opening the console no longer installs `voice` in the background. Click the
-  microphone in the composer to install it and start dictation.
+- Opening the console no longer installs `voice` in the background. "Dictate"
+  behind the message box's "+" installs it and starts dictation.
 
 ### Added
 

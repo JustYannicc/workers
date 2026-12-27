@@ -138,7 +138,9 @@ export function ModelPicker({
       <ProviderModelPicker
         {...picker}
         details={
-          triggerAppearance === 'subtle' ? <ModelDetailsRow {...input} /> : null
+          triggerAppearance === 'subtle' ? (
+            <ModelDetailsRow {...input} onLeave={() => changeOpen(false)} />
+          ) : null
         }
         open={open}
         onOpenChange={(next) => {
@@ -192,7 +194,7 @@ export function ModelPickerPanel({
   return (
     <DockedModelPicker
       {...picker}
-      details={<ModelDetailsRow {...input} />}
+      details={<ModelDetailsRow {...input} onLeave={onClose} />}
       searchInputRef={searchInputRef}
       onRequestClose={onClose}
       modelLabel={selected ? formatModelLabel(selected.label) : ''}

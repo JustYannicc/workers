@@ -129,6 +129,16 @@ describe('the message box of a phone', () => {
     expect(folded()).toBe(true)
   })
 
+  // Prevents: a box that folds under the last letter somebody takes back.
+  it('a tap beside words in it is not remembered', async () => {
+    await show()
+    await open()
+    await show({ held: true })
+    await tap('p')
+    await show({ held: false })
+    expect(folded()).toBe(false)
+  })
+
   it('never folds where it may not', async () => {
     await show({ enabled: false })
     expect(folded()).toBe(false)

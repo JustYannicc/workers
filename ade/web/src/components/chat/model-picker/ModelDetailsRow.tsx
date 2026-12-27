@@ -19,7 +19,11 @@ export function ModelDetailsRow({
   choice,
   loading,
   providers: ownProviders,
-}: PickerBridgeInput) {
+  onLeave,
+}: PickerBridgeInput & {
+  /** On the way to the provider's settings: the picker has to go too. */
+  onLeave: () => void
+}) {
   const ctx = useConversationsCtxOptional()
   const providers = ownProviders ?? ctx?.presentProviders ?? []
   const accounts = useModelAccounts(providers)
@@ -42,6 +46,7 @@ export function ModelDetailsRow({
         account={account}
         unavailable={!selected && !loading}
         align="start"
+        onLeave={onLeave}
         className="min-w-0"
       >
         {/* Iconly's Info Circle stands its dot at the foot (a "!"):

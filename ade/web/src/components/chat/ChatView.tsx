@@ -786,8 +786,6 @@ export function ChatView({
   // The pane in sight (the column or the phone drawer), for the header's
   // button and the context items' refresh rules (chat-projects §1.2.4).
   const [asideVisible, setAsideVisible] = useState(false)
-  // The pane is closed or shows a side chat. Only once it has said so: no
-  // folder button that shows and goes again.
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its model
@@ -5169,7 +5167,7 @@ export function ChatView({
     conversationsCtx !== null && !side && harnessControls.profiles
   const offersMemory =
     !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
-  // Behind the message box's "+", in every chat somebody can write in.
+  // Behind the message box's "+", in every chat but a side chat.
   const offersOptions = !side && !readOnly
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(

@@ -83,7 +83,7 @@ const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
   'provider-config',
 ])
 
-/** Where the settings open: the list, one choice, or the list at the branch. */
+/** Where the settings open: the list, or the permissions, which have a button. */
 export type ChatSettingsStart = 'settings' | 'permissions'
 
 interface ChatSettingsSheetProps {
@@ -93,8 +93,6 @@ interface ChatSettingsSheetProps {
    * own "Chat options" button. The list and its pages are the same.
    */
   presentation?: 'sheet' | 'menu'
-  /** The menu's button is gone with its last entry; what it holds may stay. */
-  hidden?: boolean
   /** Opened for one choice, it closes once that is made. */
   openAt?: ChatSettingsStart
   onOpenChange: (open: boolean) => void
@@ -216,7 +214,6 @@ function SettingsSection({
 export function ChatSettingsSheet({
   open,
   presentation = 'sheet',
-  hidden = false,
   openAt = 'settings',
   onOpenChange,
   model,
@@ -288,7 +285,6 @@ export function ChatSettingsSheet({
     (navigation.page.endsWith('permissions') && !showPermissionMode) ||
     (navigation.page === 'memory' && !showMemoryBank)
   const page = gone ? 'settings' : navigation.page
-  const contentRef = useRef<HTMLDivElement>(null)
   // The row stays and its control waits until the menu has closed: a closing
   // menu takes back the focus that a vanished row or an opening control took.
   const chosenControl = useRef<string | null>(null)
@@ -725,26 +721,21 @@ export function ChatSettingsSheet({
   if (menu) {
     return (
       <ChatOptionsMenu
-        open={open && !hidden}
-        hidden={hidden}
+        open={open}
         onOpenChange={handleOpenChange}
         onClosed={onClosed}
         atList={page === 'settings'}
       >
-        <div ref={contentRef} className="contents">
-          <div
-            hidden={page !== 'settings'}
-            className="min-h-0 overflow-y-auto overscroll-contain"
-          >
-            {offReason ? (
-              <p className="px-3 pt-2 pb-1 text-xs text-ink-faint">
-                {offReason}
-              </p>
-            ) : null}
-            {list}
-          </div>
-          {pages}
+        <div
+          hidden={page !== 'settings'}
+          className="min-h-0 overflow-y-auto overscroll-contain"
+        >
+          {offReason ? (
+            <p className="px-3 pt-2 pb-1 text-xs text-ink-faint">{offReason}</p>
+          ) : null}
+          {list}
         </div>
+        {pages}
       </ChatOptionsMenu>
     )
   }
@@ -765,21 +756,16 @@ export function ChatSettingsSheet({
           MODEL_PAGES.has(page) && 'h-[min(82dvh,720px)]',
         )}
       >
-        <div ref={contentRef} className="contents">
-          {page === 'settings' ? (
-            <SheetPage
-              className={page === 'settings' ? undefined : 'hidden'}
-              // The page in sight names the sheet.
-              dialogSemantics={page === 'settings'}
-              title="Chat settings"
-              description={offReason ?? 'Applies to your next message.'}
-              contentClassName="px-4 pb-1"
-            >
-              <SheetMenuGroup>{list}</SheetMenuGroup>
-            </SheetPage>
-          ) : null}
-          {pages}
-        </div>
+        {page === 'settings' ? (
+          <SheetPage
+            title="Chat settings"
+            description={offReason ?? 'Applies to your next message.'}
+            contentClassName="px-4 pb-1"
+          >
+            <SheetMenuGroup>{list}</SheetMenuGroup>
+          </SheetPage>
+        ) : null}
+        {pages}
       </BottomSheetContent>
     </BottomSheet>
   )

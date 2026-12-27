@@ -301,8 +301,8 @@ export interface ComposerOptionsHost {
   /** "Chat options", where a composer has them. */
   menu: {
     /**
-     * False: a desktop has a button for every choice of this chat (a side chat
-     * has its model and its permissions, no more).
+     * False: only files and commands are behind "+" (a side chat has its model
+     * and its permissions, no more).
      */
     shown: boolean
     /** Increment to open them from elsewhere. */

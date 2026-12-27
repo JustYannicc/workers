@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 
 /** A finger that moved this far pulled the conversation; it tapped nothing. */
 const PULL_PX = 10
@@ -21,8 +21,14 @@ const FIELD = '[contenteditable="true"], textarea, input'
 export function usePhoneFold(
   shellRef: RefObject<HTMLElement | null>,
   { enabled, held }: { enabled: boolean; held: boolean },
-): { folded: boolean; unfold: () => void } {
+): { folded: boolean } {
   const [open, setOpen] = useState(false)
+  // What is in the box holds it open, and a tap beside it changes nothing then:
+  // it would fold later, under the last letter somebody takes back.
+  const holds = useRef(held)
+  useEffect(() => {
+    holds.current = held
+  }, [held])
 
   useEffect(() => {
     const shell = shellRef.current
@@ -40,9 +46,13 @@ export function usePhoneFold(
         setOpen(true)
     }
     const onClick = (event: MouseEvent) => {
-      if (outside(event)) setOpen(false)
-      // A field that kept the focus while the box folded gets no new one.
-      else if (event.target instanceof Element && event.target.closest(FIELD))
+      if (outside(event)) {
+        if (!holds.current) setOpen(false)
+        // The words of a box that has the focus already, or can't take it.
+      } else if (
+        event.target instanceof Element &&
+        !event.target.closest('button')
+      )
         setOpen(true)
     }
     let start: Touch | null = null
@@ -57,7 +67,8 @@ export function usePhoneFold(
         pulled = true
     }
     const onTouchEnd = (event: TouchEvent) => {
-      if (pulled && event.touches.length === 0 && !typing()) setOpen(false)
+      if (pulled && event.touches.length === 0 && !typing() && !holds.current)
+        setOpen(false)
     }
 
     if (typing()) setOpen(true)
@@ -77,5 +88,5 @@ export function usePhoneFold(
     }
   }, [shellRef, enabled])
 
-  return { folded: enabled && !held && !open, unfold: () => setOpen(true) }
+  return { folded: enabled && !held && !open }
 }

@@ -874,13 +874,12 @@
 
 /* What a fold holds may draw nothing (the default agent, a worker's control
    with nothing to say): no gap for it either. */
-.composer-shell[data-composer="rich"]
-.composer-fold:not(:has(> :not([data-iii-ui]:empty))) {
+.composer-shell .composer-fold:not(:has(> :not([data-iii-ui]:empty))) {
   display: none;
 }
 
 /* Nor for controls that are all in the menu, at their default. */
-.composer-shell[data-composer="rich"]
+.composer-shell
 .composer-fold:has(> [data-composer-control]):not(
   :has(> [data-composer-control]:not([hidden]) > :not([data-iii-ui]:empty))
 ) {
@@ -920,11 +919,10 @@
    least important first, so the model's name is the last to give way. The
    choice stays in each trigger's accessible name. The widths are the row's
    own, 20px less than the composer's 760 at most, for a row with every
-   control in it. Order: the judge and memory (from the start: unfolded beside
-   the agent's name they leave the model's nothing at 760), the permissions
-   and the ACP agent's mode, the agent, then what the model's button says
-   beside the name. The judge worker's own rule folds its picker at 36rem, too
-   late for a full row. */
+   control in it. Order: the judge, the ACP agent's mode, the agent and the
+   memory, the permissions, then what the model's button says beside the name.
+   The judge worker's own rule folds its picker at 36rem, too late for a full
+   row. */
 @container (max-width: 48rem) {
   .composer-fold[data-fold="controls"]
     :is(
@@ -976,8 +974,15 @@
 }
 
 /* What this chat has changed keeps its name for long: little else is left in the
-   row. The memory's goes first, the permissions' last. */
-@container (max-width: 36rem) {
+   row. The word before the memory's goes first, then its name, the permissions'
+   last. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="memory"] [data-memory-word] {
+    display: none;
+  }
+}
+
+@container (max-width: 40rem) {
   .composer-fold[data-fold="memory"]
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
     display: none;
@@ -992,9 +997,18 @@
 }
 
 /* At its default a control is its icon, however much room there is. */
-.composer-fold[data-quiet]
-:is([data-slot="select-label"], [data-slot="select-chevron"]) {
+.composer-fold[data-quiet] [data-slot="select-chevron"] {
   display: none;
+}
+
+/* Out of sight, and still what a screen reader says it is set to. */
+.composer-fold[data-quiet] [data-slot="select-label"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* The microphone and Send share one place. Without a microphone Send stays,
@@ -1005,8 +1019,7 @@
 .composer-send,
 .composer-end[data-sends]
   .voice-composer-action:not([data-recording])
-  .voice-composer-btn,
-.composer-end[data-sends] [data-voice-setup="idle"] {
+  .voice-composer-btn {
   display: none;
 }
 
@@ -1014,6 +1027,7 @@
    row on one line. The row's own box is gone, so that its buttons stand to the
    left and right of the text without leaving their place in the page. */
 .composer-one-line {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 0.25rem;
@@ -1049,7 +1063,8 @@
 
 /* A finger gets 44px for whatever stands in the row. */
 @media (pointer: coarse) {
-  .composer-mobile-toolbar button {
+  /* But for the bow of the send lock, which would lie over the words. */
+  .composer-mobile-toolbar button:not([data-send-lock] > :first-child) {
     min-height: 44px;
     min-width: 44px;
   }
@@ -1065,8 +1080,7 @@
         [data-fold="permissions"],
         [data-fold="permission-note"]
       ),
-      [data-chat-options-trigger],
-      [data-model-details-trigger]
+      [data-chat-options-trigger]
     ) {
     display: none;
   }
@@ -1074,7 +1088,7 @@
 
 .composer-shell[data-composer-answering]
   .composer-mobile-toolbar
-  :is(.composer-agent-trigger, [data-model-details-trigger]) {
+  .composer-agent-trigger {
   display: none;
 }
 
@@ -1113,10 +1127,6 @@
 
 /* Two chats side by side: only icons are left, so they close up. */
 @container (max-width: 30rem) {
-  .composer-desktop-toolbar [data-folder-in-pane] {
-    display: none;
-  }
-
   .composer-shell .composer-desktop-toolbar > * {
     gap: 0;
   }
@@ -1152,45 +1162,17 @@
     min-width: 2rem;
   }
 
-  /* Beside a level that stays these go before the level is cut. */
-  .composer-desktop-toolbar [data-model-picker-trigger]:has(
-      [data-model-picker-level-stays]
-    )
-    ~ [data-model-details-trigger],
+  /* Beside a level that stays this goes before the level is cut. */
   .composer-desktop-toolbar:has([data-model-picker-level-stays])
-    [data-auto-allowlist] {
+  [data-auto-allowlist] {
     display: none;
-  }
-
-  /* The details say which account the model runs on. */
-  .composer-desktop-toolbar [data-model-details-trigger]
-    > [data-account-color] {
-    display: none;
-  }
-
-  .composer-desktop-toolbar [data-model-details-trigger] {
-    width: 1.5rem;
-    padding-inline: 0;
-  }
-
-  /* With the details button beside it, which never lies over the name. */
-  .composer-desktop-toolbar
-  :has(> [data-model-picker-trigger]):has(> [data-model-details-trigger]) {
-    min-width: 4rem;
   }
 }
 
-/* The details button goes next, the picker names the model too; and the way to
-   Auto's allowlist, which is in Settings. */
+/* The way to Auto's allowlist goes next: it is in Settings. */
 @container (max-width: 26rem) {
-  .composer-desktop-toolbar
-    :is([data-model-details-trigger], [data-auto-allowlist]) {
+  .composer-desktop-toolbar [data-auto-allowlist] {
     display: none;
-  }
-
-  .composer-desktop-toolbar
-    :has(> [data-model-picker-trigger]):has(> [data-model-details-trigger]) {
-    min-width: 2rem;
   }
 }
 
@@ -1285,24 +1267,10 @@
   }
 }
 
-/* The details button goes next: the picker names the model too. */
-@container (max-width: 23rem) {
-  .composer-mobile-toolbar:has(.composer-agent-trigger)
-    [data-model-picker-trigger]:has([data-model-picker-level-stays])
-    ~ [data-model-details-trigger] {
-    display: none;
-  }
-}
-
 @container (max-width: 22rem) {
   .composer-mobile-toolbar
     [data-model-picker-trigger]:has([data-model-picker-level-stays])
-    [data-model-picker-name],
-  /* The details button beside it: the picker names the model too. */
-    .composer-mobile-toolbar [data-model-picker-trigger]:has(
-      [data-model-picker-level-stays]
-    )
-    ~ [data-model-details-trigger] {
+    [data-model-picker-name] {
     display: none;
   }
 
@@ -1323,7 +1291,8 @@
 }
 
 /* The voice worker's recording bar takes over the toolbar row while you
-   dictate; the toolbar is its containing block, inset by its padding. */
+   dictate; the toolbar is its containing block, inset by its padding. On a
+   phone's one line that is the line. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
 }

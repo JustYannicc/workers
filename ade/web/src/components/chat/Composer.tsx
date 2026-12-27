@@ -131,6 +131,7 @@ import {
 import { useSendLock } from './composer/send-lock/use-send-lock'
 import { usePasteAsText } from './composer/use-paste-as-text'
 import { usePhoneFold } from './composer/use-phone-fold'
+import { useRowFocus } from './composer/use-row-focus'
 import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
@@ -1807,7 +1808,10 @@ export function Composer({
     enabled: mobileLayout && !compact && !showSuggestions && !answering,
     held: hasContent || lock?.on === true || attachNotice !== null,
   })
-  const oneLine = mobileLayout && (compact === true || folded)
+  // A side chat's one row on a phone has no room for a recording.
+  const oneRow = mobileLayout && compact === true
+  const oneLine = oneRow || folded
+  useRowFocus(shell)
   useLayoutEffect(() => {
     oneLineRef.current = oneLine
   }, [oneLine])
@@ -1865,6 +1869,10 @@ export function Composer({
     Boolean(showMemoryBank && onMemoryBankChange) ||
     quiet.list.length > 0 ||
     agentName !== null
+  // Gone while it was open, the menu doesn't come back open.
+  useEffect(() => {
+    if (!mobileLayout && !listsMore) setSettingsOpen(false)
+  }, [mobileLayout, listsMore])
   const settings = (
     <ChatSettingsSheet
       presentation={mobileLayout ? 'sheet' : 'menu'}
@@ -1899,6 +1907,16 @@ export function Composer({
       showMemoryBank={showMemoryBank}
       memoryBank={memoryBank}
       disabled={optionsDisabled}
+      offReason={
+        // The agent alone is never off.
+        !(mobileLayout || showMemoryBank)
+          ? undefined
+          : isStreaming
+            ? "What's off can't be changed while the agent works."
+            : blocked
+              ? "What's off can't be changed until the harness runs."
+              : undefined
+      }
       showModel={
         mobileLayout && (harnessControls.model || Boolean(harnessChoice))
       }
@@ -1914,9 +1932,9 @@ export function Composer({
       attachDisabled={inputDisabled}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={mobileLayout ? composerControls : undefined}
-      // With nothing written the microphone itself is there.
+      // Where Send has the microphone's place, or there is none.
       onDictate={
-        onDictate && (hasContent || onDictate.installs) && !inputDisabled
+        onDictate && !oneRow && (sends || onDictate.installs) && !inputDisabled
           ? () => {
               const field = lexicalEditorRef.current
               if (field) field.focus(() => onDictate.run())
@@ -1934,11 +1952,16 @@ export function Composer({
                 field.update(() => {
                   const selection = $getSelection()
                   if (!$isRangeSelection(selection)) return
-                  const { anchor } = selection
-                  const before = anchor
+                  // Behind what is selected, not in its place.
+                  const { key, offset, type } = selection.isBackward()
+                    ? selection.anchor
+                    : selection.focus
+                  selection.anchor.set(key, offset, type)
+                  selection.focus.set(key, offset, type)
+                  const before = selection.anchor
                     .getNode()
                     .getTextContent()
-                    .slice(0, anchor.offset)
+                    .slice(0, offset)
                   selection.insertText(/\S$/.test(before) ? ' /' : '/')
                 }),
               )
@@ -2122,7 +2145,7 @@ export function Composer({
                 stops={!!isStreaming}
                 actions={
                   <ComposerActionsSlot layout="narrow">
-                    {composerActions}
+                    {oneRow ? null : composerActions}
                   </ComposerActionsSlot>
                 }
               >
