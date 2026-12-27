@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { engineUi } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
 import { getDefaultBackend } from '@/lib/backend'
+import { engineSwitcherOn } from '@/lib/engine-switcher'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 
 export const CONNECTION_NOTICE_TIMEOUT_MS = 10_000
@@ -95,9 +96,11 @@ export function ConnectionNotice({
       </div>
       <div className="flex gap-2">
         {/* The engine list stays reachable while no engine answers. */}
-        <Button type="button" variant="secondary" onClick={engineUi.openList}>
-          Switch engine
-        </Button>
+        {engineSwitcherOn() ? (
+          <Button type="button" variant="secondary" onClick={engineUi.openList}>
+            Switch engine
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="secondary"

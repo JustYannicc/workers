@@ -22,6 +22,7 @@ import { getDefaultBackend } from '@/lib/backend'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { bootEngineId } from '@/lib/engine-storage'
 import { switchEngine } from '@/lib/engine-switch'
+import { engineSwitcherOn } from '@/lib/engine-switcher'
 import { engineKind } from '@/lib/engines'
 import {
   type EngineConnectionInfo,
@@ -240,20 +241,27 @@ export function EngineIndicator({
 
   if (variant === 'row') {
     // A footnote, not a control: the dot, the state, then where.
-    return (
-      <Pressable
-        className={cn(
-          'flex min-h-9 min-w-0 items-center gap-2 rounded-md font-inter text-sm text-ink-faint',
-          className,
-        )}
-        aria-label={`Engine: ${current?.saved ? `${current.name}, ` : ''}${label}, ${status}. Switch engine`}
-        onClick={engineUi.openList}
-      >
+    const row = cn(
+      'flex min-h-9 min-w-0 items-center gap-2 rounded-md font-inter text-sm text-ink-faint',
+      className,
+    )
+    const facts = (
+      <>
         {dot}
         <span className="shrink-0 text-ink">{status}</span>
         <span className="min-w-0 truncate tabular-nums">
           {current?.saved ? `${current.name} · ${label}` : label}
         </span>
+      </>
+    )
+    if (!engineSwitcherOn()) return <div className={row}>{facts}</div>
+    return (
+      <Pressable
+        className={row}
+        aria-label={`Engine: ${current?.saved ? `${current.name}, ` : ''}${label}, ${status}. Switch engine`}
+        onClick={engineUi.openList}
+      >
+        {facts}
         <span className="ml-auto shrink-0 text-ink">Switch</span>
       </Pressable>
     )
@@ -330,25 +338,27 @@ export function EngineIndicator({
             placeholder="…"
           />
         </dl>
-        <div className="-mx-1 flex flex-col gap-1 border-t border-border pt-2">
-          <p className="px-2 text-xs text-ink-faint">Switch engine</p>
-          <EngineList
-            choices={choices}
-            currentId={currentId}
-            onSwitch={(choice) => {
-              setOpen(false)
-              void switchEngine(choice)
-            }}
-            onRemove={(choice) => {
-              setOpen(false)
-              engineUi.askRemove(choice)
-            }}
-            onAdd={() => {
-              setOpen(false)
-              engineUi.openAdd()
-            }}
-          />
-        </div>
+        {engineSwitcherOn() ? (
+          <div className="-mx-1 flex flex-col gap-1 border-t border-border pt-2">
+            <p className="px-2 text-xs text-ink-faint">Switch engine</p>
+            <EngineList
+              choices={choices}
+              currentId={currentId}
+              onSwitch={(choice) => {
+                setOpen(false)
+                void switchEngine(choice)
+              }}
+              onRemove={(choice) => {
+                setOpen(false)
+                engineUi.askRemove(choice)
+              }}
+              onAdd={() => {
+                setOpen(false)
+                engineUi.openAdd()
+              }}
+            />
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   )

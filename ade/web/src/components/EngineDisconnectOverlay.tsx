@@ -16,6 +16,7 @@ import {
   subscribeSwitch,
   useEngineSwitch,
 } from '@/lib/engine-switch'
+import { engineSwitcherOn } from '@/lib/engine-switcher'
 import {
   type EngineConnectionInfo,
   getIiiClient,
@@ -238,7 +239,7 @@ export function EngineDisconnectOverlay({
             : `The ADE lost ${name}. It reloads on its own once the engine is running again.`
       }
     >
-      {back ? null : (
+      {back || !engineSwitcherOn() ? null : (
         <Button type="button" variant="secondary" onClick={engineUi.openList}>
           Switch engine
         </Button>
