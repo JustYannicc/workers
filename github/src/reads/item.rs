@@ -14,10 +14,13 @@ use super::facts::{
     self, Card, Check, FRAGMENTS, Kind, Person, id, nodes, some, some_object, text,
 };
 use super::gh::{Problem, Rate, Repo, TOO_BIG, failure, graphql};
-use super::kept::Kept;
+use super::kept::{FRESH_EVERY, Got, Kept};
+use super::limit;
 use super::overview::{MILESTONE, Milestone, can_triage, can_write, milestone};
-use super::who::answered;
+use super::who::{self, answered_within};
 use crate::config::Config;
+use crate::items::rows::{FIELDS, PARTS};
+use crate::items::seen::{self, Since};
 use crate::repo;
 
 pub const ITEM_ID: &str = "github::item";
@@ -89,6 +92,9 @@ pub struct ItemResponse {
     pub late: Option<Problem>,
     /// Ask again after this many milliseconds, when nothing runs.
     pub refresh_ms: u64,
+    /// Itself, for github::comment::react and github::comment::reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     /// What the lists say about it.
     pub card: Card,
     /// Its text (markdown), as its author wrote it, 20,000 characters at most.
@@ -125,6 +131,9 @@ pub struct Pull {
     pub merge_commit: Option<String>,
     /// Every check of the newest commit, 100 at most.
     pub checks: Vec<Check>,
+    /// Only while it is open and its newest commit has no check: the last
+    /// commit before that one that had some, among the ten last.
+    pub last_run: Option<LastRun>,
     /// GitHub's mergeStateStatus: CLEAN, UNSTABLE, DIRTY, BLOCKED, BEHIND,
     /// HAS_HOOKS, DRAFT or UNKNOWN (ask again: GitHub is working it out).
     pub merge_state: String,
@@ -140,10 +149,24 @@ pub struct Pull {
     pub queue: bool,
     /// True while it waits its turn in that queue.
     pub in_queue: bool,
+    /// Its place there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_place: Option<u64>,
     /// Review threads nobody resolved.
     pub open_threads: u64,
     /// The person's own review in force.
     pub my_review: Option<MyReview>,
+}
+
+/// The checks of a commit that is not the newest one any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct LastRun {
+    pub commit: CommitRef,
+    pub at: String,
+    /// How many commits came after it.
+    pub behind: u64,
+    /// Every check of it, 100 at most.
+    pub checks: Vec<Check>,
 }
 
 /// The signed-in person's review in force.
@@ -174,8 +197,12 @@ pub struct Can {
     pub review: bool,
     /// Merge it: they can write there. Whether it can go in is `merge_state`.
     pub merge: bool,
-    /// Have GitHub merge it once the requirements pass.
+    /// Have GitHub merge it once the requirements pass. Of a draft: once it is
+    /// out of draft, which GitHub asks for first.
     pub auto_merge: bool,
+    /// Take it out of draft, or make it one again: their own, or where they can
+    /// write.
+    pub ready: bool,
     pub close: bool,
     pub reopen: bool,
     /// Give it labels, people and a milestone.
@@ -225,6 +252,17 @@ pub struct Entry {
     /// The comment's id, or the review's (for github::pr::dismiss-review).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    /// The same comment or review, for github::comment::edit, delete, react
+    /// and reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The signed-in person wrote it, and may change its text. That takes all of
+    /// it: when it is `cut`, github::comment::read has the whole.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
+    /// They wrote it, and may delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     /// Markdown, as its author wrote it, 20,000 characters at most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -255,6 +293,13 @@ pub struct CommitRef {
     pub sha: String,
     /// The first line of its message.
     pub headline: String,
+    /// When it was made, where the conversation has it: an entry of several
+    /// has the time of the last one.
+    #[serde(skip)]
+    pub at: String,
+    /// The whole id, where the conversation has it.
+    #[serde(skip)]
+    pub whole: Option<String>,
 }
 
 /// A thread on the code.
@@ -262,6 +307,9 @@ pub struct CommitRef {
 pub struct Thread {
     /// Its first comment, for github::pr::reply.
     pub comment_id: u64,
+    /// Itself, for github::pr::resolve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     pub path: String,
     /// The line it is on now; null when the code moved.
     pub line: Option<u64>,
@@ -278,12 +326,35 @@ pub struct Thread {
     /// Comments left out, after the last one here: past the first 30, or past
     /// what fits in the answer.
     pub more: u64,
+    /// The signed-in person may resolve it, or open it again when it is.
+    #[serde(skip)]
+    pub can_turn: bool,
+    /// The first line it was written on, when there were several.
+    #[serde(skip)]
+    pub original_start: Option<u64>,
+    /// The side of the first line: it can be on the other one.
+    #[serde(skip)]
+    pub start_side: Option<String>,
+    /// It is on the file as a whole, and on none of its lines.
+    #[serde(skip)]
+    pub on_file: bool,
 }
 
 /// A comment in a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ThreadComment {
     pub id: u64,
+    /// The same comment, for github::comment::edit, delete, react and
+    /// reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The signed-in person wrote it, and may change its text. That takes all of
+    /// it: when it is `cut`, github::comment::read has the whole.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
+    /// They wrote it, and may delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     pub who: Person,
     pub at: String,
     /// Markdown, as its author wrote it, 20,000 characters at most.
@@ -291,6 +362,9 @@ pub struct ThreadComment {
     /// True when `body` is only the start of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Why GitHub folds it: `abuse`, `off-topic`, `spam`…
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
 }
 
 /// The fragment `Threads`, with so many comments of each.
@@ -298,9 +372,10 @@ pub(crate) fn threads_of(comments: usize) -> String {
     format!(
         "
 fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
-  isResolved isOutdated path line startLine originalLine diffSide
+  id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType viewerCanResolve viewerCanUnresolve
   comments(first: {comments}) {{ totalCount nodes {{
-    fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
+    id fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
+    isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete
   }} }}
 }} }}"
     )
@@ -308,7 +383,7 @@ fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
 
 const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       __typename
-      ... on IssueComment { fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason }
+      ... on IssueComment { id fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete }
       ... on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
       ... on UnassignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
       ... on MilestonedEvent { createdAt actor { ...Who } milestoneTitle }
@@ -318,8 +393,8 @@ const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       ... on CrossReferencedEvent { createdAt actor { ...Who } source { __typename ... on PullRequest { ...Tied } ... on Issue { number title issueState: state repository { nameWithOwner } } } }";
 
 const PULL_TALK: &str = "
-      ... on PullRequestReview { fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason }
-      ... on PullRequestCommit { commit { abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
+      ... on PullRequestReview { id fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason viewerDidAuthor viewerCanUpdate }
+      ... on PullRequestCommit { commit { oid abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
       ... on HeadRefForcePushedEvent { createdAt actor { ...Who } afterCommit { abbreviatedOid messageHeadline } }
       ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { __typename login name } ... on Bot { __typename login } ... on Team { __typename team: name } } }
       ... on MergedEvent { createdAt actor { ...Who } into: commit { abbreviatedOid } }
@@ -336,32 +411,82 @@ pub(crate) fn query(ask: Ask) -> String {
   viewer {{ ...Who url }}
   rateLimit {{ limit remaining resetAt }}
   repository(owner: $owner, name: $name) {{
-    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge
+    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge autoMergeAllowed
     issueOrPullRequest(number: $number) {{
       __typename
       ... on PullRequest {{
-        ...PullCard body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
-        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
-        viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
+        ...PullCard ...PullRuns ...PullRow ...PullParts body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
+        locked repository {{ isArchived }}
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry {{ position }}
+        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
-        ties: closingIssuesReferences(first: 10) {{ nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
-        threads: reviewThreads(first: 100) {{ ...Threads }}
+        ties: closingIssuesReferences(first: 10) {{ totalCount nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
+        threads: reviewThreads(first: 100) {{ totalCount ...Threads }}
+        unsent: reviews(states: [PENDING], first: 1) {{ totalCount }}
         talk: timelineItems(last: {entries}, before: $before, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, AUTO_MERGE_ENABLED_EVENT, REVIEW_DISMISSED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}{PULL_TALK}
         }} }} }}
       }}
       ... on Issue {{
-        ...IssueCard body closedAt viewerCanClose viewerCanReopen
+        ...IssueCard ...IssueRow ...IssueParts body closedAt viewerCanUpdate viewerCanClose viewerCanReopen
+        locked repository {{ isArchived }}
         due: milestone {{ ...Progress }}
-        ties: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {{ nodes {{ ...Tied }} }}
+        ties: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {{ totalCount nodes {{ ...Tied }} }}
         talk: timelineItems(last: {entries}, before: $before, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}
         }} }} }}
       }}
     }}
   }}
 }}
-fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{threads}{MILESTONE}{FRAGMENTS}"
+fragment PullRuns on PullRequest {{ commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ ...Runs }} }} }} }} }}{RUNS}
+fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{threads}{MILESTONE}{FRAGMENTS}{FIELDS}{PARTS}"
     )
+}
+
+/// What the page of its checks shows of each and a list only counts.
+const RUNS: &str = "
+fragment Runs on StatusCheckRollup { contexts(first: 100) { nodes {
+  ... on CheckRun { databaseId completedAt detailsUrl }
+  ... on StatusContext { targetUrl }
+} } }";
+
+pub(crate) fn last_run_query() -> String {
+    facts::with_fragments(
+        "query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    headRefOid commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
+  } }
+}"
+        .into(),
+        RUNS,
+    )
+}
+
+/// The newest commit before `head` that has checks. None when somebody pushed
+/// since `head` was read: how many came after it would be of another one.
+fn last_run(pull: &Value, head: &str) -> Option<LastRun> {
+    if pull["headRefOid"] != head {
+        return None;
+    }
+    let commits = nodes(&pull["commits"]).iter().map(|c| &c["commit"]);
+    commits.rev().enumerate().skip(1).find_map(|(behind, c)| {
+        let checks = facts::checks(&c["statusCheckRollup"]);
+        (!checks.is_empty()).then(|| LastRun {
+            commit: commit(c),
+            at: text(&c["committedDate"]),
+            behind: behind as u64,
+            checks,
+        })
+    })
+}
+
+fn commit(c: &Value) -> CommitRef {
+    CommitRef {
+        sha: text(&c["abbreviatedOid"]),
+        headline: text(&c["messageHeadline"]),
+        at: text(&c["committedDate"]),
+        whole: some(&c["oid"]),
+    }
 }
 
 /// A text somebody wrote, and whether this is only the start of it.
@@ -374,6 +499,14 @@ fn start(s: &str, most: usize) -> (String, bool) {
         Some((i, _)) => (s[..i].to_string(), true),
         None => (s.to_string(), false),
     }
+}
+
+/// What a read gives of a text that it cuts: the start that one alone has room
+/// for, and the one that is left of it in a crowded answer.
+pub(crate) fn starts(text: &str) -> Vec<String> {
+    let all = [BODY_CHARS, START_CHARS].map(|most| start(text, most));
+    let cut = all.into_iter().filter(|(_, cut)| *cut);
+    cut.map(|(part, _)| part).collect()
 }
 
 fn chars(text: &str) -> usize {
@@ -447,6 +580,12 @@ fn tie(node: &Value) -> Option<Tie> {
     })
 }
 
+/// Whether the person wrote it and GitHub lets them do this to it. To what
+/// others wrote these functions do nothing, whatever GitHub allows.
+fn own(node: &Value, may: &str) -> bool {
+    node["viewerDidAuthor"] == true && node[may] == true
+}
+
 /// The threads, each with the id of the review that opened it.
 pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
     nodes(connection)
@@ -456,16 +595,27 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
             let first = comments.first()?;
             let review = id(&first["pullRequestReview"]["fullDatabaseId"]);
             let total = t["comments"]["totalCount"].as_u64().unwrap_or(0);
+            let resolved = t["isResolved"] == true;
+            let turn = if resolved {
+                "viewerCanUnresolve"
+            } else {
+                "viewerCanResolve"
+            };
             Some((
                 review,
                 Thread {
                     comment_id: id(&first["fullDatabaseId"])?,
+                    node_id: some(&t["id"]),
                     path: text(&t["path"]),
                     line: t["line"].as_u64(),
                     start_line: t["startLine"].as_u64(),
                     original_line: t["originalLine"].as_u64(),
                     side: some(&t["diffSide"]).unwrap_or_else(|| "RIGHT".into()),
-                    resolved: t["isResolved"] == true,
+                    resolved,
+                    can_turn: t[turn] == true,
+                    original_start: t["originalStartLine"].as_u64(),
+                    start_side: some(&t["startDiffSide"]),
+                    on_file: t["subjectType"] == "FILE",
                     outdated: t["isOutdated"] == true,
                     hunk: first["diffHunk"].as_str().and_then(facts::hunk_end),
                     more: total.saturating_sub(comments.len() as u64),
@@ -475,10 +625,14 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                             let (said, cut) = body(&c["body"]);
                             Some(ThreadComment {
                                 id: id(&c["fullDatabaseId"])?,
+                                node_id: some(&c["id"]),
+                                can_edit: own(c, "viewerCanUpdate"),
+                                can_delete: own(c, "viewerCanDelete"),
                                 who: Person::read(&c["author"]),
                                 at: text(&c["createdAt"]),
                                 body: said,
                                 cut,
+                                hidden: hidden(c),
                             })
                         })
                         .collect(),
@@ -486,6 +640,12 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
             ))
         })
         .collect()
+}
+
+/// Why GitHub folds a comment or a review, if it does.
+fn hidden(node: &Value) -> Option<String> {
+    (node["isMinimized"] == true)
+        .then(|| some(&node["minimizedReason"]).unwrap_or_else(|| "hidden".into()))
 }
 
 fn entry(node: &Value) -> Option<Entry> {
@@ -498,22 +658,20 @@ fn entry(node: &Value) -> Option<Entry> {
             &node["author"]
         }),
         id: id(&node["fullDatabaseId"]),
+        node_id: some(&node["id"]),
+        can_edit: own(node, "viewerCanUpdate"),
+        can_delete: own(node, "viewerCanDelete"),
         body: None,
         cut: false,
         url: some(&node["url"]),
         state: None,
-        hidden: (node["isMinimized"] == true)
-            .then(|| some(&node["minimizedReason"]).unwrap_or_else(|| "hidden".into())),
+        hidden: hidden(node),
         target: None,
         tie: None,
         commits: Vec::new(),
         threads: Vec::new(),
     };
     let (said, cut) = body(&node["body"]);
-    let commit = |c: &Value| CommitRef {
-        sha: text(&c["abbreviatedOid"]),
-        headline: text(&c["messageHeadline"]),
-    };
     e.kind = match node["__typename"].as_str()? {
         "IssueComment" => {
             (e.body, e.cut) = (Some(said), cut);
@@ -696,12 +854,14 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
             merged_by: some_object(&node["mergedBy"]).map(Person::read),
             merge_commit: some(&node["mergeCommit"]["abbreviatedOid"]),
             checks: facts::checks(&head["statusCheckRollup"]),
+            last_run: None,
             merge_state: text(&node["mergeStateStatus"]),
             methods: methods.iter().map(|m| m.to_lowercase()).collect(),
             deletes_branch: repo["deleteBranchOnMerge"] == true,
             auto_method: some(&node["autoMergeRequest"]["mergeMethod"]).map(|m| m.to_lowercase()),
             queue: node["isMergeQueueEnabled"] == true,
             in_queue: node["isInMergeQueue"] == true,
+            queue_place: node["mergeQueueEntry"]["position"].as_u64(),
             open_threads,
             my_review: id(&mine["fullDatabaseId"])
                 .filter(|_| {
@@ -722,7 +882,12 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     let can = Can {
         review: is_pr && open && !author,
         merge: is_pr && open && write,
-        auto_merge: is_pr && open && node["viewerCanEnableAutoMerge"] == true,
+        // GitHub says no for any draft, whatever the repository allows.
+        auto_merge: is_pr
+            && open
+            && (node["viewerCanEnableAutoMerge"] == true
+                || node["isDraft"] == true && repo["autoMergeAllowed"] == true && write),
+        ready: is_pr && open && (author || write),
         close: open && node["viewerCanClose"] == true,
         reopen: card.state == "CLOSED" && node["viewerCanReopen"] == true,
         triage: can_triage(&repo["viewerPermission"]),
@@ -737,6 +902,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     let rate = Rate::read(data);
     Some(ItemResponse {
         viewer,
+        node_id: some(&node["id"]),
         host: facts::host_of(&data["viewer"]),
         read_at: String::new(),
         late: None,
@@ -755,30 +921,125 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     })
 }
 
-pub(crate) static KEPT: LazyLock<Kept<ItemResponse>> = LazyLock::new(Kept::new);
+/// One read of GitHub, for `github::item` and for a page's
+/// `github::items::read`.
+#[derive(Debug)]
+pub(crate) struct Whole {
+    pub answer: ItemResponse,
+    /// GitHub's own node, without its texts.
+    pub node: Value,
+}
 
-pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, Error> {
-    let repo = Repo::from(&r.repo);
+/// However often a watch says that nothing happened, a thread that somebody
+/// resolved is not among what it sees.
+const BY_ITSELF: Duration = Duration::from_secs(10 * 60);
+
+/// The parts of the node that are in the answer, and can be long.
+const TEXTS: [&str; 4] = ["body", "talk", "comments", "reviewThreads"];
+/// Of these the node keeps how many there are.
+const COUNTED: [&str; 2] = ["threads", "ties"];
+
+fn without_texts(mut node: Value) -> Value {
+    if let Some(fields) = node.as_object_mut() {
+        fields.retain(|name, _| !TEXTS.contains(&name.as_str()));
+    }
+    for name in COUNTED {
+        if let Some(all) = node.get_mut(name).and_then(Value::as_object_mut) {
+            all.remove("nodes");
+        }
+    }
+    node
+}
+
+pub(crate) static KEPT: LazyLock<Kept<Whole>> = LazyLock::new(Kept::new);
+
+/// A page that has one open asks again after a quarter of an hour at most. One
+/// that was read before that is opened anew.
+pub(crate) const OPEN: Duration = Duration::from_secs(16 * 60);
+
+/// `keeps_up`: for a page that has it open, how old the answer may be. Opening
+/// it is something a person does, and asking again is not: that leaves the last
+/// of the hour's points alone, unless it is `fresh`.
+pub(crate) async fn whole(
+    cfg: &Config,
+    repo: &Repo,
+    number: u64,
+    before: Option<&str>,
+    fresh: bool,
+    keeps_up: Option<Duration>,
+) -> Result<Got<Whole>, Error> {
     let host = repo.host.as_deref();
-    let of = json!([repo.full(), r.number, r.before]);
-    let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
+    // GitHub takes a name in any letter case.
+    let of = json!([repo.lower().full(), number, before]);
+    let account = who::account(cfg, host).await?;
+    let mut within = if fresh { Some(FRESH_EVERY) } else { keeps_up };
+    if let Some(after) = keeps_up.filter(|_| !fresh)
+        && let Some((old, age)) = KEPT.last(&who::question(&account, &of)).await
+    {
+        // A watch has looked at it since, on gh's own host.
+        let looked = match host {
+            None => seen::since(&repo.full(), number, &old.value.node, old.read_at),
+            Some(_) => Since::Unknown,
+        };
+        let moved = match looked {
+            Since::Same(read_at) if age < BY_ITSELF => return Ok(Got { read_at, ..old }),
+            Since::Same(_) | Since::Unknown => false,
+            Since::Moved => true,
+        };
+        // Whoever opens one that nobody had open gets a new answer.
+        if (moved || age >= after)
+            && age < OPEN
+            && let Err(e) = limit::spare(cfg, host, &account.key)
+            && let Some(late) = old.instead_of(&e)
+        {
+            return Ok(late);
+        }
+        if moved {
+            within = Some(FRESH_EVERY);
+        }
+    }
+    answered_within(&KEPT, cfg, host, &of, within, || async {
         let answer = asked(|ask| {
             let vars = json!({
-                "owner": repo.owner, "name": repo.name, "number": r.number, "before": r.before,
+                "owner": repo.owner, "name": repo.name, "number": number, "before": before,
             });
             async move { graphql(cfg, host, &query(ask), vars).await }
         })
-        .await?;
+        .await;
+        let mut answer = limit::noted(cfg, host, answer).await?;
         let mut found = assess(&answer.data)
-            .ok_or_else(|| failure("not_found", format!("{} has no #{}", repo.full(), r.number)))?;
+            .ok_or_else(|| failure("not_found", format!("{} has no #{number}", repo.full())))?;
         found.problems = answer.problems;
-        Ok((found, Duration::from_secs(5)))
+        if let Some(pull) = found.pull.as_mut().filter(|p| p.checks.is_empty())
+            && found.card.state == "OPEN"
+            && before.is_none()
+        {
+            let vars = json!({ "owner": repo.owner, "name": repo.name, "number": number });
+            let head = found.card.pr.as_ref().map_or("", |pr| &pr.head_sha);
+            // Without it the page is whole all the same.
+            pull.last_run = match graphql(cfg, host, &last_run_query(), vars).await {
+                Ok(a) => last_run(&a.data["repository"]["pullRequest"], head),
+                Err(_) => None,
+            };
+        }
+        let node = answer.data["repository"]["issueOrPullRequest"].take();
+        let whole = Whole {
+            answer: found,
+            node: without_texts(node),
+        };
+        Ok((whole, Duration::from_secs(5)))
     })
-    .await?;
+    .await
+}
+
+pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, Error> {
+    let repo = Repo::from(&r.repo);
+    let fresh = r.fresh == Some(true);
+    let got = whole(cfg, &repo, r.number, r.before.as_deref(), fresh, None).await?;
     Ok(ItemResponse {
         read_at: got.read_at(),
         late: got.late,
-        ..(*got.value).clone()
+        ..got.value.answer.clone()
     })
 }
 
@@ -869,6 +1130,22 @@ mod tests {
     /// Every text of an answer, in characters.
     fn texts(r: &ItemResponse) -> usize {
         chars(&r.body) + r.talk.iter().map(Entry::weight).sum::<usize>()
+    }
+
+    /// Somebody pushed between the two readings: how far back the last run is
+    /// was counted from a commit that the page does not show.
+    #[test]
+    fn the_last_run_is_of_the_commit_that_was_read() {
+        let commit = |sha: &str, checks: Value| {
+            json!({ "commit": { "abbreviatedOid": sha, "messageHeadline": sha,
+                "committedDate": "2026-12-18T16:00:00Z", "statusCheckRollup": checks } })
+        };
+        let ran = json!({ "contexts": { "nodes": [run("unit", "COMPLETED", "SUCCESS", "")] } });
+        let commits = [commit("a7733e1", ran), commit("9f2c1ab", Value::Null)];
+        let pull = json!({ "headRefOid": "9f2c1ab", "commits": { "nodes": commits } });
+        let found = last_run(&pull, "9f2c1ab").unwrap();
+        assert_eq!((found.commit.sha.as_str(), found.behind), ("a7733e1", 1));
+        assert_eq!(last_run(&pull, "0c4d5e6"), None);
     }
 
     /// GitHub takes 65,536 characters a text, from anybody.

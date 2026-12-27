@@ -2,7 +2,8 @@
 
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import type { Card, ChangedFile, Check, Item, Person, Problem, Ref, Remark } from './model/api'
-import { endsOf, failureText, nameOf } from './model/say'
+import { obj } from './model/api'
+import { endsOf, failureText, listed, nameOf } from './model/say'
 import { type Goal, quoted } from './model/text'
 import { askedAgain, changed, FN, failOf, forgetRerun, itemSlot, rerunTaken } from './store'
 
@@ -25,9 +26,18 @@ async function send(fn: string, payload: JsonObject, repo: string): Promise<Answ
     changed(repo)
   }
 }
+/** GitHub never said how the write ended: it may be there. */
+const isUnknown = (failed: Problem): boolean => ['timeout', 'unavailable'].includes(failed.code)
+
 const whyNot = ({ code, message }: Problem): string => {
   const { title, detail } = failureText(code, message)
   return ['github_error', 'not_connected', ''].includes(code) ? message : `${title}. ${detail}`
+}
+
+const notDone = (what: string, failed: Problem): void => {
+  if (!isUnknown(failed)) return toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+  const why = failed.code === 'timeout' ? 'GitHub took too long to' : 'GitHub gave no answer when it was to'
+  toast(`${why} ${what}. See whether it is there before you do it again`)
 }
 
 /**
@@ -37,9 +47,7 @@ const whyNot = ({ code, message }: Problem): string => {
  */
 async function act(what: string, fn: string, payload: JsonObject, repo: string, lost = ''): Promise<JsonObject | null> {
   const { said, failed } = await send(fn, payload, repo)
-  if (failed?.code === 'timeout')
-    toast(`GitHub took too long to ${what}. See whether it is there before you do it again`)
-  else if (failed) toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+  if (failed) notDone(what, failed)
   else if (said.unchanged) toast(`Nothing to do: ${[said.note, lost].filter(Boolean).join('. ')}`)
   else return said
   return null
@@ -196,12 +204,12 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
   const item = slot.error() || slot.value()?.late ? null : slot.value()
   const n = `#${r.number}`
   if (item?.card.state === 'MERGED') {
-    if (failed && failed.code !== 'timeout') toast(`${n} is in, but not all of it was done: ${whyNot(failed)}`, 'error')
+    if (failed && !isUnknown(failed)) toast(`${n} is in, but not all of it was done: ${whyNot(failed)}`, 'error')
     else if (said?.unchanged) toast(`${n} was in already`)
     else toast(`${n} is in`, 'success')
     return 'in'
   }
-  if (failed && failed.code !== 'timeout') {
+  if (failed && !isUnknown(failed)) {
     toast(`Couldn’t merge ${n}: ${whyNot(failed)}`, 'error')
     return null
   }
@@ -217,10 +225,44 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
   }
   toast(
     item
-      ? `${failed ? 'It took too long, and' : 'GitHub took it, but'} ${n} is not in yet`
+      ? `${failed ? 'GitHub gave no answer, and' : 'GitHub took it, but'} ${n} is not in yet`
       : `Sent, but whether ${n} is in could not be read`,
   )
   return 'unknown'
+}
+
+/**
+ * Out of draft, and `who` is asked to look at it: two writes of GitHub, and
+ * what became of each is said apart. `then` is what follows for one that waits
+ * for whoever was picked: not when they were not asked, which is the person's to
+ * see first. Resolves with what was done, null when it is still a draft.
+ */
+export async function takeOut(r: Ref, who: Person[], then?: () => Promise<unknown>): Promise<string | null> {
+  const n = `#${r.number}`
+  const names = listed(who.map(nameOf))
+  const payload = { ...at(r), ...(who.length ? { reviewers: who.map((p) => p.login) } : {}) }
+  const { said, failed } = await send(FN.ready, payload, r.repo)
+  const not = failed ? null : (obj(said.not_asked) as Problem | null)
+  if (failed) notDone(`take ${n} out of draft`, failed)
+  else {
+    const out = said.unchanged ? 'was out of draft already' : 'is out of draft'
+    const they = `${names} ${who.length > 1 ? 'were' : 'was'}`
+    const nor = then ? ', so it won’t merge by itself' : ''
+    if (not?.code === 'timeout') toast(`${n} ${out}, but GitHub took too long to say whether ${they} asked${nor}`)
+    else if (not) toast(`${n} ${out}, but ${they} not asked${nor}: ${whyNot(not)}`, 'error')
+    else toast(`${n} ${out}${who.length ? `, and ${they} asked to look at it` : ''}`, 'success')
+  }
+  await itemSlot(r).load(true)
+  if (failed) return null
+  if (!not) await then?.()
+  return `Out of draft${who.length && not?.code !== 'timeout' ? `, ${names} ${not ? 'not asked' : 'asked'}` : ''}`
+}
+
+export async function backToDraft(r: Ref): Promise<boolean> {
+  const n = `#${r.number}`
+  const payload = { ...at(r), undo: true }
+  const done = await act(`make ${n} a draft again`, FN.ready, payload, r.repo, `${n} was a draft already`)
+  return !!done && told(r, `${n} is a draft again`)
 }
 
 export async function stopAuto(r: Ref): Promise<JsonObject | null> {
@@ -355,10 +397,11 @@ export async function createIssue(
  * theirs, so it doesn't read as the person's own words; nothing is sent
  * until the person sends it.
  */
-export async function giveToAgent(card: Card, body: string, branch = ''): Promise<void> {
+export async function giveToAgent(card: Card, body: string, branch = '', todo = ''): Promise<void> {
   const what = card.kind === 'pr' ? 'pull request' : 'issue'
   const lines = [
-    card.kind === 'pr' ? `Look at the pull request ${whole(card)} and ` : `Work on the issue ${whole(card)} and `,
+    todo ||
+      (card.kind === 'pr' ? `Look at the pull request ${whole(card)} and ` : `Work on the issue ${whole(card)} and `),
     '',
     `Where it is: ${card.url}`,
     '',
@@ -370,6 +413,15 @@ export async function giveToAgent(card: Card, body: string, branch = ''): Promis
   ]
   await startChat(lines.join('\n'))
 }
+
+/** The same, for a pull request that can't go in as it is. */
+export const giveConflictsToAgent = ({ card, body, pull }: Item): Promise<void> =>
+  giveToAgent(
+    card,
+    body,
+    `${pull?.head}, into ${pull?.base}`,
+    `Solve the conflicts of the pull request ${whole(card)} with the branch it goes into and `,
+  )
 
 /** A failed check, with what it printed. Its name is quoted too: whoever opens a pull request can name one. */
 export async function giveCheckToAgent(card: Card, check: Check, printed: string): Promise<void> {

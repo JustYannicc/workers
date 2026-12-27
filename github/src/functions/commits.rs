@@ -153,8 +153,8 @@ fn refused(code: &'static str, why: impl std::fmt::Display) -> Error {
 
 /// One look or one write. When GitHub keeps a part of the answer back, that is
 /// why there is none.
-async fn ask(cfg: &Config, repo: &Repo, document: &str, vars: Value) -> Result<Value, Error> {
-    let got = graphql(cfg, repo.host.as_deref(), document, vars).await?;
+pub(crate) async fn ask(cfg: &Config, repo: &Repo, doc: &str, vars: Value) -> Result<Value, Error> {
+    let got = graphql(cfg, repo.host.as_deref(), doc, vars).await?;
     let Some(problem) = got.problems.first() else {
         return Ok(got.data);
     };
@@ -210,7 +210,7 @@ pub(crate) async fn branch(cfg: &Config, r: &BranchRequest) -> Result<BranchResp
 
 /// A path as git keeps one. GitHub answers any other with words about a
 /// deletion that nobody asked for.
-fn is_path(path: &str) -> bool {
+pub(crate) fn is_path(path: &str) -> bool {
     !path.contains('\0')
         && path
             .split('/')

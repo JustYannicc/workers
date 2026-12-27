@@ -4,14 +4,20 @@
 
 pub mod actions;
 pub mod attention;
+pub mod comments;
 pub mod commits;
 pub mod info;
 pub mod issue;
+pub mod lines;
 pub mod passthrough;
+pub mod people;
 pub mod pr;
+pub mod pulls;
 pub mod release;
 pub mod repo;
 pub mod search;
+pub mod steps;
+pub mod work;
 pub mod writes;
 
 use std::future::Future;
@@ -27,6 +33,7 @@ use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
+use crate::items::format::Kind;
 use crate::titles;
 
 /// Exit codes that mean "the gh operation succeeded" for most commands.
@@ -44,7 +51,7 @@ pub struct ValueResponse {
 
 /// Trimmed stdout of a mutating gh command (gh prints the created/updated
 /// URL or a confirmation line; some commands print nothing).
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct TextResponse {
     /// gh's stdout, trimmed.
     pub output: String,
@@ -61,7 +68,7 @@ pub struct TextResponse {
 impl TextResponse {
     /// The answer of a command that ended well. gh also does when there was
     /// nothing left for it to do, and says so with a warning alone.
-    fn of(out: &GhOutcome) -> Self {
+    pub(crate) fn of(out: &GhOutcome) -> Self {
         let output = out.stdout.trim().to_string();
         let warned: Vec<&str> = out
             .stderr
@@ -117,7 +124,8 @@ fn expect_ok(id: &str, out: GhOutcome, ok_codes: &[i32]) -> Result<GhOutcome, Er
         }
         Some(code) => Err(Error::Handler(format!("{id}: gh exited {code}: {}", why()))),
         None => Err(Error::Handler(format!(
-            "{id}: gh was killed before exiting: {}",
+            "{id}: {}: {}",
+            steps::KILLED,
             out.stderr.trim()
         ))),
     }
@@ -215,7 +223,7 @@ fn register_text<Req>(
                         .await
                         .map_err(Error::from)?;
                     // Even a failed one may have written something.
-                    crate::reads::forget();
+                    crate::items::wrote(&args, &out.stdout);
                     let out = expect_ok(id, out, OK)?;
                     Ok::<_, Error>(TextResponse::of(&out))
                 })
@@ -325,12 +333,16 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                     true,
                     async move {
                         let cfg = cell.read().await.clone();
+                        if req.head_sha.is_none() {
+                            return Err(writes::head_needed(&cfg, &req).await);
+                        }
                         req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
-                        writes::same_base(&cfg, &req).await?;
+                        pulls::takes_message(&req)?;
+                        writes::may_go_in(&cfg, &req).await?;
                         let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
                             .await
                             .map_err(Error::from)?;
-                        crate::reads::forget();
+                        crate::items::wrote(&args, &out.stdout);
                         let out = expect_ok(pr::MERGE_ID, out, OK)?;
                         Ok::<_, Error>(TextResponse::of(&out))
                     },
@@ -354,7 +366,9 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
-                let comments = req.comments.as_deref().unwrap_or_default().len();
+                let comments = req.comments.as_deref().unwrap_or_default();
+                let by_line = comments.iter().any(|comment| comment.on.is_some());
+                let comments = comments.len();
                 let args = pr::review_args(&req);
                 let mut args_summary = events::summarize_args(&args);
                 if comments > 0 {
@@ -375,9 +389,16 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                                 .map_err(Error::from)?;
                             expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
                         } else {
-                            writes::review(&cfg, &req).await.map(TextResponse::printed)
+                            let sent = writes::review(&cfg, &req).await;
+                            sent.map(TextResponse::printed).map_err(|e| {
+                                if by_line {
+                                    crate::reads::gh::coded(e)
+                                } else {
+                                    e
+                                }
+                            })
                         };
-                        crate::reads::forget();
+                        crate::items::wrote(&args, "");
                         output
                     },
                 )
@@ -428,14 +449,23 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
     );
 }
 
+/// What others hear of a write.
+struct About {
+    /// In the feed of `github::on-called`.
+    summary: String,
+    repo: String,
+    /// The items it changes, for the pages that show them. Empty for a branch
+    /// or a commit.
+    items: Vec<(Kind, u64)>,
+}
+
 /// A write that is more than one gh run: its answer has a shape of its own.
-/// `about` is what `github::on-called` hears of the call, with the repository.
 fn register_write<Req, Resp, F, Fut>(
     iii: &IIIClient,
     cell: &ConfigCell,
     emitter: &CalledEmitter,
     (id, desc): (&'static str, &'static str),
-    about: fn(&Req) -> (String, String),
+    about: fn(&Req) -> About,
     write: F,
 ) where
     Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
@@ -451,12 +481,17 @@ fn register_write<Req, Resp, F, Fut>(
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
-                let (args_summary, repo) = about(&req);
-                events::run_and_emit(&emitter, id, args_summary, Some(repo), true, async move {
+                let About {
+                    summary,
+                    repo,
+                    items,
+                } = about(&req);
+                let place = repo.clone();
+                events::run_and_emit(&emitter, id, summary, Some(repo), true, async move {
                     let cfg = cell.read().await.clone();
                     let done = write(cfg, req).await;
                     // Even a failed one may have written something.
-                    crate::reads::forget();
+                    crate::items::wrote_in(&place, items);
                     done
                 })
                 .await
@@ -496,14 +531,6 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::CREATE_ID,
         pr::CREATE_DESC,
         pr::create_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::EDIT_ID,
-        pr::EDIT_DESC,
-        pr::edit_args,
     );
     register_merge(iii, cell, emitter);
     register_text(
@@ -561,13 +588,17 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         issue::CREATE_DESC,
         issue::create_args,
     );
-    register_text(
+    register_write(
         iii,
         cell,
         emitter,
-        issue::EDIT_ID,
-        issue::EDIT_DESC,
-        issue::edit_args,
+        (issue::EDIT_ID, issue::EDIT_DESC),
+        |r: &issue::EditRequest| About {
+            summary: events::summarize_args(&issue::edit_args(r)),
+            repo: r.repo.as_str().into(),
+            items: vec![(Kind::Issue, r.number)],
+        },
+        |cfg, r| async move { people::edit_issue(&cfg, &r).await },
     );
     register_text(
         iii,
@@ -762,7 +793,11 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         cell,
         emitter,
         (commits::BRANCH_ID, commits::BRANCH_DESC),
-        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
+        |r: &commits::BranchRequest| About {
+            summary: r.about(),
+            repo: r.repo.as_str().into(),
+            items: Vec::new(),
+        },
         |cfg, r| async move { commits::branch(&cfg, &r).await },
     );
     register_write(
@@ -770,9 +805,26 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         cell,
         emitter,
         (commits::COMMIT_ID, commits::COMMIT_DESC),
-        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
+        |r: &commits::CommitRequest| About {
+            summary: r.about(),
+            repo: r.repo.as_str().into(),
+            items: Vec::new(),
+        },
         |cfg, r| async move { commits::commit(&cfg, &r).await },
     );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (writes::READY_ID, writes::READY_DESC),
+        |r: &writes::ReadyRequest| About {
+            summary: r.about(),
+            repo: r.repo.as_str().into(),
+            items: vec![(Kind::PullRequest, r.number)],
+        },
+        |cfg, r| async move { writes::ready(&cfg, &r).await },
+    );
+    work::register(iii, cell, emitter);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -908,7 +960,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
         spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::watch",
-            "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
+            crate::webhooks::WATCH_DESCRIPTION,
         ),
         spec::<crate::webhooks::UnwatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::unwatch",
@@ -916,7 +968,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
             "github::pr::watch-status",
-            "Read persisted snapshot and health without secrets or polling GitHub.",
+            "Read persisted snapshot and health without secrets or polling GitHub. Of a watch that has ended it also says why, and in `untold` what was found and nobody was told.",
         ),
         spec::<crate::webhooks::notifications::EventDetailRequest, crate::webhooks::PrEvent>(
             "github::pr::event-detail",
@@ -925,6 +977,21 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::webhooks::RecoverRequest, crate::webhooks::OperationResponse>(
             "github::pr::recover",
             "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.",
+        ),
+        spec::<
+            crate::webhooks::issues::IssueWatchRequest,
+            crate::webhooks::issues::IssueWatchResponse,
+        >(
+            crate::webhooks::issues::WATCH_ID,
+            crate::webhooks::issues::WATCH_DESC,
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::issues::IssueWatchResponse>(
+            crate::webhooks::issues::UNWATCH_ID,
+            crate::webhooks::issues::UNWATCH_DESC,
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::issues::IssueWatchResponse>(
+            crate::webhooks::issues::STATUS_ID,
+            crate::webhooks::issues::STATUS_DESC,
         ),
         spec::<issue::ReopenRequest, TextResponse>(issue::REOPEN_ID, issue::REOPEN_DESC),
         spec::<writes::DismissRequest, TextResponse>(writes::DISMISS_ID, writes::DISMISS_DESC),
@@ -942,8 +1009,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
             commits::COMMIT_ID,
             commits::COMMIT_DESC,
         ),
+        spec::<writes::ReadyRequest, writes::ReadyResponse>(writes::READY_ID, writes::READY_DESC),
     ];
+    all.extend(work::catalog());
     all.extend(crate::reads::catalog());
+    all.extend(crate::items::catalog());
     all
 }
 
