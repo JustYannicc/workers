@@ -441,7 +441,8 @@ describe('once the row is gone, with a Context pane', () => {
       expect(pane()?.textContent).toContain('/work')
       await openPopup()
     }
-    const list = document.querySelector('[role="dialog"]')
+    // On a desktop the agent's own list is in the page too, closed.
+    const list = phone ? document.querySelector('[role="dialog"]') : popup()
     expect(list?.textContent).toContain('Attach files')
     expect(list?.textContent).not.toContain('Folder')
     expect(list?.querySelector('[data-branch]')).toBeNull()
