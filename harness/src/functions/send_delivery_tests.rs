@@ -54,6 +54,9 @@ struct Data {
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
+    /// The harness `session::create` was given, by session: such a session
+    /// answers that one instead of `harness`.
+    created_in: BTreeMap<String, Value>,
     /// Budget-ledger writes to time out next: true, the write landed and only
     /// its answer was lost.
     time_out_ledger_sets: Vec<bool>,
@@ -83,6 +86,10 @@ impl Data {
             metadata["parent_session_id"] = json!(parent);
         }
         metadata
+    }
+
+    fn harness_of(&self, session: &str) -> &Value {
+        self.created_in.get(session).unwrap_or(&self.harness)
     }
 
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -205,7 +212,7 @@ impl Data {
                         metadata[key] = value.clone();
                     }
                 }
-                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness_of(session),"forked_from":self.forked_from.get(session)});
                 if let Some(title) = self.titles.get(session) {
                     meta["title"] = json!(title);
                 }
@@ -217,9 +224,13 @@ impl Data {
                 Ok(json!({}))
             }
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness_of(session)}}),
             ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::create" => {
+                let harness = p["harness"].clone();
+                self.created_in.insert("created-child".into(), harness);
+                Ok(json!({"session_id":"created-child"}))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -4714,6 +4725,9 @@ mod child_reports {
         assert_eq!(keys.len(), 1, "{keys:?}");
         let b = stored_binding(&stack, &keys[0]).await.unwrap();
         assert_eq!(b.target.payload, Some(json!({"session_id": "acp-parent"})));
+        // The child is iii's, whoever runs its parent.
+        let data = stack.data.lock().unwrap();
+        assert_eq!(data.created_in["created-child"], "iii");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
