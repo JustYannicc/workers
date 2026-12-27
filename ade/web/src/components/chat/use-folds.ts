@@ -93,9 +93,15 @@ export function useFolds(
     [chosen, ended],
   )
   const hidden = useMemo(() => closedEntries(folds, isOpen), [folds, isOpen])
+  // A line that is new comes one draw later than its turn ends, before anything
+  // is shown: the list first sees where its reader is without it.
+  const lined = useMemo(() => {
+    const now = folds.filter(({ key }) => ended.get(key) !== false)
+    return now.length === folds.length ? folds : now
+  }, [folds, ended])
   const view = useMemo(
-    () => foldView(folds, isOpen, (key) => leaving.has(key)),
-    [folds, isOpen, leaving],
+    () => foldView(lined, isOpen, (key) => leaving.has(key)),
+    [lined, isOpen, leaving],
   )
   const visible = useMemo(
     () => (folds.length > 0 ? foldRows(rows, view) : rows),
@@ -137,5 +143,13 @@ export function useFolds(
   // In the render the request arrives: it is handed back once the row is there.
   if (focusMessageId && hidden.has(focusMessageId)) reveal(focusMessageId)
 
-  return { rows: visible, hidden, isOpen, setOpen, reveal }
+  return {
+    rows: visible,
+    hidden,
+    isOpen,
+    setOpen,
+    reveal,
+    /** The next draw adds a line to what is on screen. */
+    lineComes: lined !== folds,
+  }
 }
