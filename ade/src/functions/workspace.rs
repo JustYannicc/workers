@@ -1194,6 +1194,39 @@ async fn open(
     })
 }
 
+async fn close(
+    store: &WorkspaceStore,
+    chat: Option<&str>,
+    screen: &str,
+) -> Result<CloseOutput, Error> {
+    let _guard = store.lock().await;
+    let mut layout = load_layout(store).await?;
+    let chat_panel = match chat {
+        Some(chat) => chat_panels::close(&mut layout.value, chat, screen, now_ms()),
+        None => chat_panels::close_everywhere(&mut layout.value, screen, now_ms()),
+    };
+    let (tabs, tab_ids) = close_screen(&layout.tabs, screen);
+    // A page this window shows nowhere may be a chat's in another.
+    let page = !is_chat_screen(screen);
+    if page {
+        chat_panels::note(
+            &mut layout.value,
+            chat,
+            screen,
+            chat_panels::Noted::Closed,
+            new_pane_id,
+        );
+    }
+    if page || chat_panel || !tab_ids.is_empty() {
+        let active_tab_id = layout.active_tab_id.clone();
+        layout.store(store, &tabs, &active_tab_id, false).await?;
+    }
+    Ok(CloseOutput {
+        tab_ids,
+        chat_panel,
+    })
+}
+
 async fn set(store: &WorkspaceStore, input: SetInput) -> Result<SetOutput, Error> {
     if !input.value.is_object() {
         return Err(remote(
@@ -1355,32 +1388,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
                     }
                     None => None,
                 };
-                let _guard = store.lock().await;
-                let mut layout = load_layout(&store).await?;
-                let chat_panel = match &chat {
-                    Some(chat) => chat_panels::close(&mut layout.value, chat, &screen, now_ms()),
-                    None => chat_panels::close_everywhere(&mut layout.value, &screen, now_ms()),
-                };
-                let (tabs, tab_ids) = close_screen(&layout.tabs, &screen);
-                // A page this window shows nowhere may be a chat's in another.
-                let page = screen.starts_with(EXT_SCREEN_PREFIX);
-                if page {
-                    chat_panels::note(
-                        &mut layout.value,
-                        chat.as_deref(),
-                        &screen,
-                        chat_panels::Noted::Closed,
-                        new_pane_id,
-                    );
-                }
-                if page || chat_panel || !tab_ids.is_empty() {
-                    let active_tab_id = layout.active_tab_id.clone();
-                    layout.store(&store, &tabs, &active_tab_id, false).await?;
-                }
-                Ok::<_, Error>(CloseOutput {
-                    tab_ids,
-                    chat_panel,
-                })
+                close(&store, chat.as_deref(), &screen).await
             }
         })
         .description(
@@ -2041,6 +2049,57 @@ mod tests {
 
     async fn doc_columns(store: &WorkspaceStore) -> usize {
         load_layout(store).await.unwrap().tabs[0].column_count()
+    }
+
+    #[tokio::test]
+    async fn a_call_for_a_chat_is_noted_also_when_nothing_changes_here() {
+        let store = WorkspaceStore::new(
+            std::env::temp_dir().join(format!("ade-workspace-noted-{}", uuid::Uuid::new_v4())),
+        );
+        let input = |value: Value| serde_json::from_value::<OpenInput>(value).unwrap();
+        let ide = || input(json!({ "screen": "ext:ide" }));
+        // Its own panel, twice.
+        open(&store, Some("c1"), ide()).await.unwrap();
+        open(&store, Some("c1"), ide()).await.unwrap();
+        // One every chat shares here.
+        open(&store, None, input(json!({ "screen": "ext:browser" })))
+            .await
+            .unwrap();
+        let shared = input(json!({ "screen": "ext:browser" }));
+        open(&store, Some("c2"), shared).await.unwrap();
+        // Shown nowhere here, a page every chat has, and a chat.
+        close(&store, Some("c3"), "ext:ide").await.unwrap();
+        close(&store, None, "traces").await.unwrap();
+        close(&store, None, "chat:c9").await.unwrap();
+
+        let doc = store.load().await.unwrap().unwrap();
+        let noted: Vec<_> = doc["panelEvents"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                (
+                    event["seq"].as_u64().unwrap(),
+                    event["chatId"].as_str().map(str::to_string),
+                    event["screen"].as_str().unwrap().to_string(),
+                    event["side"].is_string(),
+                )
+            })
+            .collect();
+        let row = |seq, chat: Option<&str>, screen: &str, opened| {
+            (seq, chat.map(str::to_string), screen.to_string(), opened)
+        };
+        assert_eq!(
+            noted,
+            vec![
+                row(1, Some("c1"), "ext:ide", true),
+                row(2, Some("c1"), "ext:ide", true),
+                row(3, Some("c2"), "ext:browser", true),
+                row(4, Some("c3"), "ext:ide", false),
+                row(5, None, "traces", false),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(store.dir().await);
     }
 
     #[tokio::test]

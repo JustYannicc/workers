@@ -7,7 +7,6 @@
 
 import {
   type ChatPanels,
-  chatHasScreen,
   parseChatPanels,
   withPanelOpened,
   withPanelsOf,
@@ -76,27 +75,28 @@ export function withNewEvents(
         return chats.reduce((next, id) => withoutScreen(next, id, screen), all)
       // Beside every chat already, or this one's.
       const shared = tabs.some((tab) => findPaneTab(tab, screen) !== null)
-      if (shared || chatId === undefined || chatHasScreen(all, chatId, screen))
-        return all
-      const id = newPaneId()
-      return withSize(withPanelOpened(all, chatId, screen, id, side), id, size)
+      if (shared || chatId === undefined) return all
+      const next = withPanelOpened(all, chatId, screen, newPaneId(), side)
+      return withSize(next, chatId, screen, size)
     }, before)
   return after === before ? own : { ...own, chatPanels: after }
 }
 
-/** A panel that is new gets the width that was asked for. */
-function withSize(all: ChatPanels, id: string, size: number | undefined) {
+/** The panel in front with `screen` gets the width that was asked for. */
+function withSize(
+  all: ChatPanels,
+  chatId: string,
+  screen: TabScreen,
+  size: number | undefined,
+) {
   if (typeof size !== 'number' || !(size > 0 && size < 1)) return all
-  return Object.fromEntries(
-    Object.entries(all).map(([chatId, set]) => [
-      chatId,
-      {
-        ...set,
-        panels: set.panels.map((panel) =>
-          panel.id === id ? { ...panel, size } : panel,
-        ),
-      },
-    ]),
+  const panels = all[chatId]?.panels ?? []
+  return withPanelsOf(
+    all,
+    chatId,
+    panels.map((panel) =>
+      panel.screen === screen ? { ...panel, size } : panel,
+    ),
   )
 }
 

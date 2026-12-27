@@ -83,6 +83,13 @@ describe('a function opens a page for a chat', () => {
     ])
   })
 
+  it('brings one the chat has to the front, in the width that was asked for', () => {
+    const own = panel('ext:browser', [ide, browser])
+    expect(opened({ chatPanels: { chat: { at: 1, panels: [own] } } })).toEqual([
+      { ...own, screen: 'ext:ide', size: 0.3 },
+    ])
+  })
+
   it('adds no second one where every chat shares it, in front or behind', () => {
     const tab = { id: 't', columns: 2, screens: ['chat', 'ext:ide'] }
     expect(opened({ tabs: [tab] })).toBeUndefined()
