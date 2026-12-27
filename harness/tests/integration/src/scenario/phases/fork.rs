@@ -35,7 +35,8 @@ async fn fork(
     payload: &Value,
     deadline: Deadline,
 ) -> anyhow::Result<()> {
-    let call = async |function: &str, payload: Value| call(client, function, payload, deadline).await;
+    let call =
+        async |function: &str, payload: Value| call(client, function, payload, deadline).await;
     let words = &payload["draft"];
     // The completion can be heard before the turn's record says so.
     completed(client, original, deadline).await?;
@@ -50,25 +51,36 @@ async fn fork(
         .as_str()
         .with_context(|| format!("no session_id: {forked}"))?;
     let again = call("harness::fork", request).await?;
-    ensure!(again["session_id"] == copy, "the same key made a second copy: {again}");
+    ensure!(
+        again["session_id"] == copy,
+        "the same key made a second copy: {again}"
+    );
 
     let record = call("session::get", json!({ "session_id": copy })).await?;
     let meta = &record["meta"];
     ensure!(
         meta["forked_from"] == original
             && meta["draft"] == *words
-            && meta["title"].as_str().is_some_and(|title| title.ends_with(" (fork)")),
+            && meta["title"]
+                .as_str()
+                .is_some_and(|title| title.ends_with(" (fork)")),
         "not a fork with its words: {record}"
     );
     let copied = call("session::messages", all(copy)).await?;
-    ensure!(said(&copied) == said(&before), "the copy says something else: {copied}");
+    ensure!(
+        said(&copied) == said(&before),
+        "the copy says something else: {copied}"
+    );
 
     let send = json!({ "session_id": copy, "message": payload["message"] });
     call("harness::send", send).await?;
     completed(client, copy, deadline).await?;
 
     let after = call("session::messages", all(original)).await?;
-    ensure!(entry_ids(&after) == entry_ids(&before), "the original changed: {after}");
+    ensure!(
+        entry_ids(&after) == entry_ids(&before),
+        "the original changed: {after}"
+    );
     let record = call("session::get", json!({ "session_id": original })).await?;
     ensure!(
         record["meta"]["draft"] == ITS_OWN_DRAFT,
