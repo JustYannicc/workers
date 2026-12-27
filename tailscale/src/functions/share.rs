@@ -297,7 +297,9 @@ async fn publish(
     target: &str,
     confirm_public: bool,
 ) -> Result<ShareOutput, String> {
-    let port = https_port.unwrap_or(config.default_https_port);
+    let port = https_port
+        .or((config.default_https_port != 0).then_some(config.default_https_port))
+        .ok_or("https_port is required: this worker has no default port to publish on")?;
     let path = normalize_path(path)?;
     validate_port(mode, port)?;
     guard::allow_port(config, port)?;
@@ -730,6 +732,32 @@ pub fn normalize_routes(config: &Value) -> Vec<Route> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn without_a_default_port_a_request_must_name_one() {
+        let config = WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            default_https_port: 0,
+            allow_funnel: true,
+            ..WorkerConfig::default()
+        };
+        config.validate().unwrap();
+        for mode in [ShareMode::Serve, ShareMode::Funnel] {
+            let ask = async |port| {
+                publish(&config, mode, port, "/", "http://127.0.0.1:1", true)
+                    .await
+                    .map(drop)
+                    .unwrap_err()
+            };
+            let error = ask(None).await;
+            assert!(error.contains("https_port is required"), "{error}");
+            let error = ask(Some(0)).await;
+            assert!(error.contains("between 1 and 65535"), "{error}");
+            // A port that is named goes on to the CLI, which is not there.
+            let error = ask(Some(8443)).await;
+            assert!(!error.contains("https_port"), "{error}");
+        }
+    }
 
     #[test]
     fn a_skipped_tailnet_restore_is_reported_not_hidden() {
