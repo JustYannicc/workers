@@ -133,10 +133,10 @@ export function useOffscreenQuestions(
               const node = questionCardNode(content, id)
               if (!node) return null
               const { top, bottom } = node.getBoundingClientRect()
-              const list = node
-                .closest('[data-function-call-group-calls]')
-                ?.getBoundingClientRect()
-              return { top, bottom, list }
+              const list = node.closest('[data-function-call-group-calls]')
+              return list && list.scrollHeight > list.clientHeight
+                ? { top, bottom, list: list.getBoundingClientRect() }
+                : { top, bottom }
             },
             (() => {
               const box = container.getBoundingClientRect()

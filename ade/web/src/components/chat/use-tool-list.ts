@@ -8,7 +8,7 @@ const LINE_PX = 28
 const FADE_PX = 24
 /** Hidden calls take 250ms to get their height. One of them is gone to until
  *  they have it. */
-const ARRIVE_MS = 600
+export const ARRIVE_MS = 600
 
 const LIST = '[data-function-call-group-calls]'
 
@@ -33,6 +33,12 @@ export function revealInList(node: HTMLElement) {
   const room = list.clientHeight - node.offsetHeight
   if (top >= FADE_PX && top <= room - FADE_PX) return
   list.scrollTop += top - Math.max(FADE_PX, room / 2)
+}
+
+/** Whether a call was hidden until now, and is still getting its height. */
+export function isOpening(row: HTMLElement): boolean {
+  const item = row.closest<HTMLElement>('.chat-activity-item')
+  return item !== null && item.offsetHeight < row.offsetHeight
 }
 
 /** The end of the list, but never past a call that waits for the person. */

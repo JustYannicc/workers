@@ -131,7 +131,13 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
-import { revealInList, scrollsUpInside, useToolList } from './use-tool-list'
+import {
+  ARRIVE_MS,
+  isOpening,
+  revealInList,
+  scrollsUpInside,
+  useToolList,
+} from './use-tool-list'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -1031,6 +1037,9 @@ export function MessageList({
     landingRowRef.current = null
     if (node && container) scrollRowToCenter(container, node, true)
   })
+  /** A call that is gone to in a batch that opens for it: the list grows under
+   *  the view, and takes the call along. */
+  const arrivingRef = useRef<{ row: HTMLElement; until: number } | null>(null)
 
   /**
    * One retargetable animation follows the live tail. ResizeObserver callbacks
@@ -1226,6 +1235,12 @@ export function MessageList({
       const growth = Math.max(0, target - previousTarget)
       previousTarget = target
       noteOpeningLayout()
+      const arriving = arrivingRef.current
+      if (arriving && performance.now() < arriving.until) {
+        revealInList(arriving.row)
+        scrollRowToCenter(container, arriving.row, true)
+        return
+      }
       if (tailStateRef.current === 'paused') return
       if (!didInitialScrollRef.current || openingRef.current) {
         // Hydration and the veiled settle include late layout (images, rich
@@ -1255,6 +1270,7 @@ export function MessageList({
     hasScrollableContent,
     noteOpeningLayout,
     scheduleTailFollow,
+    scrollRowToCenter,
     transitionTailState,
     writeScrollTop,
   ])
@@ -1418,6 +1434,7 @@ export function MessageList({
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
+      arrivingRef.current = null
       if (event.deltaY >= 0) return
       // A list of calls that scrolls by itself: the chat doesn't move.
       if (!scrollsUpInside(event.target, containerRef.current))
@@ -1427,6 +1444,7 @@ export function MessageList({
   )
 
   const handleMouseDown = useCallback(() => {
+    arrivingRef.current = null
     mouseHeldRef.current = true
     window.addEventListener(
       'mouseup',
@@ -1438,6 +1456,7 @@ export function MessageList({
   }, [])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
+    arrivingRef.current = null
     lastTouchYRef.current = event.touches[0]?.clientY ?? null
   }, [])
 
@@ -1470,6 +1489,7 @@ export function MessageList({
  a moment after the tail is pinned by direct writes while the rows it
  landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
+    arrivingRef.current = null
     didInitialScrollRef.current = true
     cancelTailAnimation()
     transitionTailState('following')
@@ -1651,6 +1671,9 @@ export function MessageList({
     transitionTailState('paused')
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
+    arrivingRef.current = isOpening(node)
+      ? { row: node, until: performance.now() + ARRIVE_MS }
+      : null
     scrollRowToCenter(container, node)
     endFlash()
     node.dataset.flash = 'true'
