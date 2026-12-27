@@ -402,6 +402,27 @@ it('dictates more into a message that has words already', async () => {
   expect(row('Dictate')).toBeUndefined()
 })
 
+// Prevents: a space in front of a command where nothing or a space is.
+it.each([
+  ['', '/'],
+  ['fix ', 'fix /'],
+  ['fix', 'fix /'],
+])(
+  '"Commands" goes behind all of "%s", selected as it is',
+  async (text, then) => {
+    await render({ initialText: text })
+    const { editor } = document.querySelector(
+      '.composer-editor',
+    ) as unknown as {
+      editor: { commands: { selectAll(): boolean }; getText(): string }
+    }
+    await act(async () => void editor.commands.selectAll())
+    await openMenu()
+    await click(row('Commands'))
+    expect(editor.getText()).toBe(then)
+  },
+)
+
 it('offers to install what dictating takes, with an empty box too', async () => {
   const install = vi.fn()
   await render({ onDictate: { run: install, installs: true } })

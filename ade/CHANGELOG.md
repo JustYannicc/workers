@@ -15,7 +15,8 @@
   Send once it isn't. "Dictate" behind "+" speaks more into words that are there already, and
   installs `voice` where it is missing.
 - **On a phone the message box is one line while you read.** A tap on it opens it. It folds again
-  with a tap in the conversation, never while something is in it.
+  with a tap in the conversation, or when you scroll it without writing, never while something is
+  in the box.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
   in the message box now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
   also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for

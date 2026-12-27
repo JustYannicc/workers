@@ -23,8 +23,10 @@ export function usePhoneFold(
   { enabled, held }: { enabled: boolean; held: boolean },
 ): { folded: boolean } {
   const [open, setOpen] = useState(false)
-  // What is in the box holds it open, and a tap beside it changes nothing then:
-  // it would fold later, under the last letter somebody takes back.
+  // What is in the box opens it, and it stays open once that is gone: it would
+  // fold under the tap that takes the last file out, or the last letter. A tap
+  // beside it changes nothing meanwhile.
+  if (enabled && held && !open) setOpen(true)
   const holds = useRef(held)
   useEffect(() => {
     holds.current = held
@@ -88,5 +90,5 @@ export function usePhoneFold(
     }
   }, [shellRef, enabled])
 
-  return { folded: enabled && !held && !open }
+  return { folded: enabled && !open }
 }

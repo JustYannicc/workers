@@ -24,7 +24,11 @@ function Box({ controls }: { controls: string[] }) {
         ) : null}
         <span className="composer-send">
           {controls.includes('stop') ? (
-            <button type="button" id="stop">
+            <button
+              type="button"
+              id="stop"
+              disabled={controls.includes('nothing to send')}
+            >
               Stop
             </button>
           ) : null}
@@ -74,6 +78,25 @@ it('Stop hands it to the words, but opens no keyboard on a touch screen', async 
   find('#stop').focus()
   await show()
   expect(document.activeElement).toBe(find('[data-chat-options-trigger]'))
+})
+
+it('a Send with nothing to send keeps no focus', async () => {
+  await show('stop')
+  find('#stop').focus()
+  await show('stop', 'nothing to send')
+  expect(document.activeElement).toBe(find('.composer-editor'))
+})
+
+// Prevents: typing into the chat beside the one you write in.
+it('remembers nothing of whoever went on by key', async () => {
+  const other = document.body.appendChild(document.createElement('input'))
+  await show('agent')
+  find('#agent').focus()
+  other.focus()
+  await show()
+  other.remove()
+  await show()
+  expect(document.activeElement).toBe(document.body)
 })
 
 it('takes nothing from whoever went on somewhere else', async () => {

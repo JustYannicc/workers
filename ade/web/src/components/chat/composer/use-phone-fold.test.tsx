@@ -125,7 +125,10 @@ describe('the message box of a phone', () => {
     expect(folded()).toBe(false)
     await tap('p')
     expect(folded()).toBe(false)
+    // Whatever took it out was pressed in the box: it folds with the next tap.
     await show({ held: false })
+    expect(folded()).toBe(false)
+    await tap('p')
     expect(folded()).toBe(true)
   })
 

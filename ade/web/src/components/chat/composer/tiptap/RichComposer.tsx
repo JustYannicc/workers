@@ -292,10 +292,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     enabled: phone && !chat.compact && !chat.showSuggestions && !answering,
     held: state.hasContent || sendLocked || state.notice !== null,
   })
-  // A side chat's one row on a phone has no room for a recording.
+  // A side chat's one row on a phone keeps the place for Send; "+" dictates.
   const sideRow = phone && chat.compact === true
   const oneRow = sideRow || folded
-  const sends = state.hasContent || sendLocked || answering
+  const sends = state.hasContent || sendLocked || answering || sideRow
   useRowFocus(shellRef)
   const listsMore = menuShown || agentName !== null
 
@@ -470,10 +470,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       }
       // Where Send has the microphone's place, or there is none.
       onDictate={
-        workers.dictate &&
-        !sideRow &&
-        (sends || workers.dictate.installs) &&
-        !state.blocked
+        workers.dictate && (sends || workers.dictate.installs) && !state.blocked
           ? () => {
               // It writes where the caret is.
               editorRef.current?.focus()
@@ -491,15 +488,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               const view = editorRef.current?.editor()?.view
               if (!view) return
               // Behind what is selected, not in its place.
-              const { $to, to } = view.state.selection
-              const before = $to.nodeBefore
+              const { tr, doc, selection } = view.state
+              tr.setSelection(TextSelection.near(doc.resolve(selection.to), -1))
+              const before = tr.selection.$to.nodeBefore
               const joins = before && !/\s$/.test(before.text ?? '')
-              const { tr, doc } = view.state
-              view.dispatch(
-                tr
-                  .setSelection(TextSelection.near(doc.resolve(to), -1))
-                  .insertText(joins ? ' /' : '/'),
-              )
+              view.dispatch(tr.insertText(joins ? ' /' : '/'))
             }
       }
       agentOptions={phone ? options.agent : null}
@@ -732,7 +725,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               <MicOrSend
                 sends={sends}
                 stops={send.streaming}
-                actions={sideRow ? null : workers.actions}
+                actions={workers.actions}
               >
                 {sendButton}
               </MicOrSend>

@@ -16,43 +16,52 @@ const onPage = (node: HTMLElement) =>
  * on, or the keyboard would be back at the top of the page.
  */
 export function useRowFocus(shellRef: RefObject<HTMLElement | null>): void {
-  const last = useRef<HTMLElement | null>(null)
+  // Where it stood is noted while it stands there: gone, it has no place.
+  const last = useRef<{ control: HTMLElement; sends: boolean } | null>(null)
 
   useEffect(() => {
-    const shell = shellRef.current
-    if (!shell) return
     const onFocus = ({ target }: FocusEvent) => {
-      const control = target as HTMLElement
-      last.current = control.closest(ROW) ? control : null
+      if (!(target instanceof HTMLElement) || target.closest(POPUP)) return
+      // Whoever goes on somewhere else stays there, by key or by hand.
+      last.current =
+        shellRef.current?.contains(target) && target.closest(ROW)
+          ? {
+              control: target,
+              sends: target.closest('.composer-send') !== null,
+            }
+          : null
     }
-    // Whoever goes on somewhere else by hand stays there.
     const onPress = ({ target }: PointerEvent) => {
-      if (target instanceof Element && !target.closest(POPUP))
+      if (
+        target instanceof Element &&
+        !target.closest(POPUP) &&
+        !last.current?.control.contains(target)
+      )
         last.current = null
     }
-    shell.addEventListener('focusin', onFocus)
+    document.addEventListener('focusin', onFocus)
     document.addEventListener('pointerdown', onPress, true)
     return () => {
-      shell.removeEventListener('focusin', onFocus)
+      document.removeEventListener('focusin', onFocus)
       document.removeEventListener('pointerdown', onPress, true)
     }
   }, [shellRef])
 
   // After every render: any of them can take the control away.
   useEffect(() => {
-    const control = last.current
-    if (!control) return
-    // Known before it is gone from the page.
-    const sent = control.closest('.composer-send') !== null
+    if (!last.current) return
+    const { control, sends } = last.current
     const frame = requestAnimationFrame(() => {
       const { activeElement, body } = document
       const nowhere =
         !activeElement || activeElement === body || activeElement === control
-      if (onPage(control) || !nowhere) return
+      // Without a microphone Stop turns into a Send that can't be pressed.
+      const stays = onPage(control) && !(sends && control.matches(':disabled'))
+      if (last.current?.control !== control || stays || !nowhere) return
       last.current = null
       const shell = shellRef.current
       // Without a keyboard of its own a field would open one on the screen.
-      const writes = sent && window.matchMedia(DESKTOP_POINTER_QUERY).matches
+      const writes = sends && window.matchMedia(DESKTOP_POINTER_QUERY).matches
       const next = writes
         ? shell?.querySelector<HTMLElement>('.composer-editor')
         : [...(shell?.querySelectorAll<HTMLElement>(PLUS) ?? [])].find(onPage)

@@ -1803,13 +1803,13 @@ export function Composer({
       !permissionModeLoading &&
       permissionMode !== 'manual')
   const hasContent = hasText || attachments.length > 0
-  const sends = hasContent || lock?.on === true || answering
+  // A side chat's one row on a phone keeps the place for Send; "+" dictates.
+  const oneRow = mobileLayout && compact === true
+  const sends = hasContent || lock?.on === true || answering || oneRow
   const { folded } = usePhoneFold(shell, {
     enabled: mobileLayout && !compact && !showSuggestions && !answering,
     held: hasContent || lock?.on === true || attachNotice !== null,
   })
-  // A side chat's one row on a phone has no room for a recording.
-  const oneRow = mobileLayout && compact === true
   const oneLine = oneRow || folded
   useRowFocus(shell)
   useLayoutEffect(() => {
@@ -1869,10 +1869,11 @@ export function Composer({
     Boolean(showMemoryBank && onMemoryBankChange) ||
     quiet.list.length > 0 ||
     agentName !== null
-  // Gone while it was open, the menu doesn't come back open.
+  // Gone while it was open, or asked for while it was gone, the menu doesn't
+  // come back open.
   useEffect(() => {
-    if (!mobileLayout && !listsMore) setSettingsOpen(false)
-  }, [mobileLayout, listsMore])
+    if (settingsOpen && !mobileLayout && !listsMore) setSettingsOpen(false)
+  }, [settingsOpen, mobileLayout, listsMore])
   const settings = (
     <ChatSettingsSheet
       presentation={mobileLayout ? 'sheet' : 'menu'}
@@ -1934,7 +1935,7 @@ export function Composer({
       controls={mobileLayout ? composerControls : undefined}
       // Where Send has the microphone's place, or there is none.
       onDictate={
-        onDictate && !oneRow && (sends || onDictate.installs) && !inputDisabled
+        onDictate && (sends || onDictate.installs) && !inputDisabled
           ? () => {
               const field = lexicalEditorRef.current
               if (field) field.focus(() => onDictate.run())
@@ -1950,19 +1951,26 @@ export function Composer({
               // Focus first: the menu follows the caret.
               field?.focus(() =>
                 field.update(() => {
-                  const selection = $getSelection()
+                  const selected = $getSelection()
+                  // Behind what is selected, a chip too, not in its place.
+                  const selection = $isNodeSelection(selected)
+                    ? selected.getNodes().at(-1)?.selectNext()
+                    : selected
                   if (!$isRangeSelection(selection)) return
-                  // Behind what is selected, not in its place.
                   const { key, offset, type } = selection.isBackward()
                     ? selection.anchor
                     : selection.focus
                   selection.anchor.set(key, offset, type)
                   selection.focus.set(key, offset, type)
-                  const before = selection.anchor
-                    .getNode()
-                    .getTextContent()
-                    .slice(0, offset)
-                  selection.insertText(/\S$/.test(before) ? ' /' : '/')
+                  const node = selection.anchor.getNode()
+                  const before = $isElementNode(node)
+                    ? node.getChildAtIndex(offset - 1)
+                    : node
+                  const text = before?.getTextContent() ?? ''
+                  const joins = $isElementNode(node)
+                    ? before !== null && !/\s$/.test(text)
+                    : /\S$/.test(text.slice(0, offset))
+                  selection.insertText(joins ? ' /' : '/')
                 }),
               )
             }
@@ -2145,7 +2153,7 @@ export function Composer({
                 stops={!!isStreaming}
                 actions={
                   <ComposerActionsSlot layout="narrow">
-                    {oneRow ? null : composerActions}
+                    {composerActions}
                   </ComposerActionsSlot>
                 }
               >
