@@ -19,6 +19,7 @@ class Terminal {
   onBinary = disposable
   onResize = disposable
   onScroll = disposable
+  onSelectionChange = disposable
   constructor(options: unknown) {
     this.options = options
     built.push(this)

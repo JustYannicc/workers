@@ -9,6 +9,9 @@
   it leaves the programs running, and it comes back with its splits and its output. A chat without
   a folder asks for one first. In a second window with the same chat it asks before it takes the
   terminal over. Side chats and chats you can only read have no button.
+- **Marked terminal text goes to the chat.** Mark something and press "Add to chat": it lands in the
+  message box as a code block with the terminal's name, and is not sent. Where that chat isn't open
+  on the page, the text is copied instead.
 - **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
   with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
   Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.

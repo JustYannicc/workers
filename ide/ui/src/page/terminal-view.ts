@@ -19,6 +19,8 @@ export interface TerminalView {
   focus(): void
   scrollToBottom(): void
   setFontSize(size: number): void
+  /** The marked text; '' without a mark. */
+  markedText(): string
 }
 
 const TEXT_FIELD = 'input, textarea, [contenteditable="true"]'
@@ -76,6 +78,8 @@ interface SharedViewOptions {
   onInput: (data: Uint8Array) => void
   onResize: (cols: number, rows: number) => void
   onAtBottom: (atBottom: boolean) => void
+  /** The mark has changed or is gone. */
+  onMarked: () => void
   /** The terminal takes output from now on; it keeps it until it can draw. */
   onReady: (view: TerminalView) => void
   /** It could not be drawn at all, neither on its engine nor on its fallback. */
@@ -107,6 +111,7 @@ export function createSharedView(options: SharedViewOptions): {
     handle = next
     next.onData(options.onInput)
     next.onScroll(() => options.onAtBottom(next.isAtBottom()))
+    next.onSelectionChange(options.onMarked)
     options.onReady({
       write: (data) => {
         const following = next.isAtBottom()
@@ -121,6 +126,7 @@ export function createSharedView(options: SharedViewOptions): {
       focus: () => next.focus(),
       scrollToBottom: () => next.scrollToBottom(),
       setFontSize: render,
+      markedText: () => next.getSelection(),
     })
   }
 

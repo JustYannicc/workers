@@ -4217,6 +4217,38 @@
   .shui-terminal-pane-bar { padding-left: 9px; }
   .shui-terminal-pane-cwd { flex: 1; min-width: 0; font-family: var(--font-mono); }
   .shui-terminal-pane-bar .shui-terminal-action { width: 20px; height: 20px; }
+  /* Over the output, at the foot: it is there only while text is marked. */
+  .shui-terminal-add {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    color: var(--color-ink);
+    background: var(--color-panel);
+    border: 1px solid var(--color-edge);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .shui-terminal-add svg { width: 14px; height: 14px; }
+  .shui-terminal-add:hover { background: var(--color-surface-hover); }
+  .shui-terminal-add:focus-visible { outline: 2px solid var(--color-rule-focus); }
+  .shui-terminal-added:empty { display: none; }
+  .shui-terminal-added {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    z-index: 3;
+    padding: 4px 10px;
+    color: var(--color-ink);
+    background: var(--color-panel);
+    border-radius: var(--radius-sm);
+  }
   .shui-terminal-jump {
     position: absolute;
     right: 12px;

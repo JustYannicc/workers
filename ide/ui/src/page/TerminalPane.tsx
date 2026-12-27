@@ -1,7 +1,8 @@
 import { readFontSize, stepFontSize, writeFontSize } from '@iii-workers/terminal-font'
 import { StatusBar, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
-import { ArrowDown, RefreshCw } from '@iii-workers/icons'
+import { ArrowDown, MessageSquarePlus, RefreshCw } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import type { QuoteDelivery } from './terminal-quote'
 import type { TerminalSession } from './terminal-session'
 
 export type { TerminalSession } from './terminal-session'
@@ -12,7 +13,11 @@ interface TerminalPaneProps {
   actions?: ReactNode
   /** Split panes need identity and controls that never sit over output. */
   docked?: boolean
+  /** Puts the marked text into the chat's message box; null when the mark is gone. */
+  onAddToChat?: () => Promise<QuoteDelivery | null>
 }
+
+const COPIED_MS = 4_000
 
 const STATUS_LABEL: Record<string, string> = {
   connecting: 'Starting',
@@ -22,12 +27,13 @@ const STATUS_LABEL: Record<string, string> = {
   error: 'Session failed',
 }
 
-export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
+export function TerminalPane({ session, actions, docked, onAddToChat }: TerminalPaneProps) {
   const {
     atBottom,
     cwd,
     error,
     jumpToLatest,
+    marked,
     restart,
     setContainer,
     startFresh,
@@ -46,6 +52,18 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
     },
     [setContainer],
   )
+
+  // What became of the text where it could not go into the message box.
+  const [delivered, setDelivered] = useState<QuoteDelivery | null>(null)
+  useEffect(() => {
+    if (delivered === null) return
+    const timer = window.setTimeout(() => setDelivered(null), COPIED_MS)
+    return () => window.clearTimeout(timer)
+  }, [delivered])
+  const add = async () => {
+    const delivery = await onAddToChat?.()
+    setDelivered(delivery === 'copied' || delivery === 'lost' ? delivery : null)
+  }
 
   // Ctrl/⌘ + scroll, the gesture every terminal emulator already answers to.
   //
@@ -102,6 +120,25 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
       {docked ? null : (
         <div className="shui-terminal-hud">{actions}</div>
       )}
+      {onAddToChat && marked && delivered === null ? (
+        <button
+          type="button"
+          className="shui-terminal-add"
+          // The mark and the keyboard stay in the terminal until the text is taken.
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => void add()}
+        >
+          <MessageSquarePlus aria-hidden />
+          Add to chat
+        </button>
+      ) : null}
+      <span className="shui-terminal-added" role="status">
+        {delivered === 'copied'
+          ? "Copied. Its chat isn't open here."
+          : delivered === 'lost'
+            ? "Its chat isn't open here, and the text couldn't be copied."
+            : null}
+      </span>
       {!atBottom ? (
         <Tooltip>
           <TooltipTrigger

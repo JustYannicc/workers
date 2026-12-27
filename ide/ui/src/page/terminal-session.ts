@@ -120,6 +120,10 @@ export type UnmountTerminalSession = Omit<
 >
 
 export interface TerminalSession {
+  /** Text is marked in the terminal. */
+  marked: boolean
+  /** That text, as it is now. */
+  markedText: () => string
   atBottom: boolean
   cwd: string
   error: string | null
@@ -312,6 +316,15 @@ export function useTerminalSession(
   const [restartToken, setRestartToken] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const viewRef = useRef<TerminalView | null>(null)
+  const [marked, setMarked] = useState(false)
+  const markedText = useCallback(() => viewRef.current?.markedText() ?? '', [])
+  const markedTimerRef = useRef(0)
+  // Reading the mark formats its text, and a drag changes it with every move.
+  const noteMarked = useCallback(() => {
+    window.clearTimeout(markedTimerRef.current)
+    markedTimerRef.current = window.setTimeout(() => setMarked(markedText().trim() !== ''), 100)
+  }, [markedText])
+  useEffect(() => () => window.clearTimeout(markedTimerRef.current), [])
   // The console's shared terminal could not be drawn here: the pane uses its
   // own xterm from then on.
   const [sharedFailed, setSharedFailed] = useState(false)
@@ -562,6 +575,7 @@ export function useTerminalSession(
           if (terminalPaneMeasurable(container)) sendResize(cols, rows)
         },
         onAtBottom: setAtBottom,
+        onMarked: noteMarked,
         onReady: (view) => {
           viewRef.current = view
           view.setFontSize(fontSizeRef.current)
@@ -654,6 +668,7 @@ export function useTerminalSession(
         const scrolled = terminal.onScroll((viewportY) => {
           setAtBottom(viewportY >= terminal.buffer.active.baseY)
         })
+        const selected = terminal.onSelectionChange(noteMarked)
         for (const chunk of preMountOutputRef.current) terminal.write(chunk)
         preMountOutputRef.current = []
 
@@ -697,6 +712,7 @@ export function useTerminalSession(
           reset: () => terminal.reset(),
           focus: () => terminal.focus(),
           scrollToBottom: () => terminal.scrollToBottom(),
+          markedText: () => terminal.getSelection(),
           setFontSize: (size) => {
             terminal.options.fontSize = size
             fitTerminal()
@@ -722,6 +738,7 @@ export function useTerminalSession(
           themeObserver.disconnect()
           observer.disconnect()
           scrolled.dispose()
+          selected.dispose()
           resized.dispose()
           binary.dispose()
           input.dispose()
@@ -738,7 +755,7 @@ export function useTerminalSession(
       terminalCleanupRef.current?.()
       terminalCleanupRef.current = null
     }
-  }, [container, host, sendInput, sendResize, sharedFailed, visible])
+  }, [container, host, noteMarked, sendInput, sendResize, sharedFailed, visible])
 
   // New type means new cell metrics: the pane refits, and the PTY learns the
   // new geometry through the onResize path the session already forwards. A
@@ -1234,6 +1251,8 @@ export function useTerminalSession(
   return useMemo(
     () => ({
       atBottom,
+      marked,
+      markedText,
       cwd: state.cwd,
       error: loadError ?? state.error,
       focus,
@@ -1247,6 +1266,8 @@ export function useTerminalSession(
     }),
     [
       atBottom,
+      marked,
+      markedText,
       close,
       focus,
       forget,

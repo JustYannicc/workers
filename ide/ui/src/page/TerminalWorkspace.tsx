@@ -64,6 +64,7 @@ import {
   createTerminalConnectionCoordinator,
   type TerminalConnectionCoordinator,
 } from './terminal-session-state'
+import { addToChat, type QuoteDelivery, terminalQuote } from './terminal-quote'
 import { terminalOpenedByHand, writingOutside } from './terminal-view'
 
 export interface TerminalWorkspaceProps {
@@ -109,6 +110,7 @@ interface PaneContext {
   storageKey: string
   chatRef?: ChatRef
   registerSession: (paneId: string, session: TerminalSession | null) => void
+  addToChat: (paneId: string, name: string) => Promise<QuoteDelivery | null>
   closePane: (paneId: string) => Promise<void>
   removePane: (paneId: string) => void
   connectionCoordinator: (paneId: string) => TerminalConnectionCoordinator
@@ -208,6 +210,7 @@ function paneStyle(
 
 const TerminalPaneSlot = memo(function TerminalPaneSlot({
   paneId,
+  name,
   cwd,
   focused,
   docked,
@@ -219,6 +222,8 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   context,
 }: {
   paneId: string
+  /** The terminal's name in the strip. */
+  name: string
   cwd: string
   focused: boolean
   docked: boolean
@@ -266,6 +271,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
       <TerminalPane
         session={session}
         docked={docked}
+        onAddToChat={() => context.addToChat(paneId, name)}
         actions={
           <>
             <Tooltip>
@@ -434,6 +440,7 @@ function TerminalSplitHandle({
  * so switching tabs detaches nothing and replays nothing.
  */
 const TerminalTabLayout = memo(function TerminalTabLayout({
+  name,
   layout,
   hidden,
   focusedPaneId,
@@ -443,6 +450,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
   stacked,
   context,
 }: {
+  name: string
   layout: TerminalLayoutNode
   hidden: boolean
   focusedPaneId: string | null
@@ -466,6 +474,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
           <TerminalPaneSlot
             key={`pane:${item.paneId}`}
             paneId={item.paneId}
+            name={name}
             cwd={panes[item.paneId]?.cwd ?? root}
             focused={item.paneId === focusedPaneId}
             docked={paneCount > 1}
@@ -689,8 +698,19 @@ export const TerminalWorkspace = forwardRef<
     [closeDisconnected],
   )
 
+  const addPaneToChat = useCallback(
+    async (paneId: string, name: string) => {
+      // Read at the press: what is marked then, or nothing.
+      const quote = terminalQuote(name, sessionsRef.current.get(paneId)?.markedText() ?? '')
+      if (quote === null || !router) return null
+      return addToChat(terminalOutputRouterHost(router), chatRef?.current ?? null, quote)
+    },
+    [chatRef, router],
+  )
+
   const context = useMemo<PaneContext>(
     () => ({
+      addToChat: addPaneToChat,
       dispatch,
       visible,
       router,
@@ -703,6 +723,7 @@ export const TerminalWorkspace = forwardRef<
       connectionCoordinator,
     }),
     [
+      addPaneToChat,
       chatRef,
       closePane,
       connectionCoordinator,
@@ -968,6 +989,7 @@ export const TerminalWorkspace = forwardRef<
           return (
             <TerminalTabLayout
               key={tab.id}
+              name={tab.title}
               layout={tab.layout}
               hidden={!active}
               focusedPaneId={active ? state.focusedPaneId : null}
