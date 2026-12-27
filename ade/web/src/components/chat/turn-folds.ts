@@ -67,7 +67,8 @@ const messagesOf = (row: FlatTimelineRow): Message[] => {
  * A notice that was sent to the agent, and not only written down: what woke
  * Claude Code (`e_idem_cc_wake_…`), a click on an A2UI surface. `harness::send`
  * names its message by the sender's key, the queue, or not at all, and so does a
- * fork every copy. One too many costs a line, one too few an answer.
+ * fork every copy. One too few hides an answer. One too many, as in a fork,
+ * leaves the work above it without a line.
  */
 const isSentNotice = (message: Message) =>
   message.role === 'system' &&
@@ -213,11 +214,14 @@ const entryOf = (message: Message) => message.id.replace(/:\d+$/, '')
  * is between, also nothing: not every harness writes down what woke it.
  *
  * A step ends on its calls, and they are blocks of the same entry. Where every
- * entry says `end` (an imported chat, the `claude-code` worker), a call that
- * comes next is taken for the step's own. A reply that the harness sent back
- * for its form was no answer.
+ * entry says `end` (the `claude-code` worker, a chat imported from Codex), a call
+ * that comes next is taken for the step's own; `tellsSteps` rules that out. A
+ * reply that the harness sent back for its form was no answer.
  */
-function answersOnTheWay(messages: readonly Message[]): Set<Message> {
+function answersOnTheWay(
+  messages: readonly Message[],
+  tellsSteps: boolean,
+): Set<Message> {
   const found = new Set<Message>()
   let next: Message | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -228,7 +232,8 @@ function answersOnTheWay(messages: readonly Message[]): Set<Message> {
       const ended =
         message.stopReason === 'end' || message.stopReason === 'length'
       const sameEntry = entryOf(next) === entryOf(message)
-      const tellsItsEnd = turnNameOf(message) || message.id.startsWith('cc_')
+      const tellsItsEnd =
+        tellsSteps || turnNameOf(message) || message.id.startsWith('cc_')
       const isAnswer =
         sameEntry || (next.role === 'function-call' && !tellsItsEnd)
           ? found.has(next)
@@ -267,7 +272,16 @@ interface TurnFacts {
   kept: ReadonlySet<Message>
 }
 
-function readTurn(turn: Turn): TurnFacts {
+/** Whether a reply in this chat says of itself that a call follows it. */
+const tellsSteps = (rows: readonly FlatTimelineRow[]) =>
+  rows.some(
+    (row) =>
+      (row.kind === 'message' || row.kind === 'summary') &&
+      isWords(row.message) &&
+      row.message.stopReason === 'function_call',
+  )
+
+function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
   const messages = turn.flatMap((part) => part.rows.flatMap(messagesOf))
   const lastStep = messages.reduce(
     (last, message, index) => (goesOn(message) ? index : last),
@@ -303,7 +317,8 @@ function readTurn(turn: Turn): TurnFacts {
     ...(opener ? [opener] : []),
     ...rows.flatMap(messagesOf),
   ])
-  for (const reply of answersOnTheWay(withOpeners)) kept.add(reply)
+  for (const reply of answersOnTheWay(withOpeners, chatTellsSteps))
+    kept.add(reply)
   for (const part of turn.slice(0, -1)) {
     // Somebody read it, and wrote the message under it.
     const read = part.rows.flatMap(messagesOf).filter(isWords).at(-1)
@@ -489,6 +504,7 @@ const NO_FOLDS: readonly Fold[] = []
 export function createTurnFolds() {
   let known = new Map<string, KnownTurn>()
   let askedWith: ((call: FunctionCallMessage) => boolean) | undefined
+  let readWith = false
   let previous = NO_FOLDS
   return (
     rows: readonly FlatTimelineRow[],
@@ -498,6 +514,7 @@ export function createTurnFolds() {
     }: { idle: boolean; keepsInSight: (call: FunctionCallMessage) => boolean },
   ): readonly Fold[] => {
     const turns = turnsOf(rows)
+    const tells = tellsSteps(rows)
     const next = new Map<string, KnownTurn>()
     const found: (readonly Fold[])[] = []
     // Right after a message is sent nothing says yet whether it starts a turn
@@ -508,8 +525,11 @@ export function createTurnFolds() {
       const [{ turn: name, opener, rows: own }] = turn
       const id = name ?? opener?.id ?? own[0]?.key ?? ''
       const before = known.get(id)
-      const same = before !== undefined && sameTurn(before.turn, turn)
-      const facts = same ? before.facts : readTurn(turn)
+      const same =
+        before !== undefined &&
+        readWith === tells &&
+        sameTurn(before.turn, turn)
+      const facts = same ? before.facts : readTurn(turn, tells)
       const isLast = index === turns.length - 1
       const over = isLast
         ? !facts.stopped &&
@@ -537,6 +557,7 @@ export function createTurnFolds() {
     const folds = found.reverse().flat()
     known = next
     askedWith = keepsInSight
+    readWith = tells
     if (
       folds.length !== previous.length ||
       folds.some((fold, index) => fold !== previous[index])
