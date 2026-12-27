@@ -131,11 +131,13 @@ import {
   isObserverFireRow,
   isOwnMessageRow,
   isProseRow,
+  isWorkRow,
   measureRowSlot,
   observeNonEmptyRect,
   rowIndexByEntryId,
   rowSlot,
   rowsWithSpacers,
+  spaceAbove,
   topLevelRowKey,
   useSelectedRowKeys,
   WINDOW_MIN_ROWS,
@@ -380,7 +382,9 @@ interface LiveTimelineRowProps {
   /** Its fold has just closed: it gives its height back and is gone. */
   leaving?: boolean
   /** Sibling spacing, from the row model: the neighbor may not be mounted. */
-  afterProse?: boolean
+  space?: number
+  /** A reply with calls or a thought right under it. */
+  goesOn?: boolean
   /** The person's own message, with another one of theirs next to it. */
   afterOwn?: boolean
   beforeOwn?: boolean
@@ -396,7 +400,8 @@ function LiveTimelineRow({
   rowRef,
   rowIndex,
   leaving,
-  afterProse,
+  space,
+  goesOn,
   afterOwn,
   beforeOwn,
   afterObserverFire,
@@ -418,7 +423,8 @@ function LiveTimelineRow({
       data-index={rowIndex}
       data-leaving={leaving ? '' : undefined}
       inert={leaving ? true : undefined}
-      data-after-prose={afterProse ? '' : undefined}
+      data-space-above={space}
+      data-goes-on={goesOn ? '' : undefined}
       data-after-own={afterOwn ? '' : undefined}
       data-before-own={beforeOwn ? '' : undefined}
       data-after-observer-fire={afterObserverFire ? '' : undefined}
@@ -428,6 +434,7 @@ function LiveTimelineRow({
       style={
         {
           '--chat-entry-delay': `${Math.min(staggerIndex, 4) * 40}ms`,
+          '--space-above': space === undefined ? undefined : `${space}rem`,
         } as CSSProperties
       }
     >
@@ -1937,7 +1944,7 @@ export function MessageList({
           rowRef={measureRow}
           rowIndex={index}
           leaving={flat.leaving}
-          afterProse={isProseRow(flatRows[index - 1])}
+          space={spaceAbove(flatRows[index - 1], flat)}
           messageRow={flat.key}
           // Activity children own their stagger; animating the whole
           // group too would double-transform rich worker surfaces.
@@ -1988,6 +1995,8 @@ export function MessageList({
           rowRef={measureRow}
           rowIndex={index}
           leaving={flat.leaving}
+          space={spaceAbove(flatRows[index - 1], flat)}
+          goesOn={isWorkRow(flatRows[index + 1])}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
           staggerIndex={flat.staggerIndex}
@@ -2024,6 +2033,8 @@ export function MessageList({
         rowRef={measureRow}
         rowIndex={index}
         leaving={flat.leaving}
+        space={spaceAbove(flatRows[index - 1], flat)}
+        goesOn={isProseRow(flat) && isWorkRow(flatRows[index + 1])}
         afterOwn={joined(flatRows[index - 1], flat)}
         beforeOwn={joined(flat, flatRows[index + 1])}
         afterObserverFire={

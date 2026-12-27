@@ -128,6 +128,27 @@ export function isProseRow(flat: FlatTimelineRow | undefined): boolean {
   )
 }
 
+/** What the agent did on the way: its calls, and what it thought. */
+export function isWorkRow(flat: FlatTimelineRow | undefined): boolean {
+  return (
+    flat?.kind === 'activity-group' ||
+    (flat?.kind === 'message' && flat.message.role === 'thought')
+  )
+}
+
+/**
+ * The space between two rows, in rem, where it is less than the stack's own:
+ * what belongs together stands closer. The distances are T3 Code's.
+ */
+export function spaceAbove(
+  above: FlatTimelineRow | undefined,
+  below: FlatTimelineRow | undefined,
+): number | undefined {
+  if (isProseRow(above) && isWorkRow(below)) return 0.625
+  if (isWorkRow(above) && isProseRow(below)) return 0.625
+  return undefined
+}
+
 /** What the person wrote: the other user rows are a worker's. */
 export function isOwnMessageRow(
   flat: FlatTimelineRow | undefined,
