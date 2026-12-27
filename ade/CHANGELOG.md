@@ -26,6 +26,10 @@
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
   chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
   leads to the setting that decides, the project's or the general one, or to the workers page.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and the folder row asks for another one. A new chat still starts in the default
+  folder when the one it was given is gone.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
   was refused, and when the folder is gone or can't be reached. A chat keeps the folder it was

@@ -159,10 +159,10 @@ it('shows a sub-agent its own project and never moves it when the folder is gone
   expect(onAppendMessage).not.toHaveBeenCalled()
 })
 
-it('still recovers a root chat whose folder is gone', async () => {
+it('never moves any other chat either when its folder is gone', async () => {
   await open(conversation())
   expect(mocks.activateWorkingDir).toHaveBeenCalledWith(WORKTREE)
-  expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+  expect(onUpdateWorkingDir).not.toHaveBeenCalled()
 })
 
 it('shows a profile plain router model as its catalog entry', async () => {

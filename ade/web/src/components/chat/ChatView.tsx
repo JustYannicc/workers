@@ -1186,6 +1186,7 @@ export function ChatView({
   )
   const workingDirActivationRef = useRef<{
     path: string
+    keeps: boolean
     token: symbol
     promise: Promise<string | null | undefined>
   } | null>(null)
@@ -2842,14 +2843,20 @@ export function ChatView({
     conversation.id,
   ])
 
-  // A sub-agent's folder is the one its spawn chose (often a run worktree):
-  // when it is gone, the chat is never moved to the default project behind
-  // the person's back. `undefined` tells the caller the folder is missing.
-  const keepMissingWorkingDir = Boolean(conversation.parentId)
+  // A chat whose folder is gone is never moved to the default project behind
+  // the person's back: its next message would work in the wrong place. Only a
+  // new chat, which has none of its own yet, takes the default, and a side
+  // chat goes on as it did: it has no folder row to choose in. `undefined`
+  // tells the caller the folder is missing.
+  const keepMissingWorkingDir =
+    Boolean(conversation.parentId) || (!conversation.draft && !side)
   const reconcileWorkingDir = useCallback(
     (dir: string): Promise<string | null | undefined> => {
       const active = workingDirActivationRef.current
-      if (active?.path === dir) return active.promise
+      // A new chat's first send goes by a new chat's rule, also when the chat
+      // has become a started one meanwhile and is being checked as that.
+      if (active?.path === dir && active.keeps === keepMissingWorkingDir)
+        return active.promise
 
       const token = Symbol(dir)
       setWorkingDirResolving(true)
@@ -2857,13 +2864,15 @@ export function ChatView({
         .then((result) => {
           if (workingDirRef.current !== dir) return workingDirRef.current
 
-          // Confirmed gone, whether or not a fallback resolved: a
-          // sub-agent's send stops here.
+          // Confirmed gone, whether or not a fallback resolved: a send
+          // stops here.
           if (
             keepMissingWorkingDir &&
             (result.status === 'recovered' ||
               (result.status === 'unavailable' && result.missing))
           ) {
+            // A chat that was moved here before, and this one is gone too.
+            if (lostFolderRef.current?.dir === dir) setLostFolder(null)
             setFolderProblem({
               dir,
               message: 'This folder is gone. Choose another one.',
@@ -2921,7 +2930,12 @@ export function ChatView({
           workingDirActivationRef.current = null
           setWorkingDirResolving(false)
         })
-      workingDirActivationRef.current = { path: dir, token, promise }
+      workingDirActivationRef.current = {
+        path: dir,
+        keeps: keepMissingWorkingDir,
+        token,
+        promise,
+      }
       return promise
     },
     [
@@ -3475,13 +3489,13 @@ export function ChatView({
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         lostFolderFinderRef.current = undefined
         if (reconciled === undefined) {
-          // A sub-agent's folder is gone: nothing is sent, the text goes
-          // back into the composer, and the person picks where it runs.
+          // The folder is gone: nothing is sent, the text goes back into the
+          // composer, and the person picks where the chat goes on.
           restoreDraft(payload)
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `this sub-agent's folder no longer exists (${workingDirForSend}). Pick a folder in the composer to continue.`,
+              `nothing was sent: this chat's folder no longer exists (${workingDirForSend}). Pick a folder in the composer to continue.`,
               'warn',
             ),
           )
