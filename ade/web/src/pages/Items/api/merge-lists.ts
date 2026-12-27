@@ -29,6 +29,16 @@ export interface MergedList {
 const SOONEST_MS = 15_000
 const DEFAULT_MS = 60_000
 
+/** One trouble, however often it is told: a `source` is one account. */
+export const problemKey = ({
+  worker,
+  code,
+  source,
+  place,
+  account,
+}: Problem & { worker: string }) =>
+  JSON.stringify([worker, code, source || `account ${account ?? ''}`, place])
+
 /**
  * All pages of all workers as one list. A row two workers or two pages have
  * is there once, as the newest reading has it. A worker that failed keeps the
@@ -44,7 +54,7 @@ export function mergeLists(pages: readonly ListPage[]): MergedList {
   let total: number | null = null
 
   const addProblem = (worker: string, problem: Problem) => {
-    const key = [worker, problem.code, problem.source, problem.place].join('\0')
+    const key = problemKey({ ...problem, worker })
     if (!problems.has(key)) problems.set(key, { ...problem, worker })
   }
 

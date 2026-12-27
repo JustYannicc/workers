@@ -2,6 +2,8 @@ import { type Place, placeKey } from '../api/places'
 import type { ChoicesAnswer, ItemRow, Person } from '../types'
 
 export type Choice = ChoicesAnswer['choices'][number]
+/** With its host: another one can have the same id for somebody else. */
+type SeenPerson = Choice & Pick<Place, 'host'>
 
 /**
  * What the rows so far have named. Kept while the filters change: a list of
@@ -9,8 +11,8 @@ export type Choice = ChoicesAnswer['choices'][number]
  */
 export interface Seen {
   places: Place[]
-  author: Choice[]
-  assignee: Choice[]
+  author: SeenPerson[]
+  assignee: SeenPerson[]
   label: Choice[]
 }
 
@@ -35,11 +37,15 @@ function added<Entry>(
 }
 
 const byId = ({ id }: Choice) => id.toLowerCase()
-const choice = ({ id, name, avatar_url }: Person): Choice => ({
-  id,
-  name,
-  avatar_url,
-})
+const byPerson = (one: SeenPerson) => `${byId(one)}\n${one.host}`
+const choice =
+  (host: string) =>
+  ({ id, name, avatar_url }: Person): SeenPerson => ({
+    id,
+    name,
+    avatar_url,
+    host,
+  })
 
 /** The same object when there is nothing new. */
 export function remember(seen: Seen, rows: readonly ItemRow[]): Seen {
@@ -51,13 +57,17 @@ export function remember(seen: Seen, rows: readonly ItemRow[]): Seen {
     ),
     author: added(
       seen.author,
-      rows.flatMap(({ author }) => (author ? [choice(author)] : [])),
-      byId,
+      rows.flatMap(({ author, host }) =>
+        author ? [choice(host)(author)] : [],
+      ),
+      byPerson,
     ),
     assignee: added(
       seen.assignee,
-      rows.flatMap(({ assignees }) => (assignees ?? []).map(choice)),
-      byId,
+      rows.flatMap(({ assignees, host }) =>
+        (assignees ?? []).map(choice(host)),
+      ),
+      byPerson,
     ),
     // Without a worker's own list a label goes by its name.
     label: added(

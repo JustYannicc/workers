@@ -275,7 +275,7 @@ function readChanged(queries: QueryClient, items: readonly string[]): void {
   setTimeout(() => {
     changes.delete(queries)
     const isIn = (page: ListPage | undefined) =>
-      idsOf(page).some((id) => changed.has(id))
+      changed.has('') || idsOf(page).some((id) => changed.has(id))
     // Behind another window or tab it is only marked: coming back reads it.
     const refetchType = focusManager.isFocused() ? 'active' : 'none'
     void queries.invalidateQueries({

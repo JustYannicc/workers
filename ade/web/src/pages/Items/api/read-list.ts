@@ -3,14 +3,26 @@ import { callWorker, problemOf } from './calls'
 import type { ListPage, WorkerPage } from './merge-lists'
 import type { Asked } from './places'
 
-/** Where each worker goes on; `null` when it has no more. */
+/**
+ * Where each worker goes on; `null` when it has no more, and `''` for one that
+ * has to be asked from its start: it couldn't be read so far.
+ */
 export type Cursors = Record<string, string | null>
 
 const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 type SourceOf = (worker: string, id: string) => Source | undefined
 
-/** Whether a problem is why a row couldn't be read. */
+/** The service won't show it to this account any more. */
+const REFUSED = new Set<Problem['code']>([
+  'forbidden',
+  'missing_scope',
+  'not_signed_in',
+  'saml',
+])
+export const isRefused = ({ code }: Problem) => REFUSED.has(code)
+
+/** Whether a row couldn't be read because of a problem, and may stay. */
 function isAbout(
   problem: Problem,
   item: Item,
@@ -19,12 +31,15 @@ function isAbout(
   const { code, place, account } = problem
   // The service has said all it says: what isn't there may be gone.
   if (code === 'unsupported' || code === 'invalid') return false
+  if (isRefused(problem)) return false
   const source = problem.source ? find(problem.source) : undefined
   if (source && !sameWord(source.host, item.host)) return false
-  if (place)
-    return [item.scope, `${item.host}/${item.scope}`].some((name) =>
-      sameWord(name, place),
-    )
+  if (
+    place &&
+    !sameWord(item.scope, place) &&
+    !sameWord(`${item.host}/${item.scope}`, place)
+  )
+    return false
   const whose = account ?? source?.account
   if (whose && item.account) return sameWord(whose, item.account)
   // Not known whose it is: rather shown as old than gone.
@@ -98,7 +113,12 @@ export async function readPage({
           })
           return withKept(worker, answer, kept, sourceOf)
         } catch (error) {
-          return { worker, failed: [problemOf(error)], kept }
+          const problem = problemOf(error)
+          return {
+            worker,
+            failed: [problem],
+            ...(isRefused(problem) ? {} : { kept }),
+          }
         }
       }),
   )
@@ -109,11 +129,17 @@ export async function readPage({
 export function cursorsAfter(
   page: ListPage,
   asked: readonly Asked[],
+  /** Where this page itself began. */
+  from: Cursors,
 ): Cursors | undefined {
   const next: Cursors = Object.fromEntries(
     asked.map(({ worker }) => {
       const part = page.parts.find((one) => one.worker === worker)
-      return [worker, (part?.answer ?? part?.kept)?.next ?? null]
+      const read = part?.answer ?? part?.kept
+      return [
+        worker,
+        part && !read ? (from[worker] ?? '') : (read?.next ?? null),
+      ]
     }),
   )
   return Object.values(next).some(Boolean) ? next : undefined

@@ -73,6 +73,13 @@ it('says a problem once, however many pages repeat it', () => {
   expect(mergeLists([page, page]).problems).toHaveLength(1)
 })
 
+it('says the problem of each account, also without a source', () => {
+  const signedOut = { code: 'not_signed_in', message: 'Sign in.' } as const
+  const problems = ['mira', 'bo'].map((account) => ({ ...signedOut, account }))
+  const page = { parts: [{ worker: 'a', answer: answer([], { problems }) }] }
+  expect(mergeLists([page]).problems).toHaveLength(2)
+})
+
 it('asks every 15 seconds at most, whatever a worker says', () => {
   const page = (refresh_after_ms: number) => ({
     parts: [{ worker: 'a', answer: answer([], { refresh_after_ms }) }],

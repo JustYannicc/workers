@@ -67,7 +67,7 @@ export function ItemsList({
 }) {
   const queries = useQueryClient()
   const [view, setView] = useKeptView(kind)
-  const typed = parseQuery(view.query)
+  const typed = parseQuery(view.query, kind)
   const { source } = view
   const asked = source
     ? sources.filter(
@@ -89,7 +89,7 @@ export function ItemsList({
   const query = useSettled(view.query, 250)
   const choosesPlaces = needsPlaces(view, typed)
   const list = useItemList(
-    requestOf(kind, { ...view, query }, parseQuery(query)),
+    requestOf(kind, { ...view, query }, parseQuery(query, kind)),
     askedWorkers,
     visible,
   )

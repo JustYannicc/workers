@@ -16,13 +16,18 @@ interface Kept {
   name: string
   view: object
 }
-const server = vi.hoisted(() => ({ views: [] as Kept[], down: false }))
+const server = vi.hoisted(() => ({
+  views: [] as Kept[],
+  down: false,
+  wait: undefined as Promise<void> | undefined,
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call: async (fn: string, input: Kept) => {
       const name = fn.replace('ade::saved-views::', '')
       if (name === 'list')
         return { views: server.views.filter(({ kind }) => kind === input.kind) }
+      await server.wait
       if (server.down) throw new Error('the saved views can’t be written')
       if (name === 'change') {
         const there = server.views.find(({ id }) => id === input.id)
@@ -46,6 +51,7 @@ const shown = () => document.body.textContent ?? ''
 beforeEach(() => {
   server.views = []
   server.down = false
+  server.wait = undefined
   onApply.mockClear()
   queries = new QueryClient()
   root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -112,7 +118,8 @@ it('changes the filters alone, and keeps the name another window gave', async ()
 })
 
 it('takes what it can use of a view with another form', async () => {
-  const view = { places: null, query: 'login', sort: 'by_luck' }
+  const filters = { labels: null, not_labels: ['later', 3], draft: 'no' }
+  const view = { places: null, query: 'login', sort: 'by_luck', filters }
   server.views = [{ kind: 'issue', id: 'a', name: 'Odd', view }]
   await show(defaultView('issue'))
   await openMenu()
@@ -120,6 +127,7 @@ it('takes what it can use of a view with another form', async () => {
   expect(onApply).toHaveBeenCalledWith({
     ...defaultView('issue'),
     query: 'login',
+    filters: { not_labels: ['later'] },
   })
 })
 
@@ -136,4 +144,49 @@ it('says it when a view could not be deleted, and keeps it', async () => {
   expect(server.views).toEqual([])
   await openMenu()
   expect(shown()).not.toContain('Usual')
+})
+
+it('doesn’t close the name somebody types when an earlier save ends', async () => {
+  let end = () => {}
+  server.wait = new Promise((resolve) => {
+    end = resolve
+  })
+  await show(defaultView('issue'))
+  const field = () => document.querySelector<HTMLInputElement>('input')
+  const type = (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(field(), text)
+      field()?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const press = (name: string) =>
+    act(async () =>
+      [...document.querySelectorAll('button')]
+        .find(({ textContent }) => textContent === name)
+        ?.click(),
+    )
+  const openEditor = async () => {
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('button[aria-label^="Saved views"]')
+        ?.click(),
+    )
+    await act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find(({ textContent }) => textContent?.includes('Save this view'))
+        ?.click(),
+    )
+  }
+  await openEditor()
+  await type('First')
+  await press('Save')
+  await press('Cancel')
+  await openEditor()
+  await type('Second')
+  end()
+  await settle()
+  expect(server.views).toMatchObject([{ name: 'First' }])
+  expect(field()?.value).toBe('Second')
 })

@@ -20,7 +20,11 @@ export function PlacePicker({
   onChoose: (places: Place[]) => void
   onBack: () => void
 }) {
-  const [chosen, setChosen] = useState<Place[]>([])
+  const [ticked, setTicked] = useState<Place[]>([])
+  // The places change with the service: only what is shown is chosen.
+  const chosen = ticked.filter((place) =>
+    places.some((one) => samePlace(one, place)),
+  )
   const id = useId()
   if (places.length === 0)
     return (
@@ -53,7 +57,7 @@ export function PlacePicker({
               id={`${id}-${index}`}
               checked={chosen.some((one) => samePlace(one, place))}
               onCheckedChange={(on) =>
-                setChosen(
+                setTicked(
                   on
                     ? [...chosen, place]
                     : chosen.filter((one) => !samePlace(one, place)),

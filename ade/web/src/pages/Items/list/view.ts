@@ -57,6 +57,34 @@ const isPlace = (value: unknown): value is Place =>
   typeof value.host === 'string' &&
   typeof value.scope === 'string'
 
+const REVIEWS = ['approved', 'changes_requested', 'waiting', 'none'] as const
+const CHECKS = ['passed', 'failed', 'running'] as const
+
+function filtersFrom(kept: Record<string, unknown>): ItemFilters {
+  const words = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((one) => typeof one === 'string' && one)
+      : []
+  const word = (value: unknown) =>
+    typeof value === 'string' && value ? value : undefined
+  const all = {
+    author: word(kept.author),
+    assignee: word(kept.assignee),
+    reviewer: word(kept.reviewer),
+    labels: words(kept.labels),
+    not_labels: words(kept.not_labels),
+    draft: typeof kept.draft === 'boolean' ? kept.draft : undefined,
+    review: oneOf(REVIEWS, kept.review),
+    checks: oneOf(CHECKS, kept.checks),
+  } satisfies { [Name in keyof Required<ItemFilters>]: unknown }
+  return Object.fromEntries(
+    Object.entries(all).filter(
+      ([, value]) =>
+        value !== undefined && !(Array.isArray(value) && value.length === 0),
+    ),
+  )
+}
+
 /**
  * A view as it was kept, perhaps by another version of the console: what is
  * missing or has another form is as usual.
@@ -75,7 +103,7 @@ export function viewFrom(kind: ItemKind, kept: unknown): View {
         ? { worker: source.worker, id: source.id }
         : null,
     places: Array.isArray(places) ? places.filter(isPlace) : [],
-    filters: isObject(filters) ? (filters as ItemFilters) : {},
+    filters: isObject(filters) ? filtersFrom(filters) : {},
     query: typeof query === 'string' ? query : '',
     sort: oneOf(Object.keys(ASKED_AS) as ListSort[], sort) ?? usual.sort,
   }
@@ -185,6 +213,7 @@ export const sameView = (a: View, b: View) =>
 const ordered = ({ filters, places, ...view }: View) => [
   view.mine,
   view.state,
+  view.source?.worker,
   view.source?.id,
   view.query.trim(),
   view.sort,

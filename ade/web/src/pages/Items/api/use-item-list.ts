@@ -1,5 +1,4 @@
 import {
-  keepPreviousData,
   type QueryKey,
   useQueries,
   useQuery,
@@ -8,7 +7,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ListRequest } from '../types'
 import { reading } from './fresh'
-import { keepLastList, readLastList } from './last-list'
+import { dropLastList, keepLastList, readLastList } from './last-list'
 import { type ListPage, mergeLists } from './merge-lists'
 import type { Asked } from './places'
 import { type SourcesAnswer, sourcesKey } from './queries'
@@ -16,6 +15,7 @@ import {
   type Cursors,
   cursorsAfter,
   idsOf,
+  isRefused,
   isUnread,
   readPage,
 } from './read-list'
@@ -25,13 +25,24 @@ const LIMIT = 100
 const START: Cursors = {}
 const NO_PAGES: Cursors[] = []
 
+type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>
+
+/** The page can narrow the rows of one to the other while it waits. */
+function isNear(list: unknown, { mine, sources }: Request): boolean {
+  if (typeof list !== 'string') return false
+  const [before]: [Request] = JSON.parse(list)
+  return (
+    before.mine === mine && before.sources?.join('\n') === sources?.join('\n')
+  )
+}
+
 /**
  * One list over all workers. Only its first page is asked for again by itself,
  * no sooner than the workers say and never while nobody sees it. The pages
  * after it are read again when the first one has other rows than before.
  */
 export function useItemList(
-  request: Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>,
+  request: Request,
   asked: readonly Asked[],
   visible: boolean,
 ) {
@@ -70,7 +81,11 @@ export function useItemList(
     // Never taken for new: it is read again at once.
     initialDataUpdatedAt: 0,
     // Where nobody is asked, the last answer isn't one to wait with.
-    placeholderData: asked.length > 0 ? keepPreviousData : undefined,
+    // Nor are rows of another service or of other people.
+    placeholderData: (before: ListPage | undefined, query) =>
+      asked.length > 0 && isNear(query?.queryKey[2], request)
+        ? before
+        : undefined,
     refetchInterval: ({ state }) =>
       visible && state.data ? mergeLists([state.data]).refreshAfterMs : false,
     refetchOnWindowFocus: true,
@@ -112,6 +127,8 @@ export function useItemList(
   useEffect(() => {
     if (fresh?.parts.length && fresh.parts.every(({ failed }) => !failed))
       keepLastList(kind, list, fresh)
+    else if (fresh?.parts.some(({ failed }) => failed?.some(isRefused)))
+      dropLastList(kind)
   }, [fresh, kind, list])
 
   const { read, lastPage } = rest
@@ -124,7 +141,7 @@ export function useItemList(
   const lastFailed = !!lastPage && isUnread(lastPage.data)
   const next =
     first.data && !first.isPlaceholderData && !lastPage?.isPending
-      ? cursorsAfter(lastPage?.data ?? first.data, asked)
+      ? cursorsAfter(lastPage?.data ?? first.data, asked, later.at(-1) ?? START)
       : undefined
   // Something couldn't be read there, so it goes on from the same place: that
   // page once more, not another one behind it.

@@ -1,5 +1,5 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
-import type { ListPage, MergedList } from '../api/merge-lists'
+import { type ListPage, type MergedList, problemKey } from '../api/merge-lists'
 import type { Place } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type { ItemKind, Problem } from '../types'
@@ -68,7 +68,7 @@ export function problemLines(
   const lines = new Map<string, ProblemLine>()
   const add = (problem: WorkerProblem, since?: string) => {
     const { worker, code, source, place, account } = problem
-    const key = [worker, code, source, place].join('\n')
+    const key = problemKey(problem)
     const service = serviceOf(worker, sources, source)
     const until =
       problem.retry_at && Date.parse(problem.retry_at) > now
@@ -128,7 +128,13 @@ export const unsupportedLines = (
 ) =>
   unsupported.map(({ worker, filters }) => {
     const names = or.format(filters.map((name) => FILTERS[name] ?? name))
-    return `${serviceOf(worker, sources)} can’t filter by ${names}, so its rows are left out.`
+    // Another service of the same worker may be able to.
+    const its = sources.filter(
+      (source) =>
+        source.worker === worker &&
+        filters.some((name) => !source.filters.includes(name)),
+    )
+    return `${serviceOf(worker, its)} can’t filter by ${names}, so its rows are left out.`
   })
 
 /** With its host where another one of them has the same name. */

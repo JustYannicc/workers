@@ -126,6 +126,10 @@ const press = async (text: string) => {
   await act(async () => button.click())
   await settle()
 }
+const row = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role^=menuitem]')].find((one) =>
+    one.textContent?.includes(text),
+  )
 const keep = (view: object) =>
   localStorage.setItem(
     'iii-items:1:pull_request:last',
@@ -241,10 +245,18 @@ describe('what goes wrong stands above the rows', () => {
   })
 
   it('names the filters a service can’t apply', async () => {
-    await show({
-      harbor: () => answer({ items: [item('1')], unsupported: ['checks'] }),
-    })
+    // One worker for both: the rows it gives are those of the other one.
+    await show(
+      {
+        harbor: () => answer({ items: [item('1')], unsupported: ['checks'] }),
+      },
+      [
+        source('harbor', 'Harbor'),
+        source('harbor', 'Pier', { id: '2', filters: ['checks'] }),
+      ],
+    )
     expect(host.textContent).toContain('Harbor can’t filter by checks')
+    expect(host.textContent).toContain('Change 1')
   })
 })
 
@@ -275,11 +287,6 @@ describe('load more', () => {
 })
 
 describe('the filter menu', () => {
-  const row = (text: string) =>
-    [...document.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(
-      (one) => one.textContent?.includes(text),
-    )
-
   it('keeps what a service can’t do, grey and with the reason', async () => {
     await show({ harbor: () => answer({ items: [item('1')] }) })
     await press('Filters')
@@ -361,6 +368,32 @@ it('asks for places before it shows everyone’s', async () => {
   const last = calls[calls.length - 1][2] as ListRequest
   expect(last.places).toEqual(['git.example.com/quay/tide'])
   expect(last.mine).toBeUndefined()
+})
+
+it('asks for the choices of more than ten places in parts, and shows one twice typed once', async () => {
+  const places = Array.from({ length: 11 }, (_, n) => ({
+    host: 'harbor.example.com',
+    scope: `quay/${n}`,
+  }))
+  keep({ places, query: 'label:bug label:BUG' })
+  await show({ harbor: () => answer({ items: [item('1')] }) })
+  await press('Filters')
+  expect(row('Labels')?.textContent).not.toContain('chosen')
+  await act(async () => row('Labels')?.click())
+  await settle()
+  const asked = calls.filter(([, name]) => name === 'choices')
+  expect(
+    asked.map(([, , input]) => (input as ListRequest).places?.length),
+  ).toEqual([10, 1])
+})
+
+it('clears what was typed as a filter, and keeps the words', async () => {
+  keep({ query: 'author:bo tide' })
+  await show({ harbor: () => answer({ items: [item('1')] }) })
+  await press('Filters')
+  await act(async () => row('Clear filters')?.click())
+  await settle()
+  expect(host.querySelector('input')?.value).toBe('tide')
 })
 
 it('asks only the service a chosen place is on', async () => {

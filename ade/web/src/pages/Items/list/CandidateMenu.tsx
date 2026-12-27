@@ -20,7 +20,15 @@ import type { Choice } from './seen'
 import { useSettled } from './use-settled'
 
 const MOST = 50
+/** Places a worker looks into for one question. */
 const MOST_PLACES = 10
+
+function partsOf(places: readonly string[]): string[][] {
+  const count = Math.ceil(places.length / MOST_PLACES)
+  return Array.from({ length: count }, (_, at) =>
+    places.slice(at * MOST_PLACES, (at + 1) * MOST_PLACES),
+  )
+}
 
 /**
  * The names a worker knows. One that has no `items::choices` yet fails here,
@@ -31,12 +39,14 @@ function useChoices(
   request: Omit<ChoicesRequest, 'places'>,
   open: boolean,
 ) {
+  const questions = workers.flatMap(({ worker, places }) =>
+    places
+      ? partsOf(places).map((part) => ({ worker, places: part }))
+      : [{ worker }],
+  )
   return useQueries({
-    queries: workers.map(({ worker, places }) => {
-      const question: ChoicesRequest = {
-        ...request,
-        ...(places ? { places: places.slice(0, MOST_PLACES) } : {}),
-      }
+    queries: questions.map(({ worker, ...where }) => {
+      const question: ChoicesRequest = { ...request, ...where }
       return {
         queryKey: ['items', 'choices', worker, question],
         queryFn: () => callWorker<ChoicesAnswer>(worker, 'choices', question),
@@ -124,12 +134,11 @@ export function CandidateMenu({
     ]),
   )
   const named = [...known.values(), ...seen]
-  const picked = chosen.map(
-    (id): Choice =>
-      named.find((one) => one.id.toLowerCase() === id.toLowerCase()) ?? {
-        id,
-        name: id,
-      },
+  // `bug` and `BUG` are one, also when both were typed.
+  const ids = new Map(chosen.map((id) => [id.toLowerCase(), id]))
+  const picked = [...ids].map(
+    ([word, id]): Choice =>
+      named.find((one) => one.id.toLowerCase() === word) ?? { id, name: id },
   )
   const words = typed.trim().toLowerCase()
   const visible = [

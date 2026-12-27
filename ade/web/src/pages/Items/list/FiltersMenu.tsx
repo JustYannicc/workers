@@ -24,7 +24,7 @@ import type { ItemFilters, ItemKind } from '../types'
 import { CandidateMenu } from './CandidateMenu'
 import { MenuText, RadioSubmenu } from './MenuParts'
 import { ALL, FIXED_FILTERS, fixedValue, MINE, STATES } from './options'
-import { type ParsedQuery, withoutTyped } from './query'
+import { type ParsedQuery, withoutFilters, withoutTyped } from './query'
 import type { Seen } from './seen'
 import {
   cleared,
@@ -80,6 +80,7 @@ export function FiltersMenu({
   onChange: (view: View) => void
 }) {
   const count = filterCount(view)
+  const isTyped = !!typed.mine || Object.keys(typed.filters).length > 0
   // What is typed counts, so the menu shows it in place of its own value.
   const filters = filtersOf(view, typed)
   const set = <Name extends keyof ItemFilters>(
@@ -180,7 +181,14 @@ export function FiltersMenu({
               label={label}
               Icon={Icon}
               chosen={filters[field] ? [filters[field]] : []}
-              seen={field === 'reviewer' ? [] : seen[field]}
+              // Two hosts can have the same id for two people.
+              seen={
+                field === 'reviewer'
+                  ? []
+                  : seen[field].filter((one) =>
+                      sources.some((source) => isOn(source, one)),
+                    )
+              }
               workers={workers}
               sources={sources}
               onChange={([id]) => set(field, id)}
@@ -213,12 +221,15 @@ export function FiltersMenu({
               />
             ))
           : null}
-        {count > 0 ? (
+        {count > 0 || isTyped ? (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() =>
-                onChange({ ...cleared(kind, view), query: view.query })
+                onChange({
+                  ...cleared(kind, view),
+                  query: withoutFilters(view.query),
+                })
               }
             >
               Clear filters

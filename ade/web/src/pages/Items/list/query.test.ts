@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { parseQuery, withoutTyped } from './query'
+import { parseQuery as parse, withoutFilters, withoutTyped } from './query'
+
+const parseQuery = (query: string) => parse(query, 'pull_request')
 
 describe('what somebody types into the search', () => {
   it('reads filters out of the words around them', () => {
@@ -59,6 +61,28 @@ describe('what somebody types into the search', () => {
       filters: { author: 'bo' },
       dropped: ['milestone:v2', 'label:a,b', '-review:approved', 'author:ida'],
     })
+  })
+
+  it('drops only what the page shows anyway, and says any other kind', () => {
+    expect(parse('is:pr type:issue -is:pr', 'pull_request').dropped).toEqual([
+      'type:issue',
+      '-is:pr',
+    ])
+    expect(parse('is:issue is:pr', 'issue').dropped).toEqual(['is:pr'])
+  })
+
+  it('takes a value it doesn’t know for no label', () => {
+    const { filters, dropped } = parseQuery(
+      'checks:unknown review:commented draft:perhaps',
+    )
+    expect(filters).toEqual({})
+    expect(dropped).toHaveLength(3)
+  })
+
+  it('leaves only the words', () => {
+    expect(
+      withoutFilters('author:bo tide is:pr label:"a b" milestone:v2 table'),
+    ).toBe('tide table')
   })
 
   it('takes one typed filter out and leaves the rest as it was', () => {

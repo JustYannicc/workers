@@ -42,3 +42,12 @@ export function keepLastList(
     // Full or blocked: then the next start loads it as usual.
   }
 }
+
+/** A service has refused: its rows aren't for this person any more. */
+export function dropLastList(kind: ItemKind): void {
+  try {
+    localStorage.removeItem(keyOf(kind))
+  } catch {
+    // Blocked: then nothing was kept there either.
+  }
+}

@@ -317,3 +317,84 @@ it('forgets the last rows after a week, however often they were shown', async ()
   await startLater(4)
   expect(keys()).toEqual([])
 })
+
+it('lets go of the rows when the service refuses, also after a restart', async () => {
+  await show()
+  expect(keys()).toEqual(['1'])
+  mocks.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources }
+    throw new Error('forbidden: Not for this account.')
+  })
+  await pass(60_000)
+  expect(keys()).toEqual([])
+  expect(list.problems).toMatchObject([{ code: 'forbidden' }])
+
+  await act(async () => root.unmount())
+  queries.clear()
+  mocks.callWorker.mockRejectedValue(new Error('unavailable: Not there.'))
+  root = createRoot(document.createElement('div'))
+  await show()
+  expect(keys()).toEqual([])
+})
+
+it('keeps no row of one account because another one fails at its place', async () => {
+  const by = (key: string, account: string) => ({ ...item(key), account })
+  first = answer({ items: [by('1', 'mira'), by('2', 'bo')] })
+  await show()
+  const place = 'quay/tide'
+  first = answer({
+    problems: [
+      { code: 'unavailable', message: 'Down.', account: 'mira', place },
+    ],
+  })
+  await pass(60_000)
+  expect(keys()).toEqual(['1'])
+})
+
+it('reads later pages again when a change names no item', async () => {
+  await show()
+  await act(async () => list.loadMore())
+  await pass(10)
+  mocks.callWorker.mockClear()
+  await act(async () => mocks.tell?.({ items: [] }))
+  await pass(1_000)
+  expect(asked().map(({ cursor }) => cursor)).toEqual([undefined, 'p2'])
+})
+
+it('goes on with a worker that was away at first', async () => {
+  let isAway = true
+  const TWO = [{ worker: 'a' }, { worker: 'b' }]
+  const Two = () => {
+    list = useItemList({ kind: 'pull_request' }, TWO, true)
+    return null
+  }
+  mocks.callWorker.mockImplementation(
+    async (worker, _, { cursor }: ListRequest) => {
+      if (worker === 'b')
+        return cursor
+          ? answer({ items: [item('b2')] })
+          : answer({ items: [item('b1')], next: 'b2' })
+      if (isAway) throw new Error('unavailable: Not there.')
+      return cursor
+        ? answer({ items: [item('a2')] })
+        : answer({ items: [item('a1')], next: 'a2' })
+    },
+  )
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <Two />
+      </QueryClientProvider>,
+    ),
+  )
+  await pass(10)
+  expect(keys()).toEqual(['b1'])
+  isAway = false
+  await act(async () => list.loadMore())
+  await pass(10)
+  expect(list.hasMore).toBe(true)
+  await act(async () => list.loadMore())
+  await pass(10)
+  expect(keys().sort()).toEqual(['a1', 'a2', 'b1', 'b2'])
+  expect(list.hasMore).toBe(false)
+})

@@ -49,9 +49,12 @@ export function SavedViewsMenu({
     useSavedViews(kind)
   const [open, setOpen] = useState(false)
   const [pickedId, setPickedId] = useState<string | null>(null)
-  const [editor, setEditor] = useState<{ id?: string; name: string } | null>(
-    null,
-  )
+  const [editor, setEditor] = useState<{
+    id?: string
+    name: string
+    /** Another one each time it is opened: an old save doesn't close it. */
+    opened: object
+  } | null>(null)
   const inputId = useId()
   const errorId = useId()
 
@@ -71,7 +74,7 @@ export function SavedViewsMenu({
       : save({ id, name, view }))
     if (!isDone) return
     setPickedId(id)
-    setEditor(null)
+    setEditor((now) => (now?.opened === editor.opened ? null : now))
   }
 
   // Picking an entry closes the menu; what went wrong is said there.
@@ -126,7 +129,7 @@ export function SavedViewsMenu({
           {views.length > 0 ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem
             disabled={!ready}
-            onClick={() => setEditor({ name: '' })}
+            onClick={() => setEditor({ name: '', opened: {} })}
           >
             <Plus aria-hidden />
             Save this view…
@@ -141,7 +144,9 @@ export function SavedViewsMenu({
                 </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem
-                onClick={() => setEditor({ id: picked.id, name: picked.name })}
+                onClick={() =>
+                  setEditor({ id: picked.id, name: picked.name, opened: {} })
+                }
               >
                 Rename…
               </DropdownMenuItem>
@@ -193,7 +198,7 @@ export function SavedViewsMenu({
                 aria-invalid={Boolean(editor?.name && error)}
                 aria-describedby={errorId}
                 onChange={(event) =>
-                  setEditor({ ...editor, name: event.target.value })
+                  editor && setEditor({ ...editor, name: event.target.value })
                 }
               />
               <p id={errorId} role="alert" className="text-xs text-alert">
