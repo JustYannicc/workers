@@ -970,10 +970,6 @@
   .chat-prose :is(p, ul, ol) {
     font-size: 16px;
   }
-
-  .chat-tool-group__list {
-    padding-inline: 4px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -131,6 +131,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { scrollsUpInside, useToolList } from './use-tool-list'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -1417,7 +1418,9 @@ export function MessageList({
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0) pauseTailFollow()
+      if (event.deltaY >= 0) return
+      // A list of calls that scrolls by itself: the chat doesn't move.
+      if (!scrollsUpInside(event.target, containerRef.current)) pauseTailFollow()
     },
     [pauseTailFollow],
   )
@@ -1441,7 +1444,12 @@ export function MessageList({
     (event: TouchEvent<HTMLElement>) => {
       const nextY = event.touches[0]?.clientY
       const previousY = lastTouchYRef.current
-      if (nextY !== undefined && previousY !== null && nextY > previousY) {
+      if (
+        nextY !== undefined &&
+        previousY !== null &&
+        nextY > previousY &&
+        !scrollsUpInside(event.target, containerRef.current)
+      ) {
         pauseTailFollow()
       }
       lastTouchYRef.current = nextY ?? null
@@ -2239,6 +2247,7 @@ function FunctionCallGroup({
     if (!readerIsIn(sectionRef.current)) setExpanded(false)
   }, [over])
   const contentId = useId()
+  const listRef = useRef<HTMLDivElement>(null)
   // A renderer that keeps its calls visible while the phase is collapsed
   // (`metadata.display`) is decided by function id alone for a placeholder:
   // there is nothing to `tryRender` yet, and the call must be fetched anyway
@@ -2297,6 +2306,10 @@ function FunctionCallGroup({
     // A landing needs the target's row on screen: the roll-up has none.
     setExpanded(true)
   }
+  const toolList = useToolList(
+    listRef,
+    row.items.some(ownsFocusTarget) ? (focusMessageId ?? null) : null,
+  )
   const hiddenCount = row.items.length - collapsedItems.length
   const canCollapse = hiddenCount > 0
   // Placeholders the collapsed view shows anyway are fetched by MessageList
@@ -2545,8 +2558,10 @@ function FunctionCallGroup({
         />
       </Pressable>
       <div
+        ref={listRef}
         id={contentId}
         className="chat-tool-group__list"
+        onScroll={toolList.onScroll}
         data-function-call-group-calls=""
       >
         {presentedSegments.map((segment) => {

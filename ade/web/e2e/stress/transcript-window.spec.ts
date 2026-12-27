@@ -669,8 +669,8 @@ test.describe('transcript window', () => {
     await open(page, 'turns=100')
     await scrollTo(page, 0)
     const names = await page.evaluate(() => {
-      const icon = document.querySelector('.chat-tool-group__icon')
-      return icon ? getComputedStyle(icon).animationName : 'missing'
+      const meta = document.querySelector('.chat-tool-row__meta')
+      return meta ? getComputedStyle(meta).animationName : 'missing'
     })
     expect(names).toBe('none')
   })
@@ -1317,5 +1317,74 @@ test.describe('sidebar window', () => {
       }, ITEM)
     }
     expect(margin).toBe('12px')
+  })
+})
+
+test.describe('quiet tool rows', () => {
+  const box = (page: Page, selector: string) =>
+    page.evaluate((one) => {
+      const element = document.querySelector<HTMLElement>(one)
+      if (!element) return null
+      const { backgroundColor, boxShadow } = getComputedStyle(element)
+      return { height: element.offsetHeight, backgroundColor, boxShadow }
+    }, selector)
+
+  test('a call is one line without a card', async ({ page }) => {
+    await open(page, 'turns=4')
+    const none = { backgroundColor: 'rgba(0, 0, 0, 0)', boxShadow: 'none' }
+    expect(await box(page, '.chat-tool-group')).toMatchObject(none)
+    expect(await box(page, '.chat-tool-row')).toMatchObject(none)
+    expect(await box(page, '.chat-tool-row__head')).toMatchObject({
+      height: 28,
+    })
+    // One alone has no line that counts it, several do.
+    const heads = await page.evaluate(() =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>('.chat-tool-group'),
+        (group) => [
+          group.dataset.functionCallCount === '1',
+          (group.querySelector('.chat-tool-group__head') as HTMLElement)
+            .offsetHeight === 0,
+        ],
+      ),
+    )
+    expect(heads.length).toBeGreaterThan(1)
+    for (const [alone, hidden] of heads) expect(hidden).toBe(alone)
+  })
+
+  test('a long list scrolls by itself, then hands the wheel to the chat', async ({
+    page,
+  }) => {
+    await open(page, 'turns=6')
+    await page.evaluate(() => window.__transcript?.startBatch('long', 30))
+    await settle(page)
+    const list = '.chat-tool-group[data-live="true"] .chat-tool-group__list'
+    const at = () =>
+      page.evaluate((one) => {
+        const inner = document.querySelector(one) as HTMLElement
+        const chat = document.querySelector(
+          '[data-message-list]',
+        ) as HTMLElement
+        return {
+          height: inner.clientHeight,
+          left: Math.round(
+            inner.scrollHeight - inner.clientHeight - inner.scrollTop,
+          ),
+          top: inner.scrollTop,
+          tail: chat.dataset.tailScroll,
+        }
+      }, list)
+    const before = await at()
+    expect(before).toMatchObject({ height: 288, left: 0 })
+    await page.hover(list)
+    await page.mouse.wheel(0, -100)
+    await settle(page)
+    const inside = await at()
+    expect(inside.top).toBeLessThan(before.top)
+    expect(inside.tail).toBe(before.tail)
+    // At its own top the chat takes over.
+    for (let step = 0; step < 14; step++) await page.mouse.wheel(0, -200)
+    await settle(page)
+    expect((await at()).tail).toBe('paused')
   })
 })
