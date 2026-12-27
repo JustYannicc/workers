@@ -9,6 +9,7 @@ import type { ComponentType } from 'react'
 import { Button } from '@/components/shadcn/button'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { PermissionNote } from '@/lib/chat-permissions'
+import { cn } from '@/lib/utils'
 import { PermissionNoteIcon } from './PermissionNotePill'
 
 /** One icon per mode, T3 Code's: they have to tell the modes apart alone. */
@@ -53,7 +54,10 @@ export function PermissionButton({
       {note ? (
         <PermissionNoteIcon note={note} className="size-4" />
       ) : (
-        <ModeIcon aria-hidden className="size-4" />
+        <ModeIcon
+          aria-hidden
+          className={cn('size-4', mode === 'full' && 'text-warn')}
+        />
       )}
     </Button>
   )

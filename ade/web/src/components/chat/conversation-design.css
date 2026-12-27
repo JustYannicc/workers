@@ -931,19 +931,12 @@
       .composer-fold-label,
       .judge-ui-session-trigger-label,
       .judge-ui-session-trigger > svg:last-child
-    ),
-  .composer-fold[data-fold="memory"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    ) {
     display: none;
   }
 }
 
 @container (max-width: 44rem) {
-  .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
-    display: none;
-  }
-
   .composer-fold[data-fold="agent-options"]
     :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
     display: none;
@@ -979,6 +972,22 @@
     .composer-fold[data-fold="agent"]:has(.composer-agent-trigger) {
     flex-shrink: 100;
     min-width: 4.5rem;
+  }
+}
+
+/* What this chat has changed keeps its name for long: little else is left in the
+   row. The memory's goes first, the permissions' last. */
+@container (max-width: 36rem) {
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 30rem) {
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
   }
 }
 
@@ -1019,6 +1028,17 @@
   order: 1;
   flex: 1;
   min-width: 0;
+}
+
+/* Each stands in the middle of the last line, and "+" as lightly as they do. */
+.composer-one-line [data-permission-button] {
+  min-height: 44px;
+}
+
+.composer-one-line > .composer-mobile-toolbar > :first-child {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
 }
 
 .composer-one-line .composer-end {

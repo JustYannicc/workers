@@ -1790,8 +1790,7 @@ export function Composer({
   const sends = hasContent || lock?.on === true || answering
   const { folded } = usePhoneFold(shell, {
     enabled: mobileLayout && !compact && !showSuggestions && !answering,
-    held:
-      hasContent || lock?.on === true || attachNotice !== null || settingsOpen,
+    held: hasContent || lock?.on === true || attachNotice !== null,
   })
   const oneLine = mobileLayout && (compact === true || folded)
   const quiet = useQuietControls(sessionId ?? '')
@@ -1850,8 +1849,9 @@ export function Composer({
   // doesn't list it again.
   const listsFolder =
     workingDirShown && (mobileLayout || (folderButton && !showTray))
-  // A desktop's "+": with nothing but files behind it, it opens those at once.
+  // A desktop's "+" lists at least the files and the commands.
   const listsMore =
+    !inputDisabled ||
     listsFolder ||
     Boolean(showMemoryBank && onMemoryBankChange) ||
     quiet.list.length > 0 ||
@@ -1912,6 +1912,26 @@ export function Composer({
       attachDisabled={inputDisabled}
       // On a desktop these stay in the toolbar: they hold state, so once.
       controls={mobileLayout ? composerControls : undefined}
+      onCommands={
+        inputDisabled || answering
+          ? undefined
+          : () => {
+              const field = lexicalEditorRef.current
+              // Focus first: the menu follows the caret.
+              field?.focus(() =>
+                field.update(() => {
+                  const selection = $getSelection()
+                  if (!$isRangeSelection(selection)) return
+                  const { anchor } = selection
+                  const before = anchor
+                    .getNode()
+                    .getTextContent()
+                    .slice(0, anchor.offset)
+                  selection.insertText(/\S$/.test(before) ? ' /' : '/')
+                }),
+              )
+            }
+      }
       quietControls={quiet.list}
       onQuietControl={(id) => {
         quiet.keep(id)

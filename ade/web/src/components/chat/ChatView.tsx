@@ -5898,7 +5898,9 @@ export function ChatView({
     },
     workers: {
       actions: composerActions,
-      controls: composerControls?.footer,
+      controls: composerControls?.footer.length
+        ? composerControls.footer
+        : undefined,
       projectControls,
     },
   }

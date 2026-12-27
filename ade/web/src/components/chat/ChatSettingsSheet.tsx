@@ -209,7 +209,10 @@ function SettingsSection({
   return (
     <section
       aria-labelledby={id}
-      className={cn(menu && 'not-first:border-t border-edge p-1', className)}
+      className={cn(
+        menu ? 'not-first:border-t border-edge p-1' : 'divide-y divide-edge',
+        className,
+      )}
     >
       <h3
         id={id}
@@ -218,7 +221,7 @@ function SettingsSection({
       >
         {label}
       </h3>
-      <SheetMenuGroup>{children}</SheetMenuGroup>
+      {children}
     </section>
   )
 }
@@ -414,6 +417,7 @@ export function ChatSettingsSheet({
           <SheetMenuRow
             label="Attach files"
             icon={<Paperclip className="size-4.5" aria-hidden />}
+            showChevron={false}
             disabled={attachDisabled ?? disabled}
             onClick={onAttachFiles}
           />
@@ -892,9 +896,9 @@ export function ChatSettingsSheet({
               dialogSemantics={page === 'settings'}
               title="Chat settings"
               description={offReason ?? 'Applies to your next message.'}
-              contentClassName="space-y-2 px-4 pb-1"
+              contentClassName="px-4 pb-1"
             >
-              {list}
+              <SheetMenuGroup>{list}</SheetMenuGroup>
             </SheetPage>
           ) : null}
           {pages}

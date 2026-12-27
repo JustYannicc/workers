@@ -286,11 +286,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     (permissions.shown && !permissions.loading && permissions.mode !== 'manual')
   const { folded } = usePhoneFold(shellRef, {
     enabled: phone && !chat.compact && !chat.showSuggestions && !answering,
-    held: state.hasContent || sendLocked || state.notice !== null || settingsOpen,
+    held: state.hasContent || sendLocked || state.notice !== null,
   })
   const oneRow = phone && (chat.compact === true || folded)
-  // A desktop's "+": with nothing but files behind it, it opens those at once.
-  const listsMore = menuShown || agentName !== null
+  // A desktop's "+" lists at least the files and the commands.
+  const listsMore = !state.blocked || menuShown || agentName !== null
 
   const { change } = state
   const sendRef = useRef(submit)

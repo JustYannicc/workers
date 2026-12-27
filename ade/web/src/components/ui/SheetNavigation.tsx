@@ -173,7 +173,8 @@ interface SheetMenuGroupProps {
 }
 
 const TOUCH_GROUP =
-  'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge'
+  // The edge lies over the rows: one that is pressed would paint over it.
+  "relative divide-y divide-edge overflow-hidden rounded-lg bg-surface after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:ring-1 after:ring-inset after:ring-edge after:content-['']"
 
 export function SheetMenuGroup({ children, className }: SheetMenuGroupProps) {
   const menu = useMenuDensity()

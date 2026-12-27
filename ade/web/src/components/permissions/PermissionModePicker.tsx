@@ -5,6 +5,7 @@ import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
+import { cn } from '@/lib/utils'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
@@ -125,7 +126,11 @@ export function PermissionModePicker({
           onChange={handleSelect}
           disabled={disabled}
           aria-label="approval mode"
-          leading={<ModeIcon className="size-4" />}
+          leading={
+            <ModeIcon
+              className={cn('size-4', value === 'full' && 'text-warn')}
+            />
+          }
           appearance="pill"
           popupClassName="min-w-64"
           options={loading ? [{ value, label: 'Loading' }] : MODES}
