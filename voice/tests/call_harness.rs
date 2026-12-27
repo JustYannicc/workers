@@ -385,10 +385,13 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["options"]["voice"]["returnable"], true, "{sent:?}");
 
-    // Answered by touch. What is said next is sent, and given back unread.
+    // Answered by touch. What is said next is sent, and given back unread. What only the
+    // person can do elsewhere takes no tap: the call doesn't wait for it.
     {
         let mut seen = harness.seen.lock().unwrap();
-        (seen.refuses, seen.waits) = (false, Vec::new());
+        let elsewhere = json!({ "id": "ny_2", "kind": "action",
+            "summary": "Wake the Mac", "session_id": SIDE_CHAT });
+        (seen.refuses, seen.waits) = (false, vec![elsewhere]);
     }
     harness.tells("harness::on-needs-you", json!({})).await;
     harness
