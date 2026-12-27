@@ -1521,6 +1521,29 @@ export interface FileDiffSide {
   contents: string
 }
 export type FileDiffEditState = 'loading' | 'ready' | 'error'
+/** A comment somebody wrote on lines of a `FileDiff`. */
+export interface FileDiffComment {
+  /** Whose numbers `first` and `last` are: the old file's for removed lines. */
+  side: 'old' | 'new'
+  /** 1-based, inclusive. */
+  first: number
+  last: number
+  /** What the lines said when they were chosen. */
+  lines: string[]
+  /** The file has changed since, and they no longer say that. */
+  changed: boolean
+  comment: string
+}
+/** Lets a person comment on lines of a `FileDiff`. */
+export interface FileDiffCommenting {
+  /**
+   * Names this diff among all of the console's. What is half written is kept
+   * under it while the diff is not on screen, until the page reloads.
+   */
+  draftKey: string
+  /** "Add to chat" was pressed. `false` keeps the form and what is in it. */
+  onAdd(comment: FileDiffComment): boolean | Promise<boolean>
+}
 export interface FileDiffProps {
   /** Pass empty `contents` for a created (old) / deleted (new) file. */
   oldFile: FileDiffSide
@@ -1544,6 +1567,13 @@ export interface FileDiffProps {
   onChange?(contents: string): void
   /** Reports whether the lazily loaded inline editor can accept input. */
   onEditStateChange?(state: FileDiffEditState): void
+  /**
+   * Lets a person choose lines, write a comment under them and press "Add to
+   * chat" (`host.chat.compose` in `onAdd`, say). Without it, and while the
+   * diff is edited, there is nothing of it. Keep the object the same between
+   * renders. Older consoles ignore it: the diff is then only read.
+   */
+  commenting?: FileDiffCommenting
   className?: string
 }
 /** The console's one file-diff surface — the diff is computed from the two

@@ -12,6 +12,7 @@ import {
 import { useTheme } from '@/hooks/use-theme'
 import { FILE_DIFF_THEME } from '@/lib/file-diff-theme'
 import { cn } from '@/lib/utils'
+import { type FileDiffCommenting, useDiffComment } from './FileDiffComment'
 
 type PierreEditorConstructor = new (
   options?: EditorOptions<undefined>,
@@ -61,6 +62,12 @@ export interface FileDiffProps {
   onEditStateChange?(state: FileDiffEditState): void
   /** Existing review region to focus when an activated context action disappears. */
   contextExpansionFocusFallback?: RefObject<HTMLElement | null>
+  /**
+   * Lets a person choose lines, write a comment under them and press "Add to
+   * chat". Without it, and while the diff is edited, there is nothing of it.
+   * Keep the object the same between renders.
+   */
+  commenting?: FileDiffCommenting
   className?: string
 }
 
@@ -221,6 +228,7 @@ export function FileDiff({
   onChange,
   onEditStateChange,
   contextExpansionFocusFallback,
+  commenting,
   className,
 }: FileDiffProps) {
   const [theme] = useTheme()
@@ -381,9 +389,15 @@ export function FileDiff({
       contextExpansionFocusFallback,
     ],
   )
+  const comment = useDiffComment(edit || collapsed ? undefined : commenting, {
+    oldFile: stableOldFile,
+    newFile: stableNewFile,
+    options,
+  })
 
   const diff = (
     <MultiFileDiff
+      key={comment.diffKey}
       oldFile={stableOldFile}
       newFile={stableNewFile}
       edit={editing}
@@ -392,7 +406,8 @@ export function FileDiff({
       // Read-mode diff text takes clicks and selection without input focus;
       // a bare shortcut must not fire from inside it.
       data-keybindings-standdown=""
-      options={options}
+      options={comment.options}
+      {...comment.diffProps}
     />
   )
 
@@ -402,7 +417,7 @@ export function FileDiff({
 
   return (
     <>
-      {diff}
+      {comment.frame(diff)}
       {edit && (
         <span
           role={editState === 'error' ? 'alert' : 'status'}

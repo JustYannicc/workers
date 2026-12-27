@@ -100,6 +100,26 @@ export function diffSourceSides(source: DiffSource, turnLabel?: string): { old: 
   }
 }
 
+/** Whether a side shows the file as it is on disk now, so that its line
+    numbers hold for the file itself. A turn's new side does only when it was
+    read from disk: `worktreeRevision` says what was read. */
+export function diffSideIsOnDisk(source: DiffSource, side: 'old' | 'new', worktreeRevision?: string): boolean {
+  switch (source.type) {
+    case 'uncommitted':
+    case 'unstaged':
+      return side === 'new'
+    case 'compare':
+      return side === (source.reverse ? 'old' : 'new')
+    case 'turn':
+      return side === 'new' && worktreeRevision !== undefined
+    case 'staged':
+    case 'change':
+    case 'revision':
+    case 'commit':
+      return false
+  }
+}
+
 /** Diffs that follow the working copy re-read when the disk changes; a
     recorded change, a pair of revisions and a commit are fixed. */
 export function diffSourceFollowsDisk(source: DiffSource): boolean {

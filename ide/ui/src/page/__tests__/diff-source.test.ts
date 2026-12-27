@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  diffSideIsOnDisk,
   diffSourceFollowsDisk,
   diffSourceKey,
   diffSourceLabel,
@@ -17,6 +18,24 @@ describe('diff-source', () => {
     expect(diffSourceSides({ type: 'staged' })).toEqual({ old: 'HEAD', new: 'index' })
     expect(sameDiffSource({ type: 'turn', turnId: 'a' }, { type: 'turn', turnId: 'a' })).toBe(true)
     expect(sameDiffSource({ type: 'turn', turnId: 'a' }, { type: 'turn', turnId: 'b' })).toBe(false)
+  })
+
+  it('knows which side shows the file as it is on disk', () => {
+    for (const type of ['uncommitted', 'unstaged'] as const) {
+      expect(diffSideIsOnDisk({ type }, 'new')).toBe(true)
+      expect(diffSideIsOnDisk({ type }, 'old')).toBe(false)
+    }
+    expect(diffSideIsOnDisk({ type: 'compare', ref: 'main' }, 'new')).toBe(true)
+    expect(diffSideIsOnDisk({ type: 'compare', ref: 'main', reverse: true }, 'new')).toBe(false)
+    expect(diffSideIsOnDisk({ type: 'compare', ref: 'main', reverse: true }, 'old')).toBe(true)
+    // A turn's own copy of what it left, or the file read from disk.
+    expect(diffSideIsOnDisk({ type: 'turn', turnId: 't' }, 'new')).toBe(false)
+    expect(diffSideIsOnDisk({ type: 'turn', turnId: 't' }, 'new', 'rev')).toBe(true)
+    expect(diffSideIsOnDisk({ type: 'turn', turnId: 't' }, 'old', 'rev')).toBe(false)
+    expect(diffSideIsOnDisk({ type: 'staged' }, 'new')).toBe(false)
+    expect(diffSideIsOnDisk({ type: 'change', changeId: 'c' }, 'new')).toBe(false)
+    expect(diffSideIsOnDisk({ type: 'revision', from: 'a', to: 'b', label: 'b' }, 'new')).toBe(false)
+    expect(diffSideIsOnDisk({ type: 'commit', sha: 'abcdef1', parent: null }, 'new')).toBe(false)
   })
 
   it('change diffs neither follow the disk nor persist', () => {

@@ -6,7 +6,9 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { addToChat } from './add-to-chat'
+import { joinPath } from './coder'
 import { type DiffOptions, DiffTab, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { loadDiffContents } from './diff-load'
 import type { CommitFile } from './git-log-window'
@@ -77,6 +79,8 @@ export function GitDiffPreview({
   onOptions(next: DiffOptions): void
 }) {
   const { state, reload } = useCommitFileDiff(host, root, file.view, sha, parent, file.from)
+  const compose = host.chat?.compose
+  const onAddToChat = useMemo(() => addToChat(compose), [compose])
   return (
     <section className="shui-git-preview" aria-label={`Diff of ${basename(file.path)}`}>
       <DiffTab
@@ -87,6 +91,8 @@ export function GitDiffPreview({
         onOptionsChange={onOptions}
         onReload={reload}
         actions={NO_ACTIONS}
+        absPath={joinPath(root, file.view)}
+        onAddToChat={onAddToChat}
       />
     </section>
   )

@@ -20,6 +20,11 @@
 
 ### Added
 
+- **`FileDiff` takes comments on its lines.** A worker page that passes `commenting` gets a plus
+  beside the line numbers, a way to choose lines with the keyboard and a form under them; its
+  `onAdd` receives the lines and the comment. What is half written stays while the diff is off
+  screen, and the form says so when its lines have changed or are gone. Without the prop nothing
+  is different.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

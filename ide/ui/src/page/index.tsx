@@ -78,12 +78,13 @@ import {
   withMissing,
   withMissingPaths,
 } from './missing-files'
+import { addToChat } from './add-to-chat'
 import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceValidate } from './coder'
 import { createTurnCache, loadDiffContents, sameDiffContents } from './diff-load'
 import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
 import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { EditorTabs } from './EditorTabs'
-import { type EditorCache, EditorPane, type ReferenceDelivery, RevisionPane } from './EditorPane'
+import { type EditorCache, EditorPane, RevisionPane } from './EditorPane'
 import { keepUnsavedEdits, refreshCleanEditorCacheEntry, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
 import { copyText } from '@iii-dev/console-ui/format'
 import { createEntry, deleteEntry, duplicateFile, duplicateName, renameEntry } from './file-actions'
@@ -1891,21 +1892,13 @@ export function ShellExplorerPage({
     [root, frameEl, openFileTab, requestOpen, uncoverEditor],
   )
 
-  // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes
-  // to THE chat, the console's own, beside this pane: the one chat open in
-  // the workspace, or a new chat column to the right of the IDE when there
-  // is none. With several chats open the console does not guess, and the
-  // editor copies the reference instead, for the person to paste into the
-  // chat they mean. The path is absolute so it reads the same file in any
-  // chat, whatever folder that chat works in.
+  // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference, or a
+  // comment on lines of a diff, goes to the chat beside this pane
+  // (`add-to-chat.tsx`). With several chats open it is copied instead, for
+  // the person to paste into the chat they mean. The path is absolute so it
+  // reads the same file in any chat, whatever folder that chat works in.
   const composeInChat = host.chat?.compose
-  const addReferenceToChat = useMemo(() => {
-    if (!composeInChat) return undefined
-    return (reference: string): ReferenceDelivery =>
-      composeInChat({ text: reference, inline: true, beside: 'ext:ide', ifUnambiguous: true }) === 'ambiguous'
-        ? 'ambiguous'
-        : 'composed'
-  }, [composeInChat])
+  const addReferenceToChat = useMemo(() => addToChat(composeInChat), [composeInChat])
   // The chat beside the IDE without a selection: the console's chat, to the
   // right of this pane (reused where the workspace already shows it).
   const openScreen = host.panels?.openScreen
@@ -2975,6 +2968,8 @@ export function ShellExplorerPage({
                 onReload={reloadActiveDiff}
                 onRevealDir={revealFolder}
                 actions={diffActions}
+                absPath={joinPath(root ?? '', activeDiff.path)}
+                onAddToChat={addReferenceToChat}
                 compareRefs={activeDiff.source.type === 'compare' ? compareRefs : undefined}
                 busy={scm.busy || reverting !== null}
               />

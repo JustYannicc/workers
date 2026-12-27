@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Comments on a diff's lines, for the agent.** Point at a line of a diff and
+  press the plus beside its number, or drag it over several lines, write what
+  you think and press "Add to chat" (Ctrl/Cmd+Enter). The comment lands in the
+  open chat's message box and isn't sent, so several can go out together. With
+  the keyboard, Tab to "Comment on a line": the arrows move, Shift takes more
+  lines, Enter writes. Lines as they are on disk go in as a reference to the
+  file. Removed lines, and those of a commit, the index or an older turn, are
+  quoted (the first 60), with what was compared. With several chats open the
+  comment is copied instead, as "Add to Chat" in the editor does. On a touch
+  screen a tap on a line number now brings the plus; "Open the file" is in the
+  diff's header. Needs an ADE with `commenting` on `FileDiff`; with an older one
+  the diffs stay as they were.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

@@ -33,6 +33,7 @@ import {
 import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, RefreshCw, X } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
+import { type ReferenceDelivery, useChatNote } from './add-to-chat'
 import { Breadcrumbs } from './Breadcrumbs'
 import {
   coderReadFile,
@@ -68,13 +69,6 @@ export { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 /** Read-only reasons: binary content, or a byte-capped read (saving a
     truncated body would destroy the tail). */
 export type ReadOnlyReason = 'binary' | 'truncated' | null
-
-/** Where "Add to Chat" put a reference: in a chat's composer, or nowhere,
-    because several chats are open and the console would not guess. */
-export type ReferenceDelivery = 'composed' | 'ambiguous'
-
-/** How long a note about a reference stays over the code. */
-const REFERENCE_NOTE_MS = 4000
 
 const PLATFORM = quickOpenPlatform()
 
@@ -378,12 +372,7 @@ function EditorPaneView({
   // A reference to the selected lines, for a chat: put there with Add to
   // Chat, or copied for the person to paste into the chat they choose.
   // What happened is said for a moment over the code.
-  const [referenceNote, setReferenceNote] = useState<string | null>(null)
-  useEffect(() => {
-    if (referenceNote === null) return
-    const timer = window.setTimeout(() => setReferenceNote(null), REFERENCE_NOTE_MS)
-    return () => window.clearTimeout(timer)
-  }, [referenceNote])
+  const [referenceNote, setReferenceNote] = useChatNote()
   const selectionActions = useMemo(() => {
     const reference = (range: LineRange) => formatFileReference(absPath, range)
     const copy = (range: LineRange, done: string) => {
@@ -414,7 +403,7 @@ function EditorPaneView({
         run: (selection: CodeEditorSelection) => copy(selectionLines(selection), 'Copied %s. Paste it into any chat.'),
       },
     ]
-  }, [onAddToChat, absPath, relPath])
+  }, [onAddToChat, absPath, relPath, setReferenceNote])
   const { confirm, dialog: confirmDialog } = useConfirm()
   // Back to the same scroll and cursor after a tab switch or a remount.
   const rememberPlace = useCallback((state: unknown) => rememberViewState(absPath, state), [absPath])
@@ -638,14 +627,7 @@ function EditorPaneView({
 
       {citationWarning ? <div className="shui-side-note" role="status">{citationWarning}</div> : null}
       <div className="shui-editor-body" data-keybindings-standdown="" onKeyDownCapture={quickOpenCapture(onQuickOpen)}>
-        {/* Always mounted, so a screen reader hears each note as it lands. */}
-        <div className="shui-editor-toast-region" aria-live="polite" aria-atomic="true">
-          {referenceNote ? (
-            <div key={referenceNote} className="shui-editor-toast">
-              {referenceNote}
-            </div>
-          ) : null}
-        </div>
+        {referenceNote}
         {pane.phase === 'loading' ? (
           <div className="shui-side-note">{loadingLabel}</div>
         ) : pane.phase === 'error' ? (

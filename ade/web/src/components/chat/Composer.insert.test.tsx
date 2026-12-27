@@ -77,6 +77,17 @@ it('knows of text inserted before anybody was in the editor', async () => {
   expect(onTextChange).toHaveBeenLastCalledWith('look at this')
 })
 
+it('puts comments from a diff on lines of their own, word for word', async () => {
+  const quoted =
+    '/r/a.md, removed lines 2 to 4 (HEAD to working copy):\n````\n```\n  *x* _y_\n```\n````\nKeep this.'
+  await render({ initialText: 'half a thought' })
+  await insert(quoted)
+  await insert('#file(/r/b.ts:3-5)\nWhy twice?')
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    `half a thought\n${quoted}\n#file(/r/b.ts:3-5)\nWhy twice?`,
+  )
+})
+
 it('sends an answer once, on its own, and leaves the file in the draft', async () => {
   await render({ initialAttachments: [plan] })
   await insert('Tree: Pear', { submit: true })

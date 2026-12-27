@@ -4,7 +4,8 @@
    source, the +/- totals, the display options and the verbs that fit
    the source: stage / unstage / discard for the index, revert for a
    turn, a revision picker for compare, and "open the file" everywhere.
-   Read-only: editing happens in the file tab. What the body says when it
+   Read-only: editing happens in the file tab, and a comment on some lines
+   goes to the chat (`diff-comment.ts`). What the body says when it
    has no diff to show takes the pane's one notice shape (`PaneNotice`); a
    caveat above a diff that still renders is the console's `StatusPanel`
    row. */
@@ -17,10 +18,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   FileDiff,
+  type FileDiffComment,
+  type FileDiffCommenting,
   IconButton,
   Selector,
   StatusPanel,
 } from '@iii-dev/console-ui'
+import { copyText } from '@iii-dev/console-ui/format'
 import {
   Binary,
   CircleAlert,
@@ -42,12 +46,14 @@ import {
   WrapText,
 } from '@iii-workers/icons'
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type AddToChat, useChatNote } from './add-to-chat'
 import { Breadcrumbs } from './Breadcrumbs'
 import { diffLines, diffTotals } from './diff'
+import { diffCommentText } from './diff-comment'
 import type { DiffContents, DiffNote } from './diff-load'
-import { type DiffSource, diffSourceLabel, diffSourceSides } from './diff-source'
+import { type DiffSource, diffSideIsOnDisk, diffSourceKey, diffSourceLabel, diffSourceSides } from './diff-source'
 import { imageMimeFromPath } from './file-kinds'
-import { firstChangedLine, gutterLineFromPath, resolveEditorLine } from './open-line'
+import { firstChangedLine, gutterLineFromPath, isCommentClick, resolveEditorLine } from './open-line'
 import { PaneNotice } from './PaneNotice'
 import { type WholeFileChange, wholeFileChange, wholeFileLabel } from './review-split'
 import type { CompareRefs } from './use-compare-refs'
@@ -98,6 +104,10 @@ interface DiffTabProps {
   onReload: () => void
   onRevealDir?: (dir: string) => void
   actions: DiffTabActions
+  /** The file as a chat names it: the same one whatever folder it works in. */
+  absPath: string
+  /** Takes comments on the diff's lines. Absent = nobody can write one. */
+  onAddToChat?: AddToChat
   compareRefs?: CompareRefs
   busy?: boolean
 }
@@ -120,11 +130,15 @@ export function DiffTab({
   onReload,
   onRevealDir,
   actions,
+  absPath,
+  onAddToChat,
   compareRefs,
   busy = false,
 }: DiffTabProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const touchRef = useRef(false)
+  const [chatNote, setChatNote] = useChatNote()
   const contents = state.phase === 'ready' ? state.contents : null
   // Keyed on the two sides, not on the state object: a reload that reads
   // the same bodies back does not run the diff again.
@@ -154,9 +168,40 @@ export function DiffTab({
     bodyRef.current?.scrollTo({ top: 0 })
   }, [scrollKey])
 
+  const addComment = async (comment: FileDiffComment): Promise<boolean> => {
+    if (!onAddToChat) return false
+    const commentText = diffCommentText(comment, {
+      path: absPath,
+      onDisk: diffSideIsOnDisk(source, comment.side, contents?.worktreeRevision),
+      // Lines that have changed since can't be looked up any more.
+      removed:
+        !comment.changed &&
+        !ops?.some((op) => op.type === 'same' && op.oldLine >= comment.first && op.oldLine <= comment.last),
+      versions: `${sides.old} to ${sides.new}`,
+    })
+    if (onAddToChat(commentText, false) !== 'ambiguous') return true
+    const copied = await copyText(commentText)
+    setChatNote(
+      copied
+        ? 'More than one chat is open, so the comment was copied. Paste it into the one you mean.'
+        : "Couldn't copy the comment. The browser blocked the clipboard.",
+    )
+    return copied
+  }
+  const addCommentRef = useRef(addComment)
+  addCommentRef.current = addComment
+  // The same object while the diff is the same, or StableFileDiff draws again.
+  const draftKey = onAddToChat ? JSON.stringify(['ide', absPath, diffSourceKey(source)]) : null
+  const commenting = useMemo<FileDiffCommenting | undefined>(
+    () => (draftKey === null ? undefined : { draftKey, onAdd: (comment) => addCommentRef.current(comment) }),
+    [draftKey],
+  )
+
   const openFromGutter = (event: React.MouseEvent<HTMLElement>) => {
     if (!actions.openFile || !ops) return
-    const target = gutterLineFromPath(event.nativeEvent.composedPath())
+    const composedPath = event.nativeEvent.composedPath()
+    if (isCommentClick(composedPath, touchRef.current)) return
+    const target = gutterLineFromPath(composedPath)
     if (target === null) return
     event.preventDefault()
     actions.openFile(path, resolveEditorLine(ops, target))
@@ -292,6 +337,9 @@ export function DiffTab({
         ref={bodyRef}
         className="shui-editor-body shui-diff-body"
         data-keybindings-standdown=""
+        onPointerDown={(event) => {
+          touchRef.current = event.pointerType !== 'mouse'
+        }}
         onClick={openFromGutter}
       >
         {state.phase === 'loading' ? (
@@ -368,6 +416,7 @@ export function DiffTab({
                   wordDiffs={false}
                   hideWhitespace={options.hideWhitespace}
                   expandUnchanged={options.expandUnchanged}
+                  commenting={commenting}
                 />
               </WholeFileSplit>
             ) : (
@@ -381,11 +430,13 @@ export function DiffTab({
                 wordDiffs={options.wordDiffs}
                 hideWhitespace={options.hideWhitespace}
                 expandUnchanged={options.expandUnchanged}
+                commenting={commenting}
               />
             )}
           </>
         )}
       </div>
+      {chatNote}
     </div>
   )
 }
@@ -403,6 +454,7 @@ const StableFileDiff = memo(function StableFileDiff({
   wordDiffs,
   hideWhitespace,
   expandUnchanged,
+  commenting,
 }: {
   path: string
   oldContents: string
@@ -412,6 +464,7 @@ const StableFileDiff = memo(function StableFileDiff({
   wordDiffs: boolean
   hideWhitespace: boolean
   expandUnchanged: boolean
+  commenting: FileDiffCommenting | undefined
 }) {
   return (
     <FileDiff
@@ -423,6 +476,8 @@ const StableFileDiff = memo(function StableFileDiff({
       ignoreWhitespace={hideWhitespace}
       expandUnchanged={expandUnchanged}
       disableFileHeader
+      // An older console's FileDiff doesn't know it: the diff is only read then.
+      commenting={commenting}
       className="shui-review-diff"
     />
   )

@@ -20,6 +20,22 @@ export function gutterLineFromPath(path: readonly EventTarget[]): GutterLine | n
   return null
 }
 
+/** Whether a click in the gutter is for the console's plus, which starts a
+    comment on the line, and not for the line number it sits in. A finger
+    can't hover: its tap on a number is what brings the plus. A console
+    without the plus has nothing there, and every click is for the number. */
+export function isCommentClick(path: readonly EventTarget[], touch: boolean): boolean {
+  return path.some((target) => {
+    const part = target as Partial<HTMLElement>
+    if (part.dataset?.gutterUtilitySlot !== undefined) return true
+    return (
+      touch &&
+      part.dataset?.columnNumber !== undefined &&
+      part.querySelector?.('[data-gutter-utility-slot]') != null
+    )
+  })
+}
+
 /** The working-file line that stands where an old-file line used to be:
     the line itself when it survived, else the first line after the last
     kept line before it. */

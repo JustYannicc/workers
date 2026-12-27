@@ -3402,6 +3402,8 @@
     color: var(--color-ink);
     font-size: 11.5px;
   }
+  /* For the note on where a comment went. */
+  .shui-diff-tab { position: relative; }
   .shui-diff-tab[data-source="staged"] .shui-diff-chip { color: var(--shui-status-added); }
   .shui-diff-tab[data-source="unstaged"] .shui-diff-chip { color: var(--shui-status-modified); }
   .shui-diff-stats {

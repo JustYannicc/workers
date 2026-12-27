@@ -3,6 +3,7 @@ import { diffLines } from '../diff'
 import {
   firstChangedLine,
   gutterLineFromPath,
+  isCommentClick,
   newLineForOld,
   resolveEditorLine,
 } from '../open-line'
@@ -23,6 +24,26 @@ describe('gutterLineFromPath', () => {
   it('rejects cells without a usable number', () => {
     const blank = cellOf({ columnNumber: '', lineType: 'context' })
     expect(gutterLineFromPath([blank])).toBeNull()
+  })
+})
+
+describe('isCommentClick', () => {
+  const plus = cellOf({ gutterUtilitySlot: '' })
+  const number = (holds: unknown) =>
+    ({ dataset: { columnNumber: '4' }, querySelector: () => holds }) as unknown as EventTarget
+
+  it('leaves the plus to the comment, whatever clicked it', () => {
+    expect(isCommentClick([plus, number(plus)], false)).toBe(true)
+    expect(isCommentClick([plus, number(plus)], true)).toBe(true)
+  })
+
+  it('takes the tap that brought the plus for the plus, and a mouse click for the number', () => {
+    expect(isCommentClick([number(plus)], true)).toBe(true)
+    expect(isCommentClick([number(plus)], false)).toBe(false)
+  })
+
+  it('leaves every click to the number on a console without the plus', () => {
+    expect(isCommentClick([number(null), {} as EventTarget], true)).toBe(false)
   })
 })
 
