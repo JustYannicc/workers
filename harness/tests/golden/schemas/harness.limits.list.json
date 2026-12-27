@@ -51,11 +51,11 @@
             "$ref": "#/definitions/AskedBy"
           },
           "can_carry_on": {
-            "description": "The chat's harness can run a failed answer again. False: the chat never carries on by itself, and `harness::retry` refuses it.",
+            "description": "The chat can carry on by itself. False: its harness can't run a failed answer again (`harness::retry` refuses it then), or it is a side chat that consults another harness's conversation.",
             "type": "boolean"
           },
           "due_at_ms": {
-            "description": "When it carries on (epoch ms), only while `waiting`. In the past, something else holds it (it is archived, a card is open, there is no connection) and it looks again every minute.",
+            "description": "When it carries on (epoch ms), only while `waiting`. In the past, something else holds it (it is archived, a card is open, a worker it needs is away) and it looks again every minute.",
             "format": "int64",
             "type": [
               "integer",

@@ -102,7 +102,7 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
         if !wait.shown.can_carry_on {
             return Err(refuse(
                 "unsupported_by_harness",
-                "The conversation's harness can't run a failed answer again.",
+                "This conversation can't carry on by itself.",
             ));
         }
         if !decide::wait_for_reset(&mut wait, AskedBy::Person, now) {
