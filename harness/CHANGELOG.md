@@ -17,6 +17,12 @@
   `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
   hears of the failure only when the sub-agent no longer waits. A side chat that
   consults another harness's conversation only says when the limit is back.
+- **The session's status says which failure a turn ended on.** The write of
+  `error` carries `failure { code, resets_at_ms? }` beside the words, for iii's
+  turns and for those another harness reports a code for, so a chat list can
+  tell a used-up usage limit
+  (`llm.usage_limit`) from any other failure. Needs a session-manager that keeps
+  it (`status_failure`); an older one ignores the field.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
