@@ -15,8 +15,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::held::Due;
+use serde_json::json;
+
 pub use crate::held::{Coming, Held, Limits, Owner, Stage, Who};
+use crate::held::{Due, opened_by};
 use crate::models::Model;
 use crate::pool::{Failure, Lease, Pool, Progress};
 
@@ -333,12 +335,56 @@ impl Leases {
 
     // ── giving back ─────────────────────────────────────────────────────
 
+    /// Close a device for the chat that opened it. Another's, or a person's, is
+    /// refused with the call that asks a person first.
+    pub async fn close_own(&self, id: &str, who: &Who) -> Result<bool, String> {
+        let Some((model, owner)) = self.whose(id) else {
+            return Ok(false);
+        };
+        if !who.owns(owner.as_ref()) {
+            let call = json!({
+                "device": id, "model": model, "opened_by": opened_by(owner.as_ref())
+            });
+            return Err(format!(
+                "devices::close closes only what this chat opened. To close this one too, which \
+                 deletes everything on it, call devices::close-any with {call}: it needs a \
+                 person's approval unless their settings allow it"
+            ));
+        }
+        self.close(id).await
+    }
+
+    /// Close any device. What the person who is asked gets to see has to be true
+    /// of it.
+    pub async fn close_any(&self, id: &str, model: &str, by: &str) -> Result<bool, String> {
+        let Some((is, owner)) = self.whose(id) else {
+            return Ok(false);
+        };
+        let owner = opened_by(owner.as_ref());
+        if is != model || owner != by {
+            return Err(format!(
+                "this device is another one: a model '{is}', opened by '{owner}'. Nothing was closed"
+            ));
+        }
+        self.close(id).await
+    }
+
+    /// A device's model and its chat, there or on its way.
+    fn whose(&self, id: &str) -> Option<(String, Option<Owner>)> {
+        let state = self.state();
+        if let Some(held) = state.held.get(id) {
+            return Some((held.lease.device.clone(), held.owner.clone()));
+        }
+        let coming = state.coming.get(id)?;
+        Some((coming.model.name.clone(), coming.owner.clone()))
+    }
+
     /// Give a device back, or stop waiting for one, or put away why it didn't
     /// come. The pool deletes a simulator with all that is on it. False when
     /// there is no such device.
-    pub async fn close(&self, id: &str, who: &Who) -> Result<bool, String> {
+    async fn close(&self, id: &str) -> Result<bool, String> {
         // In this order: what arrives in between is found among the held.
-        if let Some(waiting) = self.stop_waiting(id, who)? {
+        if let Some(waiting) = self.stop_waiting(id) {
             (self.tell)(id);
             if let Some((client, request)) = waiting {
                 // Too late or not heard: `fetch` sees to it.
@@ -349,7 +395,6 @@ impl Leases {
         let Some(held) = self.state().held.get(id).cloned() else {
             return Ok(false);
         };
-        who.may_use(held.owner.as_ref())?;
         match held.client.release(&held.lease.id).await {
             Ok(()) | Err(Failure::LeaseEnded) => {}
             // Most likely it is over. If not, the pool gets it back.
@@ -362,20 +407,17 @@ impl Leases {
 
     /// `None` when it isn't on its way; else the request to call off, if the
     /// pool has one.
-    fn stop_waiting(&self, id: &str, who: &Who) -> Result<Option<Option<Request>>, String> {
+    fn stop_waiting(&self, id: &str) -> Option<Option<Request>> {
         let mut state = self.state();
-        let Some(coming) = state.coming.get_mut(id) else {
-            return Ok(None);
-        };
-        who.may_use(coming.owner.as_ref())?;
+        let coming = state.coming.get_mut(id)?;
         if matches!(coming.stage, Stage::Failed(_)) {
             state.coming.remove(id);
-            return Ok(Some(None));
+            return Some(None);
         }
         coming.unwanted = true;
         let request = coming.request.clone().map(|r| (coming.client.clone(), r));
         self.write_down(&state);
-        Ok(Some(request))
+        Some(request)
     }
 
     /// It is over, by whomever: `why` is told to who asks for it next.

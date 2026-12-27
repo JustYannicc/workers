@@ -51,6 +51,18 @@ impl Caller {
         }
     }
 
+    /// Who it is where that decides what gets deleted: one whose chat can't be
+    /// told is its own session and nobody else.
+    fn itself(&self) -> Who {
+        match &self.session {
+            Some(session) => Who::Chat {
+                id: self.chat.as_ref().map_or(session, |chat| &chat.id).clone(),
+                session: session.clone(),
+            },
+            None => Who::Anybody,
+        }
+    }
+
     /// Whose a new device is. An agent's is never everybody's: when its chat
     /// can't be told now, it is noted under the session.
     fn owner(self) -> Option<Owner> {
@@ -199,10 +211,19 @@ pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
         desk,
         CLOSE,
         |desk, caller, req: DeviceInput| async move {
-            let ok = desk
-                .devices
-                .leases
-                .close(&req.device, &caller.who())
+            let own = caller.itself();
+            let ok = desk.devices.leases.close_own(&req.device, &own).await?;
+            Ok(Ack { ok })
+        },
+    );
+    register(
+        iii,
+        desk,
+        CLOSE_ANY,
+        |desk, _, req: CloseAnyInput| async move {
+            let leases = &desk.devices.leases;
+            let ok = leases
+                .close_any(&req.device, &req.model, &req.opened_by)
                 .await?;
             Ok(Ack { ok })
         },

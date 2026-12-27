@@ -14,6 +14,7 @@ use devices::pool::{Pool, Token};
 use serde_json::{Value, json};
 use support::{Asked, StandIn};
 
+const MODEL: &str = "iPhone 17 Pro";
 const LIMITS: Limits = Limits {
     at_once: 1,
     longest: Duration::from_secs(3_600),
@@ -218,22 +219,22 @@ async fn a_device_belongs_to_the_chat_that_opened_it() {
     assert!(server.leases.device(&id, &Who::Anybody).is_ok());
     let refused = server.leases.device(&id, &chat("2")).map(|_| ());
     assert!(refused.unwrap_err().contains("'Chat 1'"));
-    assert!(server.leases.close(&id, &chat("2")).await.is_err());
+    assert!(server.leases.close_own(&id, &chat("2")).await.is_err());
     assert_eq!(server.released(), 0);
 
-    assert_eq!(server.leases.close(&id, &chat("1")).await, Ok(true));
+    assert_eq!(server.leases.close_own(&id, &chat("1")).await, Ok(true));
     assert_eq!(server.released(), 1);
     let gone = server.leases.device(&id, &chat("1")).map(|_| ());
     assert!(gone.unwrap_err().contains("given back"));
-    assert_eq!(server.leases.close(&id, &chat("1")).await, Ok(false));
+    assert_eq!(server.leases.close_own(&id, &chat("1")).await, Ok(false));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn waiting_can_be_called_off() {
     let server = Server::new("off").await;
     let id = server.open(owner("1")).unwrap();
-    assert!(server.leases.close(&id, &chat("2")).await.is_err());
-    assert_eq!(server.leases.close(&id, &chat("1")).await, Ok(true));
+    assert!(server.leases.close_own(&id, &chat("2")).await.is_err());
+    assert_eq!(server.leases.close_own(&id, &chat("1")).await, Ok(true));
     assert!(server.leases.coming().is_empty(), "at once");
     server
         .until("the pool to hear of it", || {
@@ -256,7 +257,10 @@ async fn a_device_called_off_too_late_goes_back() {
             || matches!(&server.leases.coming()[..], [(_, c)] if c.stage == Stage::Preparing),
         )
         .await;
-    assert_eq!(server.leases.close(&id, &Who::Anybody).await, Ok(true));
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person").await,
+        Ok(true)
+    );
     server.set(|p| p.line = Line::Granted);
     server
         .until("it to go back", || server.released() == 1)
@@ -278,7 +282,10 @@ async fn why_a_device_did_not_come_is_told_until_it_is_put_away() {
         panic!("it failed");
     };
     assert!(why.contains("couldn't start") && !why.contains("tok_9"));
-    assert_eq!(server.leases.close(&id, &Who::Anybody).await, Ok(true));
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person").await,
+        Ok(true)
+    );
     assert!(server.leases.coming().is_empty());
 }
 
@@ -374,7 +381,10 @@ async fn a_pool_that_forgets_a_lease_for_a_moment_does_not_lose_it() {
     server.until_there(&server.leases).await;
     // A gateway just started. The device is given back once it knows it again.
     server.set(|p| p.over = true);
-    assert_eq!(server.leases.close(&id, &Who::Anybody).await, Ok(true));
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person").await,
+        Ok(true)
+    );
     server.leases.look_after(&limits()).await;
     assert_eq!(server.released(), 0);
     server.set(|p| p.over = false);
@@ -393,7 +403,10 @@ async fn a_restart_gives_back_what_nobody_wanted_any_more() {
             || matches!(&server.leases.coming()[..], [(_, c)] if c.stage == Stage::Preparing),
         )
         .await;
-    assert_eq!(server.leases.close(&id, &Who::Anybody).await, Ok(true));
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person").await,
+        Ok(true)
+    );
     let again = server.restarted();
     assert!(again.may_find("mac"));
     again.find_again("mac", &server.pool).await.unwrap();
@@ -401,4 +414,32 @@ async fn a_restart_gives_back_what_nobody_wanted_any_more() {
     let before = server.released();
     again.look_after(&limits()).await;
     assert!(server.released() > before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_person_opened_is_closed_only_by_the_call_that_asks() {
+    let server = Server::new("asks").await;
+    server.set(|p| p.line = Line::Granted);
+    let id = server.open(None).unwrap();
+    server.until_there(&server.leases).await;
+    for who in [chat("1"), Who::Anybody] {
+        let refused = server.leases.close_own(&id, &who).await.unwrap_err();
+        for part in ["devices::close-any", id.as_str(), MODEL, "a person"] {
+            assert!(refused.contains(part), "{refused}");
+        }
+    }
+    // What the person was shown has to be this device.
+    for (model, by) in [("iPhone 16", "a person"), (MODEL, "Chat 1")] {
+        assert!(server.leases.close_any(&id, model, by).await.is_err());
+    }
+    assert_eq!(server.released(), 0);
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person").await,
+        Ok(true)
+    );
+    assert_eq!(server.released(), 1);
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person").await,
+        Ok(false)
+    );
 }

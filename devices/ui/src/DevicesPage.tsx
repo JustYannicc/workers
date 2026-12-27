@@ -77,8 +77,8 @@ export function DevicesPage({
     [commands, usable],
   )
 
-  const stopWaiting = (id: string) =>
-    api.close(id).then(
+  const stopWaiting = (one: Coming) =>
+    api.close(one).then(
       () => refresh(),
       (err) => setProblem(errorMessage(err)),
     )
@@ -107,7 +107,7 @@ export function DevicesPage({
       </span>
       <IconButton
         label={c.stage === 'failed' ? `Put away: ${c.model}` : `Stop waiting for ${c.model}`}
-        onClick={() => void stopWaiting(c.id)}
+        onClick={() => void stopWaiting(c)}
       >
         <X size={16} aria-hidden />
       </IconButton>

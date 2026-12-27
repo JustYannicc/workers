@@ -494,7 +494,9 @@ rules:
   - '!ios-simulator::tenants::list'
   - '!ios-simulator::on-config-change'
   # devices: touch and watch feed the page's live screen, pools::test is the
-  # settings' own. What drives a device stays at needs_approval.
+  # settings' own. What drives a device stays at needs_approval, and so must
+  # close-any: it deletes what a person or another chat has on a device. Put it
+  # into approval-gate's `always_ask` to be asked in every mode.
   - '!devices::touch'
   - '!devices::watch'
   - '!devices::pools::test'

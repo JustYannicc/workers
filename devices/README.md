@@ -45,14 +45,16 @@ iii call devices::gesture --json '{"device":"mac-mini/iii-19c5a","kind":"tap","x
 iii call devices::type --json '{"device":"mac-mini/iii-19c5a","text":"hello"}'
 iii call devices::open-url device=mac-mini/iii-19c5a url=https://example.com
 
-iii call devices::close device=mac-mini/iii-19c5a
+iii call devices::close-any --json '{"device":"mac-mini/iii-19c5a","model":"iPhone 17 Pro","opened_by":"a person"}'
 ```
 
 - **Starting takes a while.** `devices::open` waits up to 25 seconds. After that
   it answers with `coming`, and `devices::list` shows how far it is. The id is
   the same before and after.
 - **A device belongs to the chat that opened it.** Other chats' agents are
-  refused. One that a person opened is for everybody.
+  refused. One that a person opened is for everybody, but an agent closes it
+  only with `devices::close-any`. Put that into `approval-gate`'s `always_ask`
+  to be asked in every mode.
 - **It goes back by itself** when nobody used or watched it for a while, and
   after `max_minutes`. Then it is deleted with all that is on it.
 - **After a restart** the worker finds its devices again, also those still on
@@ -111,7 +113,8 @@ on `localhost`). Elsewhere the page shows one picture a second.
 | --- | --- |
 | `devices::list` | What is open, whose chat uses it, and what is on its way |
 | `devices::models` | What can be opened, pool by pool |
-| `devices::open`, `close` | Ask for one; give it back or stop waiting |
+| `devices::open`, `close` | Ask for one; give back what this chat opened, or stop waiting |
+| `devices::close-any` | Give back any device, also one a person opened. An agent needs approval for it, in every mode only with `always_ask` |
 | `devices::screenshot` | The screen, with its size in pixels |
 | `devices::gesture`, `button`, `type`, `key` | Touch, press and type |
 | `devices::apps::launch`, `apps::terminate`, `open-url` | Apps and addresses |

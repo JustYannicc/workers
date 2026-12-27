@@ -12,7 +12,7 @@ import type { Host, SecretKeyFieldProps } from '@iii-dev/console-ui'
 import type { ComponentType } from 'react'
 import { createPoolsForm } from './src/config'
 import { DevicesPage } from './src/DevicesPage'
-import { screenshotRenderer } from './src/renderer'
+import { closeRenderer, screenshotRenderer } from './src/renderer'
 
 export default function setup(host: Host) {
   host.pages.register({
@@ -25,4 +25,5 @@ export default function setup(host: Host) {
   const secretField = host.components?.SecretKeyField as ComponentType<SecretKeyFieldProps> | undefined
   host.configForms.register('devices', createPoolsForm(host.iii, secretField))
   host.functionCalls.register(screenshotRenderer)
+  host.functionCalls.register(closeRenderer)
 }

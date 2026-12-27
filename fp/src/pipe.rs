@@ -726,6 +726,8 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::keep"
                 // The same for a simulator.
                 | "ios-simulator::control"
+                // Needs approval, which a step would skip.
+                | "devices::close-any"
         )
     {
         return Some(
@@ -1889,6 +1891,7 @@ mod tests {
             ("queue::native-ui", "console UI"),
             ("a2ui::action", "console UI"),
             ("devices::touch", "console UI"),
+            ("devices::close-any", "policy denies"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),

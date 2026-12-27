@@ -47,6 +47,23 @@ impl Who {
             "this device belongs to the chat '{whose}'; open one of your own with devices::open"
         ))
     }
+
+    /// Whether it is this chat's own. Nobody but a chat owns one: what a person
+    /// opened may be used by all, and deleted by none of them unasked.
+    pub(crate) fn owns(&self, owner: Option<&Owner>) -> bool {
+        match (self, owner) {
+            (Self::Chat { id, session }, Some(owner)) => owner.id == *id || owner.id == *session,
+            _ => false,
+        }
+    }
+}
+
+/// Who opened a device, in words for a person who is asked about it.
+pub(crate) fn opened_by(owner: Option<&Owner>) -> &str {
+    match owner {
+        None => "a person",
+        Some(owner) => owner.name.as_deref().unwrap_or("another chat"),
+    }
 }
 
 /// A device this server holds.
@@ -170,5 +187,9 @@ mod tests {
         let refused = chat.may_use(Some(&owner("other"))).unwrap_err();
         assert!(refused.contains("'Login'"), "{refused}");
         assert!(Who::Anybody.may_use(Some(&owner("other"))).is_ok());
+
+        assert!(chat.owns(Some(&owner("chat"))) && chat.owns(Some(&owner("sub-agent"))));
+        assert!(!chat.owns(Some(&owner("other"))) && !chat.owns(None));
+        assert!(!Who::Anybody.owns(None) && !Who::Anybody.owns(Some(&owner("chat"))));
     }
 }

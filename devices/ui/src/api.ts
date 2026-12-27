@@ -77,7 +77,8 @@ export class DevicesApi {
   open = (pool: string, model: string) =>
     this.call<{ device?: Device; coming?: Coming }>('open', { pool, model, wait: 0 }, 60_000)
   /** Give one back, stop waiting for one, or put away why it didn't come. */
-  close = (device: string) => this.call('close', { device })
+  close = (one: Device | Coming) =>
+    this.call('close-any', { device: one.id, model: one.model, opened_by: openedBy(one) })
   /** As it is: the console's helper takes `content` for an envelope around `details`. */
   screenshot = (device: string) =>
     this.iii.call<Shot>('devices::screenshot', { device }, { timeoutMs: 70_000 }).then((shot) => shot.content)
@@ -87,6 +88,11 @@ export class DevicesApi {
   key = (device: string, keys: string[]) => this.call('key', { device, keys })
   watch = (device: string) => this.call<{ picture: Bytes }>('watch', { device }).then((r) => r.picture)
   test = (pool: string) => this.call<{ ok: boolean; models: number; why?: string }>('pools::test', { pool }, 60_000)
+}
+
+/** Who opened it, as the worker says it (`opened_by` in src/held.rs). */
+export function openedBy({ chat }: { chat?: Chat }): string {
+  return chat ? (chat.name ?? 'another chat') : 'a person'
 }
 
 /** `iOS 27.0`, `Android 16`. */

@@ -136,6 +136,18 @@ pub struct DeviceInput {
     pub device: String,
 }
 
+/// All of it is shown to the person who is asked, and has to be as
+/// `devices::list` tells it.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloseAnyInput {
+    pub device: String,
+    /// Its model, such as `iPhone 17 Pro`.
+    pub model: String,
+    /// The name of the chat that opened it, `another chat` when that has none,
+    /// or `a person`.
+    pub opened_by: String,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ShotDetails {
     pub model: String,
@@ -279,8 +291,11 @@ functions! {
         "Open a fresh simulator or emulator on another computer. It belongs to this chat until it is given back with devices::close; then it is deleted with all that is on it. Unused, it goes back after a while. When it isn't there yet, the answer says how far it is: look again with devices::list.",
         OpenInput => OpenOutput;
     CLOSE = "devices::close",
-        "Give a device back: it is deleted with all that is on it. Also stops waiting for one on its way, and puts away why one didn't come. `ok` is false when there is no such device.",
+        "Give back a device this chat opened: it is deleted with all that is on it. Also stops waiting for one on its way, and puts away why one didn't come. Any other device takes devices::close-any. `ok` is false when there is no such device.",
         DeviceInput => Ack;
+    CLOSE_ANY = "devices::close-any",
+        "Give back any device, also one a person or another chat opened: it is deleted with all that is on it. Needs a person's approval unless their settings allow it, and what you say here is what they read, so say truly which one it is; the worker refuses anything else.",
+        CloseAnyInput => Ack;
     SCREENSHOT = "devices::screenshot",
         "Take a screenshot of an open device. Its pixels are what devices::gesture takes.",
         DeviceInput => ShotOutput;

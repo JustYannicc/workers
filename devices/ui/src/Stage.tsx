@@ -48,7 +48,7 @@ export function Stage({
     if (!ok) return
     setClosing(true)
     try {
-      await api.close(device.id)
+      await api.close(device)
     } catch (error) {
       setProblem(errorMessage(error))
       setClosing(false)
