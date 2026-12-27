@@ -553,6 +553,43 @@ it('pastes lines behind the code that ends a loaded draft as lines', async () =>
 })
 
 it.each([
+  [
+    'its word is done',
+    () => {
+      const { dom } = ref.current!.editor()!.view
+      dom.dispatchEvent(new CompositionEvent('compositionend'))
+    },
+  ],
+  ['another draft is opened', () => ref.current!.load('other')],
+  ['the editor goes away', () => root.render(null)],
+])('waits for an input method until %s', async (_until, end) => {
+  const handle = await open('hello')
+  const { signal } = new AbortController()
+  expect(handle.waitForComposition(signal)).toBeUndefined()
+  const { dom } = handle.editor()!.view
+  dom.dispatchEvent(new CompositionEvent('compositionstart'))
+  const done = vi.fn()
+  // Two pictures can wait at once.
+  void handle.waitForComposition(signal)?.then(done)
+  void handle.waitForComposition(signal)?.then(done)
+  await act(async () => {})
+  expect(done).not.toHaveBeenCalled()
+  await act(async () => end())
+  expect(done).toHaveBeenCalledTimes(2)
+})
+
+it('waits for an input method no longer than it is told to', async () => {
+  const handle = await open('hello')
+  const { dom } = handle.editor()!.view
+  dom.dispatchEvent(new CompositionEvent('compositionstart'))
+  const limit = new AbortController()
+  const wait = handle.waitForComposition(limit.signal)
+  limit.abort()
+  await expect(wait).resolves.toBeUndefined()
+  expect(handle.waitForComposition(limit.signal)).toBeUndefined()
+})
+
+it.each([
   ['a file', (h: DraftEditorHandle) => h.insertChips(['a'], 'caret'), '---\n '],
   ['words', (h: DraftEditorHandle) => h.append('it', true), '---\nit '],
   ['a quote', (h: DraftEditorHandle) => h.append('> it', false), '---\n> it'],
@@ -674,9 +711,9 @@ it('replaces a chip with what is typed after Select All, until an undo', async (
   const handle = await open('see it', [{ ...file('a'), offset: 4 }])
   await act(async () => handle.editor()!.commands.selectAll())
   await type('(')
-  expect(onChange.mock.lastCall).toEqual(['(', []])
+  expect(onChange.mock.lastCall).toEqual(['(', [], undefined])
   await act(async () => handle.editor()!.commands.undo())
-  expect(onChange.mock.lastCall).toEqual(['see it', ['a']])
+  expect(onChange.mock.lastCall).toEqual(['see it', ['a'], new Map([['a', 4]])])
 })
 
 it('reports nothing while the caret only steps into styled words', async () => {

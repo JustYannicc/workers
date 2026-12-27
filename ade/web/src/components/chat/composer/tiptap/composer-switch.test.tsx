@@ -163,7 +163,7 @@ it.each([
   })
   await enter()
   const notice = document.querySelector('.composer-card [role="alert"]')
-  expect(notice?.textContent).toContain('as soon as the pasted files are here')
+  expect(notice?.textContent).toContain('as soon as its files are here')
   await replace()
   await settled()
   const unsent = appended.mock.calls
