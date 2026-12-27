@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Conversations over Claude Code's input and output, as a setting.**
+  `harness.connection: stream` runs a conversation in a `claude` process the
+  worker talks to directly, instead of a background session it types into. When
+  a turn ends and what Claude Code asks come from that process, no longer from
+  its terminal's screen. A conversation keeps its Claude session when the
+  setting changes. Off by default (`background`); the README has what it does
+  not do yet.
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
   `claude-code::permissions::check { session_id, tool, input, allow? }`,
   internal and read-only, says `allow`, `deny` or `ask` of a call nobody made

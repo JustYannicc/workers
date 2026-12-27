@@ -499,6 +499,39 @@ not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
 Skip permission prompts (below) to be asked nothing.
 
+### Over Claude Code's input and output
+
+`harness.connection: stream` runs the Chat's conversations in a `claude` process
+of the worker's own, which it talks to over that process's input and output, as
+Anthropic's Agent SDK does. The default, `background`, runs them in Claude
+Code's background sessions and types into their terminal. This way is new and
+off unless you set it.
+
+- **The same conversation.** A conversation keeps its Claude session when the
+  setting changes. It moves with its next message, once no turn, background
+  command, sub-agent or card is left in the old one. Each remembers which way it
+  runs.
+- **What is said comes from the transcript**, as for a background session. When
+  a turn ends, what Claude Code asks, and the permission mode come from the
+  process itself, not from what its terminal shows.
+- **It starts only in a folder you trust.** Else the trust card comes first.
+- **Cards, rules, accounts, model and effort** work as with a background
+  session. A message sent into a running turn goes to Claude at its next step.
+- **A skill of yours that Claude Code has itself** goes to it as its command.
+- **`claude-code::permissions::on-changed`** (internal) tells an observer each
+  mode the conversation runs in, also in the middle of a turn.
+- **Usage:** Claude Code reports these requests as coming from the Agent SDK's
+  way of running it. Anthropic decides how they count against a subscription.
+
+What it does not do yet:
+
+- The process ends with the worker, and a turn that runs then ends with it: send
+  the message again. A background session goes on.
+- There is no terminal to open beside the conversation (`claude attach`).
+- "Switch now" to another account knows only background sessions. A switch with
+  the next message works.
+- Messages from other Claude Code sessions have not been looked at in this way.
+
 ### Skipping permission prompts
 
 The Chat can run Claude Code with `--dangerously-skip-permissions`, as many
@@ -1329,6 +1362,7 @@ harness:
   config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
   state_dir: ~/.local/state/provider-claude-code  # one running worker per folder: a worker on a second engine needs its own state_dir and proxy_port
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
+  connection: background   # stream: over Claude Code's input and output, see below
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
   iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
