@@ -7,7 +7,7 @@ const noop = () => {}
 const MODEL = 'anthropic::claude-sonnet-5-6'
 
 /** A started chat's composer with everything it can hold in its own line. */
-function StartedChat({ inPane }: { inPane: boolean }) {
+function StartedChat() {
   return (
     <Composer
       model={MODEL}
@@ -17,8 +17,6 @@ function StartedChat({ inPane }: { inPane: boolean }) {
       showWorkingDir
       workingDir="/work/repo"
       folderRow={false}
-      folderButton
-      folderInPane={inPane}
       showMemoryBank
       memoryBank={null}
       onMemoryBankChange={noop}
@@ -39,11 +37,11 @@ function StartedChat({ inPane }: { inPane: boolean }) {
 
 const root = createRoot(document.getElementById('root') as HTMLElement)
 Object.assign(window, {
-  showComposer: (width: number, inPane: boolean) =>
+  showComposer: (width: number) =>
     root.render(
       <TooltipProvider>
         <div className="conversation-surface" style={{ width }}>
-          <StartedChat inPane={inPane} />
+          <StartedChat />
         </div>
       </TooltipProvider>,
     ),
