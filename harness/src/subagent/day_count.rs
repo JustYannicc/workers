@@ -388,7 +388,8 @@ async fn leave_in(
     root: &str,
     keys: &BTreeSet<String>,
 ) -> Result<(Next, usize), HarnessError> {
-    let limit = limit(&deps.cfg().await).unwrap_or(usize::MAX);
+    let cfg = deps.cfg().await;
+    let limit = limit(&cfg).unwrap_or(usize::MAX);
     let next = change(deps, root, |count, now| {
         count.leave(keys, limit, now, |c| deps.cancels.is_fired(&c.turn_id))
     })
@@ -656,7 +657,8 @@ pub(crate) async fn answered(deps: &Deps, card: &Entry) -> Result<bool, HarnessE
 
 async fn settle(deps: &Deps, call: &Call, said: Said) -> Result<(), HarnessError> {
     let root = root_of(deps, &call.session_id).await?;
-    let limit = limit(&deps.cfg().await).unwrap_or(usize::MAX);
+    let cfg = deps.cfg().await;
+    let limit = limit(&cfg).unwrap_or(usize::MAX);
     let next = change(deps, &root, |count, now| {
         count.answer(call, said, limit, now, |c| {
             deps.cancels.is_fired(&c.turn_id)
