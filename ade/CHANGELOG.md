@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
+  browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
+  the Archived section shows what any device archived, the last one first. A chat that works, or whose
+  sub-agent does, can't be archived; one that waits for you asks first, and the folded section says
+  when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
+  itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
+  projects are still per browser. A session-manager without the two functions: as before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -51,6 +58,37 @@
 
 ### Added
 
+- **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
+  of its chats with the symbol their rows use, and its card on hover the word: a question, an
+  approval, a limit, a failure, work. So do folded folders and groups. Folded days and harnesses,
+  and "N more" for the chats it hides, show it, too. An archived project says it when a chat in it waits for you. A heading's name has
+  the whole line now: its buttons take their room only under the pointer.
+- **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
+  until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
+  "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by
+  itself, on every device. It comes back early when it needs you: an approval, a new question or a
+  failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
+  off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one;
+  a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
+  ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
+  and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
+  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
+  two seconds after its turn, so the list stays still between two turns, and at once when it needs you
+  or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
+  is not at work. Off at first; needs a harness with the Needs-you index.
+- **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
+  own, whatever its project; a chat is in one group at most, and neither its folder nor its account
+  changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take
+  it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
+  lead the list in the order you give them, by drag or in their menu, on every device, and don't move
+  when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
+  in the group, pins, snoozes or archives the chats under it, and ungroups them. One pinned chat brings
+  its group under Pinned, and its heading stays in sight there while one of its chats needs you.
+  Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
+  elsewhere since stays there. Two devices never write over each other: the second one sees what
+  changed first, or that the group is gone. Needs a session-manager with `session::groups`.
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.

@@ -7,6 +7,10 @@
  * | Capability       | Function                    | Without it                                   |
  * |------------------|-----------------------------|----------------------------------------------|
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
+ * | `archive`        | `session::archive`          | chats are archived per browser                |
+ * | `snooze`         | `session::snooze`           | no Snooze anywhere                            |
+ * | `chatGroups`     | `session::groups::save`     | no groups of chats anywhere                   |
+ * | `needsYou`       | `harness::needs-you::list`  | no Working section and no Snooze              |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
@@ -53,6 +57,14 @@ export interface ChatCapabilities {
   /** The catalogue has been read at least once. */
   loaded: boolean
   patchMeta: boolean
+  /** `session::archive`: chats are archived for every device, not per browser. */
+  archive: boolean
+  /** `session::snooze`: chats can be put to sleep, for every device. */
+  snooze: boolean
+  /** `session::groups::save`: groups of chats, for every device. */
+  chatGroups: boolean
+  /** `harness::needs-you::list`: which chats wait on the person. */
+  needsYou: boolean
   folders: boolean
   projects: boolean
   setDescription: boolean
@@ -116,6 +128,10 @@ type FunctionCapability = Exclude<
 
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
+  archive: 'session::archive',
+  snooze: 'session::snooze',
+  chatGroups: 'session::groups::save',
+  needsYou: 'harness::needs-you::list',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
   setDescription: 'harness::set-description',
@@ -136,6 +152,10 @@ export const CAPABILITY_FUNCTIONS = {
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
   patchMeta: false,
+  archive: false,
+  snooze: false,
+  chatGroups: false,
+  needsYou: false,
   folders: false,
   projects: false,
   setDescription: false,
@@ -227,6 +247,10 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   return {
     loaded: true,
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
+    archive: ids.has(CAPABILITY_FUNCTIONS.archive),
+    snooze: ids.has(CAPABILITY_FUNCTIONS.snooze),
+    chatGroups: ids.has(CAPABILITY_FUNCTIONS.chatGroups),
+    needsYou: ids.has(CAPABILITY_FUNCTIONS.needsYou),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
@@ -263,7 +287,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    // The first answer counts even when a newer read has begun: until then
+    // nothing is known at all.
+    if ((seq === readSeq || !current.loaded) && !frozen)
+      set(capabilitiesFromCatalog(response))
   } catch {
     // keep the last known answer
   }

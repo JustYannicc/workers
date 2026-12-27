@@ -97,6 +97,28 @@ describe('what stands on a card', () => {
     }
   })
 
+  it.each([
+    [
+      'when it wakes',
+      { snooze: { until: Date.now() + 3_600_000 } },
+      '[data-snoozed]',
+    ],
+    ['that it just woke', { hasWoken: true }, '[data-status="woke"]'],
+  ])('keeps %s there, too', (_, props, mark) => {
+    for (const lines of [
+      { middle: ['title', 'time'] },
+      { middle: ['pullRequest', 'title', 'time', 'agents'], top: [] },
+      { hidden: ['time'] },
+    ] as Record<string, string[]>[]) {
+      draw({ layout: resolveSidebarRowLayout(lines), ...props })
+      const said = host.querySelectorAll(mark)
+      expect(said).toHaveLength(1)
+      expect(said[0].closest('[data-row-time]')).not.toBeNull()
+      expect(said[0].closest('.overflow-x-clip')).toBeNull()
+      expect(row().textContent).not.toContain('5m')
+    }
+  })
+
   // How wide that leaves the title only a browser says.
   it('cuts what stands before the title as one, never the title for it', () => {
     const title = () => host.querySelector('[data-row-title]')

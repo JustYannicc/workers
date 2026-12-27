@@ -4,10 +4,10 @@
  *
  * Changed for iii: everything comes in as props, nothing from a store; the
  * console's tokens and tooltip. The list around it keeps its own ways, so the
- * row takes them in: `controls` (its pin and ⋯, where T3 has snooze and
- * settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks). Renaming
- * opens the details dialog, so there is no field in the row. Left out: outline
- * rows, selecting several, jump hints, snooze and settle.
+ * row takes them in: `controls` (its pin, clock, archive and ⋯, where T3 has
+ * snooze and settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks).
+ * Renaming opens the details dialog, so there is no field in the row. Left out:
+ * outline rows, selecting several, jump hints and settle.
  */
 import { Pin, PinOff, SquarePen } from '@iii-workers/icons'
 import {
@@ -16,6 +16,7 @@ import {
   type MouseEvent,
   useState,
 } from 'react'
+import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
@@ -36,6 +37,7 @@ import {
   RelativeTimeLabel,
   resolveSidebarThreadStatus,
   ThreadTopStatusLabel,
+  WokeLabel,
 } from './ThreadTopStatus'
 import {
   resolveThreadActivityTimestamp,
@@ -123,12 +125,15 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       {thread.title}
     </span>
   )
-  // A status always stands in the corner, outside the clipped lines, whatever the
-  // layout does with the time: it says when a chat waits for the person.
+  // What a chat has to say always stands in the corner, outside the clipped
+  // lines, whatever the layout does with the time: that it waits for the person,
+  // or when it wakes.
   const age = (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
-  const corner = topStatus ? (
+  const corner = props.snooze ? (
+    <SnoozeWakeLabel until={props.snooze.until} />
+  ) : topStatus ? (
     <ThreadTopStatusLabel
       topStatus={topStatus}
       status={status}
@@ -136,6 +141,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       // On one line the title has the room.
       iconOnly={variant !== 'card'}
     />
+  ) : props.hasWoken ? (
+    <WokeLabel iconOnly={variant !== 'card'} />
   ) : null
   const items = (tokens: Parameters<typeof SidebarRowItems>[0]['tokens']) => (
     <SidebarRowItems
@@ -144,7 +151,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       row={props}
       titleStretches={titleStretches}
       title={title}
-      time={topStatus ? null : age}
+      time={corner ? null : age}
     />
   )
 
