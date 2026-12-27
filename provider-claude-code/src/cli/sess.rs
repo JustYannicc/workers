@@ -784,6 +784,8 @@ pub struct SavedState {
     pub sessions: Vec<SavedSession>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted: Vec<Deleted>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub copies: std::collections::HashMap<String, crate::cli::fork::CopyOf>,
 }
 
 /// A background session a daemon may still list, and start again on its

@@ -27,6 +27,12 @@ stop) touch "$root/stopped" ;;
 --output-format*)
   for arg in "$@"; do case "$arg" in --session-id=*|--resume=*) session=${arg#*=} ;; esac; done
   file="PROJECT/$session.jsonl"
+  for arg in "$@"; do case "$arg" in --resume=*) from=${arg#*=} ;; --resume-session-at=*) at=${arg#*=} ;; esac; done
+  if [ -n "$at" ]; then
+    if ! grep -q "\"uuid\":\"$at\"" "PROJECT/$from.jsonl"; then echo "No message found with message.uuid of: $at" >&2; exit 1; fi
+    sed "/\"uuid\":\"$at\"/q" "PROJECT/$from.jsonl" > "$file"
+  fi
+  now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
   field() { printf '%s' "$line" | sed "s/.*\"$1\":\"\([^\"]*\)\".*/\1/"; }
   answered() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$(field request_id)"; }
   while read -r line; do
@@ -41,7 +47,7 @@ stop) touch "$root/stopped" ;;
       *deaf*) ;;
       *) answered ;;
       esac
-      printf '{"type":"user","uuid":"i-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
+      printf '{"type":"user","uuid":"i-%s","timestamp":"'"$(now)"'","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
     *'"type":"user"'*)
       uuid=$(field uuid)
@@ -52,9 +58,9 @@ stop) touch "$root/stopped" ;;
         sleep 0.5 ;;
       esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
-      printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
+      printf '{"type":"user","uuid":"%s","timestamp":"'"$(now)"'","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
       case "$line" in *wait*|*refuse*|*ignore*|*deaf*) continue ;; esac
-      said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
+      said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"timestamp\":\"$(now)\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
       echo "$said" >> "$file"
       echo "$said"
       printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
@@ -93,11 +99,15 @@ fn worker(root: &Path) -> Arc<Worker> {
 }
 
 async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
+    send_to(w, "c1", turn, text).await;
+}
+
+async fn send_to(w: &Arc<Worker>, id: &str, turn: &str, text: &str) {
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
     let mut own = Turn::new(turn, 0);
     own.want = Some(Want::default());
-    w.with("c1", |s| s.turn = Some(own));
-    w.run_turn("c1", turn, &message, None, Want::default(), None)
+    w.with(id, |s| s.turn = Some(own));
+    w.run_turn(id, turn, &message, None, Want::default(), None)
         .await;
 }
 
@@ -408,5 +418,80 @@ async fn an_end_of_claude_codes_own_turn_is_none_of_a_waiting_message() {
         function == "harness::turn::report" && payload["kind"] == "completed"
     });
     assert!(answered.is_some() && answered < ended, "{calls:?}");
+    w.stop();
+}
+
+/// The entries of the replies in the Chat of `id`.
+fn replies(w: &Worker, id: &str) -> Vec<String> {
+    let written = calls(w).into_iter().filter(|(function, payload)| {
+        function == "session::append"
+            && payload["session_id"] == id
+            && payload["message"]["role"] == "assistant"
+    });
+    let entry = |(_, payload): (String, Value)| payload["entry_id"].as_str().unwrap().to_string();
+    written.map(entry).collect()
+}
+
+/// `c2`, a copy of `c1` that ends with its reply `entry`, before its first turn.
+async fn copied(w: &Arc<Worker>, entry: &str) {
+    let request = json!({ "session_id": "c2", "from_session_id": "c1", "entry_id": entry });
+    let request = serde_json::from_value(request).unwrap();
+    w.on_fork(&request).await.unwrap();
+    let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+    let copy = crate::cli::sess::Sess::new("c2", &cwd);
+    w.world().sessions.insert("c2".into(), copy);
+}
+
+// Prevents: a copy whose Claude Code knows only the words of the conversation, or also
+// what came after the reply it ends with; and the old replies written into it again.
+#[tokio::test]
+async fn a_copy_goes_on_in_a_copy_of_claude_codes_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    for turn in ["t1", "t2"] {
+        send(&w, turn, "bake").await;
+        end_of(&w, turn).await;
+    }
+    let first = replies(&w, "c1").remove(0);
+    copied(&w, &first).await;
+    send_to(&w, "c2", "t3", "go on").await;
+    assert_eq!(end_of(&w, "t3").await["status"], "completed");
+
+    let line = first.replacen("cc_msg-", "a-", 1);
+    let start = starts(&root).pop().unwrap();
+    assert!(start.contains("--resume=u1 --fork-session"), "{start}");
+    let end = format!("--resume-session-at={line}");
+    assert!(start.contains(&end), "{start}");
+    assert_eq!(replies(&w, "c2").len(), 1, "only the new one");
+    assert!(w.with("c2", |s| s.earlier.is_none()).unwrap());
+    assert!(w.world().copies.is_empty());
+    assert_eq!(replies(&w, "c1").len(), 2);
+    let original = w.with("c1", |s| s.claude_session_id.clone()).unwrap();
+    assert_eq!(original.as_deref(), Some("u1"));
+    w.stop();
+}
+
+// Prevents: a copy that can't be used because Claude Code won't copy its session.
+#[tokio::test]
+async fn a_session_claude_code_will_not_copy_starts_with_the_messages_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "bake").await;
+    end_of(&w, "t1").await;
+    copied(&w, &replies(&w, "c1")[0]).await;
+    w.world().copies.get_mut("c2").unwrap().up_to = "nothing".into();
+    send_to(&w, "c2", "t2", "go on").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    let start = starts(&root).pop().unwrap();
+    assert!(start.contains("--session-id="), "{start}");
+    assert!(!start.contains("--resume"), "{start}");
+    let told = crate::cli::worker::tests_support::notices(&w);
+    assert!(
+        told.iter().any(|line| line.contains("could not copy")),
+        "{told:?}"
+    );
+    assert!(w.with("c2", |s| s.earlier.is_some()).unwrap());
     w.stop();
 }

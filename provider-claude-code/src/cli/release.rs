@@ -67,6 +67,8 @@ impl Worker {
 
     async fn release(self: &Arc<Self>, id: &str) -> Result<ReleaseResponse, String> {
         let busy = |reason| Ok(ReleaseResponse::Busy { reason });
+        // A copy that starts fresh before its first message.
+        self.world().copies.remove(id);
         let Some((child, launching)) = self.with(id, |s| (s.parent.is_some(), s.launching.clone()))
         else {
             return Ok(ReleaseResponse::Released);

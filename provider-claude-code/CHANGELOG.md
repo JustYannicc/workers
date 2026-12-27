@@ -14,6 +14,7 @@
 - **A Claude Code conversation can be forked.** The harness declares
   `capabilities.fork`: a copy of a conversation starts a session of its own, which
   gets the messages up to there as text. The original's session stays as it is.
+  Over Claude Code's input and output it is a copy of the original's session.
 - **Claude Code can let go of a conversation**, so that its next turn starts a
   new session: `claude-code::harness::release`, internal, for the harness. It
   answers busy while a turn, a sub-agent, a background command, a card or a

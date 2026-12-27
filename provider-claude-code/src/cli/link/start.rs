@@ -9,6 +9,7 @@ use super::process::{self, Launch as Program, NotStarted, Running};
 use super::way::{Next, Way, next};
 use crate::cli::accounts;
 use crate::cli::config::clean_env;
+use crate::cli::fork::CopyOf;
 use crate::cli::in_use::{Ended, Holds, ended_words, moved};
 use crate::cli::sess::{LAUNCH_VERSION, Launch, Want};
 use crate::cli::turns::{EnsureError, Held, Owner, SignInRestart};
@@ -25,6 +26,9 @@ use std::time::{Duration, SystemTime};
 const READY: Duration = Duration::from_secs(60);
 
 const MODE: &str = "--permission-mode";
+
+const NOT_COPIED: &str =
+    "Claude Code could not copy its session, so a new one gets the earlier messages as text.";
 
 /// What a start is for, and where.
 pub(crate) struct Start<'a> {
@@ -236,23 +240,24 @@ impl Worker {
         }
 
         let first = session.is_none();
-        let session = match session.filter(|_| self.jsonl_path(id).is_some()) {
-            Some(session) => Session::Resume(session),
-            None => Session::New(uuid::Uuid::new_v4().to_string()),
+        let copy = match first {
+            true => self.copy_for(id, &target, &cwd),
+            false => None,
         };
-        // Its hooks and requests name the session before the start is through.
-        self.with(id, |s| match &session {
-            Session::Resume(_) => {}
-            Session::New(session) => {
-                s.claude_session_id = Some(session.clone());
-                s.offset = 0;
-                s.partial.clear();
-                s.tail_bytes = None;
-            }
-        });
+        let new = uuid::Uuid::new_v4().to_string();
+        let session = match (session.filter(|_| self.jsonl_path(id).is_some()), &copy) {
+            (Some(session), _) => Session::Resume(session),
+            (None, Some(copy)) => Session::Copy {
+                from: copy.claude_session_id.clone(),
+                up_to: copy.up_to.clone(),
+                new,
+            },
+            (None, None) => Session::New(new),
+        };
+        self.expect_session(id, &session, copy.as_ref());
         self.write_conversation_settings(id, None)
             .map_err(|error| EnsureError::Failed(format!("the harness could not write the conversation's Claude Code settings ({error:#})")))?;
-        let program = Program {
+        let mut program = Program {
             claude: target.claude_bin.clone(),
             env: clean_env(&target),
             folder: cwd,
@@ -264,9 +269,25 @@ impl Worker {
             limit: READY,
         };
         let launched_at = SystemTime::now();
-        let (running, stopped) = self
+        let (mut running, mut stopped) = self
             .watching_stop(id, start.asking, process::start(&program))
             .await;
+        let session_refused = match &running {
+            Err(NotStarted::NoHandshake(_, printed)) if skip::refused_text(printed) => false,
+            Err(error) => error.is_about_the_session(),
+            Ok(_) => false,
+        };
+        if copy.is_some() && session_refused && !stopped {
+            tracing::info!(session = %id, "Claude Code could not copy the session: a new one gets the messages as text");
+            self.world().copies.remove(id);
+            let session = Session::New(uuid::Uuid::new_v4().to_string());
+            self.expect_session(id, &session, None);
+            program.options.session = session;
+            self.notice(id, NOT_COPIED).await;
+            (running, stopped) = self
+                .watching_stop(id, start.asking, process::start(&program))
+                .await;
+        }
         if stopped {
             // What started is dropped, and ends with that.
             return Err(EnsureError::Stopped);
@@ -288,6 +309,7 @@ impl Worker {
         };
         // No daemon has these options: a background session gets every flag.
         launch.forget();
+        self.world().copies.remove(id);
         let kept = self.with(id, |s| {
             s.started = true;
             s.launch = Some(launch);
@@ -347,6 +369,25 @@ impl Worker {
         let blocks = move || content(&message, &attached, &skills, &places);
         let blocks = tokio::task::spawn_blocking(blocks).await.ok().flatten();
         blocks.map_or_else(|| prompt.into(), Value::from)
+    }
+
+    /// Its hooks and requests name `session` before the start is through. The
+    /// transcript of a copy starts with what the Chat has already.
+    fn expect_session(&self, id: &str, session: &Session, copy: Option<&CopyOf>) {
+        let new = match session {
+            Session::Resume(_) => return,
+            Session::New(new) | Session::Copy { new, .. } => new.clone(),
+        };
+        let until = copy.map(|copy| copy.until.clone());
+        self.with(id, |s| {
+            s.claude_session_id = Some(new);
+            s.offset = 0;
+            s.partial.clear();
+            s.tail_bytes = None;
+            s.earlier = until.is_none().then(Default::default);
+            s.last_ts = until.clone();
+            s.floor = until;
+        });
     }
 
     fn listen(self: &Arc<Self>, id: &str, mut running: Running) {

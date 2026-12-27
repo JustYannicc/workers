@@ -9,6 +9,13 @@ pub enum Session {
     /// session goes on here, and back, under the same id. Claude Code refuses
     /// while a background session still holds it.
     Resume(String),
+    /// A new one that starts as a copy of `from`, up to the transcript line
+    /// `up_to`. `from` stays as it is, also while it runs.
+    Copy {
+        from: String,
+        up_to: String,
+        new: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +31,14 @@ pub struct Options {
 
 pub fn args(options: &Options) -> Vec<String> {
     let session = match &options.session {
-        Session::New(id) => format!("--session-id={id}"),
-        Session::Resume(id) => format!("--resume={id}"),
+        Session::New(id) => vec![format!("--session-id={id}")],
+        Session::Resume(id) => vec![format!("--resume={id}")],
+        Session::Copy { from, up_to, new } => vec![
+            format!("--resume={from}"),
+            "--fork-session".into(),
+            format!("--session-id={new}"),
+            format!("--resume-session-at={up_to}"),
+        ],
     };
     [
         "--output-format=stream-json",
@@ -36,7 +49,7 @@ pub fn args(options: &Options) -> Vec<String> {
     ]
     .map(String::from)
     .into_iter()
-    .chain([session])
+    .chain(session)
     .chain(options.flags.iter().cloned())
     .collect()
 }
@@ -58,7 +71,14 @@ mod tests {
         assert!(new.contains(&"--session-id=1".to_string()), "{new:?}");
         let old = with(Session::Resume("1".into()));
         assert!(old.contains(&"--resume=1".to_string()), "{old:?}");
-        for args in [new, old] {
+        let copy = with(Session::Copy {
+            from: "1".into(),
+            up_to: "a".into(),
+            new: "2".into(),
+        });
+        let expected = "--resume=1 --fork-session --session-id=2 --resume-session-at=a";
+        assert!(copy.join(" ").contains(expected), "{copy:?}");
+        for args in [new, old, copy] {
             assert!(args.ends_with(&flags), "{args:?}");
         }
     }

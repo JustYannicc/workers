@@ -43,7 +43,8 @@ pub const RELEASE_DESC: &str = "Internal: between turns, ends the conversation's
 pub const FORK_ID: &str = "claude-code::harness::fork";
 pub const FORK_DESC: &str = "Internal: before the first turn of a Chat session that is a copy of \
      another one (session::fork), takes it on. The copy's first turn starts a session of its own, \
-     which gets the earlier messages as text; the original's session stays as it is. Refuses a \
+     which gets the earlier messages as text, or over Claude Code's input and output \
+     a copy of the original's up to entry_id; the original's session stays as it is. Refuses a \
      conversation that already ran here.";
 
 pub const MODELS_ID: &str = "claude-code::harness::models";
@@ -604,6 +605,11 @@ pub struct ForkRequest {
     pub session_id: String,
     /// The conversation it was made from.
     pub from_session_id: String,
+    /// The transcript entry of that conversation the copy ends with. Over
+    /// Claude Code's input and output, the copy goes on in a copy of its session
+    /// up to there.
+    #[serde(default)]
+    pub entry_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]

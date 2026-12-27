@@ -301,7 +301,11 @@ What the Chat gets:
   the copy's first turn calls `claude-code::harness::fork { session_id,
   from_session_id }`, which answers `{ "status": "forked" }`, or an error for a
   conversation that already ran here. That first turn starts a session of its own,
-  which gets the messages up to there as text. The model, the effort and the
+  which gets the messages up to there as text. With `harness.connection: stream`
+  and an `entry_id` (the original's entry the copy ends with) Claude Code copies its
+  own session up to that entry instead (`--fork-session --resume-session-at`), so it
+  knows all it knew there. That needs the same folder and account; when Claude Code
+  refuses, the messages go as text and the chat says so. The model, the effort and the
   account come along; the rules allowed for the original conversation don't. Its
   session and its background work stay as they are.
 - **No other session.** `/clear`, `/reset` and `/new` would start one in Claude

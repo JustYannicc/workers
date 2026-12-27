@@ -56,6 +56,9 @@ pub struct World {
     pub by_agent: HashMap<String, String>,
     /// The deleted conversations a daemon may still list a session of.
     pub deleted: Vec<crate::cli::sess::Deleted>,
+    /// By conversation: the session it goes on in a copy of, until its first
+    /// start (`fork.rs`).
+    pub copies: HashMap<String, crate::cli::fork::CopyOf>,
 }
 
 pub struct Worker {
@@ -184,7 +187,11 @@ impl Worker {
             tracing::warn!("sessions.json unreadable; starting without the saved conversations");
             return changed;
         };
-        self.world().deleted = saved.deleted;
+        {
+            let mut w = self.world();
+            w.deleted = saved.deleted;
+            w.copies = saved.copies;
+        }
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -433,6 +440,7 @@ impl Worker {
         SavedState {
             sessions,
             deleted: w.deleted.clone(),
+            copies: w.copies.clone(),
         }
     }
 
@@ -950,7 +958,7 @@ fn register(worker: &Arc<Worker>) {
                     let request: surface::ForkRequest = serde_json::from_value(payload)
                         .map_err(|e| Error::Handler(format!("Not a fork request: {e}")))?;
                     w.wait_resumed().await;
-                    w.on_fork(&request).map_err(Error::Handler)
+                    w.on_fork(&request).await.map_err(Error::Handler)
                 }
             }),
             surface::FORK_ID,

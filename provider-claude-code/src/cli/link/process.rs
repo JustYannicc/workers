@@ -50,6 +50,17 @@ pub enum NotStarted {
     NoHandshake(&'static str, String),
 }
 
+impl NotStarted {
+    /// It ended over the session it was to go on in, or may have: a new one could
+    /// start.
+    pub fn is_about_the_session(&self) -> bool {
+        matches!(
+            self,
+            Self::InBackground | Self::NoSession | Self::NoHandshake("gone", _)
+        )
+    }
+}
+
 /// A `claude` that has answered the handshake. Dropped without
 /// [`Running::end`], its process group is killed.
 #[derive(Debug)]

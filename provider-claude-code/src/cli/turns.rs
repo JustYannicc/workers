@@ -1170,6 +1170,8 @@ impl Worker {
                 s.floor = s.last_ts.clone();
             }
         });
+        // A background session starts with the messages as text.
+        self.world().copies.remove(id);
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
@@ -3357,6 +3359,7 @@ impl Worker {
         let transcript = self.transcript_for_rm(id);
         let removed = {
             let mut w = self.world();
+            w.copies.remove(id);
             let Some(mut s) = w.sessions.remove(id) else {
                 return;
             };
