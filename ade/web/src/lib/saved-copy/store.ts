@@ -64,7 +64,10 @@ const DELETED = 'deleted:'
 const chatKey = (sessionId: string) => `${CHAT}${sessionId}`
 const deletedKey = (sessionId: string) => `${DELETED}${sessionId}`
 
-function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
+function openDatabase(
+  factory: IDBFactory,
+  onClosed: () => void,
+): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = factory.open(DATABASE, VERSION)
     request.onupgradeneeded = () => {
@@ -76,7 +79,10 @@ function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
     request.onsuccess = () => {
       // A tab with a newer version, or one that forgets the copy, must not
       // wait for this one.
-      request.result.onversionchange = () => request.result.close()
+      request.result.onversionchange = () => {
+        request.result.close()
+        onClosed()
+      }
       resolve(request.result)
     }
     request.onerror = () => reject(request.error)
@@ -118,7 +124,9 @@ export function openSavedCopy(
   ): Promise<T> {
     if (!factory) return fallback
     try {
-      database ??= openDatabase(factory)
+      database ??= openDatabase(factory, () => {
+        database = null
+      })
       const transaction = (await database).transaction([INDEX, VALUES], mode)
       const done = new Promise<void>((resolve, reject) => {
         transaction.oncomplete = () => resolve()

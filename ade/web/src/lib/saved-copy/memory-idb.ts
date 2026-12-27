@@ -18,6 +18,7 @@ export function memoryIndexedDb(): MemoryIndexedDb {
   let stores = new Map<string, Rows>()
   const keyPaths = new Map<string, string>()
   let full = false
+  const open = new Set<{ onversionchange: (() => void) | null }>()
   // One transaction at a time, as for two that write the same stores.
   let queue: Promise<unknown> = Promise.resolve()
 
@@ -89,16 +90,22 @@ export function memoryIndexedDb(): MemoryIndexedDb {
         onerror: null as (() => void) | null,
         onblocked: null as (() => void) | null,
       }
-      request.result = {
+      const connection = {
+        onversionchange: null as (() => void) | null,
         objectStoreNames: { contains: (name: string) => stores.has(name) },
         createObjectStore: (name: string, options?: { keyPath?: string }) => {
           stores.set(name, new Map())
           if (options?.keyPath) keyPaths.set(name, options.keyPath)
         },
-        close: () => {},
-        transaction,
+        close: () => open.delete(connection),
+        transaction: () => {
+          if (!open.has(connection)) throw new Error('InvalidStateError')
+          return transaction()
+        },
       }
+      request.result = connection
       queueMicrotask(() => {
+        open.add(connection)
         if (stores.size === 0) request.onupgradeneeded?.()
         request.onsuccess?.()
       })
@@ -106,6 +113,7 @@ export function memoryIndexedDb(): MemoryIndexedDb {
     },
     deleteDatabase: () => {
       const request = { onsuccess: null as (() => void) | null }
+      for (const connection of open) connection.onversionchange?.()
       queue = queue.then(() => {
         stores = new Map()
         request.onsuccess?.()

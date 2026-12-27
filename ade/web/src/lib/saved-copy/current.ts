@@ -11,10 +11,12 @@ let opened: { id: string; copy: SavedCopy } | null = null
  */
 export async function currentSavedCopy(): Promise<SavedCopy | null> {
   if (!isSavedCopyOn()) return null
-  const id = await getIiiClient().then(
-    (client) => client.connection.copyId,
-    () => undefined,
-  )
+  let id: string | undefined
+  try {
+    id = (await getIiiClient()).connection.copyId
+  } catch {
+    return null
+  }
   // Asked again: it may have been turned off while the server answered.
   if (!id || !isSavedCopyOn()) return null
   if (opened?.id !== id) opened = { id, copy: openSavedCopy(id) }
