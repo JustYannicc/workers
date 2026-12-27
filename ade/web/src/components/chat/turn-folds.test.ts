@@ -356,6 +356,8 @@ describe('what is never behind the line', () => {
   it.each<[string, Message]>([
     ['the checklist', notice('c0:checklist')],
     ['a link to a page', step('x', 0, 'Read [this](https://example.com).')],
+    ['a link to a line', step('x', 0, 'It is in [a.ts](/repo/a.ts:12).')],
+    ['the file it is at', step('x', 0, "I'm updating [a.ts](/repo/a.ts) now.")],
     ['what the model was told', notice('x', { kind: 'model-note' })],
     ['a nudge of the harness', ask('x', 0, { validation: true })],
   ])('takes %s for a step', (_, hidden) => {
@@ -505,6 +507,53 @@ describe('several stretches', () => {
         say(of('t1', 2), 30),
       ]),
     ).toEqual(['ask', '[Worked for 30s]', 'e_obsfired_obs_1', of('t1', 2)])
+  })
+
+  it('keeps an answer when an event lands as the agent finishes', () => {
+    const chat = (stopReason: 'end' | 'function_call') => [
+      ask('ask', 0),
+      call(of('t1', 0)),
+      say(of('t1', 1), 5, { content: 'All green.', stopReason }),
+      ...wake(1, 5),
+      call(of('t1', 2)),
+      say(of('t1', 3), 30),
+    ]
+    expect(drawn(chat('end'))).toEqual([
+      'ask',
+      '[Worked for 30s]',
+      of('t1', 1),
+      'e_obsfired_obs_1',
+      of('t1', 3),
+    ])
+    expect(drawn(chat('function_call'))).not.toContain(of('t1', 1))
+  })
+
+  it('waits for the agent when a message lands as it finishes', () => {
+    const folds = createTurnFolds()
+    const at = (idle: boolean, ...messages: Message[]) =>
+      folds(rowsOf(messages), { idle, keepsInSight: () => false }).length
+    const first = [
+      ask('ask', 0),
+      call(of('t1', 0)),
+      say(of('t1', 1), 5, { content: 'All green.' }),
+    ]
+    const also = ask('also', 5)
+    expect(at(false, ...first.slice(0, 2))).toBe(0)
+    expect(at(false, ...first)).toBe(0)
+    // It can be for this turn, or begin the next one.
+    expect(at(false, ...first, also)).toBe(0)
+    expect(at(false, ...first, also, call(of('t1', 2)))).toBe(0)
+    expect(at(false, ...first, also, call(of('t2', 0)))).toBe(1)
+  })
+
+  it('stays folded under a new message once it had come to rest', () => {
+    const folds = createTurnFolds()
+    const at = (idle: boolean, ...messages: Message[]) =>
+      folds(rowsOf(messages), { idle, keepsInSight: () => false }).length
+    const first = [ask('ask', 0), call(of('t1', 0)), say(of('t1', 1), 5)]
+    expect(at(false, ...first.slice(0, 2))).toBe(0)
+    expect(at(true, ...first)).toBe(1)
+    expect(at(false, ...first, ask('next'))).toBe(1)
   })
 
   it('measures no turn that was run again from the message of the first try', () => {

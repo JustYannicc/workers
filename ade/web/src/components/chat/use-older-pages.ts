@@ -29,31 +29,39 @@ export function useOlderHold() {
 }
 
 /**
- * Reads older pages while the chat begins with the line of a turn whose
- * question is `missing`: "Worked for 9s" says nothing without it. Returns
- * whether it still looks.
+ * Reads older pages when a chat opens on the line of a turn whose question
+ * isn't loaded: "Worked for 9s" says nothing without it. Only for that turn: a
+ * page cuts the next one above it as well, and that one's question comes when
+ * the reader heads up. Returns whether it still looks.
  */
 export function useQuestionAbove({
-  missing,
+  line,
+  opened,
   ready,
   firstId,
   load,
 }: {
-  missing: boolean
+  /** Key of the turn's line that the chat begins with, and more is above. */
+  line: string | null
+  /** The chat's first page is there. */
+  opened: boolean
   /** A page can be asked for now. */
   ready: boolean
   /** The first message there is: another one means that a page landed. */
   firstId: string | undefined
   load: () => void
 }): boolean {
+  // The line the chat opened on; undefined until it has.
+  const [wanted, setWanted] = useState<string | null>()
+  if (wanted === undefined && opened) setWanted(line)
   const [asked, setAsked] = useState(0)
-  const looks = missing && asked < MOST_PAGES_FOR_A_QUESTION
+  const looks =
+    line !== null && line === wanted && asked < MOST_PAGES_FOR_A_QUESTION
   // biome-ignore lint/correctness/useExhaustiveDependencies: a page that landed is the reason to ask for the next one.
   useEffect(() => {
-    if (!missing) setAsked(0)
     if (!looks || !ready) return
     setAsked((count) => count + 1)
     load()
-  }, [missing, looks, ready, firstId, load])
+  }, [looks, ready, firstId, load])
   return looks
 }

@@ -6,8 +6,10 @@ import type { AssistantMessage, Message } from '@/types/chat'
  * Tools Inc., MIT: see ade/NOTICE. When it stays, and the calls, are iii's.
  */
 
-const TABLE_OR_CODE = /^\s*```|^\s*\|.+\|\s*$/m
-const LIST_OR_HEADING = /^\s*(?:[-*+]|\d+\.|#{1,6})\s+\S/m
+const TABLE = /^\s*\|.+\|\s*$/m
+const CODE = /^\s*```/m
+const HEADING = /^#{1,6}\s+\S/m
+const LIST_ITEM = /^\s*(?:[-*+]|\d+\.)\s+\S/gm
 
 const PROGRESS_NOTE =
   /^(?:now )?(?:let me|i(?:['’]ll| will| am|['’]m) (?:now |going to )?(?:check|read|look|inspect|run|search|edit|update|fix|test|verify|start|open|create|write|build|investigate|fetch|pull|push|commit|wait|watch|review|compare|trace|find|grep|scan|query|continue|proceed|try|clean|kill|stop)|i(?:['’]m| am) (?:now |still |currently )?(?:checking|reading|looking|inspecting|running|searching|editing|updating|fixing|testing|verifying|starting|opening|creating|writing|building|investigating|fetching|pulling|pushing|committing|waiting|watching|reviewing|comparing|tracing|finding|grepping|scanning|querying|continuing|proceeding|trying|cleaning|killing|stopping))\b/i
@@ -15,49 +17,51 @@ const PROGRESS_NOTE =
 const ANSWER_OPENER =
   /^(?:now )?let me\s+(?:just |briefly )?(?:take a (?:moment|second) to )?(?:know|be (?:clear|honest|direct|upfront|explicit)|summari[sz]e|explain|clarify|recap|answer|restate|reiterate)\b/i
 
-/** What an agent calls to wait or tidy up once it has answered. */
-const TIDYING = new Set([
-  'agent::plan',
-  'engine::observers::dispose',
-  'github::pr::unwatch',
-  'github::pr::watch',
-  'harness::observe',
-  'harness::observers::dispose',
-  'harness::unobserve',
-])
-
-/** An answer wherever it stands in the turn. */
-const LONG_ANSWER = 400
-/** An answer when at most one call that does something comes after it. */
+/** Shorter ones are words on the way, unless they are a list or code. */
 const MIN_ANSWER = 180
+/** So much longer than the closing words, a reply isn't said again by them. */
+const CLEARLY_LONGER = 1.5
+
+const listItems = (text: string) => text.match(LIST_ITEM)?.length ?? 0
 
 /** "Let me check the tests": a step's words, not an answer. English only. */
-const isProgressNote = (text: string) =>
+export const isProgressNote = (text: string) =>
   !text.includes('\n\n') &&
-  !LIST_OR_HEADING.test(text) &&
+  !HEADING.test(text) &&
+  listItems(text) === 0 &&
   PROGRESS_NOTE.test(text) &&
   !ANSWER_OPENER.test(text)
 
+const isAnswer = (text: string) =>
+  !isProgressNote(text) &&
+  (text.length >= MIN_ANSWER || CODE.test(text) || listItems(text) > 1)
+
 /**
- * The answer an agent gave before its closing words: "Saved and pushed." after
- * the long reply it saved. The last reply above `end` that is one, whatever the
- * closing words look like.
+ * The answer an agent gave before its closing words, which begin at `end`:
+ * "Saved and pushed." after the long reply it saved. Of all replies above it is
+ * the last table, or else the longest that is clearly longer than the closing
+ * words. However many calls and small notes came after it.
  */
 export function earlierAnswer(
   turn: readonly Message[],
   end: number,
 ): AssistantMessage | null {
-  let calls = 0
-  for (let index = end - 1; index >= 0; index--) {
-    const message = turn[index]
-    if (message.role === 'function-call' && !TIDYING.has(message.functionId)) {
-      calls++
-    }
-    if (message.role !== 'assistant') continue
-    const text = message.content.trim()
-    if (TABLE_OR_CODE.test(text)) return message
-    const least = calls > 1 ? LONG_ANSWER : MIN_ANSWER
-    if (text.length >= least && !isProgressNote(text)) return message
+  const lengthOf = ({ content }: AssistantMessage) => content.trim().length
+  const isReply = (message: Message): message is AssistantMessage =>
+    message.role === 'assistant'
+  const above = turn.slice(0, end).filter(isReply)
+  const table = above.filter(({ content }) => TABLE.test(content)).at(-1)
+  if (table) return table
+  let longest: AssistantMessage | null = null
+  for (const reply of above) {
+    if (!isAnswer(reply.content.trim())) continue
+    if (!longest || lengthOf(reply) >= lengthOf(longest)) longest = reply
   }
-  return null
+  const closing = turn
+    .slice(end)
+    .filter(isReply)
+    .reduce((sum, reply) => sum + lengthOf(reply), 0)
+  return longest && lengthOf(longest) >= closing * CLEARLY_LONGER
+    ? longest
+    : null
 }

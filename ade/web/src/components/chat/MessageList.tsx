@@ -67,6 +67,7 @@ import {
   splitQuotedMessage,
 } from '@/lib/chat-aside'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { loadFoldTurns } from '@/lib/fold-turns'
 import {
   assistantCopyText,
   functionCallsByAssistant,
@@ -866,12 +867,14 @@ export function MessageList({
     [liveBackgroundCalls, leavesACard],
   )
   const [turnFolds] = useState(createTurnFolds)
+  const [switchedOn] = useState(loadFoldTurns)
+  const foldsTurns = foldTurns && switchedOn
   const folds = useMemo(
     () =>
-      foldTurns
+      foldsTurns
         ? turnFolds(unfoldedRows, { idle, keepsInSight, times: times.worked })
         : NO_FOLDS,
-    [foldTurns, turnFolds, unfoldedRows, idle, keepsInSight, times.worked],
+    [foldsTurns, turnFolds, unfoldedRows, idle, keepsInSight, times.worked],
   )
   // Said once: a turn with a line of its own says it there.
   const turnsWorked = useMemo(() => {
@@ -1512,7 +1515,9 @@ export function MessageList({
   const onLoadOlderRef = useRef(onLoadOlder)
   onLoadOlderRef.current = onLoadOlder
   const looksForQuestion = useQuestionAbove({
-    missing: hasOlderHistory && flatRows[0]?.kind === 'fold',
+    line:
+      hasOlderHistory && flatRows[0]?.kind === 'fold' ? flatRows[0].key : null,
+    opened: transcriptHydrated && flatRows.length > 0,
     ready:
       transcriptHydrated &&
       !loadingOlder &&

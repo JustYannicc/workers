@@ -275,13 +275,27 @@ describe('the way to an answer', () => {
         history: { hasMore: true, loadingOlder } as never,
         onLoadOlder,
       })
-    const turn = [call('c1'), reply('answer')]
-    await page(turn)
+    const end = [call('e_t2_1_assistant:0'), reply('e_t2_2_assistant:0')]
+    const middle = [call('e_t2_0_assistant:0'), ...end]
+    await page(end)
     expect(onLoadOlder).toHaveBeenCalledTimes(1)
-    await page(turn, true)
-    await page([call('c0'), ...turn])
+    await page(end, true)
+    await page(middle)
     expect(onLoadOlder).toHaveBeenCalledTimes(2)
-    await page([question, call('c0'), ...turn])
+    // The page with the question cuts the turn above it: that one can wait.
+    const cut = [call('e_t1_4_assistant:0'), reply('e_t1_5_assistant:0')]
+    await page([...cut, question, ...middle])
+    expect(line()?.textContent).toBe('Worked')
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+    // Nor is it looked for when the reader has asked for another page.
+    const older = [call('e_t0_4_assistant:0'), reply('e_t0_5_assistant:0')]
+    await page([
+      ...older,
+      { ...question, id: 'q1' },
+      ...cut,
+      question,
+      ...middle,
+    ])
     expect(onLoadOlder).toHaveBeenCalledTimes(2)
   })
 
@@ -333,6 +347,14 @@ describe('the way to an answer', () => {
     await render([...chat, ...next, reply('answer2')])
     expect(both()).toEqual(['false', 'true'])
     document.getSelection()?.removeAllRanges()
+  })
+
+  it('can be switched off in the browser', async () => {
+    localStorage.setItem('iii-fold-turns', 'off')
+    await render(chat)
+    localStorage.removeItem('iii-fold-turns')
+    expect(line()).toBeNull()
+    expect(row('note')).not.toBeNull()
   })
 
   it('is not folded where the steps are what is shown', async () => {
