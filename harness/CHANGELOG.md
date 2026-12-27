@@ -51,6 +51,37 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, for a chat that
+  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
+- **A parent hears of a sub-agent that was stopped.** When a person or another
+  chat stops a child alone, its parent gets one report, in iii and for a child
+  in another harness: `[notification] child ended: … status=cancelled`, who
+  stopped it, what it had written so far, and not to start the task again
+  unasked. Then the parent goes on; before, it ended as cancelled without a
+  word. The notification's `child_report.status` is `stopped`. A child stopped
+  with its parent or by it, and a deleted one, stay silent.
+- **The report of a sub-agent that takes longer than six hours still comes.**
+  When a report's deadline passes, it moves on while the child works, without
+  waking the parent, also when it passed while the harness was down. An ending
+  that was missed is delivered then. The parent gets `no report arrived in 6 h`
+  only when the child is gone or cannot be read.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
