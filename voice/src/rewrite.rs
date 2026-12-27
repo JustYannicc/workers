@@ -5,8 +5,8 @@
 //! words that were said and explains each difference: a filler, a repeat, a
 //! word written right, something the speaker took back. When one stays
 //! unexplained the words go as they were said. Portuguese, English and
-//! Spanish have their words here; what is right in another language may be
-//! refused more often, never the other way round.
+//! Spanish have their words here, and [`german`] reads German with them; what
+//! is right in another language may be refused more often.
 //!
 //! It compares words, so it does not see all of it: a name in place of one
 //! that looks like it, a few words left out of a long text. Numbers are what
@@ -15,6 +15,8 @@
 //! lists what is known to get through.
 
 use std::collections::HashSet;
+
+mod german;
 
 /// Longest reasonable rewrite, as a share of the input length.
 const MAX_LENGTH_RATIO: f64 = 2.5;
@@ -261,7 +263,7 @@ const LEAVES_IT: &[&str] = &["deixa", "deixe", "deja", "let"];
 #[rustfmt::skip]
 const MONEY: &[&[&str]] = &[
     &["reais", "real"], &["dollars", "dollar", "bucks", "dolares", "dolar"], &["euros", "euro"],
-    &["pounds", "pound", "libras", "libra"], &["pesos", "peso"],
+    &["pounds", "pound", "libras", "libra"], &["pesos", "peso"], &["francs", "franc"],
 ];
 /// What is counted and when it is, by all its names: a word stands for another
 /// one of its row, and for no other. Money, by [`MONEY`], and [`MONTHS`] too.
@@ -416,8 +418,22 @@ const TIMES: &[(u64, &[&str])] = &[
 /// for words that were misheard.
 pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     let cleaned = cleaned.trim();
+    let holds = match german::is_german(raw) {
+        false => holds(raw, cleaned, hints, false),
+        // Read as the others are, a translation would be the same words.
+        true if german::is_another(cleaned) || german::count(raw) < FEW_WORDS => false,
+        true => {
+            let hints: Vec<String> = hints.iter().map(|hint| german::read(hint)).collect();
+            holds(&german::read(raw), &german::read(cleaned), &hints, true)
+        }
+    };
+    holds.then(|| cleaned.to_string())
+}
+
+/// Whether every difference between the two has a reason.
+fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     if cleaned.is_empty() {
-        return None;
+        return false;
     }
     let ratio = cleaned.chars().count() as f64 / raw.chars().count().max(1) as f64;
     let said = with_days(with_points(words(&spoken(raw))));
@@ -428,7 +444,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         || said.len().max(kept.len()) > MOST_WORDS
         || !share_is_enough(&said, &kept, hints)
     {
-        return None;
+        return false;
     }
     let (there, was_said) = in_order(&said, &kept);
     let taken_back = taken_back(&said, &there);
@@ -458,11 +474,16 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
                 && !is(word, MONEY)
                 && word != "percent"
                 && !in_a_number(&is_now, at)
+                && !(is_german && german::is_turned(&said, &kept, at))
         });
     // "Tuesday at ten, no wait, Tuesday is a holiday": the day went with it.
     let went = |word: &str| (0..said.len()).any(|at| taken_back[at] && said[at] == word);
     let still_lost: Vec<&str> = lost.iter().copied().filter(|word| !went(word)).collect();
     if says_the_contrary(&said, &kept, &lost, &new)
+        || is_german
+            && (german::says_another(&said, &kept, &lost, &new, cleaned)
+                || german::has_what_was_taken_back(&said, &kept, &there, &taken_back)
+                || german::lost_a_denial(&said, &kept, &taken_back))
         || changed_order
         || lost.iter().any(|word| is(word, &[ASKS]))
         || !taken_back[0] && asks_no_more(&said[0], &kept[0], cleaned)
@@ -471,7 +492,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         || !numbers_hold(&said, &kept, &was, &is_now, markers, &taken_back)
         || !code_holds(raw, cleaned, &taken_back)
     {
-        return None;
+        return false;
     }
 
     // What was said and is not there.
@@ -492,7 +513,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     let unexplained = |at: &&usize| !in_a_number(&was, **at) && !explained(&said[**at]);
     let left_out = lost_at.iter().filter(unexplained).count();
     if left_out > misheard + said.len() / WORDS_TO_ONE_LEFT_OUT {
-        return None;
+        return false;
     }
 
     // What is there and was not said.
@@ -506,8 +527,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
             || is_the_same(word, &lost)
             || (0..said.len()).any(|at| !there[at] && alike(word, &said[at]))
     };
-    let is_said = new_at.iter().all(|at| explained(*at));
-    is_said.then(|| cleaned.to_string())
+    new_at.iter().all(|at| explained(*at))
 }
 
 /// A text with its signs as they are said: "R$ 250,00" is "reais 250", and
