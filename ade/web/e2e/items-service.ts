@@ -93,7 +93,7 @@ export async function serve(
       .poll(() =>
         stack.invoke(`${NAME}::items::sources`, {}).then(
           () => 'there',
-          (error) => String(error),
+          ({ message }) => String(message),
         ),
       )
       .toBe('there')
@@ -122,7 +122,18 @@ export async function serve(
         },
       })
     },
-    stop: () => worker.shutdown(),
+    stop: async () => {
+      await worker.shutdown()
+      // The engine notices it a moment later.
+      await expect
+        .poll(() =>
+          stack.invoke(`${NAME}::items::sources`, {}).then(
+            () => 'there',
+            ({ message }) => String(message),
+          ),
+        )
+        .toContain('not found')
+    },
   }
 }
 
