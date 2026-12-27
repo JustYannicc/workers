@@ -39,7 +39,11 @@ const QUESTION_IDS: ReadonlySet<string> = new Set([
   'ade::working-directory::propose',
 ])
 
-const IMAGE_RE = /!\[[^\]]*\]/
+/** `![…]` anywhere. Not a pattern: that one reads the rest again at every `![`. */
+const hasImage = (text: string) => {
+  const at = text.indexOf('![')
+  return at !== -1 && text.includes(']', at + 2)
+}
 const LINK_RE = /\]\(\s*<?([^)\s>]+)/g
 /** As `parseStorageLink` reads it. */
 const STORAGE_RE = /^iii:\/\/storage\//i
@@ -191,7 +195,7 @@ function holdsMore({
   pictures,
   stopReason,
 }: AssistantMessage): boolean {
-  if (pictures?.length || IMAGE_RE.test(content)) return true
+  if (pictures?.length || hasImage(content)) return true
   if (QUESTION_RE.test(content.trim())) return true
   const links = Array.from(content.matchAll(LINK_RE), ([, href]) => href)
   if (links.some((href) => STORAGE_RE.test(href))) return true
@@ -418,7 +422,7 @@ function foldsOf(
         : part.rows.flatMap(messagesOf).filter(isAgents).at(-1)
     const ms =
       worked === undefined || partIndex > 0 || stopped
-        ? msBetween(part.opener, partEnd)
+        ? msBetween(part.opener, partEnd, partIndex > 0)
         : worked
     const time = ms === null ? null : formatTurnDuration(ms)
     // Not "You stopped": another chat or a limit can do it as well.
@@ -441,10 +445,14 @@ function foldsOf(
 function msBetween(
   opener: Message | null,
   end: Message | null | undefined,
+  /** After a message sent into the turn: when the turn itself began, maybe for
+   *  a second time, says nothing about it. */
+  isLater: boolean,
 ): number | null {
   if (!end) return null
   const turn = harnessTurnOf(end.id)
-  const start = (turn ? turnStartedAt(turn) : undefined) ?? opener?.createdAt
+  const began = turn && !(isLater && opener) ? turnStartedAt(turn) : undefined
+  const start = began ?? opener?.createdAt
   return start !== undefined && end.createdAt > start
     ? end.createdAt - start
     : null
