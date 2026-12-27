@@ -709,7 +709,12 @@ describe('unsent text in a started chat', () => {
     await sentElsewhere('and by twelve')
     await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
     expect(api.getDraftText('s_1')).toBe('and by two')
-    expect(setSessionDraft).toHaveBeenCalledWith('s_1', 'and by two', [])
+    expect(setSessionDraft).toHaveBeenCalledWith(
+      's_1',
+      'and by two',
+      [],
+      {},
+    )
   })
 
   const parked = (id: string) => ({
@@ -749,7 +754,7 @@ describe('unsent text in a started chat', () => {
     vi.mocked(setSessionDraft).mockClear()
     await sentElsewhere('plums')
     await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
-    const now = [text || null, ['pears']]
+    const now = [text || null, ['pears'], expect.any(Object)]
     expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', ...now)
     expect(api.getDraftText('s_1') ?? '').toBe(text)
     expect(fileIds()).toEqual(['pears'])
@@ -932,6 +937,8 @@ describe('the new chat across a browser restart', () => {
     })
     let sending: Promise<unknown> = Promise.resolve()
     await act(async () => {
+      // As the chat does it: a first send says so before it empties the box.
+      api.beginFirstSend?.(id)
       sending = api.ensureSession(id, 'send me')
       api.setDraftText(id, '')
       api.setDraftAttachments(id, [], { reason: 'submit' })
