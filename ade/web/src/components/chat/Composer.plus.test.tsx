@@ -27,6 +27,15 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
+  // The command menu watches its own size.
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   // Lexical scrolls the caret into view; jsdom has no layout.
   const nowhere = new DOMRect()
   for (const prototype of [Range.prototype, Text.prototype, Element.prototype])
