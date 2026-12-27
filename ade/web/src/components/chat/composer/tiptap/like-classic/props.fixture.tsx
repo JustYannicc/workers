@@ -93,6 +93,7 @@ export function RichComposerFromProps({
       onHeldDropped: (why) => props.onHeldDropped?.(why),
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
+      onSentByHand: props.onSentByHand,
       answerActions: props.answerActions,
     },
     queue: props.onEditQueued

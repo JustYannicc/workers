@@ -98,6 +98,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     onHeldDropped: send.onHeldDropped,
     heldSends: send.heldSends,
     claimDraftSend: send.claimDraftSend,
+    onSentByHand: send.onSentByHand,
     answerActions: send.answerActions,
 
     queuedForEdit: queue?.messages,

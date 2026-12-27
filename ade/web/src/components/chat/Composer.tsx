@@ -138,6 +138,7 @@ import { useSendLock } from './composer/send-lock/use-send-lock'
 import { usePasteAsText } from './composer/use-paste-as-text'
 import { usePhoneFold } from './composer/use-phone-fold'
 import { useRowFocus } from './composer/use-row-focus'
+import { useSentByHand } from './composer/use-sent-by-hand'
 import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
@@ -399,6 +400,14 @@ interface ComposerProps {
    * that text.
    */
   claimDraftSend?: () => string | undefined
+  /** The person sent this themselves, with Enter or the button; told before
+   *  `onSubmit`, which gets every message. */
+  onSentByHand?: (sent: {
+    text: string
+    /** They wrote in the box: the page did not put all of it there. */
+    typed: boolean
+    withFiles: boolean
+  }) => void
   /** Placeholder while `blocked` is true. */
   blockedPlaceholder?: string
   /**
@@ -702,6 +711,7 @@ export function Composer({
   onHeldDropped,
   heldSends,
   claimDraftSend,
+  onSentByHand,
   blockedPlaceholder = 'chat unavailable…',
   suggestion,
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
@@ -1040,9 +1050,12 @@ export function Composer({
       ? 'Wait for the current turn to finish.'
       : null
 
+  const placedRef = useRef(() => {})
   /** Text somebody picked instead of writing it. */
   const fillEmptyBox = (text: string) => {
     if (textRef.current.trim()) return
+    // What was typed before is gone: these words are the page's.
+    placedRef.current()
     const target = lexicalEditorRef.current
     // Commit the content before focus adds a history-merge tag,
     // which the editor's draft-change listener deliberately skips.
@@ -1081,6 +1094,10 @@ export function Composer({
     onHeldDropped?.(failed ? 'failed' : 'blocked')
   }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
 
+  const shell = useRef<HTMLDivElement>(null)
+  const byHand = useSentByHand(shell, !hasText, onSentByHand)
+  const noteSent = byHand.sent
+  placedRef.current = byHand.placed
   const handleSubmit = useCallback(() => {
     if (sendLocked) return
     if (submitDisabled) {
@@ -1131,6 +1148,7 @@ export function Composer({
             }
           : null,
       )
+      noteSent(text, placed.length > 0)
       onSubmit({ text, attachments: placed })
     }
     textRef.current = ''
@@ -1148,6 +1166,7 @@ export function Composer({
     submitDisabled,
     holdSubmit,
     attachments,
+    noteSent,
     onSubmit,
     browseId,
     onEditQueued,
@@ -1156,6 +1175,11 @@ export function Composer({
     updateAttachments,
     setPending,
   ])
+
+  const submitByHand = useCallback(
+    () => byHand.hand(handleSubmit),
+    [byHand.hand, handleSubmit],
+  )
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1457,7 +1481,6 @@ export function Composer({
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
-  const shell = useRef<HTMLDivElement>(null)
   // Mounted, but in a tab behind another: `inert` keeps it out of reach.
   const isHidden = useCallback(
     () => Boolean(shell.current?.closest('[inert]')),
@@ -1591,8 +1614,8 @@ export function Composer({
     onFiles: (files) => void attachFiles(files),
   })
 
-  const submitRef = useRef(handleSubmit)
-  submitRef.current = handleSubmit
+  const submitRef = useRef(submitByHand)
+  submitRef.current = submitByHand
   const cites = useMemo(() => {
     const onChip = (id: string, act: (node: LexicalNode) => void) =>
       lexicalEditorRef.current?.update(
@@ -1717,7 +1740,7 @@ export function Composer({
                 whileTap={reduceMotion ? undefined : 'pressed'}
                 variants={actionPressVariants}
                 transition={actionPressSpring}
-                onClick={handleSubmit}
+                onClick={submitByHand}
                 disabled={
                   inputDisabled || (submitBlocked && !holdSubmit) || sendLocked
                 }
@@ -1803,7 +1826,7 @@ export function Composer({
             }
             if (pendingSubmitRef.current?.text !== text) setPending(null)
           }}
-          onSubmit={handleSubmit}
+          onSubmit={submitByHand}
           sendLocked={sendLocked}
           clearToken={clearToken}
           placeholder={

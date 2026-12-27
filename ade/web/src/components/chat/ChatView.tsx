@@ -66,6 +66,7 @@ import { useUsageLimits } from '@/hooks/use-usage-limits'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { chatAccountOf } from '@/lib/account-limits'
+import { type FirstMessage, rememberAsked } from '@/lib/asked-again'
 import { expandAttachments } from '@/lib/attachments'
 import type {
   DraftAttachmentChange,
@@ -3105,6 +3106,11 @@ export function ChatView({
     },
     [conversationsCtx, conversation.id, onUsed],
   )
+  const noteFirstMessage = useCallback(
+    (sent: Omit<FirstMessage, 'folder'>) =>
+      rememberAsked({ ...sent, folder: conversation.workingDir ?? null }),
+    [conversation.workingDir],
+  )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
     [conversation.id],
@@ -6036,6 +6042,7 @@ export function ChatView({
       onHeldDropped: tellNotSent,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
+      onSentByHand: welcome ? noteFirstMessage : undefined,
     },
     sent: side ? undefined : sentHost,
     queue: backend.removeQueued

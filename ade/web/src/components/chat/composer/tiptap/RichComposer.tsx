@@ -64,6 +64,7 @@ import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
 import { usePhoneFold } from '../use-phone-fold'
 import { useRowFocus } from '../use-row-focus'
+import { useSentByHand } from '../use-sent-by-hand'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -167,15 +168,19 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     )
   }, [editor, answering, harness, slash])
 
-  const submit = () =>
-    state.submit(() => {
+  const byHand = useSentByHand(shellRef, !state.hasText, send.onSentByHand)
+  const sendNow = () =>
+    state.submit((message) => {
       if (answering) return
+      byHand.sent(message.text, message.attachments.length > 0)
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
     })
+
+  const submit = () => byHand.hand(sendNow)
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
@@ -218,6 +223,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   const fillEmptyBox = (text: string) => {
     if (state.hasContent) return
+    // What was typed before is gone: these words are the page's.
+    byHand.placed()
     editorRef.current?.insertText(text)
     editorRef.current?.focus()
   }
