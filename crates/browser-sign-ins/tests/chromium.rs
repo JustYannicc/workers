@@ -159,9 +159,9 @@ fn the_key_is_asked_for_only_when_a_picked_cookie_needs_it() {
 }
 
 #[test]
-fn a_value_of_another_host_is_left_out_from_version_24_on() {
+fn a_value_of_another_host_is_left_out() {
     let value = || lock("v10", "peanuts", 1, &bound("other.test", "moved"));
-    for (version, readable) in [(23, 0), (24, 0)] {
+    for version in [23, 24] {
         let (computer, profile) = with_cookies(
             Os::Linux,
             version,
@@ -176,7 +176,7 @@ fn a_value_of_another_host_is_left_out_from_version_24_on() {
         )
         .unwrap();
         // Before 24 the hash would be a part of the value, and it isn't text.
-        assert_eq!(found[0].cookies.len(), readable, "version {version}");
+        assert!(found[0].cookies.is_empty(), "version {version}");
         assert_eq!(found[0].left_out.get(&LeftOut::Locked), Some(&1));
     }
 }

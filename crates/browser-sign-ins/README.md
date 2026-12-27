@@ -55,7 +55,7 @@ expired one, and one that isn't readable text.
   buffers and what the system's keyring hands over are not wiped.
 - A database is copied to a folder only the person can open, read there, and
   removed before the program asks anything. Ctrl-C has no effect in between; a
-  copy that `kill -9` leaves behind goes at the next start.
+  copy that `kill -9` leaves behind goes at the first start ten minutes later.
 - The names and values of sites that weren't picked are not read. The copy holds
   them while it exists, as the browser's own file does.
 
