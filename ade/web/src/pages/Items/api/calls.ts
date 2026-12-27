@@ -15,19 +15,27 @@ export async function findItemWorkers(): Promise<string[]> {
     .sort()
 }
 
-/** The lists of each answer: a worker may leave out one that is empty. */
-const LISTS = {
-  sources: ['sources'],
-  list: ['items', 'problems'],
-  read: ['talk', 'can', 'unread', 'problems'],
-  files: ['files', 'threads', 'problems'],
-  file: [],
-  choices: ['choices', 'problems'],
+/** What an answer can't do without, by the contract; `[]` is a list. */
+const NEEDS = {
+  sources: ['sources[]'],
+  list: ['items[]', 'problems[]', 'read_at'],
+  read: [
+    'item',
+    'body',
+    'talk[]',
+    'can[]',
+    'unread[]',
+    'problems[]',
+    'read_at',
+  ],
+  files: ['head_sha', 'files[]', 'threads[]', 'problems[]', 'read_at'],
+  file: ['kind'],
+  choices: ['choices[]', 'problems[]'],
 }
 
 export async function callWorker<Answer>(
   worker: string,
-  name: keyof typeof LISTS,
+  name: keyof typeof NEEDS,
   input: object = {},
 ): Promise<Answer> {
   const client = await getIiiClient()
@@ -35,8 +43,18 @@ export async function callWorker<Answer>(
     `${worker}::items::${name}`,
     input as Record<string, unknown>,
   )
-  const empty = Object.fromEntries(LISTS[name].map((list) => [list, []]))
-  return { ...empty, ...answer }
+  const fields = (answer ?? {}) as Record<string, unknown>
+  const missing = NEEDS[name].find((need) =>
+    need.endsWith('[]')
+      ? !Array.isArray(fields[need.slice(0, -2)])
+      : fields[need] == null,
+  )
+  // Filled up with an empty list it would say that there is nothing.
+  if (missing)
+    throw new Error(
+      `Its worker answered “${name}” without “${missing.replace('[]', '')}”. It may be older or newer than this page.`,
+    )
+  return answer
 }
 
 /**
