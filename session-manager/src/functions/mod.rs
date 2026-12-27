@@ -1,6 +1,6 @@
-//! The 32 `session::*` functions: 28 session operations (among them
+//! The 34 `session::*` functions: 30 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! `session::unarchive`, `session::pin`, `session::unpin` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -30,6 +30,7 @@ pub mod messages;
 pub mod messages_range;
 pub mod messages_tail;
 pub mod patch_meta;
+pub mod pin;
 pub mod put_attachment;
 pub mod read_attachment;
 pub mod search;
@@ -41,6 +42,7 @@ pub mod set_status;
 pub mod sizes;
 pub mod store_protocol;
 pub mod unarchive;
+pub mod unpin;
 pub mod update_message;
 
 use std::future::Future;
@@ -167,7 +169,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived/pinned filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -206,6 +208,24 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Unarchive a root conversation: remove metadata.archived_at under the session's write lock without bumping updated_at, so it returns to its old place in the list. Not archived: changed false, no event. Calls session::on-meta-updated.",
         false,
         |d, r| async move { unarchive::handle(&d, r).await },
+    );
+    // Listed for the same reason: a client keeps pins here only when the
+    // engine has session::pin.
+    register(
+        iii,
+        state,
+        pin::FUNCTION_ID,
+        "Pin a root conversation, or move its pin: set metadata.pinned { at, position } under the session's write lock without bumping updated_at. The lowest position is on top. A new pin goes on top, or right `above` or `below` another pinned conversation. Already pinned there: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { pin::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        unpin::FUNCTION_ID,
+        "Unpin a conversation: remove metadata.pinned under the session's write lock without bumping updated_at. Not pinned: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { unpin::handle(&d, r).await },
     );
     register(
         iii,

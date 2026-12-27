@@ -76,6 +76,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::patch-meta",
             "session::archive",
             "session::unarchive",
+            "session::pin",
+            "session::unpin",
             "session::set-harness",
             "session::set-draft",
             "session::set-status",

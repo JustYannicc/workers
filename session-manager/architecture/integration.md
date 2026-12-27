@@ -143,7 +143,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, include_size?, include_totals? }
+  archived?, pinned?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
@@ -156,6 +156,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archived: "exclude" | "only" | "any" (default); a session counts as archived when it or an
 //             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
 //             metadata.archived_at
+//   pinned: true keeps sessions with metadata.pinned (order them by its position)
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
 //                 plus attachment files); only the page's trees are read unless size_desc or
 //                 include_totals needs every tree
@@ -166,7 +167,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
+// metadata.archived_at and metadata.pinned, which keep their stored values (only their own
+// functions write them).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
@@ -182,6 +184,12 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Calls session::on-meta-updated only when changed; its timestamp is read under the
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::pin / session::unpin — set or remove a ROOT conversation's metadata.pinned
+// { at (epoch ms), position (number, the lowest on top) }, as archive does. The only writers
+// of pinned; every other writer refuses it or keeps the stored value. Without a neighbour a
+// new pin goes on top and a pinned one stays; one that is not pinned any more is ignored.
+{ session_id, above?, below? } -> { meta, changed: boolean }     // unpin: { session_id }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as

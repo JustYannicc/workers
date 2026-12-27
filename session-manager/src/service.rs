@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+mod pins;
+
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
@@ -60,6 +62,8 @@ use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
+use crate::pins::{PINNED_KEY, pin_of};
+use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
@@ -245,6 +249,9 @@ pub struct SessionService {
     /// handler; `list` / `messages` read the current list limits per call so
     /// a `configuration::set` of the limits applies without a restart.
     config: ConfigCell,
+    /// Held by `pin`, which reads every pin to find a place among them.
+    /// Taken before a session's lock, never while holding one.
+    pins_lock: tokio::sync::Mutex<()>,
     /// Per-session mutation locks. Entries are kept for the worker
     /// lifetime (tens of bytes per touched session) — never removed, so
     /// two waiters can never end up serialized on different locks.
@@ -294,6 +301,7 @@ impl SessionService {
             clock,
             config,
             locks: Mutex::new(HashMap::new()),
+            pins_lock: tokio::sync::Mutex::new(()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
         }
@@ -332,7 +340,7 @@ impl SessionService {
 
     pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
         let harness = checked_harness(req.harness)?;
-        archive::refuse_archived_at_write(
+        reserved::refuse_write(
             req.metadata
                 .iter()
                 .flat_map(|m| m.keys())
@@ -389,7 +397,7 @@ impl SessionService {
         }
         // Only a creation writes the metadata: an existing session ignores
         // it, so a caller repeating a stored map (archived_at in it) passes.
-        archive::refuse_archived_at_write(
+        reserved::refuse_write(
             req.metadata
                 .iter()
                 .flat_map(|m| m.keys())
@@ -687,6 +695,9 @@ impl SessionService {
             metas.retain(|m| metadata_matches(want, m.metadata.as_ref()));
         }
         retain_archived(&mut metas, &forest, req.archived.unwrap_or_default());
+        if req.pinned == Some(true) {
+            metas.retain(|m| pin_of(m).is_some());
+        }
 
         // Sizes only when something reads them, one stat per tree member:
         // the whole filtered set when the order or the totals need it, else
@@ -922,9 +933,9 @@ impl SessionService {
             meta.description = description;
         }
         if let Some(mut metadata) = req.metadata {
-            // A supplied metadata object replaces the stored one, all but
-            // `archived_at`: only archive/unarchive write it (chat-archive P1).
-            archive::keep_archived_at(meta.metadata.as_ref(), &mut metadata);
+            // A supplied metadata object replaces the stored one, all but the
+            // keys only their own functions write (chat-archive P1).
+            reserved::keep(meta.metadata.as_ref(), &mut metadata);
             meta.metadata = Some(metadata);
         }
         let now = self.clock.now_ms();
@@ -958,7 +969,7 @@ impl SessionService {
                 "metadata key `{key}` is named in both `set` and `unset`"
             )));
         }
-        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
+        reserved::refuse_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1016,7 +1027,7 @@ impl SessionService {
         // way whether or not the session exists.
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
-        archive::refuse_archived_at_write(unset.iter().map(String::as_str))?;
+        reserved::refuse_write(unset.iter().map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -2297,9 +2308,10 @@ impl SessionService {
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived.
+            // is a new conversation, so it never starts archived or pinned.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(PINNED_KEY);
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),

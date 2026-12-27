@@ -59,6 +59,10 @@ pub struct ListRequest {
     /// archived when it or an ancestor (`parent_session_id`, else
     /// `side_chat_of`) has `metadata.archived_at`.
     pub archived: Option<ArchivedFilter>,
+    /// When true, only pinned sessions (`metadata.pinned`), archived ones
+    /// among them unless `archived` leaves them out. The order is theirs to
+    /// read: `position`, the lowest on top.
+    pub pinned: Option<bool>,
     /// Sort order. Default `updated_desc`.
     pub order: Option<ListOrder>,
     /// Give each listed session `size`: its tree's disk space. Only the

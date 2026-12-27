@@ -22,9 +22,8 @@ use crate::store::StoredSize;
 use crate::types::{JsonMap, SessionMeta, SessionSize};
 
 /// The metadata key that marks a root conversation archived. Written only by
-/// `session::archive` and `session::unarchive` (D16): `create`, `ensure`,
-/// `patch-meta` and `set-harness` refuse it, `session::set-meta` keeps the
-/// stored value whatever map it is given, and `session::fork` drops it.
+/// `session::archive` and `session::unarchive` (D16, [`crate::reserved`]);
+/// `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 
 /// The session's own archive mark: `metadata.archived_at` as epoch ms, when
@@ -39,21 +38,6 @@ pub fn archived_at_in(metadata: &JsonMap) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_f64().map(|ms| ms as i64))
-}
-
-/// Keep the stored `archived_at` across a write that replaces the whole
-/// metadata map (`session::set-meta`): only `session::archive` and
-/// `session::unarchive` change it, so a client holding an old copy neither
-/// unarchives nor re-archives the conversation by writing it back.
-pub fn keep_archived_at(stored: Option<&JsonMap>, next: &mut JsonMap) {
-    match stored.and_then(|metadata| metadata.get(ARCHIVED_AT_KEY)) {
-        Some(value) => {
-            next.insert(ARCHIVED_AT_KEY.to_string(), value.clone());
-        }
-        None => {
-            next.remove(ARCHIVED_AT_KEY);
-        }
-    }
 }
 
 fn meta_str<'a>(meta: &'a SessionMeta, key: &str) -> Option<&'a str> {
@@ -85,20 +69,6 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
 /// `metadata.side_chat_of` (non-empty strings only).
 fn parent_id(meta: &SessionMeta) -> Option<&str> {
     meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
-}
-
-/// `session/invalid_request` when a write other than `session::archive` /
-/// `session::unarchive` names `archived_at` (D16): `create` / `ensure`
-/// metadata, `patch-meta` `set` / `unset`, `set-harness` `unset`.
-pub fn refuse_archived_at_write<'k>(
-    mut keys: impl Iterator<Item = &'k str>,
-) -> Result<(), SessionError> {
-    if keys.any(|key| key == ARCHIVED_AT_KEY) {
-        return Err(SessionError::InvalidRequest(
-            "archived_at is written by session::archive and session::unarchive".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// Every stored session by id, to walk parents without another store read.

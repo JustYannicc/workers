@@ -29,9 +29,12 @@
 //! - [`archive`] — archived conversations (a root's `metadata.archived_at`,
 //!   inherited by its sub-agents and side chats) and the size of a
 //!   conversation's tree.
+//! - [`pins`] — pinned conversations and their order (a root's
+//!   `metadata.pinned`).
+//! - [`reserved`] — the metadata keys only their own functions write.
 //! - [`pagination`] — block segmentation and elision behind the lazy
 //!   transcript readers (`session::messages-tail` / `messages-range`).
-//! - [`functions`] — the 32 `session::*` typed function handlers plus
+//! - [`functions`] — the 34 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
@@ -48,7 +51,9 @@ pub mod manifest;
 pub mod memory;
 pub mod observed;
 pub mod pagination;
+pub mod pins;
 pub mod reading;
+pub mod reserved;
 pub mod resync;
 pub mod runtime;
 pub mod search;
