@@ -44,8 +44,10 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { useChatProjects } from '@/hooks/use-chat-projects'
+import { recentFolderPaths } from '@/lib/backend/folders'
 import { hideSideChats } from '@/lib/chat-aside'
-import { requestChatDialog } from '@/lib/chat-requests'
+import { requestChatDialog, requestProjectChat } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -66,6 +68,7 @@ import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
 import type { PalettePage } from '@/lib/palette/open-request'
+import { projectEntries } from '@/lib/palette/projects'
 import { usePaletteSources } from '@/lib/palette/providers'
 import { settingEntries } from '@/lib/palette/settings'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
@@ -210,6 +213,7 @@ export function PaletteHost({
   } = useConversationsCtx()
   const settingFields = useGeneralSearchFields(approvalGateAvailable)
   const live = backend.id === 'real'
+  const { projects } = useChatProjects(live)
   const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -569,6 +573,14 @@ export function PaletteHost({
       (row) => !actionTitles.has(row.title.toLowerCase()),
     )
 
+    const inProjects = projectEntries(
+      projects,
+      recentFolderPaths(),
+      (folder) => {
+        openScreen('chat')
+        requestProjectChat({ folder })
+      },
+    )
     return [
       ...actions,
       ...commands,
@@ -576,6 +588,7 @@ export function PaletteHost({
       ...pages,
       ...chats,
       ...settingEntries(settingFields),
+      ...inProjects,
     ]
   }, [
     screenOptions,
@@ -598,6 +611,7 @@ export function PaletteHost({
     live,
     onPageChange,
     settingFields,
+    projects,
   ])
   const closePalette = () => {
     question?.dismiss()
