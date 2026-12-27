@@ -635,6 +635,20 @@ async fn open_forks_at_the_last_reply_and_locks_the_conversations_turn() {
     assert!(fake.calls_to("session::append").is_empty());
 }
 
+/// A side chat opened while its conversation runs is not put away for it.
+#[test]
+fn a_side_chat_does_not_take_over_what_the_running_turn_asked_for() {
+    let mut running = main_record();
+    running.after_turn = Some(crate::types::turn::AfterTurn {
+        archive: Some(crate::types::turn::ArchiveWish {
+            after_entry_id: Some("e_u2".into()),
+            by: crate::types::turn::StartedBy::Person,
+        }),
+    });
+    let seeded = seeded_record(&running, "s_side");
+    assert_eq!(seeded.after_turn, None);
+}
+
 /// chat-ux W1.5: the side chat's meter starts at its conversation's
 /// numbers, marked `inherited`, at a cost of its own of 0.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

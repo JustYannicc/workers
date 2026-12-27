@@ -1653,6 +1653,7 @@ mod tests {
             compaction_stopped: false,
             stopped_at: None,
             written_at: None,
+            after_turn: None,
             opened_at: None,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),

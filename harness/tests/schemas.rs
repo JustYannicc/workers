@@ -127,6 +127,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::set-description",
             "harness::agent::extend",
             "harness::todo",
+            "harness::archive-after-turn",
             "harness::folders::list",
             "harness::folders::upsert",
             "harness::folders::delete",

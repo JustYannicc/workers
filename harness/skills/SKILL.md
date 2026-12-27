@@ -143,6 +143,12 @@ Consumer-facing:
   one; an empty `items` clears it. Model-facing and answered by the turn loop
   for the turn's own session, so a direct call fails. Read a session's list
   through `harness::status` (`todo`).
+- `harness::archive-after-turn {}`: put this chat away (archive it) once your
+  turn is over. Only when the person asked for that in this chat, and as the
+  last call of the turn. Works in a turn an event woke too, not in a sub-agent
+  or a side chat. Something still open (a question, a failed step, a draft, a
+  new message, a running sub-agent, an observer that can still fire) keeps the
+  chat, and a line in it says which: remove an observer you are done with first.
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names
   its project (`"none"` = kept out on purpose). Always send `version: 2`;

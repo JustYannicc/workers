@@ -82,7 +82,7 @@ fn not_registered(error: &Error) -> bool {
 /// Every record the gate holds, across pages. A gate that is not there
 /// holds nothing (complete and empty). `None` when the read failed: the
 /// items stay as they are.
-async fn pending(deps: &Deps) -> Option<Pending> {
+pub(crate) async fn pending(deps: &Deps) -> Option<Pending> {
     let absent = Pending {
         records: Vec::new(),
         complete: true,

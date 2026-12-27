@@ -4,6 +4,15 @@
 
 ### Added
 
+- **An agent puts its own chat away when the person asked for it.**
+  `harness::archive-after-turn {}`, answered inside iii's own turns like
+  `harness::todo`: "do this, and then put the chat away". Nothing is archived
+  while the turn runs. When it is over, the harness archives the chat if
+  nothing in it is still open, and writes one line into it either way: "Put
+  away, as you asked." or "Not put away: a question is still open." It also works
+  in a turn an event woke, and the line then says so (`by: "event"`). Not in a
+  sub-agent or a side chat; it needs a session-manager with `session::archive`.
+  The turn record has a new field, `after_turn`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

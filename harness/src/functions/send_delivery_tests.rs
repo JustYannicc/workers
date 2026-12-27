@@ -5818,3 +5818,143 @@ mod sent_again_after_a_crash {
         assert_eq!(transcript(&stack)[0], TEXT);
     }
 }
+
+/// Whom a turn that calls `harness::archive-after-turn` was answering.
+mod who_started_it {
+    use super::after_a_stop::{FIRST, person_says, running, turn};
+    use super::*;
+    use crate::archive_after_turn::note;
+    use crate::types::turn::StartedBy;
+
+    async fn in_status(status: TurnStatus) -> Stack {
+        let stack = running().await;
+        set(&stack, status).await;
+        stack
+    }
+
+    async fn set(stack: &Stack, status: TurnStatus) {
+        let mut record = turn(stack).await;
+        record.status = status;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+    }
+
+    async fn an_observer_fires(stack: &Stack) {
+        let fired = AgentMessage::user_text("[notification] fired");
+        let origin = json!({ "notification": true, "binding": "sub" });
+        let entry_id = Some("e_fire_sub_1");
+        Box::pin(inject(&stack.deps, "s", fired, entry_id, Some(&origin)))
+            .await
+            .unwrap();
+    }
+
+    /// The turn that runs calls it now: the newest message and whose it was, or
+    /// the refusal.
+    async fn asks(stack: &Stack) -> Result<(String, StartedBy), String> {
+        let mut record = turn(stack).await;
+        let session = stack.deps.session().await;
+        let answer = note(&stack.deps, &session, &mut record, &json!({})).await;
+        let ContentBlock::Text { text, .. } = &answer.content[0] else {
+            panic!("no text: {answer:?}");
+        };
+        let wish = record.after_turn.and_then(|after| after.archive);
+        assert_eq!(wish.is_none(), answer.is_error, "{text}");
+        wish.map(|wish| (wish.after_entry_id.unwrap(), wish.by))
+            .ok_or_else(|| text.clone())
+    }
+
+    fn an_event() -> Result<(String, StartedBy), String> {
+        Ok(("e_fire_sub_1".into(), StartedBy::Event))
+    }
+
+    fn the_person(text: &str) -> Result<(String, StartedBy), String> {
+        Ok((ids::idem_user_entry_id(text), StartedBy::Person))
+    }
+
+    async fn asked_by(stack: &Stack) -> StartedBy {
+        asks(stack).await.unwrap().1
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_of_the_person() {
+        let stack = in_status(TurnStatus::Completed).await;
+        person_says(&stack, "Fix the form.").await;
+        assert_eq!(asks(&stack).await, the_person("Fix the form."));
+        // The mark is on the turn, and stays when the turn has lost it.
+        let mut record = turn(&stack).await;
+        record.sends.clear();
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert_eq!(asks(&stack).await, the_person("Fix the form."));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_that_woke_the_chat() {
+        let stack = in_status(TurnStatus::Completed).await;
+        an_observer_fires(&stack).await;
+        assert_ne!(turn(&stack).await.turn_id, FIRST);
+        assert_eq!(asks(&stack).await, an_event());
+    }
+
+    /// The turn of the event that waited keeps the person's stamp.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_that_waited_at_the_end_of_the_persons_turn() {
+        let stack = in_status(TurnStatus::Completed).await;
+        person_says(&stack, "Fix the form.").await;
+        an_observer_fires(&stack).await;
+        let first = turn(&stack).await.turn_id;
+        crate::turn_loop::fail_turn(&stack.deps, "s", &first, "boom")
+            .await
+            .unwrap();
+        let next = turn(&stack).await;
+        assert_ne!(next.turn_id, first);
+        assert!(next.written_at.is_some());
+        assert_eq!(asks(&stack).await, an_event());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whoever_wrote_last_in_a_turn_that_took_in_both() {
+        let stack = in_status(TurnStatus::Completed).await;
+        person_says(&stack, "Fix the form.").await;
+        set(&stack, TurnStatus::AwaitingFunctions).await;
+        an_observer_fires(&stack).await;
+        assert_eq!(asks(&stack).await, an_event());
+        let sent = person_says(&stack, "And the tests?").await;
+        assert_eq!(sent.merged, Some(true));
+        assert_eq!(asks(&stack).await, the_person("And the tests?"));
+    }
+
+    /// Nothing on these messages says who sent them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_nobody_marked_as_the_persons_counts_as_an_event() {
+        let stack = in_status(TurnStatus::Completed).await;
+        person_says(&stack, "Fix the form.").await;
+        set(&stack, TurnStatus::AwaitingFunctions).await;
+        // Another chat, then a script.
+        let from_a_chat = request("s", "Nightly.", None, None);
+        Box::pin(handle_from_invoke(&stack.deps, from_a_chat, "other", false))
+            .await
+            .unwrap();
+        assert_eq!(asked_by(&stack).await, StartedBy::Event);
+        person_says(&stack, "And the tests?").await;
+        let from_a_script = request("s", "Nightly, again.", None, None);
+        Box::pin(handle_call(&stack.deps, from_a_script))
+            .await
+            .unwrap();
+        assert_eq!(asked_by(&stack).await, StartedBy::Event);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_that_cannot_be_read_is_refused() {
+        let stack = in_status(TurnStatus::Completed).await;
+        person_says(&stack, "Fix the form.").await;
+        stack.data.lock().unwrap().down = Some("session::messages");
+        let refusal = asks(&stack).await.unwrap_err();
+        assert!(
+            refusal.starts_with("This chat could not be read"),
+            "{refusal}"
+        );
+    }
+}

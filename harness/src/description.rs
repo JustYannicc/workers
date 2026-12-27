@@ -267,10 +267,16 @@ pub fn ends_on_reply<'a>(
     any && all && has_reply_text && !has_submit
 }
 
-/// Whether a call only keeps the turn's own bookkeeping (its description or
-/// its execution list), so it never needs the model to read its result.
+/// Whether a call only keeps the turn's own bookkeeping (its description, its
+/// execution list or what happens to the chat after it): reply text beside it
+/// stays the turn's answer if the next step writes none.
 pub fn is_bookkeeping(function_id: &str) -> bool {
-    function_id == SET_DESCRIPTION_ID || function_id == crate::todo::TODO_ID
+    [
+        SET_DESCRIPTION_ID,
+        crate::todo::TODO_ID,
+        crate::archive_after_turn::ID,
+    ]
+    .contains(&function_id)
 }
 
 /// Whether an assistant message carries reply text (not only thinking or calls).

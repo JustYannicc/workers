@@ -1406,6 +1406,59 @@ comes one step later, as every step notice does. The summary, the system
 prompt and context-manager are not touched. The ADE shows the notice as a
 collapsed info notice and the call as a generic function row.
 
+## Putting a chat away after its turn (`harness::archive-after-turn`)
+
+A person says in a chat: "do this, and then put the chat away." The agent does
+it and calls `harness::archive-after-turn {}` as its last step. It takes no
+fields: the chat is the turn's own, and an unknown field is refused by name.
+Like `harness::agent::extend` it is registered in the catalog but answered by
+the turn loop: never dispatched, never parked, never seen by `on-pre-call`
+hooks, so it asks for no approval. It needs no `allow` entry, and a `deny` glob
+that matches it refuses it. It works in iii's own turns; a direct call fails
+with `harness/invalid_request`.
+
+The call archives nothing. It notes the wish on the turn record
+(`after_turn.archive`) and answers `{ ok: true, note }`; calling it twice is the
+same as once. It works in every turn of the chat, also in one that an observer,
+a timer or a sub-agent's report woke, so "put the chat away once the build is
+through" works too. It is refused, with the reason, in a sub-agent, in a side
+chat, with a session-manager that has no `session::archive`, and when the chat
+cannot be read.
+
+When the turn is over and its `harness::on-turn-completed` is out, the harness
+takes the session's lock and looks for anything still open. It stops nothing.
+The first of these keeps the chat:
+
+1. The turn did not end by itself: it failed, was stopped, ran out of steps or
+   reached a usage limit.
+2. A card or a held call waits for the person, in the chat, a sub-agent or a
+   side chat of it.
+3. The last call of the turn, beside this one, failed.
+4. A message came in after the call, from the person or from anything else: it
+   waits in the queue, joined this turn or started the next one.
+5. The person wrote something in the chat's composer, or put a file there, and
+   has not sent it.
+6. A sub-agent or a side chat still works.
+7. An observer of one of them can still fire. A one-time observer that has
+   fired does not count; one that repeats does, also when it woke this turn, so
+   an agent that is done with it calls `harness::unobserve` first.
+8. A compaction runs, or a command one of them started with `shell::exec_bg`.
+9. One of these could not be read.
+
+Otherwise it calls `session::archive`. A message that comes while it looks goes
+first, and it looks again. Work it cannot see does not keep a chat: a workflow
+run, a Compose operation or a job elsewhere that no observer of the chat waits
+for, and a background command in another namespace.
+
+A `notice` entry says what happened: "Put away, as you asked.", or "Not put
+away: a question is still open.", with one reason. When the newest message at
+the call was not one the person had just written, it reads "Put away after an
+event, as you asked earlier." or "Not put away after an event: ...". The entry's
+data is `{ reason: "archive-after-turn", message, by }`, `by` being `person` or
+`event`. A chat that is archived already is left alone, without a line. The wish
+ends with its turn: a later turn never carries it out. If the harness stops
+between the end of the turn and the archive, the chat stays open.
+
 ## Chat projects, saved folders and descriptions
 
 **Saved folders** (`harness::folders::list | upsert | delete`) are the

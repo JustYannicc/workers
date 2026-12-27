@@ -620,11 +620,14 @@ rules:
   # harness::set-description writes only the calling turn's own conversation
   # (the turn loop answers it with the trusted session id; a direct call
   # fails). harness::todo likewise writes only the calling turn's own list,
-  # and a direct call fails at once. harness::projects::list is a read; its
-  # description asks for `version: 2` (without it, the D26 shim answers the
-  # saved folders).
+  # and a direct call fails at once. harness::archive-after-turn puts away only
+  # the chat it is called in, once its turn is over and nothing in it is open,
+  # and says so there; session::archive, which names any chat, stays denied
+  # above. harness::projects::list is a read; its description asks for
+  # `version: 2` (without it, the D26 shim answers the saved folders).
   - harness::set-description
   - harness::todo
+  - harness::archive-after-turn
   - harness::projects::list
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).

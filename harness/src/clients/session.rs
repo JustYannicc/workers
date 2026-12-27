@@ -173,11 +173,20 @@ pub struct SessionSummary {
     /// predates it.
     #[serde(default)]
     pub kind: Option<String>,
+    /// What the person typed and did not send.
+    #[serde(default)]
+    pub draft: Option<String>,
+    /// The files that wait beside it.
+    #[serde(default)]
+    pub draft_attachments: Option<Vec<Value>>,
 }
 
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
 /// largest page.
 pub const ROOT_PAGE: u64 = 500;
+
+/// Puts a conversation away ([`SessionClient::archive`]).
+pub const ARCHIVE_FN: &str = "session::archive";
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
@@ -190,6 +199,16 @@ impl SessionSummary {
             .get(key)?
             .as_str()
             .filter(|value| !value.is_empty())
+    }
+
+    /// Whether something unsent waits in the composer.
+    pub fn has_draft(&self) -> bool {
+        let written = |draft: &String| !draft.trim().is_empty();
+        self.draft.as_ref().is_some_and(written)
+            || self
+                .draft_attachments
+                .as_ref()
+                .is_some_and(|files| !files.is_empty())
     }
 
     /// A sub-agent's name: the title it was given since it started, by
@@ -750,6 +769,14 @@ impl SessionClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// Archive a root conversation. `false` when it already was.
+    pub async fn archive(&self, session_id: &str) -> Result<bool, HarnessError> {
+        let answer = self
+            .call(ARCHIVE_FN, json!({ "session_id": session_id }))
+            .await?;
+        Ok(answer["changed"].as_bool() != Some(false))
     }
 
     /// Set the coarse session status (idle/working/done/error).

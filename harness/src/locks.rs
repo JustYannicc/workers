@@ -84,6 +84,15 @@ impl SessionLocks {
         })
     }
 
+    /// Whether somebody waits for the lock of `session_id` while the caller
+    /// holds it.
+    pub fn waited_for(&self, session_id: &str) -> bool {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        // The map's own clone, the holder's, and one of everybody who waits.
+        map.get(session_id)
+            .is_some_and(|lock| Arc::strong_count(lock) > 2)
+    }
+
     /// Keys with an entry (held, waited for, or not yet cleaned).
     #[cfg(test)]
     fn len(&self) -> usize {
@@ -239,6 +248,22 @@ mod tests {
     use crate::types::turn::SkillContext;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn the_holder_sees_who_waits() {
+        let locks = SessionLocks::new();
+        assert!(!locks.waited_for("s"));
+        let held = locks.guard("s").await;
+        assert!(!locks.waited_for("s"));
+        assert!(locks.try_guard("s").is_none());
+        assert!(!locks.waited_for("s"), "a look at the lock is no wait");
+        let mut next = Box::pin(locks.guard("s"));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        assert!(locks.waited_for("s"));
+        drop(held);
+        let _next = next.await;
+        assert!(!locks.waited_for("s"));
+    }
 
     #[test]
     fn stamps_only_go_up() {

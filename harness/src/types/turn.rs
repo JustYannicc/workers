@@ -549,6 +549,33 @@ pub struct TurnFailureDetails {
     pub account: Option<String>,
 }
 
+/// [`TurnRecord::after_turn`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AfterTurn {
+    /// Put the chat away ([`crate::archive_after_turn`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveWish>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveWish {
+    /// The newest message of the chat when it was asked. Any message after that
+    /// one keeps the chat open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_entry_id: Option<String>,
+    pub by: StartedBy,
+}
+
+/// What the turn that asked was answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StartedBy {
+    /// A message the person had just written.
+    Person,
+    /// Anything else: a notification, a timer, another agent.
+    Event,
+}
+
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
 /// `harness::send` / `spawn`, advanced one step per `harness::turn`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -587,6 +614,10 @@ pub struct TurnRecord {
     /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// What this turn asked for once it is over. The write that finishes the turn
+    /// drops it, and no other turn starts with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_turn: Option<AfterTurn>,
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
@@ -998,6 +1029,7 @@ pub(crate) mod tests {
             compaction_stopped: false,
             stopped_at: None,
             written_at: None,
+            after_turn: None,
             opened_at: None,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),

@@ -7,6 +7,9 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+#[path = "archive_tests.rs"]
+mod archive;
+
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
     fn future_size<F: std::future::Future>(
@@ -4456,8 +4459,9 @@ async fn run_on_faulty_engine<T, F: std::future::Future<Output = T>>(
 }
 
 /// The hook points a test's `hooks` map observes. Any other key
-/// (`session::get`) only answers that function, and the key
-/// `harness_filesystem_grants` holds the session's stored folder grants. Kept out of
+/// (`session::get`) only answers that function, the key
+/// `harness_filesystem_grants` holds the session's stored folder grants, `harness_ask` the
+/// stored cards and `turn of <session>` another session's turn. Kept out of
 /// `run_on_misleading_engine`, whose debug poll frame sits near the 2 MiB
 /// test-thread stack.
 fn observed_hook_points(hooks: &Value) -> Vec<String> {
@@ -4660,7 +4664,11 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
-                    stored_turn.lock().unwrap().clone()
+                    let other = format!("turn of {}", data["key"].as_str().unwrap_or_default());
+                    match &hooks[other.as_str()] {
+                        Value::Null => stored_turn.lock().unwrap().clone(),
+                        turn => turn.clone(),
+                    }
                 }
                 "state::get"
                     if data["scope"] == crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE =>
@@ -4710,6 +4718,12 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         *stored_turn.lock().unwrap() = hooks["turn_seeded_by_an_observer"].clone();
                     }
                     Value::Array(bindings.values().cloned().collect())
+                }
+                "state::list" | "harness::state::list"
+                    if data["scope"] == crate::ask_store::SCOPE
+                        && !hooks[crate::ask_store::SCOPE].is_null() =>
+                {
+                    hooks[crate::ask_store::SCOPE].clone()
                 }
                 "state::list" | "harness::state::list" => json!([]),
                 "state::list_keys" if data["scope"] == "harness_turn" => json!({"keys": ["s"]}),

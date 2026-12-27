@@ -2654,7 +2654,10 @@ async fn finish_step(
             } else {
                 None
             };
-            let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+            let own = [crate::todo::TODO_ID, crate::archive_after_turn::ID]
+                .contains(&call.function_id.as_str())
+                && namespace == implicit;
+            let permitted = if own {
                 policy.permits_own(&call.function_id)
             } else if consult.is_some() {
                 true
@@ -2845,17 +2848,33 @@ async fn finish_step(
                 continue;
             }
 
-            // harness::todo is answered here too, for the turn's own session only.
-            if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+            // harness::todo and harness::archive-after-turn are answered here
+            // too, for the turn's own session only.
+            if own {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
-                // Stored before the result is appended: no result claims an unsaved list.
-                let mut data = Box::pin(todo_result(
-                    &deps.iii,
-                    &record.session_id,
-                    call_args,
-                    cfg.session_timeout_ms,
-                ))
-                .await;
+                // Stored before the result is appended: no result claims an
+                // unsaved list or an unsaved wish.
+                let mut data = if call.function_id == crate::todo::TODO_ID {
+                    Box::pin(todo_result(
+                        &deps.iii,
+                        &record.session_id,
+                        call_args,
+                        cfg.session_timeout_ms,
+                    ))
+                    .await
+                } else {
+                    let data = Box::pin(crate::archive_after_turn::note(
+                        deps,
+                        &session,
+                        &mut record,
+                        call_args,
+                    ))
+                    .await;
+                    if !data.is_error {
+                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    }
+                    data
+                };
                 if let Some(key) = &failure_key {
                     call::note_call_result(&mut record.failed_calls, key, &data);
                 }
@@ -4163,6 +4182,7 @@ async fn finalize_completed(
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
     let drained_message = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
+    let after = record.after_turn.take();
     record.status = TurnStatus::Completed;
     record.result = result.clone();
     record.result_error = None;
@@ -4231,6 +4251,10 @@ async fn finalize_completed(
     // A conversation's first turn names it (chat-ux W3.3), in the background;
     // the first terminal turn after its subagents refreshes the description.
     crate::titles::after_turn(deps, record, terminal);
+    Box::pin(crate::archive_after_turn::at_turn_end(
+        deps, session, record, after,
+    ))
+    .await;
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(
@@ -4521,6 +4545,7 @@ async fn finalize_failed(
     let summary = presentation.summary;
     let detail = failure.detail.unwrap_or(public_message);
     let mut terminal = !drained_message && turn_is_terminal(deps, record).await;
+    let after = record.after_turn.take();
     record.status = TurnStatus::Failed;
     record.exchange_finished = terminal;
     record.continues = drained_message;
@@ -4608,6 +4633,10 @@ async fn finalize_failed(
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
+    Box::pin(crate::archive_after_turn::at_turn_end(
+        deps, session, record, after,
+    ))
+    .await;
     if let Some(parent) = record.parent.clone() {
         // Settle any parked parent call. Spawns from a turn settled `Done` at spawn
         // time, so this usually no-ops; the child's end reaches its parent through
@@ -4975,6 +5004,7 @@ pub(crate) async fn finalize_cancelled(
         &record.session_id,
     ))
     .await;
+    let after = record.after_turn.take();
     record.status = TurnStatus::Cancelled;
     record.continues = answers_next(deps, record).await;
     let mut terminal = !record.continues && turn_is_terminal(deps, record).await;
@@ -5017,6 +5047,10 @@ pub(crate) async fn finalize_cancelled(
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
     crate::usage_report::report(deps, record, "cancelled", None).await;
+    Box::pin(crate::archive_after_turn::at_turn_end(
+        deps, session, record, after,
+    ))
+    .await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;
     }

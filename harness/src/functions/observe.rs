@@ -546,6 +546,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
+            | crate::archive_after_turn::ID
             | OBSERVE_ID
             | UNOBSERVE_ID
     ) || crate::side_chat::consult::is_source(function_id)
@@ -3499,6 +3500,7 @@ pub(crate) mod tests {
     #[test]
     fn todo_is_a_harness_control() {
         assert!(is_harness_control("harness::todo"));
+        assert!(is_harness_control("harness::archive-after-turn"));
     }
 
     #[test]
