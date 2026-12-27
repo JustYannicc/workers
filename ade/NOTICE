@@ -18,6 +18,9 @@ logos/t3.ts aside, come from T3 Code too, at commit
 9f25a242a26098cc7a69a983939773242b1d06ce: the chat's rich text composer, and
 citing a reply, web/src/components/chat/cites and web/src/lib/cites (at
 f4b9d9a3f13). They were split into smaller modules and use ADE's own tokens and types.
+Two later fixes were taken from T3 Code since:
+7fcacd73787cdb5b0c73ae187ce7c0d2bb325031 (Select All and a typed bracket) and
+842acfac7080744d4dc452e8c60e9a3c7de80a79 (text pasted into inline code).
 
 The question panel above the composer comes from T3 Code too, at commit
 c97991e978595125d6743b9b67ca171e30fdb185, changed where iii's design system and
