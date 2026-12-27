@@ -51,6 +51,7 @@ import {
   BROWSER_ON_PICKED_FUNCTION_ID,
   type BrowserAppearance,
   type BrowserClickOptions,
+  type BrowserCookie,
   type BrowserFindAction,
   type BrowserSessionInfo,
   clearBrowserData,
@@ -82,6 +83,11 @@ import {
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
 import { appearanceCommands } from '../lib/appearance'
 import { cn } from '../lib/cn'
+import {
+  type CookieFileSites,
+  cookieSites,
+  loadedSentence,
+} from '../lib/cookie-sites'
 import { useBrowserSessionEvent } from '../lib/events'
 import type { WaitingHandoff } from '../lib/handoffs'
 import {
@@ -107,6 +113,7 @@ import {
 import { saveAnnotationSet } from './annotations-store'
 import { AppearanceMenu } from './AppearanceMenu'
 import { ConsolePanel } from './ConsolePanel'
+import { CookieFileDialog } from './CookieFileDialog'
 import {
   type DevicePreset,
   type DeviceState,
@@ -900,8 +907,11 @@ export function SessionView({
     })
   }, [resetDevice])
 
-  // Cookie import: read a JSON or Netscape file and set the cookies.
+  // Cookie import: read a JSON or Netscape file, let the person pick sites
+  // from it, and set the cookies of those.
   const cookieInputRef = useRef<HTMLInputElement>(null)
+  const [cookieFile, setCookieFile] = useState<CookieFileSites | null>(null)
+  const closeCookieFile = useCallback(() => setCookieFile(null), [])
   const importCookies = useCallback(() => {
     cookieInputRef.current?.click()
   }, [])
@@ -910,15 +920,26 @@ export function SessionView({
       if (!file) return
       void (async () => {
         try {
-          const cookies = parseCookieFile(await file.text())
-          if (cookies.length === 0)
-            throw new Error('no cookies found in that file')
-          const count = await setBrowserCookies(host.iii, sessionId, cookies)
-          setActionError(`imported ${count} cookie${count === 1 ? '' : 's'}`)
+          const found = cookieSites(parseCookieFile(await file.text()), Date.now())
+          if (found.sites.length === 0)
+            throw new Error(
+              found.expired > 0
+                ? 'every cookie in that file has expired'
+                : 'no cookies found in that file',
+            )
+          setCookieFile(found)
         } catch (err) {
           setActionError(errorMessage(err))
         }
       })()
+    },
+    [],
+  )
+  const loadCookies = useCallback(
+    async (cookies: BrowserCookie[]) => {
+      const { count, refused } = await setBrowserCookies(host.iii, sessionId, cookies)
+      setCookieFile(null)
+      setActionError(loadedSentence(count, cookies, refused))
     },
     [host, sessionId],
   )
@@ -1378,6 +1399,14 @@ export function SessionView({
           confirmLabel="Clear"
           onConfirm={clearSiteData}
         />
+        {cookieFile ? (
+          <CookieFileDialog
+            file={cookieFile}
+            incognito={session.incognito === true}
+            onLoad={loadCookies}
+            onClose={closeCookieFile}
+          />
+        ) : null}
         <DoctorDialog
           host={host}
           open={showDoctor}
