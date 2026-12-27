@@ -170,7 +170,7 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
-import { folderLockReason, shouldShowFolderRow } from '@/lib/folder-row'
+import { shouldShowFolderRow } from '@/lib/folder-row'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   armFreshSession,
@@ -204,6 +204,11 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
+import {
+  type FolderProblem,
+  loadLostFolder,
+  saveLostFolder,
+} from '@/lib/lost-folder'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -1211,20 +1216,20 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
-  // What is wrong with the chat's folder, for as long as it is `dir`.
-  // `moved`: the old one is gone and iii put the chat here; the next
-  // message, or a pick, settles that.
-  const [folderProblem, setFolderProblem] = useState<{
-    dir: string | null
-    message: string
-    moved?: boolean
-  } | null>(null)
+  // A lost folder is still to be chosen after another chat, or a reload.
+  const [folderProblem, setFolderProblem] = useState<FolderProblem | null>(() =>
+    loadLostFolder(conversation.id),
+  )
   const folderProblemRef = useRef(folderProblem)
   folderProblemRef.current = folderProblem
   const folderError =
     folderProblem && folderProblem.dir === conversationWorkingDir
       ? folderProblem.message
       : null
+  useEffect(() => {
+    const lost = folderError !== null && folderProblem?.moved
+    saveLostFolder(conversation.id, lost ? folderProblem : null)
+  }, [conversation.id, folderProblem, folderError])
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -5090,8 +5095,7 @@ export function ChatView({
   )
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
-  // and so does the next new chat until a folder is picked again. A chat
-  // that has started keeps its folder controls as they are.
+  // and so does the next new chat until a folder is picked again.
   const chooseNoProject = conversationsCtx?.chooseNoProject
   const workingDirNoProject = useMemo(
     () =>
@@ -5113,10 +5117,7 @@ export function ChatView({
     ],
   )
 
-  const folderLock = folderLockReason({
-    working: streamingIndicator,
-    blocked: harnessBlocked,
-  })
+  const folderLocked = streamingIndicator || harnessBlocked
   const projectControls = composerControls?.project.length
     ? composerControls.project
     : undefined
@@ -5137,10 +5138,7 @@ export function ChatView({
     folderProblem: folderError !== null,
   })
   const hiddenSections = useHiddenSections()
-  // The pane comes with the first message: no button for that moment.
-  const folderInPane =
-    (asideEnabled || (asideAvailable && sending)) &&
-    !hiddenSections.has('project')
+  const folderInPane = asideEnabled && !hiddenSections.has('project')
   // The palette's "Change folder" and "Change branch".
   const offersFolder = workingDirEnabled && !side && folderRow
   const offersBranch =
@@ -5391,7 +5389,7 @@ export function ChatView({
             {
               id: 'folder',
               title: 'Change folder',
-              enabled: () => folderLock === null,
+              enabled: () => !folderLocked,
               detail: 'Pick the folder this chat works in',
               keywords: ['directory', 'project', 'worktree', 'switch', 'cwd'],
               run: () => askFolder('folder'),
@@ -5403,7 +5401,7 @@ export function ChatView({
             {
               id: 'branch',
               title: 'Change branch',
-              enabled: () => folderLock === null,
+              enabled: () => !folderLocked,
               detail: "Pick the branch of this chat's folder",
               keywords: ['git', 'worktree', 'checkout', 'switch'],
               run: () => askFolder('branch'),
@@ -5474,7 +5472,7 @@ export function ChatView({
     offersOptions,
     offersFolder,
     offersBranch,
-    folderLock,
+    folderLocked,
     askFolder,
     handleStop,
     working,

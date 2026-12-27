@@ -1111,8 +1111,7 @@
   }
 }
 
-/* Two chats side by side: only icons are left, so they close up. The
-   folder is in the Context pane, one click away. */
+/* Two chats side by side: only icons are left, so they close up. */
 @container (max-width: 30rem) {
   .composer-desktop-toolbar [data-folder-in-pane] {
     display: none;
