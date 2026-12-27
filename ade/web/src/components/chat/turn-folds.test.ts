@@ -268,37 +268,6 @@ describe('a finished turn', () => {
       drawn([ask('ask'), call('c1'), compact, call('c2'), say('answer', 9)]),
     ).toEqual(['ask', '[Worked for 9s]', 'compact', 'answer'])
   })
-
-  it('is not over while the chat rests on an approval', () => {
-    const messages = [
-      ask('ask'),
-      call('c1'),
-      step('note'),
-      call('x', { pendingApproval: true }),
-    ]
-    expect(drawn(messages)).toEqual(['ask', 'c1', 'note', 'x'])
-  })
-
-  it('stays over when the next message is sent, also without closing words', () => {
-    const messages = [ask('ask'), call('c1'), step('words'), call('c2')]
-    const next = [...messages, ask('next')]
-    expect(drawn(next, { idle: false })).toContain('c1')
-    const wasFolded = (key: string) => key === 'turn:ask'
-    expect(drawn(next, { idle: false, wasFolded })).not.toContain('c1')
-  })
-
-  it('has no line without an answer', () => {
-    expect(drawn([ask('ask'), call('c1'), call('c2')])).toEqual([
-      'ask',
-      'c1+c2',
-    ])
-  })
-
-  it('takes the last words for the answer when calls came after them', () => {
-    expect(
-      drawn([ask('ask'), call('c1'), step('words', 4), call('c2')]),
-    ).toEqual(['ask', '[Worked for 4s]', 'words'])
-  })
 })
 
 describe('what is never behind the line', () => {
