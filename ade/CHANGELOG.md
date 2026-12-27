@@ -89,6 +89,9 @@
 - **A phone's keyboard leaves names, commands and addresses as typed.** The one-line field
   the console and the worker pages share no longer starts with a capital or gets corrected: `npx`
   became `Npx`, and the command failed. Answers, notes and other sentences keep both.
+- **A chat's header shows a sign only when it says something.** An empty chat has no context meter;
+  it appears with the first message. The status dot shows while the chat works and after a turn
+  failed; an idle chat has none. Screen readers still hear every change.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
