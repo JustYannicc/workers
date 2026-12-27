@@ -76,10 +76,12 @@ pub async fn mode_of(path: &str) -> Option<u32> {
     {
         use std::os::unix::fs::MetadataExt;
         let meta = tokio::fs::symlink_metadata(path).await;
-        return meta.ok().map(|meta| meta.mode());
+        meta.ok().map(|meta| meta.mode())
     }
     #[cfg(not(unix))]
-    None
+    {
+        None
+    }
 }
 
 /// `body` at `path`, all at once: a link where it was one, a script that runs where it
