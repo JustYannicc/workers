@@ -37,6 +37,8 @@ export interface CheckCounts {
 export interface Item {
   /** `kind:host/scope#key`, in lower case. */
   id: string
+  /** The service's own lasting id: it stays when the item is moved elsewhere. */
+  ref?: string | null
   kind: ItemKind
   provider: string
   host: string

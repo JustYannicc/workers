@@ -9,7 +9,7 @@ import type { ItemAnswer } from '../types'
 import { act, answerWith, said } from './detail.fixtures'
 import { COMMENT, useDraft } from './drafts'
 import { useEarlierTalk } from './earlier-talk'
-import { draftsKey, readDrafts, setAnswer } from './files/review-drafts'
+import { draftsKey, keyOf, readDrafts, setAnswer } from './files/review-drafts'
 import { ItemActionsProvider, useItemActions } from './item-actions'
 import { addOpen } from './open-writes'
 import { beforeOf, NOTE } from './said-since'
@@ -476,6 +476,25 @@ it('reads earlier parts again once something was said', async () => {
     talk = useEarlierTalk('made-up', answer)
     return null
   }
+  const show = (more: Partial<ItemAnswer>) => {
+    const answer = answerWith(more)
+    return settle(async () =>
+      root.render(
+        <QueryClientProvider client={queries}>
+          <ItemActionsProvider
+            worker="made-up"
+            answer={answer}
+            latest={answer}
+            service="Harbor"
+            moved={null}
+            readAgain={async () => answer}
+          >
+            <Said answer={answer} />
+          </ItemActionsProvider>
+        </QueryClientProvider>,
+      ),
+    )
+  }
   const ids = () => talk.talk.map(({ id, resolved }) => `${id} ${resolved}`)
   const part = (resolved: boolean) => ({
     talk: [said('old', { resolved })],
@@ -483,22 +502,25 @@ it('reads earlier parts again once something was said', async () => {
   })
   calls.callWorker.mockResolvedValue(part(false))
   const newest = [said('new', { resolved: false })]
-  await settle(async () =>
-    root.render(<Said answer={answerWith({ talk: newest, earlier: 'p' })} />),
-  )
+  await show({ talk: newest, earlier: 'p' })
   await settle(async () => talk.readEarlier())
   expect(ids()).toEqual(['old false', 'new false'])
 
   calls.callWorker.mockResolvedValue(part(true))
   const later = [...newest, said('answer', { resolved: false })]
-  await settle(async () =>
-    root.render(<Said answer={answerWith({ talk: later, earlier: 'p' })} />),
-  )
+  await show({ talk: later, earlier: 'p' })
   expect(ids()).toEqual(['old true', 'new false', 'answer false'])
 
   // All of it is there now: what was deleted meanwhile goes.
-  await settle(async () =>
-    root.render(<Said answer={answerWith({ talk: later })} />),
-  )
+  await show({ talk: later })
   expect(ids()).toEqual(['new false', 'answer false'])
+})
+
+it('keeps what was begun by the lasting id, on its own site', () => {
+  const { item } = answerWith({}, { ref: '10' })
+  const key = keyOf('made-up', item)
+  // Another name after a move or a rename, but the same item.
+  expect(keyOf('made-up', { ...item, id: 'issue:code.example/b#2' })).toBe(key)
+  expect(keyOf('made-up', { ...item, host: 'b.example' })).not.toBe(key)
+  expect(keyOf('made-up', { ...item, ref: null })).toBe(KEY)
 })
