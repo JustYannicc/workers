@@ -644,6 +644,32 @@ describe('several stretches', () => {
       expect(drawn([ask('ask', 0), ...noted])).toContain('one')
     })
 
+    it('believes an end where the chat tells its steps apart', () => {
+      const chat = [
+        ask('ask', 0),
+        say('one', 1),
+        call('c1'),
+        say('two', 9),
+        ask('next', 20),
+      ]
+      const folds = createTurnFolds()
+      const hides = (...more: Message[]) =>
+        folds(rowsOf([...chat, ...more]), {
+          idle: true,
+          keepsInSight: () => false,
+        })[0].hidden.has('one')
+      expect(hides(say('three', 21))).toBe(true)
+      // A step anywhere in it that says so, also one that comes later.
+      const told = [step('note', 21), call('c2'), say('three', 29)]
+      expect(hides(...told)).toBe(false)
+      // A call without words says nothing about how its replies end.
+      const silent = say('blank', 21, {
+        content: '',
+        stopReason: 'function_call',
+      })
+      expect(hides(silent, call('c2'), say('three', 29))).toBe(true)
+    })
+
     it('keeps two replies that ended one after the other', () => {
       const chat = [
         ask('ask', 0),
