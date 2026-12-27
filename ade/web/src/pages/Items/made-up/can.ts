@@ -10,7 +10,13 @@ export const need = (
   name: string,
   required = false,
   of?: Need['of'],
-): Need => ({ field, name, required, ...(of ? { of } : {}) })
+): Need => ({
+  field,
+  name,
+  required,
+  ...(of ? { of } : {}),
+  ...(field.startsWith('remove_') ? { removes: true } : {}),
+})
 
 export const act = (
   action: string,
