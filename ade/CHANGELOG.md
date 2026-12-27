@@ -303,6 +303,10 @@
   transcript arrived at the same moment, it showed twice: once as still running, once with the
   buttons. It also did in a chat open in two places, and after a re-read of the transcript, which
   could lose the buttons instead.
+- **On an iPhone the text stays where it is when the finger lifts.** Rows that turned out higher or
+  lower than expected while you scrolled were made up for all at once afterwards, and the chat jumped
+  by up to a third of the screen.
+- **The "latest" button has a solid fill.** In the dark theme the chat's words showed through it.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

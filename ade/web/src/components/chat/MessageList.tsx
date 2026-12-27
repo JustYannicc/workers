@@ -132,6 +132,7 @@ import {
   estimateRowSlot,
   type FlatTimelineRow,
   flattenTimelineRows,
+  heldOffset,
   isHistoryPrepend,
   isLiveRow,
   isObserverFireRow,
@@ -965,6 +966,7 @@ export function MessageList({
     }
     correctedRef.current = false
   }, [virtualizer])
+  const drawnHeldRef = useRef(0)
   // Keep what a paused reader sees still when a row above them changes height.
   // While following, the tail loop owns the offset. Live rects, because
   // `item.start` is stale until the next render while each correction in this
@@ -981,11 +983,18 @@ export function MessageList({
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
+    // Held back in this pass, for a row above: it isn't drawn yet, so this row
+    // stands that much too low.
+    const undrawn = heldOffset(instance) - drawnHeldRef.current
     return instance.itemSizeCache.has(item.key)
-      ? rect.bottom - delta <= top
-      : rect.top < top
+      ? rect.bottom - undrawn - delta <= top
+      : rect.top - undrawn < top
   }
   const virtualItems = windowed ? virtualizer.getVirtualItems() : null
+  const held = windowed ? heldOffset(virtualizer) : 0
+  useLayoutEffect(() => {
+    drawnHeldRef.current = held
+  })
   useLayoutEffect(() => {
     renderedRowKeysRef.current =
       virtualItems?.map((item) => String(item.key)) ?? []
@@ -1089,7 +1098,7 @@ export function MessageList({
       // until then a row resize would write back from the stale offset. Told
       // now, it reads that event as a no-op, so the window moves from here.
       const before = virtualizer.range
-      virtualizer.scrollOffset = container.scrollTop
+      virtualizer.scrollOffset = container.scrollTop + heldOffset(virtualizer)
       const after = virtualizer.calculateRange()
       const moved =
         after?.startIndex !== before?.startIndex ||
@@ -2096,7 +2105,12 @@ export function MessageList({
       >
         <div
           ref={contentRef}
-          className="chat-message-stack mx-auto flex flex-col"
+          className="chat-message-stack mx-auto flex flex-col mt-[var(--chat-held,0px)]"
+          style={
+            held === 0
+              ? undefined
+              : ({ '--chat-held': `${-held}px` } as CSSProperties)
+          }
         >
           {header}
           {history && messages.length > 0 ? (
@@ -2113,6 +2127,7 @@ export function MessageList({
                   virtualizer.getTotalSize(),
                   (index) => renderFlatRow(flatRows[index], index),
                   (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
+                  held,
                 )
               : flatRows.map(renderFlatRow)}
           </LetGoOfEndContext>
