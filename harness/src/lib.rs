@@ -62,6 +62,7 @@ pub mod prompt;
 pub mod queue;
 pub mod reconcile;
 pub mod session_status;
+pub mod shown_reply;
 pub mod side_chat;
 pub mod skills;
 pub mod skip_permissions;
