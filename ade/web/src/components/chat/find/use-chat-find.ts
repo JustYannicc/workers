@@ -61,6 +61,8 @@ export interface FindHistory {
   loadingOlder?: boolean
 }
 
+const NO_MESSAGES: readonly Message[] = []
+
 /** A pause in the typing before the server is asked. */
 const ASK_AFTER_MS = 250
 
@@ -101,7 +103,8 @@ export function useChatFind({
   // Behind the typing, and behind an answer that is being written. The needle
   // and where it was typed go together: a hit is gone to once.
   const search = useDeferredValue(typed)
-  const messages = useDeferredValue(allMessages)
+  // Closed, it follows nothing: each new word would draw the chat view twice.
+  const messages = useDeferredValue(open ? allMessages : NO_MESSAGES)
   const needle = open ? search.needle : ''
 
   const entries = useMemo(

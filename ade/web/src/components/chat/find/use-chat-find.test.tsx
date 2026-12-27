@@ -33,12 +33,14 @@ let find: ReturnType<typeof useChatFind>
 /** Every hit the list was sent to, also in a draw that was soon replaced. */
 let gone: string[] = []
 let inView: string[] = []
+let draws = 0
 const loadBackTo = vi.fn<(entryId: string) => Promise<void>>()
 type Props = {
   messages: Message[]
   history: FindHistory
 }
 function Probe({ messages, history }: Props) {
+  draws++
   find = useChatFind({
     sessionId: 's',
     messages,
@@ -85,6 +87,22 @@ afterEach(() => {
 })
 
 describe('useChatFind', () => {
+  it('draws nothing by itself while it is closed, and knows all when opened', async () => {
+    await show({ messages: here.slice(0, 1), history: whole })
+    draws = 0
+    await show({ messages: here.slice(0, 2), history: whole })
+    await show({ messages: here, history: whole })
+    expect(draws).toBe(2)
+    await act(async () => find.show())
+    await type('box')
+    expect(find.total).toBe(3)
+    // Closed and opened again: the text is still there, and counted anew.
+    await act(async () => find.close())
+    await show({ messages: [...here, said('m4', 'box')], history: whole })
+    await act(async () => find.show())
+    expect(find.total).toBe(4)
+  })
+
   it('counts what is loaded, begins at the message in view and goes round', async () => {
     await show({ messages: here, history: whole })
     inView = ['a-call', 'm2', 'm3']
