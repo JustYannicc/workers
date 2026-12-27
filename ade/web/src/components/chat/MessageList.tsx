@@ -832,6 +832,7 @@ export function MessageList({
     rows: flatRows,
     hidden: foldedEntries,
     setOpen: setFoldOpen,
+    lineComes,
   } = useFolds(unfoldedRows, folds, {
     isInUse,
     focusMessageId,
@@ -1559,6 +1560,26 @@ export function MessageList({
     takeHeights,
     writeScrollTop,
   ])
+  /** The row in the middle of the view, for somebody who reads further up. The
+   *  line a finished turn gets above it must not push it down. */
+  const readRowRef = useRef<{ row: Element; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    const read = readRowRef.current
+    readRowRef.current = null
+    if (!container || tailStateRef.current !== 'paused') return
+    if (read?.row.isConnected) {
+      const moved = read.row.getBoundingClientRect().top - read.top
+      if (moved !== 0) writeScrollTop(container, container.scrollTop + moved)
+      takeHeights()
+    }
+    if (!lineComes) return
+    const { top, height } = container.getBoundingClientRect()
+    const row = Array.from(contentRef.current?.children ?? []).find(
+      (child) => child.getBoundingClientRect().bottom > top + height / 2,
+    )
+    if (row) readRowRef.current = { row, top: row.getBoundingClientRect().top }
+  })
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
