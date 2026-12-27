@@ -391,7 +391,7 @@ describe('MessageList paged history', () => {
     const shown = (phase: 'idle' | 'calling') =>
       renderToStaticMarkup(
         <MessageList messages={messages} turnVisualPhase={phase} />,
-      ).match(/(data-turn-worked="">)?Worked for[^<]*/g)
+      ).match(/(data-turn-worked="")?>Worked for[^<]*/g)
     expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
     expect(shown('calling')).toBeNull()
     // tool-group.css keeps the line of a single call for it.
