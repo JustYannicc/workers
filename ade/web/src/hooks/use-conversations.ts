@@ -4201,6 +4201,7 @@ export function useConversations(
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
+      if (serverEnabled) forgetSavedChats([...deletedIds])
       for (const deletedId of deletedIds) {
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)

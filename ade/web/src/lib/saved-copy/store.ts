@@ -165,7 +165,7 @@ export function openSavedCopy(
         answer<T | undefined>(stores.values.get(key)),
       ])
       if (!record || value === undefined) return null
-      if (Date.now() - record.savedAt > SAVED_COPY_LIMITS.ageMs) return null
+      if (!current(record)) return null
       return { value, savedAt: record.savedAt }
     })
 
@@ -179,7 +179,7 @@ export function openSavedCopy(
       await claim(stores)
       const records: IndexRecord[] = await answer(stores.index.getAll())
       const before = records.find((record) => record.key === key)
-      if (before && before.savedAt > savedAt) return
+      if (before && current(before) && before.savedAt > savedAt) return
       const next = value(records)
       if (next === undefined) return
       const length = JSON.stringify(next).length
@@ -239,9 +239,14 @@ export function openSavedCopy(
   }
 }
 
+/** Not too old, and not from the future: that clock was wrong. */
+function current({ savedAt }: IndexRecord): boolean {
+  const age = Date.now() - savedAt
+  return age >= 0 && age <= SAVED_COPY_LIMITS.ageMs
+}
+
 /** The keys that stay: the chat list first, then the newest, up to each limit. */
 function withinLimits(records: readonly IndexRecord[]): ReadonlySet<string> {
-  const oldest = Date.now() - SAVED_COPY_LIMITS.ageMs
   const keep = new Set<string>()
   let chats = 0
   let deleted = 0
@@ -250,7 +255,7 @@ function withinLimits(records: readonly IndexRecord[]): ReadonlySet<string> {
   for (const record of [...records].sort(
     (a, b) => first(a) - first(b) || b.savedAt - a.savedAt,
   )) {
-    if (record.savedAt < oldest) continue
+    if (!current(record)) continue
     if (record.key.startsWith(DELETED)) {
       if (deleted >= SAVED_COPY_LIMITS.deleted) continue
       deleted += 1

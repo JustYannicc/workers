@@ -135,6 +135,7 @@ pub fn router(state: AppState) -> Router {
         .route("/icons/{*path}", get(assets::icon_handler))
         .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
+        .route("/copy-id", get(copy_id_handler))
         .route("/ws", get(proxy::ws_proxy))
         // The doubled `/ws`: the browser SDK appends `/ws/channels/<id>` to
         // its socket address, which is `<origin>/ws`.
@@ -212,6 +213,14 @@ async fn not_found() -> (StatusCode, &'static str) {
 /// project's when the project joined another project's daemon), this
 /// worker's compose file (where installs from the page belong), and
 /// whether telemetry may run (see [`crate::telemetry`]).
+/// `GET /copy-id`: whose chats this browser may show from its own copy.
+/// Apart from `/runtime`, which waits for the engine: the page asks before the
+/// engine answers, and again after every reconnect.
+async fn copy_id_handler(State(state): State<AppState>) -> Response {
+    let body = Json(serde_json::json!({ "id": state.copy_id.as_deref() }));
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
 async fn runtime_handler(State(state): State<AppState>) -> Response {
     let mut response = Json(serde_json::json!({
         "namespace": state.namespace,
@@ -219,7 +228,6 @@ async fn runtime_handler(State(state): State<AppState>) -> Response {
         "compose_file": crate::compose::project_file(),
         "engine_url": crate::config::redact_url(&state.engine_url),
         "telemetry": crate::telemetry::runtime(state.iii.as_deref()).await,
-        "copy_id": state.copy_id.as_deref(),
     }))
     .into_response();
     response
@@ -816,19 +824,24 @@ mod tests {
         assert!(value.get("compose_file").is_some());
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
-        assert!(value["copy_id"].is_null());
     }
 
     #[tokio::test]
-    async fn runtime_says_whose_copy_a_browser_may_show() {
+    async fn copy_id_says_whose_copy_a_browser_may_show() {
         let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None)
             .with_copy_id(Some("garden".to_string()));
-        let response = get_response(router(state), "/runtime", &[]).await;
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["copy_id"], "garden");
+        for (state, id) in [
+            (state.clone(), serde_json::json!("garden")),
+            (state.with_copy_id(None), serde_json::Value::Null),
+        ] {
+            let response = get_response(router(state), "/copy-id", &[]).await;
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["id"], id);
+        }
     }
 
     #[tokio::test]

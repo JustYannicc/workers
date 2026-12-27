@@ -262,6 +262,11 @@ function loadListView(): ConversationListView {
   }
 }
 
+function savedWords(at: number): string {
+  const age = shortAge(at)
+  return age === 'now' ? 'saved just now' : `saved ${age} ago`
+}
+
 export function ConversationSidebar({
   conversations,
   activeId,
@@ -1052,7 +1057,11 @@ export function ConversationSidebar({
           ) : undefined
         }
         onCreate={
-          item.project && group.title && onCreateInProject && !group.archived
+          item.project &&
+          group.title &&
+          onCreateInProject &&
+          !group.archived &&
+          !saved
             ? () => onCreateInProject(group.title as string)
             : undefined
         }
@@ -1214,7 +1223,18 @@ export function ConversationSidebar({
         <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
           Chats
         </h2>
-        <div className="flex items-center gap-0.5">
+        {/* In the heading's row, so no row moves when it goes. Always there, or
+ a screen reader doesn't hear it. */}
+        <span
+          role="status"
+          title={saved ? 'The list from your last visit' : undefined}
+          className="mr-auto min-w-0 truncate text-xs text-muted-foreground"
+        >
+          {saved ? savedWords(savedAt) : null}
+        </span>
+        {/* While it's a copy the view can't be changed: what is chosen may not
+ be known yet, and a change would be saved over it. */}
+        <div className="flex items-center gap-0.5" inert={saved || undefined}>
           {onImport ? (
             <IconButton
               label="Import chats"
@@ -1238,14 +1258,6 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
-      {saved ? (
-        <p
-          role="status"
-          className="px-2 pb-1 pl-4.5 text-xs text-muted-foreground"
-        >
-          Saved list · {shortAge(savedAt)}. Connecting…
-        </p>
-      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}

@@ -22,7 +22,6 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
-import { useSavedChatList } from '@/hooks/use-saved-chat-list'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -153,6 +152,7 @@ export function ChatPanel({
     connectionState,
     conversationsLoading,
     conversationsError,
+    savedChatList: savedList,
     conversationLoadErrors,
     retryConversations,
     missingConversationIds,
@@ -639,13 +639,6 @@ export function ChatPanel({
     conversations,
     observerWaiting,
   )
-  // The last visit's list, until the engine has answered: for the sidebar only.
-  const savedList = useSavedChatList({
-    enabled: realBackend && showList,
-    loading: conversationsLoading,
-    failed: Boolean(conversationsError),
-    conversations,
-  })
   // A reply that landed while the reader was elsewhere stays marked until
   // they open the chat (the list's green check).
   const onScreen = useMemo(
@@ -818,7 +811,7 @@ export function ChatPanel({
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
-            {(savedList && displayedId) ||
+            {(savedList && conversationsLoading && displayedId) ||
             (pinned &&
               connectionState === 'connected' &&
               !(

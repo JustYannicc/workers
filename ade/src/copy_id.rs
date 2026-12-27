@@ -3,13 +3,18 @@
 //! The page keeps the last chat list and chats in the browser, to show them
 //! before the engine has answered. It may do that only for the engine they
 //! came from, and the page's own address doesn't say which one that is: the
-//! same port can serve another project tomorrow. So `GET /runtime` hands out
+//! same port can serve another project tomorrow. So `GET /copy-id` hands out
 //! an id, and the page shows its copy only when the id is still the same.
 //!
 //! It is made of a random part, kept in `<data_dir>/copy-id` (a data
 //! directory that is deleted or replaced gives a new id), the engine's
 //! address and the namespace. Only a hash leaves the worker. Without a data
 //! directory to write to there is no id, and the page keeps no copy.
+//!
+//! So it is this ADE's id, not the engine's, which has none: one ADE folder
+//! that is pointed at another engine on the same address keeps its id, and the
+//! page shows the old list until the new engine has answered. Under Compose
+//! every project has a data directory of its own.
 
 use std::path::Path;
 
@@ -55,11 +60,15 @@ async fn kept(data_dir: &Path) -> std::io::Result<String> {
     tokio::fs::write(&new, uuid::Uuid::new_v4().to_string()).await?;
     // A link, unlike a rename, never replaces a file that is there.
     let linked = tokio::fs::hard_link(&new, &path).await;
+    let kept = match &linked {
+        // Not every file system has links.
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            tokio::fs::rename(&new, &path).await
+        }
+        _ => Ok(()),
+    };
     let _ = tokio::fs::remove_file(&new).await;
-    match linked {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
-    }
+    kept?;
     read(&path)
         .await?
         .ok_or_else(|| std::io::Error::other(format!("{} is not an id", path.display())))
@@ -89,7 +98,7 @@ mod tests {
         assert_eq!(load(&data, ENGINE, Some("garden")).await.unwrap(), first);
         assert_eq!(first.len(), 64);
         let kept = std::fs::read_to_string(data.join(FILE)).unwrap();
-        assert!(!first.contains(&kept));
+        assert!(!first.contains(&kept.replace('-', "")));
         // Nothing else is left in the directory.
         assert_eq!(std::fs::read_dir(&data).unwrap().count(), 1);
     }

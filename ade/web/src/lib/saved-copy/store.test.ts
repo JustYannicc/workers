@@ -75,6 +75,15 @@ describe('the saved copy', () => {
     expect(ids(await copy.readList())).toEqual(['new'])
   })
 
+  it('starts over when the clock was wrong', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList([row('from a month ahead')], NOW + 2_600_000_000)
+    expect(await copy.readList()).toBeNull()
+    await copy.writeList([row('now')], NOW)
+    expect(ids(await copy.readList())).toEqual(['now'])
+  })
+
   it('keeps the newest chats up to the limit, and the list with them', async () => {
     const { factory } = memoryIndexedDb()
     const copy = openSavedCopy('garden', factory)

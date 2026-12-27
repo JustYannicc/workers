@@ -10,6 +10,11 @@ import type { Conversation } from '@/types/chat'
 const current = vi.hoisted(() => ({ copy: null as unknown }))
 vi.mock('@/lib/saved-copy/current', () => ({
   currentSavedCopy: async () => current.copy,
+  writeSavedCopy: async (write: (copy: SavedCopy) => Promise<void>) => {
+    if (current.copy) await write((await current.copy) as SavedCopy)
+  },
+  savedCopyMayHaveChanged: () => {},
+  tidySavedCopy: () => {},
   forgetSavedChats: () => {},
 }))
 
@@ -48,8 +53,10 @@ const chat = (id: string, extra: Partial<Conversation> = {}) =>
     ...extra,
   }) as unknown as Conversation
 
-const loading = { enabled: true, loading: true, failed: false }
-const answered = { enabled: true, loading: false, failed: false }
+const base = { enabled: true, connected: true, failed: false }
+const loading = { ...base, loading: true }
+const answered = { ...base, loading: false }
+const failed = { ...answered, failed: true }
 const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms))
 let copy: SavedCopy
 
@@ -64,6 +71,7 @@ afterEach(() => {
 
 const save = async (conversations: Conversation[]) => {
   const visit = mount()
+  await visit.show(loading)
   await visit.show({ ...answered, conversations })
   await settle(1_500)
   await visit.unmount()
@@ -89,13 +97,14 @@ it('shows the last list until the engine has answered, and then never again', as
 it('keeps the copy, on screen and saved, when the list cannot be read', async () => {
   await save([chat('a')])
   const { result, show } = mount()
-  await show({ enabled: true, loading: false, failed: true })
+  await show(loading)
+  await show(failed)
   await settle(5_000)
   expect(result.current?.conversations).toHaveLength(1)
   expect((await copy.readList())?.value).toHaveLength(1)
 })
 
-it('shows nothing that comes after the answer', async () => {
+it('shows nothing that comes after the answer, a reconnect later neither', async () => {
   await save([chat('a')])
   let give: (copy: SavedCopy) => void = () => {}
   current.copy = new Promise<SavedCopy>((resolve) => {
@@ -106,7 +115,42 @@ it('shows nothing that comes after the answer', async () => {
   await show(answered)
   give(copy)
   await settle()
-  expect(result.current).toBeNull()
+  for (const later of [
+    loading,
+    failed,
+    { ...loading, enabled: false },
+    loading,
+  ]) {
+    await show(later)
+    await settle()
+    expect(result.current).toBeNull()
+  }
+})
+
+it('takes no missing session-manager for an empty list', async () => {
+  await save([chat('a')])
+  const { show } = mount()
+  await show({ ...answered, enabled: false })
+  await settle(5_000)
+  await show(answered)
+  await settle(5_000)
+  expect((await copy.readList())?.value).toHaveLength(1)
+})
+
+it('saves right after the answer, and goes on while a reply streams', async () => {
+  const { show } = mount()
+  await show(loading)
+  await show({ ...answered, conversations: [chat('a')] })
+  await settle()
+  expect((await copy.readList())?.value).toHaveLength(1)
+
+  // A change every 100 ms, for longer than it waits between two saves.
+  const rows = [chat('a'), chat('b')]
+  for (let n = 0; n < 40; n += 1) {
+    await show({ ...answered, conversations: [...rows] })
+    await settle(100)
+  }
+  expect((await copy.readList())?.value).toHaveLength(2)
 })
 
 it('is not there without a copy', async () => {

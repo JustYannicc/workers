@@ -17,6 +17,7 @@ const ROWS = 200
 const PLACE = [
   'parent_session_id',
   'side_chat_of',
+  'side_chat_keep',
   'project_id',
   'depth',
   'title_manual',
