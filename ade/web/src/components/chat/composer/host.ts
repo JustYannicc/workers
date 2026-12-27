@@ -226,8 +226,15 @@ export interface ComposerQueueHost {
   onReserve: (id: string) => Promise<boolean>
   /** Left unchanged: put it back. */
   onRelease: (id: string) => void
-  /** The composer went away holding it: keep what the person typed. */
-  onAbandon: (id: string, payload: ComposerSubmitPayload) => void
+  /**
+   * The composer went away holding it, or it left the queue meanwhile
+   * (`delivered`): keep what the person typed.
+   */
+  onAbandon: (
+    id: string,
+    payload: ComposerSubmitPayload,
+    delivered?: boolean,
+  ) => void
 }
 
 /** The per-chat choices beside the model. */

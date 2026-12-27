@@ -727,3 +727,27 @@ it('a waiting message opens only once the draft has its files', async () => {
   await render({ ...props, editQueuedRequest: { id: 'q', nonce: 2 } })
   expect(field().textContent).toContain('queued')
 })
+
+it.each([
+  ['queued', false],
+  ['queued, better', true],
+])('a waiting message that goes while it says %j', async (text, kept) => {
+  const onAbandonQueued = vi.fn()
+  const props = {
+    initialText: 'pears',
+    storedDraft: () => ({ text: 'pears', attachments: [] }),
+    onEditQueued: vi.fn(),
+    onAbandonQueued,
+    queuedForEdit: [{ id: 'q', text: 'queued', attachments: [] }],
+  }
+  await render(props)
+  const editQueuedRequest = { id: 'q', nonce: 1 }
+  await render({ ...props, editQueuedRequest })
+  expect(field().textContent).toContain('queued')
+  if (kept) await type(', better')
+  await render({ ...props, editQueuedRequest, queuedForEdit: [] })
+  expect(field().textContent).toContain('pears')
+  expect(onAbandonQueued.mock.calls).toEqual(
+    kept ? [['q', { text, attachments: [] }, true]] : [],
+  )
+})

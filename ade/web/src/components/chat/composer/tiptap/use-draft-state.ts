@@ -152,6 +152,8 @@ export function useDraftState(
   // The draft a queued message was opened beside. The host has it too; this one
   // knows where its files sit.
   const aside = useRef<ComposerDraft | null>(null)
+  // The words of the queued message as it was opened.
+  const openedText = useRef('')
   /** The queued message has left the editor: back to the person's own draft. */
   const returnToDraft = useCallback(() => {
     const back = draftToReturn(aside.current, hostRef.current.draft.stored?.())
@@ -427,15 +429,25 @@ export function useDraftState(
         return true
       }
       if (previous === null) aside.current = read()
+      openedText.current = target.text.trim()
       browse(target.id)
       const count = browseCount.current
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
       editorRef.current?.load(target.text, target.attachments)
-      void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
+      const { id } = target
+      void hostRef.current.queue?.onReserve(id).then((reserved) => {
         if (reserved || browseCount.current !== count) return
-        // It already went to the agent: a copy would send it twice.
+        // It already went to the agent: a copy would send it twice. What was
+        // typed until the answer came is kept.
+        const text = textRef.current.trim()
+        if (text !== openedText.current) {
+          hostRef.current.queue?.onAbandon(id, {
+            text,
+            attachments: filesRef.current,
+          })
+        }
         returnToDraft()
       })
       return true
@@ -446,9 +458,14 @@ export function useDraftState(
   useEffect(() => {
     const id = browsedRef.current
     if (id !== null && !queued?.some((message) => message.id === id)) {
+      // It went to the agent as it was; what was changed in it is kept.
+      const payload = read()
+      if (payload.text !== openedText.current) {
+        hostRef.current.queue?.onAbandon(id, payload, true)
+      }
       returnToDraft()
     }
-  }, [queued, returnToDraft])
+  }, [queued, read, returnToDraft])
 
   const history = useCallback(
     (direction: 'up' | 'down') =>

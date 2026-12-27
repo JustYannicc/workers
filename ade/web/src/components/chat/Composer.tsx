@@ -486,8 +486,7 @@ interface ComposerProps {
   onBrowseChange?: (id: string | null) => void
   /**
    * Load this queued message for editing (the strip's Edit). A new `nonce`
-   * is a new request; it is ignored while the draft holds the person's own
-   * text.
+   * is a new request. A draft is set aside meanwhile.
    */
   editQueuedRequest?: { id: string; nonce: number }
 }
@@ -802,7 +801,14 @@ export function Composer({
         void onReserveQueued(target).then((reserved) => {
           if (reserved || browseTokenRef.current !== browseToken) return
           // It already went to the agent: the copy here would only be sent a
-          // second time.
+          // second time. What was typed until the answer came is kept.
+          const text = textRef.current.trim()
+          if (text !== next.text.trim()) {
+            onAbandonQueuedRef.current?.(target, {
+              text,
+              attachments: attachmentsRef.current,
+            })
+          }
           returnToDraft()
         })
       }
