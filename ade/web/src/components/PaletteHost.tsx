@@ -67,6 +67,7 @@ import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
 import type { PalettePage } from '@/lib/palette/open-request'
 import { usePaletteSources } from '@/lib/palette/providers'
+import { settingEntries } from '@/lib/palette/settings'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { formatRelative } from '@/lib/relative-age'
 import { searchSessions } from '@/lib/sessions/api'
@@ -81,6 +82,7 @@ import {
   tabLabel,
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
+import { useGeneralSearchFields } from '@/pages/Configuration/lib/use-general-search-fields'
 import { setPendingWorkerSearch } from '@/pages/Workers/pending-selection'
 
 /** The workspace actions the palette duplicates from the shortcut registry,
@@ -198,8 +200,15 @@ export function PaletteHost({
   const question = useNewChatQuestion()
   const open = asked || question !== null
   const { screenOptions, extPageTitles } = useScreenOptions()
-  const { conversations, select, active, backend, presentProviders } =
-    useConversationsCtx()
+  const {
+    conversations,
+    select,
+    active,
+    backend,
+    presentProviders,
+    approvalGateAvailable,
+  } = useConversationsCtx()
+  const settingFields = useGeneralSearchFields(approvalGateAvailable)
   const live = backend.id === 'real'
   const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
@@ -560,7 +569,14 @@ export function PaletteHost({
       (row) => !actionTitles.has(row.title.toLowerCase()),
     )
 
-    return [...actions, ...commands, ...workspaces, ...pages, ...chats]
+    return [
+      ...actions,
+      ...commands,
+      ...workspaces,
+      ...pages,
+      ...chats,
+      ...settingEntries(settingFields),
+    ]
   }, [
     screenOptions,
     extPageTitles,
@@ -581,6 +597,7 @@ export function PaletteHost({
     registryProviders,
     live,
     onPageChange,
+    settingFields,
   ])
   const closePalette = () => {
     question?.dismiss()

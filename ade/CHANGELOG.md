@@ -46,6 +46,9 @@
   The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
   arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
   Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
+- **⌘K finds settings.** Type "theme", "clock" or "shared folders" and the row of Settings › General
+  is among the results; Enter opens Settings at that row. Only rows this engine shows are listed.
+  The filter "Settings" shows them alone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
