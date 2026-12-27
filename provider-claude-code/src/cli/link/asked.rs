@@ -162,7 +162,7 @@ mod tests {
         );
         let undo = json!({ "type": "removeRules" });
         assert_eq!(
-            given(Decision::AllowOnce, &[undo.clone()])["updatedPermissions"],
+            given(Decision::AllowOnce, std::slice::from_ref(&undo))["updatedPermissions"],
             json!([undo])
         );
         let no = given(
