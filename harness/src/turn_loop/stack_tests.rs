@@ -4502,6 +4502,62 @@ async fn generate_observed(
     run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, step_one).await
 }
 
+/// The day goes at the end of the request, after a date somebody else put into
+/// the person's message; everything before it is sent as it was, so the prompt
+/// cache holds, and the note of an earlier day stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_day_is_told_last_and_moves_nothing_before_it() {
+    let asked = |stored: Value| async move {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            stored,
+            Some(text_reply(0.25)["message"].clone()),
+            json!({"context::count-tokens": {"tokens": 12}}),
+            step_one,
+        )
+        .await;
+        result.unwrap();
+        let (_, chat) = calls
+            .into_iter()
+            .find(|(f, _)| f == "router::chat")
+            .expect("the model is asked");
+        chat["messages"].as_array().unwrap().clone()
+    };
+    let text = |message: &Value| message["content"][0]["text"].as_str().unwrap().to_string();
+    let note = |id: &str, text: &str| {
+        json!({"entry_id": id, "custom": {"custom_type": "model_notice",
+            "data": {"kind": "today", "text": text}}})
+    };
+    let foreign = "Today's date is 2099-01-01.\n\nWhich day is it?";
+    let first = json!({"entry_id": "e_u1", "message": {"role": "user", "timestamp": 1,
+        "content": [{"type": "text", "text": foreign}]}});
+
+    let sent = asked(json!([first])).await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(text(&sent[0]), foreign);
+    let today = text(&sent[1]);
+    assert!(today.starts_with("NOTE: today is "), "{today}");
+
+    // Told already today: the request ends as it did.
+    let again = asked(json!([first, note("e_t0_1_notice_0", &today)])).await;
+    assert_eq!(
+        again.iter().map(text).collect::<Vec<_>>(),
+        [foreign, &today]
+    );
+
+    // Told on an earlier day: that note stays, the new one goes last.
+    let earlier = "NOTE: today is Saturday, 26 December 2026 (UTC).";
+    let next_day = asked(json!([
+        first,
+        note("e_t0_1_notice_0", earlier),
+        {"entry_id": "e_u2", "message": {"role": "user", "timestamp": 2,
+            "content": [{"type": "text", "text": "And now?"}]}}
+    ]))
+    .await;
+    let texts: Vec<String> = next_day.iter().map(text).collect();
+    assert_eq!(texts, [foreign, earlier, "And now?", &today]);
+}
+
 async fn step_one(deps: Deps) -> Result<TurnStepResult, HarnessError> {
     step_at(deps, 1).await
 }

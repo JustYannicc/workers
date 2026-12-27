@@ -1,5 +1,8 @@
 //! The day, for the model: "NOTE: today is Sunday, 27 December 2026 (Europe/Paris)."
 //!
+//! The note says that it counts: a request can carry another date (a service
+//! on the way to the model that adds its own, an older note of ours).
+//!
 //! A model doesn't know the date. It is told once in a chat and once more on
 //! every later day, as a notice where the chat is then. The system prompt and
 //! the frozen runtime context stay as they are, so the prompt cache holds;
@@ -22,6 +25,8 @@ use crate::types::turn::{TurnOptions, TurnRecord};
 use crate::window::{LoadedEntry, Window};
 
 pub const NOTICE_KIND: &str = "today";
+
+const IT_COUNTS: &str = "The latest note like this one is right: go by it wherever anything else in this conversation gives another date for today.";
 
 /// The IANA name of `zone`, or `None` when nobody knows it: a send never fails
 /// on it.
@@ -69,16 +74,20 @@ fn text(options: &TurnOptions, now: DateTime<Utc>) -> String {
         .and_then(|zone| zone.parse().ok())
         .unwrap_or(Tz::UTC);
     let day = now.with_timezone(&zone).format("%A, %-d %B %Y");
-    format!("NOTE: today is {day} ({}).", zone.name())
+    format!("NOTE: today is {day} ({}). {IT_COUNTS}", zone.name())
 }
 
-/// The day, unless the notice still in the window says it.
+/// The day, unless the notice still in the window says it. A window without a
+/// message gets none: the notice alone is no request.
 pub fn notice(
     record: &TurnRecord,
     entries: &[LoadedEntry],
     window: &Window,
     now: DateTime<Utc>,
 ) -> Option<String> {
+    if window.candidate.is_empty() {
+        return None;
+    }
     let text = text(&record.options, now);
     let told = crate::window::latest_notice_text(entries, window, NOTICE_KIND);
     (told != Some(text.as_str())).then_some(text)
@@ -99,17 +108,21 @@ mod tests {
         record
     }
 
-    /// A log of the notices told so far, all of it in the window.
+    fn note(day: &str) -> String {
+        format!("NOTE: today is {day}. {IT_COUNTS}")
+    }
+
+    /// The person's message and the notices told so far, all in the window.
     fn log(told: &[&str]) -> (Vec<LoadedEntry>, Window) {
-        let entries: Vec<LoadedEntry> = told
-            .iter()
-            .enumerate()
-            .map(|(n, text)| {
+        let asked = json!({ "entry_id": "e_user", "message": {
+            "role": "user", "content": [], "timestamp": 1 } });
+        let entries: Vec<LoadedEntry> = std::iter::once(serde_json::from_value(asked).unwrap())
+            .chain(told.iter().enumerate().map(|(n, text)| {
                 serde_json::from_value(json!({ "entry_id": format!("e{n}"), "custom": {
                     "custom_type": crate::window::MODEL_NOTICE,
                     "data": { "kind": NOTICE_KIND, "text": text } } }))
                 .unwrap()
-            })
+            }))
             .collect();
         let message = json!({ "role": "user", "content": [], "timestamp": 1 });
         let candidate = entries
@@ -138,13 +151,13 @@ mod tests {
     #[test]
     fn it_is_told_once_a_day_in_the_persons_zone() {
         let record = turn(Some("Europe/Paris"));
-        let sunday = "NOTE: today is Sunday, 27 December 2026 (Europe/Paris).";
-        let monday = "NOTE: today is Monday, 28 December 2026 (Europe/Paris).";
-        assert_eq!(told(&record, &[], "2026-12-27T17:30:00Z").unwrap(), sunday);
+        let sunday = &note("Sunday, 27 December 2026 (Europe/Paris)");
+        let monday = &note("Monday, 28 December 2026 (Europe/Paris)");
+        assert_eq!(&told(&record, &[], "2026-12-27T17:30:00Z").unwrap(), sunday);
         assert_eq!(told(&record, &[sunday], "2026-12-27T22:59:59Z"), None);
         // Midnight in Paris, not in UTC.
         assert_eq!(
-            told(&record, &[sunday], "2026-12-27T23:00:00Z").unwrap(),
+            &told(&record, &[sunday], "2026-12-27T23:00:00Z").unwrap(),
             monday
         );
         assert_eq!(
@@ -156,8 +169,8 @@ mod tests {
     #[test]
     fn it_is_told_again_when_a_summary_took_it() {
         let record = turn(Some("Europe/Paris"));
-        let sunday = "NOTE: today is Sunday, 27 December 2026 (Europe/Paris).";
-        let (entries, _) = log(&[sunday]);
+        let sunday = note("Sunday, 27 December 2026 (Europe/Paris)");
+        let (entries, _) = log(&[&sunday]);
         let (_, summarized) = log(&[]);
         assert!(notice(&record, &entries, &summarized, at("2026-12-27T17:30:00Z")).is_some());
     }
@@ -167,7 +180,7 @@ mod tests {
         for zone in [None, Some("Middle/Earth"), Some("")] {
             assert_eq!(
                 told(&turn(zone), &[], "2026-12-27T23:30:00Z").unwrap(),
-                "NOTE: today is Sunday, 27 December 2026 (UTC)."
+                note("Sunday, 27 December 2026 (UTC)")
             );
         }
     }
@@ -178,12 +191,12 @@ mod tests {
         inherit(&mut run, &turn(Some("Europe/Paris")).options);
         take_in(&mut run, Some("Asia/Tokyo"), false);
         assert_eq!(run.time_zone.as_deref(), Some("Europe/Paris"));
-        assert!(text(&run, at("2026-12-27T17:30:00Z")).ends_with("(Asia/Tokyo)."));
+        assert!(text(&run, at("2026-12-27T17:30:00Z")).contains("(Asia/Tokyo). "));
 
         // The next turn of the chat, which nobody gives a zone.
         let mut next = turn(None).options;
         inherit(&mut next, &run);
-        assert!(text(&next, at("2026-12-27T17:30:00Z")).ends_with("(Europe/Paris)."));
+        assert!(text(&next, at("2026-12-27T17:30:00Z")).contains("(Europe/Paris). "));
     }
 
     #[test]
@@ -193,5 +206,15 @@ mod tests {
         assert!(!adopt(&mut running, &turn(Some("Europe/Paris")).options));
         assert!(adopt(&mut running, &turn(Some("America/New_York")).options));
         assert_eq!(running.time_zone.as_deref(), Some("America/New_York"));
+    }
+
+    #[test]
+    fn it_is_not_told_to_an_empty_conversation() {
+        let nothing = Window {
+            candidate: Vec::new(),
+            new_order: None,
+        };
+        let now = at("2026-12-27T17:30:00Z");
+        assert_eq!(notice(&turn(None), &[], &nothing, now), None);
     }
 }

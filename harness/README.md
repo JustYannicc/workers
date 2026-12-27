@@ -443,7 +443,8 @@ request for sub-agents or parallel work as an instruction.
 `options.time_zone` is the person's time zone, an IANA name such as
 `Europe/Paris`. A model does not know the date, so each conversation of the iii
 harness is told once a day, in a `today` notice: "NOTE: today is Sunday, 27
-December 2026 (Europe/Paris)." The day comes from the harness's clock, never
+December 2026 (Europe/Paris)." It says that it counts over any other date in the
+request. The day comes from the harness's clock, never
 from the client. A person's message sets the zone for the conversation and the
 sub-agents it starts; a worker's message sets it for its own turn. Without one,
 or with a name nobody knows, the day is UTC's and the notice says so. It is a
