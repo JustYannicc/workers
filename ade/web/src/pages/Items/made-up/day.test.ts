@@ -117,11 +117,7 @@ describe('the list', () => {
   it('leads through all rows without doubles, in every order', () => {
     for (const sort of ['updated', 'created', 'oldest'] as const) {
       const places = [
-        ...new Set(
-          day.rows.map(({ host, scope }) =>
-            host === 'github.com' ? scope : `${host}/${scope}`,
-          ),
-        ),
+        ...new Set(day.rows.map(({ host, scope }) => `${host}/${scope}`)),
       ]
       const seen: Item[] = []
       let cursor: string | undefined

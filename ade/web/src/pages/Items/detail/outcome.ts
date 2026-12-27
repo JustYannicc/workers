@@ -219,6 +219,23 @@ export function outcomeOf({
         note: 'posted',
       }
   }
+  // Whether the action itself was done doesn't show, but the words are there:
+  // they don't go out again.
+  if (
+    after &&
+    shows === null &&
+    words.length > 0 &&
+    (isHalf || isLost) &&
+    areNew(words, before, after, me, about, at)
+  )
+    return {
+      became: isHalf ? 'refused' : 'unsure',
+      text: isHalf
+        ? `The comment is posted, but “${label}” wasn't done: ${problem.message}`
+        : `The comment is posted. “${label}” may have been done too: no answer came. Look again before you repeat it.`,
+      problem,
+      note: 'posted',
+    }
   if (problem.code === 'head_moved')
     return {
       became: 'moved',

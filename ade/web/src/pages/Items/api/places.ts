@@ -24,31 +24,22 @@ export const isOn = (
 export const samePlace = (a: Place, b: Place) => placeKey(a) === placeKey(b)
 
 /**
- * GitHub's worker still refuses `github.com/owner/name`, and with it the whole
- * question. A name alone it looks for on its first host, or on its only one.
- */
-const goesAlone = (provider: string, host: string, hosts: number) =>
-  provider === 'github' && (hosts === 1 || host.toLowerCase() === 'github.com')
-
-/**
  * Each worker is asked for what is on its own hosts, and one that has none of
  * the places isn't asked: no service learns of another one's projects, and one
  * name a worker can't read doesn't cost its whole list.
  */
 export function askedFor(
   workers: readonly string[],
-  sources: readonly (Pick<Source, 'host' | 'provider'> & { worker: string })[],
+  sources: readonly (Pick<Source, 'host'> & { worker: string })[],
   places: readonly Place[],
 ): Asked[] {
   if (places.length === 0) return workers.map((worker) => ({ worker }))
   return workers.flatMap((worker) => {
-    const all = sources.filter((source) => source.worker === worker)
-    const hosts = new Set(all.map(({ host }) => host.toLowerCase())).size
-    const own = places.flatMap(({ host, scope }) => {
-      const its = all.find((source) => isOn(source, { host }))
-      if (!its) return []
-      return [goesAlone(its.provider, host, hosts) ? scope : `${host}/${scope}`]
-    })
-    return own.length > 0 ? [{ worker, places: own }] : []
+    const own = places.filter((place) =>
+      sources.some((source) => source.worker === worker && isOn(source, place)),
+    )
+    return own.length > 0
+      ? [{ worker, places: own.map(({ host, scope }) => `${host}/${scope}`) }]
+      : []
   })
 }

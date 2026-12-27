@@ -24,6 +24,24 @@ function actionKey(action: ItemAction, headSha?: string): string {
 }
 
 /**
+ * A choice can name the commit by itself, as a review that approves does. One
+ * for a commit nobody has seen becomes the one that was seen, or goes.
+ */
+function seenChoices(
+  action: ItemAction,
+  before: ItemAction | undefined,
+  head: string,
+): ItemAction {
+  if (!action.choices) return action
+  const choices = action.choices.flatMap((choice) => {
+    if (!JSON.stringify(choice.input ?? null).includes(head)) return [choice]
+    const same = before?.choices?.find(({ id }) => id === choice.id)
+    return same ? [{ ...choice, input: same.input }] : []
+  })
+  return { ...action, choices }
+}
+
+/**
  * The newest answer with the commit the person has seen: the code, its checks
  * and what an action is about stay, what people wrote goes on. An action for
  * the new commit isn't there before that is loaded.
@@ -46,14 +64,13 @@ export function keepSeen(seen: ItemAnswer, latest: ItemAnswer): ItemAnswer {
     },
     checks: seen.checks,
     can: latest.can.flatMap((action) => {
-      if (!names(action, head)) return [action]
       const key = actionKey(action, head)
       const before = seen.can.find(
         (candidate) => actionKey(candidate, seenHead) === key,
       )
-      return before
-        ? [{ ...action, input: before.input, also: before.also }]
-        : []
+      const mine = seenChoices(action, before, head)
+      if (!names(action, head)) return [mine]
+      return before ? [{ ...mine, input: before.input, also: before.also }] : []
     }),
   }
 }

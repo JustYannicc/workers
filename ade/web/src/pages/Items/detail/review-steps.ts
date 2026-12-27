@@ -1,6 +1,6 @@
 import type { ItemAction, LineComment } from '../types'
 import { findAction } from './allowed-actions'
-import { textField, type Way, wayToComment } from './files/actions'
+import { takesText, textField, type Way, wayToComment } from './files/actions'
 import type { DraftComment } from './files/review-drafts'
 
 export interface Verdict {
@@ -103,7 +103,8 @@ export function commentSteps(
 
 /**
  * The calls for a review: one where the service takes everything together,
- * else the comments on lines first and the verdict last.
+ * else the comments on lines first and the verdict last. What can't go along
+ * stays: words an approval doesn't take, and comments while they are blocked.
  */
 export function reviewSteps(
   can: readonly ItemAction[],
@@ -111,7 +112,10 @@ export function reviewSteps(
   text: string,
   comments: readonly DraftComment[],
 ): Step[] {
-  const extra = { ...fixed, ...(text ? { [textField(action)]: text } : {}) }
+  const extra = {
+    ...fixed,
+    ...(text && takesText(action) ? { [textField(action)]: text } : {}),
+  }
   const field = lineField(action)
   if (comments.length === 0) return [{ action, extra, sent: [] }]
   if (field)
@@ -127,7 +131,8 @@ export function reviewSteps(
   const only =
     verdicts.find(({ id }) => id === 'comment') ??
     verdicts.find(({ action: one }) => one.action === way?.action.action)
-  const before = way ? commentSteps(way, comments, only?.fixed) : []
+  const before =
+    way && !way.action.blocked ? commentSteps(way, comments, only?.fixed) : []
   // A plain comment without a word has nothing left to send.
   const last =
     text || action.action === 'approve' ? [{ action, extra, sent: [] }] : []

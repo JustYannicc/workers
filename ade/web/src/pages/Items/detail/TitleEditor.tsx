@@ -8,12 +8,12 @@ import { useItemActions } from './item-actions'
 
 /** The title, which can be changed in its place where the service allows it. */
 export function TitleEditor() {
-  const { answer, busy, drafts, run } = useItemActions()
+  const { answer, busy, drafts, run, service } = useItemActions()
   const { title } = answer.item
   const { edit: typed, ...typing } = useEdit(drafts, TITLE)
   const edit = editOf(answer.can, 'title')
 
-  if (!typed || !edit)
+  if (!typed)
     return (
       <div className="group flex min-h-6 min-w-0 items-start gap-1">
         <h2
@@ -31,16 +31,20 @@ export function TitleEditor() {
     )
 
   const next = typed.text.trim()
+  const why = edit
+    ? edit.blocked?.why
+    : `It can't be changed here any more. Copy yours, or look at it on ${service}.`
   const save = () => {
     if (next === title) typing.cancel()
-    else void run(edit, { title: next }, undefined, () => typing.saved(next))
+    else if (edit)
+      void run(edit, { title: next }, undefined, () => typing.saved(next))
   }
   return (
     <form
       className="flex flex-wrap items-center justify-end gap-2"
       onSubmit={(event) => {
         event.preventDefault()
-        if (!busy && next) save()
+        if (!busy && !why && next) save()
       }}
     >
       <Input
@@ -64,7 +68,12 @@ export function TitleEditor() {
           role="status"
           className="w-full text-xs text-warn-strong wrap-anywhere"
         >
-          The title is “{title}” by now. Saving replaces it.
+          The title is “{title}” by now.{why ? '' : ' Saving replaces it.'}
+        </p>
+      ) : null}
+      {why ? (
+        <p role="status" className="w-full text-xs text-warn-strong">
+          {why}
         </p>
       ) : null}
       <Button
@@ -75,7 +84,7 @@ export function TitleEditor() {
       >
         Cancel
       </Button>
-      <Button type="submit" size="sm" disabled={!!busy || !next}>
+      <Button type="submit" size="sm" disabled={!!busy || !!why || !next}>
         {busy ? 'Saving…' : 'Save'}
       </Button>
     </form>

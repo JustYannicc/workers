@@ -723,6 +723,68 @@ describe('a review', () => {
       ])
     })
 
+    it('never approves a commit nobody has seen', () => {
+      const at = (sha: string, can: ItemAnswer['can']) =>
+        answerWith(
+          { can },
+          {
+            branch: { head: 'winter', base: 'main', head_sha: sha },
+          },
+        )
+      const newer = {
+        ...able,
+        choices: able.choices?.map((choice) =>
+          choice.input
+            ? { ...choice, input: { approve: true, sha: NEWER } }
+            : choice,
+        ),
+      }
+      const approval = (seen: ItemAnswer) =>
+        verdictsOf(keepSeen(seen, at(NEWER, [newer])).can).find(
+          ({ id }) => id === 'approve',
+        )
+      expect(approval(at(HEAD, [able]))?.action.input).toMatchObject({
+        sha: HEAD,
+      })
+      // It couldn't be approved then: it can once the commit is loaded.
+      const plain = { ...able, choices: able.choices?.slice(0, 1) }
+      expect(approval(at(HEAD, [plain]))).toBeUndefined()
+    })
+
+    it('says what is there when the approval failed after the comments', () => {
+      const [, { action }] = verdictsOf([able])
+      const words = said('new', {
+        who: { id: 'mira', name: 'Mira Holt' },
+        body: { markup: 'markdown', value: 'Good' },
+      })
+      const became = (code: string) =>
+        outcomeOf({
+          action,
+          extra: { body: 'Good' },
+          before: beforeOf(answerWith()),
+          after: answerWith({ talk: [words], can: [able] }),
+          failure: { code, message: 'No.' },
+          me: 'mira',
+        })
+      // `posted`: they leave their box and don't go out a second time.
+      expect(became('half_done')).toMatchObject({
+        became: 'refused',
+        note: 'posted',
+      })
+      expect(became('timeout')).toMatchObject({
+        became: 'unsure',
+        note: 'posted',
+      })
+    })
+
+    it('approves alone while reviews are blocked, and sends nothing else', () => {
+      const can = [{ ...able, blocked: { why: 'It is locked.' } }, approve]
+      const verdict = verdictsOf(can)[1]
+      expect(reviewSteps(can, verdict, 'Good', [comment])).toEqual([
+        { action: approve, extra: {}, sent: [] },
+      ])
+    })
+
     it('leaves the plain approval while reviews are blocked', () => {
       const blocked = { ...able, blocked: { why: 'It is locked.' } }
       const verdicts = verdictsOf([blocked, approve])
