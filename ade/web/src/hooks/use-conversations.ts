@@ -5425,8 +5425,9 @@ export function useConversations(
       draftAttachmentsRef.current.place(id, before, text, places)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
+      // Also right after it got one, until its record was handed over.
+      if (conv) keepUnsentText(id, text)
       if (conv?.draft) {
-        keepUnsentText(id, text)
         // The stash lets go of a prompt only once the browser really holds it
         // here. One with files waits until it is sent or emptied.
         if (
