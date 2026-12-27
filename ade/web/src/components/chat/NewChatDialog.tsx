@@ -13,7 +13,6 @@ import {
   loadNewChatNoProject,
 } from '@/lib/storage'
 import { useExtComposerActions } from '@/lib/ui-slots'
-import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
   type AgentProfileChangeOptions,
   type AgentProfileSnapshot,
@@ -32,7 +31,6 @@ import {
   DEFAULT_SYSTEM_PROMPT_STATE,
   type SystemPromptState,
 } from './system-prompt-selection'
-import { VoiceSetupMic } from './VoiceSetupMic'
 
 export interface NewChatDraft {
   text: string
@@ -154,22 +152,19 @@ export function NewChatDialog({
   // same component the composer's toolbar mounts. Dictation types into the
   // field that had focus, so it lands in the prompt below.
   const extActions = useExtComposerActions()
-  const actions = useMemo(() => {
-    const nodes = [...extActions]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(({ id, render: Action }) => (
-        <Action
-          key={id}
-          sessionId={DIALOG_ACTION_SESSION}
-          isStreaming={false}
-        />
-      ))
-    // No voice worker yet: the ADE's stand-in mic sets it up.
-    if (!extActions.some((action) => action.id === VOICE_ACTION_ID)) {
-      nodes.unshift(<VoiceSetupMic key="voice-setup" />)
-    }
-    return nodes
-  }, [extActions])
+  const actions = useMemo(
+    () =>
+      [...extActions]
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(({ id, render: Action }) => (
+          <Action
+            key={id}
+            sessionId={DIALOG_ACTION_SESSION}
+            isStreaming={false}
+          />
+        )),
+    [extActions],
+  )
 
   const attach = (next: Attachment[]) => {
     if (next.length > 0) setAttachments((current) => [...current, ...next])

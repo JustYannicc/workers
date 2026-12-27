@@ -66,6 +66,12 @@ describe('NewChatDialog', () => {
     expect(byLabel('Dictate')).not.toBeNull()
   })
 
+  it('has no mic while the voice worker brings none', async () => {
+    await mount()
+    expect(byLabel('attach files')).not.toBeNull()
+    expect(byLabel('Dictate')).toBeNull()
+  })
+
   it('carries the draft into a full chat without sending it', async () => {
     const { onCreate, onOpenFull } = await mount()
     await type('Add tags to bookmarks')

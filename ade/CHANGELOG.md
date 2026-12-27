@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **No microphone in the New chat dialog without Voice.** It showed one that installed the
+  Voice worker. With Voice installed its own mic is there as before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
