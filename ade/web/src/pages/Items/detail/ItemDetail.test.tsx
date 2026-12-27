@@ -13,6 +13,18 @@ const calls = vi.hoisted(() => ({
   callWorker: vi.fn(),
   runAction: vi.fn(),
 }))
+type Told = (event: { items: string[] }) => void
+const observed = vi.hoisted(() => [] as { args: object; tell: Told }[])
+vi.mock('@/lib/observe-events', () => ({
+  subscribeObserved: async (
+    _: string,
+    { args }: { args: object },
+    tell: Told,
+  ) => {
+    observed.push({ args, tell })
+    return () => {}
+  },
+}))
 vi.mock('../api/calls', async (original) => ({
   ...(await original<typeof import('../api/calls')>()),
   ...calls,
@@ -790,6 +802,35 @@ it('starts from the host where nothing is said of uploads', async () => {
     'href',
     'https://code.example/docs/plan.md',
   )
+})
+
+it('hears of a change where the item is now, whatever it was opened as', async () => {
+  observed.length = 0
+  answer = answerWith()
+  const { id, host, scope } = answer.item
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemDetail
+          worker="made-up"
+          id="pull_request:code.example/old/name#12"
+          visible
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    ),
+  )
+  await wait()
+  expect(observed.at(-1)?.args).toEqual({
+    kinds: ['pull_request'],
+    places: [{ host, scope }],
+  })
+  answer = answerWith({}, { title: 'Read the summer plan' })
+  await settle(async () => observed.at(-1)?.tell({ items: [id] }))
+  await vi.waitFor(async () => {
+    await wait()
+    expect(text()).toContain('Read the summer plan')
+  })
 })
 
 it('opens an issue as an issue, whatever it was asked as', async () => {
